@@ -1372,6 +1372,40 @@ impl Config {
         })
     }
 
+    /// Install a batch only if all keys are still unconfigured. Check while
+    /// holding the same file lock as the write, including across processes.
+    pub(crate) fn set_missing_params(
+        &self,
+        params: &[(String, String)],
+    ) -> Result<bool, ConfigError> {
+        if params.is_empty() {
+            return Ok(true);
+        }
+        let changed = {
+            let _guard = self.guard.lock().unwrap();
+            self.with_file_lock(|| {
+                let mut values = self.load_raw()?;
+                let mut effective = values.clone();
+                self.merge_missing_defaults(&mut effective);
+                for (key, value) in params {
+                    if env::var_os(key.to_uppercase()).is_some()
+                        || effective.contains_key(key.as_str())
+                    {
+                        return Ok(false);
+                    }
+                    values.insert(serde_yaml::to_value(key)?, serde_yaml::to_value(value)?);
+                }
+                self.save_values_locked(&values)?;
+                Ok(true)
+            })?
+        };
+        if changed {
+            let keys: Vec<_> = params.iter().map(|(k, _)| k).collect();
+            announce_config_change(&keys, "set", false, true);
+        }
+        Ok(changed)
+    }
+
     /// Set several non-secret configuration values with one atomic file write.
     pub fn set_params<I, K, V>(&self, params: I) -> Result<(), ConfigError>
     where
@@ -2487,6 +2521,25 @@ mod tests {
 
     use serial_test::serial;
     use tempfile::{NamedTempFile, TempDir};
+    #[test]
+    fn fill_missing_config_never_partially_overwrites_pins() -> Result<(), ConfigError> {
+        let config = new_test_config();
+        let batch = [
+            ("worker_provider".into(), "local".into()),
+            ("worker_model".into(), "coder:7b".into()),
+        ];
+        config.set_param("worker_model", "manual")?;
+        assert!(!config.set_missing_params(&batch)?);
+        assert!(config.get_param::<String>("worker_provider").is_err());
+        assert_eq!(config.get_param::<String>("worker_model")?, "manual");
+        config.delete("worker_model")?;
+        assert!(config.set_missing_params(&batch)?);
+        assert_eq!(config.get_param::<String>("worker_model")?, "coder:7b");
+        assert_eq!(config.get_param::<String>("worker_provider")?, "local");
+        assert!(!config.set_missing_params(&batch)?);
+        Ok(())
+    }
+
     #[test]
     fn test_basic_config() -> Result<(), ConfigError> {
         let config = new_test_config();

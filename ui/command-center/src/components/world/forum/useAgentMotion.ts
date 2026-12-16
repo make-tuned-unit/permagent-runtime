@@ -16,6 +16,7 @@ import { sampleAccents } from './agentAccents';
 import { getAmbientScheduler, getWorldAmbientCached, type AmbientContext } from './agentAmbient';
 import { createAgentMotion, createSignals, requestReseed, stepAgentMotion, type Gesture, type VoiceSignal } from './agentMotionState';
 import type { AgentPose } from './agentPose';
+import { targetAgentGaze } from './agentGaze';
 import type { GaitGeometry, LocoState } from './agentStride';
 import { createAnalyserEnergy, createMouthState, sampleMouth, stepMouth } from './agentSpeech';
 
@@ -53,7 +54,6 @@ function reducedAt(t: number): boolean {
   if (t !== reducedT) { reducedT = t; reducedValue = getReduceMotion(); }
   return reducedValue;
 }
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const VOICE: Record<string, VoiceSignal> = { recording: 'recording', processing: 'processing', playing: 'playing' };
 
 export interface AgentMotionDriver {
@@ -94,8 +94,7 @@ export function createAgentMotionDriver(id: string, index: number, props: { curr
       s.looking = attended && !s.moving;
       if (s.looking) {
         const dx = f.camera.x - f.sim.x, dz = f.camera.z - f.sim.z;
-        s.lookYaw = clamp(Math.atan2(dx, dz) - f.sim.heading, -.6, .6);
-        s.lookPitch = clamp(Math.atan2(f.camera.y - (f.sim.y + 1.55), Math.hypot(dx, dz)), -.28, .24);
+        targetAgentGaze(s, dx, f.camera.y - (f.sim.y + 1.55), dz, f.sim.heading);
       }
       s.cue = cued ? avatarCue(cued.state, f.t, reduced) : NO_CUE;
       if (accenting && !reduced) sampleAccents(nowMs, s.accent); else { s.accent.left = 0; s.accent.right = 0; s.accent.pitch = 0; }

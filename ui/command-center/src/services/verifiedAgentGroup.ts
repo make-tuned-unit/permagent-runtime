@@ -533,6 +533,41 @@ export class VerifiedAgentGroupService {
     };
   }
 
+  /** Recheck a previously verified grant against the live pins and roster.
+   * Roster membership on its own is never proof of device possession. */
+  isMembershipCurrent(claims: AgentGroupClaims, now: number): boolean {
+    if (!Number.isFinite(now) || !validClaims(claims, now)
+      || !this.pinnedOwners.has(claims.ownerKeyId) || !this.pinnedIssuers.has(claims.issuerKeyId)
+      || !this.pinnedDevices.has(claims.deviceKeyId)) return false;
+    const group = this.groups.get(claims.groupId);
+    if (!group || group.groupId !== claims.groupId || group.membershipEpoch !== claims.membershipEpoch) return false;
+    const members = group.members.filter(m => m.deviceKeyId === claims.deviceKeyId);
+    const member = members[0];
+    return members.length === 1 && !member.revoked && member.agentId === claims.agentId
+      && member.ownerKeyId === claims.ownerKeyId && claims.scopes.every(scope => member.scopes.includes(scope));
+  }
+
+  /** Check the local half of the existing signed exchange too. A stored
+   * device key may no longer belong to the selected membership. */
+  async verifyLocalResponse(invitation: OwnerInvitation, grant: IssuerGrant,
+    challenge: VerificationChallenge, signature: string, now: number): Promise<boolean> {
+    const owner = this.pinnedOwners.get(invitation.ownerKeyId);
+    const issuer = this.pinnedIssuers.get(invitation.issuerKeyId);
+    const device = this.pinnedDevices.get(invitation.deviceKeyId);
+    if (!owner || !issuer || !device || !this.isMembershipCurrent(invitation, now)
+      || !validClaims(grant, now) || grant.invitationSignature !== invitation.ownerSignature
+      || JSON.stringify(claimFields(grant)) !== JSON.stringify(claimFields(invitation))
+      || challenge.deviceKeyId !== invitation.deviceKeyId || challenge.groupId !== invitation.groupId) return false;
+    const verified = await Promise.all([
+      verify(owner, ownerInvitationPayload(invitation), invitation.ownerSignature),
+      verify(issuer, issuerGrantPayload(grant, grant.invitationSignature), grant.issuerSignature),
+      verify(device, deviceChallengePayload(invitation, challenge), signature),
+    ]);
+    return verified.every(Boolean) && this.pinnedOwners.get(invitation.ownerKeyId) === owner
+      && this.pinnedIssuers.get(invitation.issuerKeyId) === issuer
+      && this.pinnedDevices.get(invitation.deviceKeyId) === device;
+  }
+
   isPresenceAuthorized(presence: VerifiedAgentPresence, input: {
     audience: string; groupId: string; roomId: string; sessionId: string;
     localDtlsFingerprint: string; remoteDtlsFingerprint: string; now?: number;
@@ -553,14 +588,7 @@ export class VerifiedAgentGroupService {
       || input.roomId !== snapshot.roomId || input.sessionId !== snapshot.sessionId
       || input.localDtlsFingerprint !== snapshot.localFingerprint
       || input.remoteDtlsFingerprint !== snapshot.remoteFingerprint) return false;
-    const group = this.groups.get(presence.groupId);
-    if (!group || group.groupId !== presence.groupId || group.membershipEpoch !== presence.membershipEpoch) return false;
-    const matchingMembers = group.members.filter((m) => m.deviceKeyId === presence.deviceKeyId);
-    if (matchingMembers.length !== 1) return false;
-    const member = matchingMembers[0];
-    return !!member && !member.revoked && member.agentId === presence.agentId
-      && member.ownerKeyId === presence.ownerKeyId && member.scopes.includes('presence')
-      && presence.scopes.includes('presence');
+    return this.isMembershipCurrent(presence, now);
   }
 
   isComputeAuthorized(presence: VerifiedAgentPresence, input: {

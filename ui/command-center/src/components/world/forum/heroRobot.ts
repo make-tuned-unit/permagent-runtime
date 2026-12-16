@@ -50,15 +50,18 @@ export type HeroRobotParts = {
   mouth: Mesh;
   seatedBody: Group;
   seatMaterials: MeshStandardMaterial[];
-  /** Present only for the opt-in v4 shader renderer; v3 and legacy v4 keep their mesh faces. */
+  /** Pose and state updates for the sculpted face and optional shader. */
   opticBinding?: OpticShaderBinding;
 };
 
-export type WorldOpticMode = 'legacy' | 'shader';
-/** Explicit opt-in; the existing CanvasTexture face remains the default until visual review. */
+export type WorldOpticMode = 'expressive' | 'legacy' | 'shader';
+/** Keep the older face renderers available for comparison. */
 export function getWorldOpticMode(): WorldOpticMode {
-  try { return new URLSearchParams(window.location.search).get('worldOptic') === 'shader' ? 'shader' : 'legacy'; }
-  catch { return 'legacy'; }
+  try {
+    const mode = new URLSearchParams(window.location.search).get('worldOptic');
+    if (mode === 'shader' || mode === 'legacy') return mode;
+  } catch { /* no location during server rendering */ }
+  return 'expressive';
 }
 
 /** Henry's seated pose and chair. Built for Henry only by the instanced rig (the pivot rig builds it for every robot). */

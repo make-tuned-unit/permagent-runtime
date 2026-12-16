@@ -43,6 +43,8 @@ export function isHomeSection(section: string): section is HomeFocusRequest['sec
 export type ProjectLensRequest = { projectId: string; lens: typeof PROJECT_LENSES[number] };
 export type ProjectNotesRequest = { projectId: string };
 export type WorldPlaceRequest = { placeId: typeof WORLD_PLACE_IDS[number] };
+export const AUTOMATE_AREAS = ['automations', 'create', 'activity', 'skills'] as const;
+export type AutomateAreaRequest = { area: typeof AUTOMATE_AREAS[number]; jobId?: string };
 export const FINANCE_AREAS = ['household', 'holdings', 'research'] as const;
 export type FinanceAreaRequest = { area: typeof FINANCE_AREAS[number] };
 type RecordOpenRequest = object;
@@ -53,8 +55,9 @@ export const useAppNavigationRequests = create<{
   worldPlace: WorldPlaceRequest | null;
   recordOpen: RecordOpenRequest | null;
   homeFocus: HomeFocusRequest | null;
+  automateArea: AutomateAreaRequest | null;
   financeArea: FinanceAreaRequest | null;
-}>(() => ({ projectLens: null, projectNotes: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null }));
+}>(() => ({ projectLens: null, projectNotes: null, worldPlace: null, recordOpen: null, homeFocus: null, automateArea: null, financeArea: null }));
 
 export function requestProjectLens(projectId: string, lens: string): boolean {
   if (!projectId.trim() || !(PROJECT_LENSES as readonly string[]).includes(lens)) return false;
@@ -85,6 +88,12 @@ export function requestHomeFocus(section: string): boolean {
   useAppNavigationRequests.setState({ homeFocus: { section } });
   return true;
 }
+export function requestAutomateArea(area: string, jobId?: string): boolean {
+  if (jobId !== undefined && (area !== 'automations' || !jobId.trim())) return false;
+  if (!(AUTOMATE_AREAS as readonly string[]).includes(area)) return false;
+  useAppNavigationRequests.setState({ automateArea: { area: area as AutomateAreaRequest['area'], ...(jobId && { jobId }) } });
+  return true;
+}
 export function requestFinanceArea(area: string): boolean {
   if (!(FINANCE_AREAS as readonly string[]).includes(area)) return false;
   useAppNavigationRequests.setState({ financeArea: { area: area as FinanceAreaRequest['area'] } });
@@ -94,7 +103,7 @@ export function requestRecordOpen(): void {
   useAppNavigationRequests.setState({ recordOpen: {} });
 }
 /** Consume only the request this render handled; never clear a newer request. */
-export function consumeNavigationRequest<K extends 'projectLens' | 'projectNotes' | 'worldPlace' | 'recordOpen' | 'homeFocus' | 'financeArea'>(
+export function consumeNavigationRequest<K extends 'projectLens' | 'projectNotes' | 'worldPlace' | 'recordOpen' | 'homeFocus' | 'automateArea' | 'financeArea'>(
   key: K, request: ReturnType<typeof useAppNavigationRequests.getState>[K],
 ): void {
   useAppNavigationRequests.setState(s => s[key] === request ? { [key]: null } : {});

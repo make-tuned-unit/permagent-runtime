@@ -22,10 +22,10 @@ export function IdentityUnlinked({ compact = false }: { compact?: boolean }) {
       style={{ padding: compact ? 0 : `${space.xxxl}px ${space.xl}px`, textAlign: compact ? 'left' : 'center' }}
     >
       <div style={{ fontSize: textSize.small, color: colors.textDim, lineHeight: 1.6, marginBottom: space.md }}>
-        No on-chain identity linked
+        Permagent ID uses device keys for group membership. No legacy profile is linked.
       </div>
       <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={openPersonaSettings}>
-        Set up in Settings, Persona
+        Manage Permagent ID in Persona
       </Button>
     </div>
   );

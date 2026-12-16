@@ -1,0 +1,29 @@
+{
+  "attempts": 230,
+  "original_sha256": "8e7d8ed6fc35aa1b2956829d9a894ac845a646390ac6a27771af7e48b9d2f877",
+  "rejected_edit_differences": [
+    {
+      "attempt": 3,
+      "original_failures": null,
+      "repeat_failures": 10,
+      "sha256": "20ba9004b367ee345b469a0b6d879c1283df2c8e911a19dae9a09f7d433b8708",
+      "task": "get_factors"
+    },
+    {
+      "attempt": 3,
+      "original_failures": null,
+      "repeat_failures": 7,
+      "sha256": "f5fb9d5fd6e22afc02348a4fe398c6f4713b448d4a157d69b70451312600be88",
+      "task": "kth"
+    },
+    {
+      "attempt": 3,
+      "original_failures": null,
+      "repeat_failures": 9,
+      "sha256": "d794b84695f7fd8cdfca74a711ae5f4bf93efa8d878d88a356d7af970fdd3ccc",
+      "task": "possible_change"
+    }
+  ],
+  "repeat_sha256": "8f3fa6991f9e398667818a7ee67d8e8302e143b23f60d7aaedca39c17d4f19cc",
+  "tasks": 40
+}

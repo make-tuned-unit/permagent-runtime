@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import { IDENTITY_CHAIN_KEY, IDENTITY_CHITIN_SLUG_KEY, type IdentityChainWire } from '../../config/chain';
-import { useIdentityStore } from '../../stores/identityStore';
 import { useTheme } from '../../styles/useTheme';
 import { space, textSize } from '../../styles/tokens';
+import { Button } from '../common/Button';
+import { DeviceEnrollments, enrollmentLabel, useDeviceEnrollments } from '../world/DeviceEnrollments';
+import { openIdentityAgora } from '../world/forum/passportRoom';
+import { PassportIssuer } from './PassportIssuer';
 import { Row, Section, SaveButton, TextInput } from './atoms';
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
@@ -31,23 +34,56 @@ export function validateIdentityFields(f: Fields): string | null {
   return null;
 }
 
-/**
- * Settings, Persona: the optional on-chain identity. Both config keys are empty
- * by default; until a user fills them in, nothing contacts chitin.id or any RPC
- * and the passport shows a neutral "not linked" state.
- */
-export function OnChainIdentitySection() {
+export function PermagentIdentitySection({ personaDirty = false }: { personaDirty?: boolean }) {
+  const { colors } = useTheme();
+  const enrollments = useDeviceEnrollments();
+  const [legacyOpened, setLegacyOpened] = useState(false);
+  const [legacyDirty, setLegacyDirty] = useState(false);
+  const [issuerDirty, setIssuerDirty] = useState(false);
+  const [missingWorld, setMissingWorld] = useState(false);
+  return <>
+    <Section title="Permagent ID"
+      sub="Your persona name is a display name. Each group enrolls a separate device key in this browser profile. A live room verifies control of a key, not a person’s identity or hardware.">
+      <Row label="This device" hint={enrollmentLabel(enrollments.records)}>
+        <DeviceEnrollments {...enrollments} />
+      </Row>
+      <Row label="Agent passports" hint="Choose whose signed statements to trust. In Agora, open Verified groups to request a passport for an enrolled agent.">
+        <PassportIssuer onDirty={setIssuerDirty} />
+      </Row>
+      <Row label="Verified groups" hint="Manage memberships and check live peer verification in Agora.">
+        <Button colors={colors} size="regular" flashSuccess={false} disabled={personaDirty || legacyDirty || issuerDirty}
+          onClick={() => setMissingWorld(!openIdentityAgora())}>Open Agora</Button>
+        {issuerDirty ? <div role="status">Finish or cancel your issuer changes before opening Agora.</div>
+          : (personaDirty || legacyDirty) && <div role="status">Save your {legacyDirty ? 'legacy link' : 'persona'} changes before opening Agora.</div>}
+        {missingWorld && <div role="alert">World is missing from your workspaces. Add World to open Agora.</div>}
+      </Row>
+    </Section>
+    <details onToggle={event => { if (event.currentTarget.open) setLegacyOpened(true); }}>
+      <summary style={{ cursor: 'pointer', color: colors.textMuted, fontSize: textSize.caption }}>
+        Legacy on-chain identity (optional)
+      </summary>
+      {legacyOpened && <OnChainIdentitySection onDirty={setLegacyDirty} />}
+    </details>
+  </>;
+}
+
+/** Read legacy settings only on an explicit request. Closing the disclosure
+ * retains unsaved edits until the user leaves Persona. */
+export function OnChainIdentitySection({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}) {
   const { colors } = useTheme();
   const [f, setF] = useState<Fields>(EMPTY);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => { onDirty?.(dirty || saving); }, [dirty, saving, onDirty]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      api.readConfig(IDENTITY_CHITIN_SLUG_KEY).catch(() => null),
-      api.readConfig(IDENTITY_CHAIN_KEY).catch(() => null),
+      api.readConfig(IDENTITY_CHITIN_SLUG_KEY),
+      api.readConfig(IDENTITY_CHAIN_KEY),
     ]).then(([slug, chain]) => {
       if (cancelled) return;
       const c = (chain && typeof chain === 'object' ? chain : {}) as IdentityChainWire;
@@ -59,9 +95,12 @@ export function OnChainIdentitySection() {
         sbtId: c.sbt_token_id != null ? String(c.sbt_token_id) : '',
         passportId: c.passport_token_id != null ? String(c.passport_token_id) : '',
       });
+      setLoaded(true);
+    }).catch(() => {
+      if (!cancelled) setError('Could not read the legacy settings. Your saved links are unchanged.');
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [retry]);
 
   const set = (k: keyof Fields) => (v: string) => { setF((p) => ({ ...p, [k]: v })); setDirty(true); setError(null); };
 
@@ -79,7 +118,9 @@ export function OnChainIdentitySection() {
       await api.upsertConfig('identity_chitin_slug', f.slug.trim());
       await api.upsertConfig('identity_chain', chain);
       setDirty(false);
-      void useIdentityStore.getState().refresh();
+      void import('../../stores/identityStore')
+        .then(({ useIdentityStore }) => useIdentityStore.getState().refresh())
+        .catch(() => setError('Links saved. Could not refresh the legacy profile.'));
     } catch {
       setError('Could not save the identity settings.');
     } finally {
@@ -87,10 +128,15 @@ export function OnChainIdentitySection() {
     }
   };
 
+  if (!loaded) return error ? <div role="alert">{error}
+    <Button size="small" variant="bare" colors={colors} flashSuccess={false}
+      onClick={() => { setError(null); setRetry(n => n + 1); }}>Retry</Button>
+  </div> : <div role="status">Loading legacy links…</div>;
+
   return (
     <Section
-      title="On-chain identity (optional)"
-      sub="Link your agent to a chitin.id profile and the contracts you own. Leave these empty to keep everything local: nothing is looked up until you fill them in."
+      title="Chitin and Base"
+      sub="These optional links are separate from Permagent ID. Saving a link allows lookups through Chitin or a Base RPC provider. Clear the fields and save to unlink."
     >
       <Row label="chitin.id slug" hint="The profile name after chitin.id/.">
         <TextInput mono value={f.slug} onChange={set('slug')} placeholder="your-agent" />

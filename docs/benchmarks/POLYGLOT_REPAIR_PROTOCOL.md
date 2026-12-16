@@ -1,0 +1,9 @@
+# Second pass on all compact proposals
+
+The original comparison in commit `a12272943` yielded zero complete solves for both prompts. We selected the compact profile for a follow-up because it used fewer tokens. This protocol was planned after the first results and before any additional generation. It measures the yield of adding a repair turn to that fixed set of proposals. It cannot identify how much of any gain is due to feedback rather than another independent attempt.
+
+- Start from the exact 34 compact answers. Keep all 34 in alphabetical order and never regenerate round one. No change to the initial comparison or its score.
+- For each exercise supply its original prompt, previous proposed code, and up to 3,500 characters of diagnostics from isolated execution against the pinned unittest suite. Diagnostics may include failing test names, assertions and actual or expected values. Do not include the reference implementation, hidden examples or responses from the other profile.
+- Use the same installed CLI, compact system template, downloaded model, temperature zero and 180-second single-call limit. Start a fresh profile for each repair. No sampling replacements or further turns.
+- Grade only the repaired proposal for each failed task. Keep the original verdicts in the evidence. Count any remaining failure, timeout or interrupted slot against the full denominator. Include both rounds and all failed calls in cost per solve. Do not report complete token cost if any receipt is missing.
+- Keep this secondary measurement separate from the original paired experiment. This is a Python-track development study with feedback and a fresh CLI session. It differs from Aider's same-conversation pytest retry and is not a leaderboard submission. Tests and solution share a Python interpreter in an OS sandbox, which cannot guarantee test integrity against deliberate tampering.

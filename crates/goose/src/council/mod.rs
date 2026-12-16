@@ -344,7 +344,15 @@ async fn run_session(
     let chair = &prepared.plan.chair;
     let chair_provider = chair.provider.clone();
     let chair_model = chair.model.clone();
-    let report = match debate::run_chair(caller, chair, &snapshot.markdown, &round1, &round2).await
+    let report = match debate::run_chair_for_project(
+        caller,
+        chair,
+        &snapshot.markdown,
+        &round1,
+        &round2,
+        project_hint,
+    )
+    .await
     {
         Ok(r) => r,
         Err(e) => {

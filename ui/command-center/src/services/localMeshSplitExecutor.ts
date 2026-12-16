@@ -11,6 +11,11 @@ function wirePin() {
 
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 
+interface LocalJob {
+  id: string;
+  closing?: Promise<void>;
+}
+
 function readFrame(frame: unknown, seq: number): MeshSplitActivationFrame {
   if (!frame || typeof frame !== 'object' || Array.isArray(frame)) throw new Error('The local runner returned no activation.');
   const raw = frame as Record<string, unknown>;
@@ -32,6 +37,7 @@ function readFrame(frame: unknown, seq: number): MeshSplitActivationFrame {
 /** Address and code are supplied by this device's owner and kept only in this room's memory. */
 export class LocalMeshSplitExecutor implements MeshSplitExecutor {
   private readonly base: string;
+  private active?: LocalJob;
   constructor(address: string, private readonly code: string) {
     const url = new URL(address);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.username
@@ -97,16 +103,34 @@ export class LocalMeshSplitExecutor implements MeshSplitExecutor {
     return isPinnedMeshSplitExecutor(description, raw.role) ? description : null;
   }
 
-  private async start(job: MeshSplitJob, role: MeshSplitRole, signal: AbortSignal, prompt?: string) {
+  private async withStage<T>(job: MeshSplitJob, role: MeshSplitRole, signal: AbortSignal,
+    run: () => Promise<T>, prompt?: string): Promise<T> {
     if (job.role !== role || !/^[0-9a-f-]{36}$/.test(job.jobId)) throw new Error('Invalid Mesh stage assignment.');
-    const result = await this.call('/jobs', { jobId: job.jobId, model: wirePin(), role, expiresAt: job.expiresAt,
-      maxPromptTokens: job.maxPromptTokens, maxOutputTokens: job.maxOutputTokens, ...(prompt === undefined ? {} : { prompt }) }, signal);
-    if (result.ready !== true) throw new Error('Local stage did not accept this job.');
+    if (this.active) throw new Error('The local stage is still finishing another job.');
+    if (signal.aborted) throw new Error('The split job was cancelled.');
+    const active: LocalJob = { id: job.jobId };
+    this.active = active;
+    try {
+      const result = await this.call('/jobs', { jobId: job.jobId, model: wirePin(), role, expiresAt: job.expiresAt,
+        maxPromptTokens: job.maxPromptTokens, maxOutputTokens: job.maxOutputTokens, ...(prompt === undefined ? {} : { prompt }) }, signal);
+      if (result.ready !== true) throw new Error('Local stage did not accept this job.');
+      if (active.closing || signal.aborted) throw new Error('The split job was cancelled.');
+      const output = await run();
+      if (active.closing || signal.aborted) throw new Error('The split job was cancelled.');
+      await this.close(active);
+      if (signal.aborted) throw new Error('The split job was cancelled.');
+      return output;
+    } catch (error) {
+      // A lost admission response can still leave a live cache on the runner.
+      await this.cancel(job.jobId);
+      throw error;
+    } finally {
+      this.active = undefined;
+    }
   }
 
   async runRank0({ job, prompt, transport, signal }: Parameters<MeshSplitExecutor['runRank0']>[0]) {
-    await this.start(job, 'rank0', signal, prompt);
-    try {
+    return this.withStage(job, 'rank0', signal, async () => {
       let tokenId: number | undefined;
       for (let sequence = 0; sequence <= job.maxPromptTokens + job.maxOutputTokens; sequence++) {
         const response = await this.call('/jobs/' + job.jobId + '/step', { sequence, tokenId }, signal);
@@ -126,15 +150,12 @@ export class LocalMeshSplitExecutor implements MeshSplitExecutor {
         }
       }
       throw new Error('The split job reached its step budget.');
-    } finally {
-      await this.cancel(job.jobId);
-    }
+    }, prompt);
   }
 
   async runRank1({ job, transport, signal }: Parameters<MeshSplitExecutor['runRank1']>[0]) {
-    await this.start(job, 'rank1', signal);
-    let generatedTokens = 0;
-    try {
+    return this.withStage(job, 'rank1', signal, async () => {
+      let generatedTokens = 0;
       for (;;) {
         const frame = await transport.receiveActivation(signal);
         if (!frame) return { generatedTokens };
@@ -146,15 +167,21 @@ export class LocalMeshSplitExecutor implements MeshSplitExecutor {
           generatedTokens++;
         } else if (response.accepted !== true) throw new Error('Local stage did not accept this prefill chunk.');
       }
-    } finally {
-      await this.cancel(job.jobId);
-    }
+    });
+  }
+
+  private close(active: LocalJob) {
+    // Room cancellation and executor teardown can race. A successful run
+    // needs an acknowledgment, even if cancellation already initiated it.
+    return active.closing ??= this.call('/jobs/' + active.id + '/close', {}).then(result => {
+      if (result.closed !== true) throw new Error('The local runner did not confirm cache release.');
+    });
   }
 
   async cancel(jobId: string) {
-    if (/^[0-9a-f-]{36}$/.test(jobId)) {
-      // A stopped runner releases its own memory. A live runner also enforces the original lease deadline.
-      await this.call('/jobs/' + jobId + '/close', {}).catch(() => {});
+    if (this.active?.id === jobId) {
+      // Preserve the original error on failure. An unreachable runner enforces the lease independently.
+      await this.close(this.active).catch(() => {});
     }
   }
 }

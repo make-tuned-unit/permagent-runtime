@@ -120,6 +120,8 @@ it('renders the report body as formatted markdown, not literal asterisks and has
   await act(async () => { root.render(<CouncilCard />); });
   await settle();
 
+  // The Home bundle leaves formatting out until a report needs it.
+  await act(async () => { await vi.dynamicImportSettled(); });
   const body = container.querySelector('[data-testid="council-report-body"]') as HTMLElement;
   expect(body.textContent).toContain('Verdict:');
   expect(body.textContent).not.toContain('**');

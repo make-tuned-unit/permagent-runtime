@@ -1,0 +1,81 @@
+{
+  "alternate": {
+    "api_usd": null,
+    "calls_planned": 68,
+    "input_tokens": null,
+    "measured_calls": 59,
+    "measured_tokens": 171355,
+    "operational_errors": 9,
+    "operational_failures": {
+      "book-store": "timeout",
+      "bowling": "timeout",
+      "dominoes": "timeout",
+      "food-chain": "timeout",
+      "pov": "timeout",
+      "sgf-parsing": "timeout",
+      "transpose": "timeout",
+      "wordy": "timeout",
+      "zebra-puzzle": "timeout"
+    },
+    "output_tokens": null,
+    "rate": 0.0,
+    "repeated_tasks": [],
+    "repeated_tokens": 0,
+    "second_turn_tokens": null,
+    "seconds": 4597.33,
+    "solved": 0,
+    "solved_tasks": [],
+    "tasks": 34,
+    "tokens": null,
+    "tokens_per_solve": null
+  },
+  "files": {
+    "answers.jsonl": "7ba61cfdacd1741b3842c481f1d27b87fb238c0141497956702b08c726107631",
+    "run.json": "848722df68930408d88d6933fcbc6ff6f643651d15c2e53739fef40285cc5376",
+    "verdicts.jsonl": "4ad928777ff97ae6e72b3aa3bd21b2396eb7b0bbeccb2a42b9ff380fe6d2b811"
+  },
+  "paired": {
+    "alternate_only": [],
+    "both": 0,
+    "mcnemar_exact_two_sided_p": 1.0,
+    "neither": 34,
+    "same_only": []
+  },
+  "same": {
+    "api_usd": 0.0,
+    "calls_planned": 68,
+    "input_tokens": 159181,
+    "measured_calls": 68,
+    "measured_tokens": 179565,
+    "operational_errors": 0,
+    "operational_failures": {},
+    "output_tokens": 20384,
+    "rate": 0.0,
+    "repeated_tasks": [
+      "affine-cipher",
+      "beer-song",
+      "book-store",
+      "bowling",
+      "forth",
+      "go-counting",
+      "grade-school",
+      "grep",
+      "hangman",
+      "list-ops",
+      "paasio",
+      "rest-api",
+      "sgf-parsing",
+      "simple-linked-list"
+    ],
+    "repeated_tokens": 45144,
+    "second_turn_tokens": 102486,
+    "seconds": 1647.554,
+    "solved": 0,
+    "solved_tasks": [],
+    "tasks": 34,
+    "tokens": 179565,
+    "tokens_per_solve": null
+  },
+  "scope": "Local follow-up using the same stored user prompts. Each workflow includes the same original calls. Different system templates and tokenizers. No live router.",
+  "scorer_sha256": "924d09159f1e2cc3fcc00f41c80ae72116a6c59136889e19db9587e4e6e17bf3"
+}

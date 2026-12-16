@@ -93,6 +93,15 @@ describe('useEnteringIds', () => {
     act(() => root.render(<List ids={['a', 'b']} />));
     expect(entered()).toEqual([]);
   });
+  it('animates the next arrival in a long conversation without replaying its oldest rows', () => {
+    const history = Array.from({ length: 520 }, (_, i) => String(i));
+    act(() => root.render(<List ids={history} />));
+    act(() => root.render(<List ids={[...history, 'new']} />));
+    expect(entered()).toEqual(['new']);
+    act(() => { vi.advanceTimersByTime(500); });
+    act(() => root.render(<List ids={['first', ...history, 'new']} />));
+    expect(entered()).toEqual(['first']);
+  });
   it('caps the rows that animate at once', () => {
     act(() => root.render(<List ids={['a']} />));
     act(() => root.render(<List ids={['a', ...Array.from({ length: 12 }, (_, i) => `n${i}`)]} />));

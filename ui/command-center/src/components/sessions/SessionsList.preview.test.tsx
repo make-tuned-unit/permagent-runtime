@@ -143,7 +143,7 @@ describe('≥1100px: list/preview split', () => {
     // loading: a skeleton, not a spinner in the void
     expect(container.querySelector('[data-testid="session-preview-skeleton"]')).toBeTruthy();
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(getSession).toHaveBeenCalledWith('row-1');
+    expect(getSession).toHaveBeenCalledWith('row-1', expect.any(AbortSignal));
     expect(container.querySelector('[data-testid="session-preview-title"]')?.textContent).toBe('Plan the Atlas launch');
     expect(container.textContent).toContain('Let’s plan the Atlas launch.'); // first message
     expect(container.textContent).toContain('Here is a draft plan.'); // last reply
@@ -183,10 +183,10 @@ describe('≥1100px: list/preview split', () => {
     // directly) — dispatch what the browser actually sends.
     act(() => { (rows[1] as HTMLElement).dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
     // Before the delay elapses, the preview still shows the selected row.
-    expect(getSession).not.toHaveBeenCalledWith('row-2');
+    expect(getSession).not.toHaveBeenCalledWith('row-2', expect.anything());
     act(() => { vi.advanceTimersByTime(320); });
     await act(async () => { await Promise.resolve(); });
-    expect(getSession).toHaveBeenCalledWith('row-2');
+    expect(getSession).toHaveBeenCalledWith('row-2', expect.any(AbortSignal));
 
     act(() => { (rows[1] as HTMLElement).dispatchEvent(new MouseEvent('mouseout', { bubbles: true })); });
     await act(async () => { await Promise.resolve(); });

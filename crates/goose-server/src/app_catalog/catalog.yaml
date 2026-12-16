@@ -18,16 +18,30 @@ tabs:
     panel_type: workspace
     reads: schedule.json
     description: >-
-      The Automate tab shows the user's scheduled recipes, saved skills, and
-      device-health insights — all automations the agent can run for them.
+      Automate shows scheduled tasks, run history, and installed skills.
+      The create section opens an editable draft. Only submitting the form schedules it.
     affords:
-      - Run a scheduled recipe on-demand
-      - View next run time for each scheduled recipe
-      - See saved skills in the Learned section; open one to view it in the Skills library
-      - (Insights section coming in PR 1.6.C)
+      - Review schedules and proposed automations in automations
+      - Open create to choose a recurring schedule, one-time date, or interval
+      - Review runs and failures in activity
+      - Inspect installed skills in skills
     suggest_when:
-      - User asks about scheduled tasks, recipes, skills, or automation
-      - User wants to know what's running on a schedule
+      - User asks about scheduled tasks, reminders, skills, or automation
+      - User wants to see what ran and whether it succeeded
+    customizable_layout: false
+
+  - name: Meetings
+    tool_type: meetings
+    panel_type: overlay
+    reads: meetings
+    description: >-
+      Meetings opens the library of past meetings. For recording setup use
+      app_action with surface record and action open. The user chooses when to start.
+    affords:
+      - Find a meeting and read available notes, transcripts, and follow-ups
+      - Check the status of a write-up before promising results
+    suggest_when:
+      - User wants to revisit a call or find its next steps
     customizable_layout: false
 
   - name: Brain
@@ -74,6 +88,7 @@ tabs:
       for the off-by-default workers (Initiative, Playbook, Steward
       git-health, The Guard, The Council).
     affords:
+      - Choose the spoken voice and review pronunciations under Persona (section agent)
       - Configure AI provider (Anthropic, OpenAI, Ollama)
       - Adjust appearance / theme
       - Set Librarian schedule

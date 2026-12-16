@@ -182,6 +182,13 @@ export function applyLivenessFrame(event: unknown, connectionEpoch: number): voi
   if (!refresh) return;
   if (frameReplayed(event, connectionEpoch)) return;
 
+  // Coalesce the list refetch, never the ids of deleted voice conversations.
+  if (type === 'session_changed') {
+    const p = (event as { payload?: { session_id?: unknown; change?: unknown } })?.payload;
+    if (p?.change === 'deleted' && typeof p.session_id === 'string' && p.session_id.trim()) {
+      useCommandCenter.getState().forgetDeletedVoiceSession(p.session_id);
+    }
+  }
   const existing = pending.get(type);
   if (existing) clearTimeout(existing);
   pending.set(

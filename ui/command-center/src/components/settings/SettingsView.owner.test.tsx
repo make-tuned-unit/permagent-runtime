@@ -175,3 +175,20 @@ describe('Preferences → You', () => {
     expect(container.textContent).toContain('no longer exists');
   });
 });
+
+it('keeps typing made during a save and picks up normalized, untouched fields', async () => {
+  let finish!: (owner: Awaited<ReturnType<typeof api.putOwner>>) => void;
+  putOwner.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render();
+  const [name, email] = textInputs();
+  act(() => setValue(name, 'First'));
+  await click(buttonMatching('Save'));
+  act(() => setValue(name, 'Still editing'));
+  await act(async () => {
+    finish({ ...emptyOwner, display_name: 'First', email: 'updated@example.com' });
+    await new Promise(resolve => setTimeout(resolve, MIN_PENDING_MS + 25));
+  });
+  expect(name.value).toBe('Still editing');
+  expect(email.value).toBe('updated@example.com');
+  expect(buttonMatching('Save').disabled).toBe(false);
+});

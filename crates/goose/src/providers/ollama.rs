@@ -455,19 +455,18 @@ fn trained_context_length(show: &Value) -> Option<usize> {
 
 /// Whether a model name is an Ollama cloud tag (`gpt-oss:120b-cloud`,
 /// `qwen3-coder:480b-cloud`, `deepseek-v3.1:671b-cloud`, `name:cloud`).
-fn is_cloud_model_name(model: &str) -> bool {
-    model
-        .rsplit_once(':')
-        .is_some_and(|(_, tag)| tag == "cloud" || tag.ends_with("-cloud"))
+pub(crate) fn is_cloud_model_name(model: &str) -> bool {
+    model.trim().rsplit_once(':').is_some_and(|(_, tag)| {
+        tag.eq_ignore_ascii_case("cloud") || tag.to_ascii_lowercase().ends_with("-cloud")
+    })
 }
 
 /// Whether `/api/show` describes a model Ollama proxies to ollama.com rather
 /// than runs here: cloud models carry `remote_host` / `remote_model`.
-fn show_is_remote(show: &Value) -> bool {
+pub(crate) fn show_is_remote(show: &Value) -> bool {
     ["remote_host", "remote_model"].iter().any(|key| {
         show.get(*key)
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.is_empty())
+            .is_some_and(|value| value.as_str() != Some(""))
     })
 }
 
@@ -1070,6 +1069,10 @@ impl OllamaProvider {
     /// Ollama cannot be asked: `/v1`, unguarded, as before.
     pub async fn request_window(&self, model_config: &ModelConfig) -> Option<RequestWindow> {
         let served = self.served_context_window(&model_config.model_name).await?;
+        Some(self.local_window(model_config, served))
+    }
+
+    fn local_window(&self, model_config: &ModelConfig, served: ServedWindow) -> RequestWindow {
         let requested = resolve_ollama_num_ctx(model_config).or_else(|| {
             auto_num_ctx(
                 served,
@@ -1077,7 +1080,7 @@ impl OllamaProvider {
                 resolve_ollama_host_memory_bytes(self.is_local_host),
             )
         });
-        Some(request_window(served, requested))
+        request_window(served, requested)
     }
 
     /// The payload `stream` sends, the window it will run in (`None` for a
@@ -1101,7 +1104,21 @@ impl OllamaProvider {
             true,
         )?;
         apply_ollama_options(&mut payload, model_config);
-        let window = self.request_window(model_config).await;
+        let window = match self.show_window(&model_config.model_name).await {
+            Some(ShowWindow::Local(served)) => Some(self.local_window(model_config, served)),
+            // A local alias can resolve to a hosted model. The provider's
+            // locality and reservation were chosen before this observation.
+            // Do not send the prompt under that authorization.
+            Some(ShowWindow::Remote)
+                if !is_cloud_model_name(&self.model.model_name)
+                    || !is_cloud_model_name(&model_config.model_name) =>
+            {
+                return Err(ProviderError::RequestFailed(
+                    "Ollama reported a cloud model for a local route. Select a downloaded model or configure a hosted route explicitly.".into(),
+                ));
+            }
+            Some(ShowWindow::Remote) | None => None,
+        };
         Ok((payload, window))
     }
 
@@ -1285,7 +1302,11 @@ impl Provider for OllamaProvider {
     }
 
     fn cost_tier(&self) -> crate::session::CostTier {
-        crate::session::CostTier::LocalFree
+        if is_cloud_model_name(&self.model.model_name) {
+            crate::session::CostTier::PaidApi
+        } else {
+            crate::session::CostTier::LocalFree
+        }
     }
 
     fn skip_canonical_filtering(&self) -> bool {
@@ -1296,10 +1317,9 @@ impl Provider for OllamaProvider {
         self.model.clone()
     }
 
-    /// Local only when the Ollama host is loopback. A remote Ollama ships the
-    /// prompt off this machine, so it is treated as cloud egress (fail-closed).
+    /// A loopback daemon may proxy a cloud-tagged model off this machine.
     fn data_locality(&self) -> crate::sovereignty::DataLocality {
-        if self.is_local_host {
+        if self.is_local_host && !is_cloud_model_name(&self.model.model_name) {
             crate::sovereignty::DataLocality::Local
         } else {
             crate::sovereignty::DataLocality::Cloud
@@ -2652,8 +2672,38 @@ mod tests {
         }
     }
 
-    /// A cloud model is neither sized at 4096 nor refused: it goes to `/v1`
-    /// as it always did, without even asking `/api/show`.
+    #[tokio::test]
+    async fn ollama_cloud_route_refuses_a_proxy_alias_before_prompt_send() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/show"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"remote_model":"hosted"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider = provider_at(server.uri());
+        let messages = vec![Message::user().with_text("keep this local")];
+        let error = provider
+            .preflight_request(&provider.model, "", &messages, &[])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("cloud model"));
+        assert!(provider
+            .stream(&provider.model, "", "", &messages, &[])
+            .await
+            .is_err());
+        let cloud = ModelConfig::new("qwen3-coder:480b-cloud").unwrap();
+        assert!(provider
+            .stream(&cloud, "", "", &messages, &[])
+            .await
+            .is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// An explicitly configured cloud model goes to `/v1` without asking
+    /// `/api/show` or imposing a local window.
     #[tokio::test]
     async fn stream_leaves_an_ollama_cloud_model_alone() {
         let _guard = env_lock::lock_env([
@@ -2680,8 +2730,19 @@ mod tests {
             .mount(&server)
             .await;
 
-        let provider = provider_at(server.uri());
+        let mut provider = provider_at(server.uri());
         let model_config = ModelConfig::new("qwen3-coder:480b-cloud").unwrap();
+        assert_eq!(provider.cost_tier(), crate::session::CostTier::LocalFree);
+        assert_eq!(
+            provider.data_locality(),
+            crate::sovereignty::DataLocality::Local
+        );
+        provider.model = model_config.clone();
+        assert_eq!(provider.cost_tier(), crate::session::CostTier::PaidApi);
+        assert_eq!(
+            provider.data_locality(),
+            crate::sovereignty::DataLocality::Cloud
+        );
         let system = "Agent tool inventory line. ".repeat(3_000);
         let messages = vec![Message::user().with_text("hi")];
         let mut stream = provider

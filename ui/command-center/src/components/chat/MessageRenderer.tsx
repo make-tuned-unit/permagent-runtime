@@ -1,7 +1,7 @@
 import { useId, useState, type CSSProperties } from 'react';
 import { FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import type { ChatMessage } from '../../lib/store';
-import { MarkdownContent } from './MarkdownContent';
+import { DeferredMarkdown } from './DeferredMarkdown';
 import { ImageMessage } from './ImageMessage';
 import { ReasoningBlock } from './ReasoningBlock';
 import { ToolResult, toolActivityId } from '../tool-results/ToolResult';
@@ -22,10 +22,7 @@ function CollapsibleToolTray({
   const { colors } = useTheme();
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
-  const running = calls.some(c => c.call.result === undefined);
-  const label = running
-    ? `Working… (${calls.length} steps)`
-    : `Worked through ${calls.length} steps`;
+  const label = calls.length === 1 ? '1 tool call' : `${calls.length} tool calls`;
 
   return (
     <div className="mt-2">
@@ -40,9 +37,9 @@ function CollapsibleToolTray({
           fontSize: textSize.caption,
           '--pa-btn-fg': colors.textMuted,
           '--pa-btn-fg-hover': colors.text,
-          '--pa-btn-bg': alpha(colors.surface, 0.55),
-          '--pa-btn-bg-hover': colors.surfaceHi,
-          '--pa-btn-border': alpha(colors.border, 0.7),
+          '--pa-btn-bg': 'transparent',
+          '--pa-btn-bg-hover': colors.fillHover,
+          '--pa-btn-border': 'transparent',
           '--pa-btn-radius': `${radius.md}px`,
           '--pa-btn-pad': `${space.xxs}px ${space.md}px`,
         } as CSSProperties}
@@ -133,7 +130,7 @@ export function MessageRenderer({ message }: MessageRendererProps) {
             className="text-pa-body leading-relaxed"
             style={{ fontFamily: font.body, color: colors.text, overflowWrap: 'break-word', wordBreak: 'break-word' }}
           >
-            <MarkdownContent content={message.content} />
+            <DeferredMarkdown content={message.content} />
           </div>
         )
       )}

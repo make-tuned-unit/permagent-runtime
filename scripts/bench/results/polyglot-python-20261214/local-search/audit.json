@@ -1,0 +1,15 @@
+{
+  "attempts": 235,
+  "original_sha256": "858869bcc6ea4be32841bc03dbe482c24df650abe8a4040fd840a10d26db7803",
+  "rejected_edit_differences": [
+    {
+      "attempt": 11,
+      "original_failures": 20,
+      "repeat_failures": null,
+      "sha256": "8beaa7f546c9d7f638565f7bbd233b16df31a1aab2cb266f73f40104d6d899c6",
+      "task": "sgf-parsing"
+    }
+  ],
+  "repeat_sha256": "073f4892fb0352c87d13062ddee4d70fe6506ed6a5c8bcb10cc582302d2c1234",
+  "tasks": 34
+}

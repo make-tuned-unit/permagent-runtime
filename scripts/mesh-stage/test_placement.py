@@ -37,14 +37,14 @@ class PlacementPlannerTests(unittest.TestCase):
         self.assertLessEqual(stages[0].estimated_memory_bytes, m4.usable_memory_bytes)
         self.assertLessEqual(stages[1].estimated_memory_bytes, m1_tb.usable_memory_bytes)
         self.assertEqual(plan_tb.replicas[0].wire_policy.activation_dtype, "bfloat16")
-        self.assertEqual(plan_tb.replicas[0].wire_policy.speculative_k, 4)
+        self.assertEqual(plan_tb.replicas[0].wire_policy.speculative_k, 0)
 
-        # Wi-Fi link switches to int8 compression + deeper speculation
+        # A slower link alone cannot qualify a lossy codec or a speculative draft.
         m1_wifi = DeviceProfile("m1", "Apple M1", int(10.5 * GIB), speed_score=1.0, rtt_ms=14.0, bandwidth_mbps=300)
         plan_wifi = plan_group_placement([m4, m1_wifi], QWEN_27B_4BIT_SPEC)
         self.assertTrue(plan_wifi.feasible)
-        self.assertEqual(plan_wifi.replicas[0].wire_policy.activation_dtype, "int8")
-        self.assertEqual(plan_wifi.replicas[0].wire_policy.speculative_k, 6)
+        self.assertEqual(plan_wifi.replicas[0].wire_policy.activation_dtype, "bfloat16")
+        self.assertEqual(plan_wifi.replicas[0].wire_policy.speculative_k, 0)
 
     def test_scaling_as_more_users_join_forms_replicas_instead_of_adding_serial_hops(self):
         m4 = DeviceProfile("m4", "Apple M4", int(11.5 * GIB), speed_score=1.75, rtt_ms=0.0, bandwidth_mbps=20000, is_initiator=True)
@@ -168,7 +168,9 @@ class PipelineStageShardTests(unittest.TestCase):
 
         wifi_plan = build_two_mac_plan(QWEN_27B_4BIT_SPEC, rtt_ms=14.0)
         self.assertTrue(wifi_plan.feasible)
-        self.assertEqual(wifi_plan.replicas[0].wire_policy.activation_dtype, "int8")
+        self.assertEqual(wifi_plan.replicas[0].wire_policy.activation_dtype, "bfloat16")
+        trial = build_two_mac_plan(QWEN_27B_4BIT_SPEC, rtt_ms=14.0, experimental_int8=True)
+        self.assertEqual(trial.replicas[0].wire_policy.activation_dtype, "int8")
 
 
 if __name__ == "__main__":

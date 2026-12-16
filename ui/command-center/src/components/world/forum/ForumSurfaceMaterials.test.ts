@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import * as tokens from '../../../styles/tokens';
+import { forumWeather } from './forumWeather';
 import { advanceForumSurfaceClock, applyForumSurfaceMaterials, disposeForumSurfaceMaterials, releaseForumSurfaceClock } from './ForumSurfaceMaterials';
 
 const cleanups: Array<() => void> = [];
@@ -120,6 +122,23 @@ describe('forum runtime surface materials', () => {
 });
 
 describe('the water moves', () => {
+  it('freezes both the lagoon and its sky in place when motion is reduced', () => {
+    const motion = vi.spyOn(tokens, 'getReduceMotion').mockReturnValue(false);
+    try {
+      advanceForumSurfaceClock(.08);
+      const before = forumWeather.forumTime.value;
+      motion.mockReturnValue(true);
+      advanceForumSurfaceClock(.06);
+      expect(forumWeather.forumTime.value).toBe(before);
+      motion.mockReturnValue(false);
+      advanceForumSurfaceClock(.04);
+      expect(forumWeather.forumTime.value).toBeCloseTo(before + .04);
+    } finally {
+      motion.mockRestore();
+      releaseForumSurfaceClock();
+    }
+  });
+
   it('gives a water material a clock, and leaves still surfaces alone', () => {
     const water = new THREE.MeshStandardMaterial({ name: 'Water' });
     const stone = new THREE.MeshStandardMaterial({ name: 'Sandstone' });
@@ -132,9 +151,8 @@ describe('the water moves', () => {
       const material = mesh.material as THREE.MeshStandardMaterial;
       const shader = {
         uniforms: {} as Record<string, { value: number }>,
-        vertexShader: 'varying vec3 vViewPosition;\n#include <worldpos_vertex>',
-        fragmentShader:
-          'varying vec3 vViewPosition;\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>',
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
       } as Parameters<THREE.MeshStandardMaterial['onBeforeCompile']>[0];
       material.onBeforeCompile(shader, undefined as never);
       return shader;
@@ -145,7 +163,18 @@ describe('the water moves', () => {
     // The highlight has to travel, not just the tint: without a perturbed
     // normal a flat sheet of water reads as a still photograph of water.
     expect(waterShader.fragmentShader).toContain('normal = normalize(');
-    expect(waterShader.uniforms.forumTime).toBeDefined();
+    expect(waterShader.uniforms.forumTime).toBe(forumWeather.forumTime);
+    expect(waterShader.uniforms.forumNight).toBe(forumWeather.forumNight);
+    // Use the actual Three chunks. A shader that reads normal at the old
+    // roughness hook fails to compile, even if the depth bake is absent.
+    const source = waterShader.fragmentShader;
+    const normal = source.indexOf('#include <normal_fragment_maps>');
+    expect(normal).toBeGreaterThan(0);
+    expect(source.indexOf('float forumHorizontal')).toBeGreaterThan(normal);
+    expect(source.indexOf('normal = normalize(')).toBeLessThan(source.indexOf('#include <lights_physical_fragment>'));
+    const reflection = source.indexOf('forumAtmosphere(forumRay)');
+    expect(reflection).toBeGreaterThan(source.indexOf('vec3 outgoingLight ='));
+    expect(reflection).toBeLessThan(source.indexOf('#include <opaque_fragment>'));
 
     const stoneShader = shaderFor(root.children[1] as THREE.Mesh);
     expect(stoneShader.fragmentShader).not.toContain('forumTime');

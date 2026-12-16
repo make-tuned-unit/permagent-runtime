@@ -1,0 +1,101 @@
+{
+  "control_errors": [],
+  "direct": {
+    "attempts": 40,
+    "count": 2,
+    "measured_input": 62780,
+    "measured_output": 591,
+    "receipts": 40,
+    "solved": [
+      "detect_cycle",
+      "is_valid_parenthesization"
+    ],
+    "tasks": 40,
+    "tokens": 63371,
+    "tokens_per_solve": 31685.5
+  },
+  "hashes": {
+    "answers": "c2b9293e4f36fb5edaf6ba87c2c435d16a579253336869bdcb2c1823b21bfaa1",
+    "manifest": "c0e430befac5b3f6f2e0fd05394dc7d4b7911116a362b68023910af075c5a205",
+    "scorer": "bc29b54eba877c39e669b91b36bca9767c2face0a70f9f240c2d155703c64747",
+    "verdicts": "5b4ccfccbb4e1dfca57ceb901e316735f7cc4e8fc6d0391e300442c678220a82"
+  },
+  "incomplete_baselines": [
+    "bitcount",
+    "find_first_in_sorted",
+    "levenshtein",
+    "longest_common_subsequence",
+    "mergesort",
+    "sqrt"
+  ],
+  "offline": {
+    "attempts": 0,
+    "count": 5,
+    "measured_input": 0,
+    "measured_output": 0,
+    "receipts": 0,
+    "solved": [
+      "gcd",
+      "knapsack",
+      "next_permutation",
+      "quicksort",
+      "rpn_eval"
+    ],
+    "tasks": 40,
+    "tokens": 0,
+    "tokens_per_solve": 0.0
+  },
+  "repeated_local_edits": [],
+  "simulated": {
+    "attempts": 29,
+    "count": 7,
+    "measured_input": 45717,
+    "measured_output": 443,
+    "receipts": 29,
+    "solved": [
+      "detect_cycle",
+      "gcd",
+      "is_valid_parenthesization",
+      "knapsack",
+      "next_permutation",
+      "quicksort",
+      "rpn_eval"
+    ],
+    "tasks": 40,
+    "tokens": 46160,
+    "tokens_per_solve": 6594.29
+  },
+  "simulated_routes": [
+    "breadth_first_search",
+    "bucketsort",
+    "depth_first_search",
+    "detect_cycle",
+    "find_in_sorted",
+    "flatten",
+    "get_factors",
+    "hanoi",
+    "is_valid_parenthesization",
+    "kheapsort",
+    "kth",
+    "lcs_length",
+    "lis",
+    "max_sublist_sum",
+    "minimum_spanning_tree",
+    "next_palindrome",
+    "pascal",
+    "possible_change",
+    "powerset",
+    "reverse_linked_list",
+    "shortest_path_length",
+    "shortest_path_lengths",
+    "shortest_paths",
+    "shunting_yard",
+    "sieve",
+    "subsequences",
+    "to_base",
+    "topological_ordering",
+    "wrap"
+  ],
+  "uncredited_passes": [],
+  "valid_edits": 11
+}

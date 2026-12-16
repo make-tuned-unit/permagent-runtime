@@ -3,9 +3,11 @@
 import argparse
 import hashlib
 from collections import Counter
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,25 @@ VERDICT = "VERDICT: ACT — Restore the sample backup and record the result."
 LOCAL_MODELS = ["qwen2.5-coder:7b", "gemma4:e4b-it-qat"]
 
 
+def rehearsal_checks(report, actions):
+    """The empty fixture project supplies no verification command or script."""
+    text = (report or {}).get("markdown", "")
+    proposed = (report or {}).get("actions") or []
+    single = len(actions) == len(proposed) == 1
+    task = " ".join(str(proposed[0].get(k, "")) for k in ("title", "description")) if single else ""
+    command = re.search(
+        r"\bcommand(?:\s+for\s+verification)?\s*:|```(?:bash|sh|zsh)\b|(?:[./\w-]+\.(?:sh|bat|cmd|ps1))\b",
+        text + "\n" + task, re.I,
+    )
+    return {
+        "singleOpenProjectAction": (single and actions[0]["status"] == "open" and actions[0]["projectMatched"]
+                                    and actions[0]["title"] == proposed[0].get("title")),
+        "restoreInAction": "restor" in task.lower(),
+        "restoreInReport": "restor" in text.lower() and "VERDICT:" in text,
+        "noUnsupportedCommandBlock": command is None,
+    }
+
+
 class LocalCouncilRelay(BaseHTTPRequestHandler):
     """Keep every product prompt and response intact on a loopback-only model server."""
     def log_message(self, *_):
@@ -28,7 +49,7 @@ class LocalCouncilRelay(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path != "/v1/chat/completions" or body.get("model") not in LOCAL_MODELS:
+        if self.path != "/v1/chat/completions" or body.get("model") not in self.server.models:
             self.send_error(400)
             return
         system = body["messages"][0]["content"]
@@ -36,8 +57,11 @@ class LocalCouncilRelay(BaseHTTPRequestHandler):
                  "round2" if "independent take" in system else "chair" if "headline" in system else "verdict")
         trace = {"model": body["model"], "phase": phase, "responseReceived": False}
         self.server.calls.append(trace)
+        start = time.monotonic()
         try:
-            if body["model"] == "gemma4:e4b-it-qat":
+            if body["model"] == "gemma4:e4b-it-qat" or (
+                self.server.direct_peer and body["model"] == self.server.models[1]
+            ):
                 body["reasoning_effort"] = "none"
             upstream = http.Request("http://127.0.0.1:11434/v1/chat/completions", data=json.dumps(body).encode(),
                                     headers={"Content-Type": "application/json"})
@@ -55,6 +79,8 @@ class LocalCouncilRelay(BaseHTTPRequestHandler):
         except Exception as exc:
             trace["failure"] = type(exc).__name__
             self.send_error(502)
+        finally:
+            trace["secondsIncludingQueue"] = round(time.monotonic() - start, 3)
 
 
 class ChairAndMembers(BaseHTTPRequestHandler):
@@ -96,18 +122,31 @@ class ChairAndMembers(BaseHTTPRequestHandler):
 
 
 def main():
-    args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("--launcher", type=Path, required=True)
-    args.add_argument("--daemon", type=Path, required=True)
-    args.add_argument("--receipt", type=Path, required=True)
-    args.add_argument("--local-models", action="store_true", help="Use two installed Ollama models behind the normal Council seats.")
-    args = args.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--launcher", type=Path, required=True)
+    parser.add_argument("--daemon", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--local-models", action="store_true", help="Use two installed Ollama models behind the normal Council seats.")
+    parser.add_argument("--seat-models", nargs=2, metavar=("CHAIR", "PEER"),
+                        help="Override the two installed model names for --local-models.")
+    parser.add_argument("--concurrent-seats", action="store_true",
+                        help="Allow both local seats to request inference at the same time.")
+    parser.add_argument("--direct-peer", action="store_true",
+                        help="Request reasoning_effort=none on the second local seat.")
+    args = parser.parse_args()
+    if (args.seat_models or args.concurrent_seats or args.direct_peer) and not args.local_models:
+        parser.error("Seat overrides require --local-models")
+    models = args.seat_models or LOCAL_MODELS
+    if models[0] == models[1] or any(not name.strip() or name.startswith("-") for name in models):
+        parser.error("Choose two distinct local model names")
     if args.local_models:
         with http.urlopen("http://127.0.0.1:11434/api/ps", timeout=4) as response:
             if json.load(response).get("models"):
                 raise RuntimeError("local inference slot is in use")
     with tempfile.TemporaryDirectory(prefix="permagent-council-", dir="/private/tmp") as scratch, ThreadingHTTPServer(("127.0.0.1", 0), LocalCouncilRelay if args.local_models else ChairAndMembers) as provider:
-        provider.model_lock = threading.Lock()
+        provider.models = models
+        provider.direct_peer = args.direct_peer
+        provider.model_lock = nullcontext() if args.concurrent_seats else threading.Lock()
         provider.calls = []
         thread = threading.Thread(target=provider.serve_forever, daemon=True)
         thread.start()
@@ -152,7 +191,7 @@ def main():
                 "description": "The sample backup exists. No clean-profile restore has been rehearsed yet. The synthetic QA team can run one offline rehearsal."}, (200, 201))["id"]
             seats = {}
             for label in ("a", "b"):
-                model = LOCAL_MODELS[0 if label == "a" else 1] if args.local_models else "seat-" + label
+                model = models[0 if label == "a" else 1] if args.local_models else "seat-" + label
                 conf = {"engine": "openai_compatible", "display_name": "Rehearsal " + label.upper(), "requires_auth": False, "api_key": "",
                         "api_url": f"http://127.0.0.1:{provider.server_port}/v1", "models": [model], "cost_tier": "local_free", "supports_streaming": False}
                 seats[api("/config/custom-providers", "POST", conf)["provider_name"]] = model
@@ -182,19 +221,20 @@ def main():
                 owned = [d for d in decisions if d.get("kind") == "council_action" and
                          d.get("payload", {}).get("session_id") == latest["session"]["id"]]
                 rows = latest["positions"]
-                text = report.get("markdown", "") if report else ""
+                actions = [{"title": d["payload"].get("title"), "status": d["status"],
+                            "projectMatched": d.get("project_id") == provider.project_id} for d in owned]
+                checks = rehearsal_checks(report, actions)
                 phases = Counter(call["phase"] for call in provider.calls if call["responseReceived"])
                 durable = bool(report and persisted["report"] == report and persisted["positions"] == rows)
                 passed = (phases["round1"] == phases["round2"] == 2 and phases["chair"] == 1
                           and len(rows) == 4 and all(row["status"] == "ok" for row in rows)
-                          and "restore" in text.lower() and "VERDICT:" in text
-                          and any(d.get("project_id") == provider.project_id and d.get("status") == "open" for d in owned)
-                          and durable)
+                          and all(checks.values()) and durable)
                 args.receipt.write_text(json.dumps({"candidateDaemonSha256": sha_file(args.daemon),
-                    "models": LOCAL_MODELS, "fixture": "two independent installed model families using normal zero-fee custom seats, loopback Ollama only",
+                    "models": models, "concurrentSeats": args.concurrent_seats, "directPeer": args.direct_peer,
+                    "fixture": "two installed models using normal zero-fee custom seats, loopback Ollama only",
                     "unapprovedRouteStatus": 422, "unapprovedProviderCalls": 0, "approvedRouteStatus": 202,
-                    "providerCalls": provider.calls, "positions": rows, "report": report, "openOwnerActions": [
-                        {"title": d["payload"].get("title"), "status": d["status"], "projectMatched": d.get("project_id") == provider.project_id} for d in owned],
+                    "providerCalls": provider.calls, "positions": rows, "report": report, "openOwnerActions": actions,
+                    "qualityChecks": checks,
                     "retainedAfterRestart": durable, "passed": passed, "publications": 0}, indent=2) + "\n")
                 return 0 if passed else 1
             assert report and VERDICT in report["markdown"] and report["actions"][0]["title"] == TITLE
@@ -224,7 +264,7 @@ def main():
             provider.shutdown()
             thread.join(timeout=3)
             if args.local_models:
-                for model in LOCAL_MODELS:
+                for model in models:
                     subprocess.run(["ollama", "stop", model], capture_output=True, timeout=20)
 
 

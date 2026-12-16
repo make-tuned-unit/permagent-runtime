@@ -1,5 +1,8 @@
 /** @vitest-environment jsdom */
-import { act, type ReactElement } from 'react';
+import { act, StrictMode, type ReactElement } from 'react';
+import { createHash, webcrypto } from 'node:crypto';
+import { recentReplies } from './roomHandoff';
+import { useCommandCenter } from '../../../lib/store';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { MeshRoomController, MeshRoomSnapshot, VerifiedRoomBinding } from './meshRoom';
@@ -66,6 +69,9 @@ function render(node: ReactElement) {
 afterEach(() => {
   if (root) act(() => root!.unmount());
   host?.remove(); root = null; host = null;
+  useCommandCenter.setState({ chatSessionId: null, chatMessages: [], _streamingMessageId: null, isStreaming: false });
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it('shows a labeled, compact network-only estimate for selected-link stats', async () => {
@@ -75,17 +81,31 @@ it('shows a labeled, compact network-only estimate for selected-link stats', asy
   expect(button).toBeTruthy();
   await act(async () => { button!.click(); });
   expect(view.textContent).toContain('Direct connection · 24 ms round trip');
-  expect(view.textContent).toContain('Estimated network time3,810 ms');
-  expect(view.textContent).toContain('1,152 bytes and one round trip per token');
-  const input = view.querySelector('input[aria-label="Tokens to estimate"]') as HTMLInputElement;
+  expect(view.textContent).toContain('Estimated network time1,989.1 ms');
+  expect(view.textContent).toContain('Network to first token1,007 ms');
+  const input = view.querySelector('.verified-link-token-count input') as HTMLInputElement;
   expect(input?.min).toBe('1');
-  expect(input?.max).toBe('4096');
+  expect(input?.max).toBe('512');
   expect(view.querySelector('details')?.open).toBe(false);
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '64');
     input.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  expect(view.textContent).toContain('Estimated network time1,905 ms');
+  expect(view.textContent).toContain('Estimated network time1,497.6 ms');
+  const output = view.querySelectorAll('.verified-link-token-count input')[1] as HTMLInputElement;
+  expect(output.max).toBe('64');
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(output, '1');
+    output.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(view.textContent).toContain('Estimated network time515.5 ms');
+  expect(view.textContent).not.toContain('Each later token');
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(output, '65');
+    output.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(view.textContent).toContain('Use 1–512 prompt tokens');
+  expect(view.textContent).not.toContain('Estimated network time');
 });
 
 it('states unavailable browser measurements and relay path without inventing a floor', async () => {
@@ -94,7 +114,7 @@ it('states unavailable browser measurements and relay path without inventing a f
   const button = [...view.querySelectorAll('button')].find(item => item.textContent === 'Check link latency');
   await act(async () => { button!.click(); });
   expect(view.textContent).toContain('TURN relay · round trip unreported');
-  expect(view.textContent).toContain('One-way payload144 KiB');
+  expect(view.textContent).toContain('Encoded activations238.5 KiB');
   expect(view.textContent).toContain('A time estimate needs both');
   expect(view.textContent).not.toContain('Estimated network time');
 });
@@ -141,4 +161,184 @@ it('presents an incoming split request with explicit accept and decline controls
   const decline = [...view.querySelectorAll('button')].find(button => button.textContent === 'Decline')!;
   act(() => decline.click());
   expect(room.rejectSplitJob).toHaveBeenCalledWith('job-1');
+});
+
+it('emits only the direction and opaque turn identifiers once per accepted message', async () => {
+  const room = roomWith({ roundTripTimeMs: 24, availableOutgoingBitrateBps: null, icePath: 'direct' });
+  let receive!: Parameters<typeof room.subscribeVerifiedText>[0];
+  room.subscribeVerifiedText = listener => { receive = listener; return () => {}; };
+  const turn = vi.fn();
+  const view = render(<VerifiedRoomText room={room} onTurn={turn}/>);
+  const packet = { senderAgentId: 'peer-agent', senderDeviceKeyId: 'peer-device', body: 'Private note', receivedAt: Date.now() };
+  await act(async () => receive({ ...packet, senderDeviceKeyId: 'another-device' }));
+  expect(turn).not.toHaveBeenCalled();
+  await act(async () => receive(packet));
+  expect(turn).toHaveBeenCalledWith('received', expect.any(String), 'room-1');
+  const input = view.querySelector('textarea')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Private reply');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  act(() => { view.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(turn).toHaveBeenLastCalledWith('sent', expect.any(String), 'room-1');
+  expect(turn).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(turn.mock.calls)).not.toContain('Private');
+});
+
+it('keeps one receiver through StrictMode remounts and releases it on exit', async () => {
+  const room = roomWith({roundTripTimeMs:null,availableOutgoingBitrateBps:null,icePath:'unknown'});
+  const receivers = new Set<Parameters<typeof room.subscribeVerifiedText>[0]>();
+  room.subscribeVerifiedText = callback => {
+    receivers.add(callback);
+    return () => receivers.delete(callback);
+  };
+  const onTurn = vi.fn();
+  const view = render(<StrictMode><VerifiedRoomText room={room} onTurn={onTurn}/></StrictMode>);
+  expect(receivers.size).toBe(1);
+  await act(async () => {
+    receivers.forEach(receive => receive({ senderAgentId:'peer-agent', senderDeviceKeyId:'peer-device',
+      body:'Only once', receivedAt:Date.now() }));
+  });
+  expect(view.querySelectorAll('li[data-direction=received]')).toHaveLength(1);
+  expect(onTurn).toHaveBeenCalledTimes(1);
+  act(() => root!.render(null));
+  expect(receivers.size).toBe(0);
+});
+
+function handoffRoom(text = 'Here is the agent response.') {
+  vi.stubGlobal('crypto', webcrypto);
+  const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'unknown' });
+  room.publishVerifiedText = vi.fn();
+  const timestamp = new Date().toISOString();
+  useCommandCenter.setState({ chatSessionId: 'current-chat', _streamingMessageId: 'streaming', chatMessages: [
+    { id: 'question', role: 'user', content: 'Private question', timestamp },
+    { id: 'system', role: 'system', content: 'Private system notice', timestamp },
+    { id: 'answer', role: 'assistant', content: text, timestamp, thinking: 'Private reasoning',
+      images: [{ mimeType: 'image/png', data: 'private attachment' }] },
+    { id: 'streaming', role: 'assistant', content: 'Private unfinished answer', timestamp },
+  ] });
+  return room;
+}
+
+function clickHandoff(view: HTMLElement, label: string) {
+  const button = Array.from(view.querySelectorAll<HTMLButtonElement>('.agent-handoff button'))
+    .find(item => item.textContent?.startsWith(label));
+  if (!button) throw new Error('Missing handoff control ' + label);
+  act(() => button.click());
+}
+
+it('only shares exactly reviewed plain text and keeps a private metadata-only SHA-256 receipt', async () => {
+  const answer = '<img src=x> Plan a test → “check”';
+  const room = handoffRoom(answer);
+  const digest = vi.spyOn(webcrypto.subtle, 'digest');
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(view.textContent).not.toContain(answer);
+  clickHandoff(view, 'Share an agent reply');
+  expect(view.textContent).not.toMatch(/Private question|Private reasoning|Private unfinished|private attachment|Private system/);
+  clickHandoff(view, 'Shared chat');
+  expect(view.querySelector('pre')?.textContent).toBe(answer);
+  expect(view.querySelector('img')).toBeNull();
+  expect(view.textContent).toContain('peer-device');
+  expect(room.publishVerifiedText).not.toHaveBeenCalled();
+  clickHandoff(view, 'Approve and send');
+  await act(async () => { await digest.mock.results[0].value; });
+  expect(room.publishVerifiedText).toHaveBeenCalledExactlyOnceWith(answer);
+  expect(room.startSplitJob).not.toHaveBeenCalled();
+  expect(view.querySelectorAll('li[data-direction="sent"]')).toHaveLength(1);
+  const receipt = view.querySelector('.agent-handoff-receipt')!;
+  expect(receipt.textContent).toContain('Outgoing to peer-agent');
+  expect(receipt.textContent).toContain('peer-device');
+  expect(receipt.textContent).toContain('Shared chat');
+  expect(receipt.textContent).toContain(createHash('sha256').update(answer).digest('hex'));
+  expect(receipt.querySelector('time')?.dateTime).toBeTruthy();
+  expect(receipt.textContent).not.toContain(answer);
+});
+
+it('supports an edited excerpt of an oversized answer and the final text must be reviewed again', async () => {
+  const room = handoffRoom('😀'.repeat(501));
+  const digest = vi.spyOn(webcrypto.subtle, 'digest');
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  clickHandoff(view, 'Share an agent reply');
+  clickHandoff(view, 'Shared chat');
+  expect(view.textContent).toContain('Shorten this text');
+  expect(view.textContent).not.toContain('Approve and send');
+  const input = view.querySelector('.agent-handoff textarea')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '  Safe excerpt  ');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  clickHandoff(view, 'Review text');
+  expect(view.querySelector('pre')?.textContent).toBe('Safe excerpt');
+  expect(room.publishVerifiedText).not.toHaveBeenCalled();
+  clickHandoff(view, 'Approve and send');
+  await act(async () => { await digest.mock.results[0].value; });
+  expect(room.publishVerifiedText).toHaveBeenCalledExactlyOnceWith('Safe excerpt');
+  expect(view.querySelector('.agent-handoff-receipt')?.textContent).toContain('Shared chat · edited');
+});
+
+it.each(['connection', 'rekey at publish', 'revision', 'chat', 'expiry'])(
+  'invalidates approval on a change of %s and issues no receipt', async change => {
+    const room = handoffRoom();
+    const view = render(<VerifiedRoomText room={room} />);
+    await act(async () => { await Promise.resolve(); });
+    clickHandoff(view, 'Share an agent reply');
+    clickHandoff(view, 'Shared chat');
+    const binding = room.getVerifiedPeerBinding()!;
+    if (change === 'connection') binding.remoteDtlsFingerprint = 'different';
+    if (change === 'revision') binding.membershipEpoch++;
+    if (change === 'expiry') binding.expiresAt = 0;
+    if (change === 'chat') useCommandCenter.setState({ chatSessionId: 'different' });
+    if (change === 'rekey at publish') {
+      let calls = 0;
+      room.getVerifiedPeerBinding = () => ++calls === 1 ? binding : {
+        ...binding, peerDeviceKeyId: 'replacement', peer: { ...binding.peer, deviceKeyId: 'replacement' },
+      };
+    }
+    clickHandoff(view, 'Approve and send');
+    expect(room.publishVerifiedText).not.toHaveBeenCalled();
+    expect(view.querySelector('.agent-handoff-receipt')).toBeNull();
+    expect(view.textContent).not.toContain('Approve and send');
+  },
+);
+
+it('offers a locally completed shared-model result without exposing prompts or sending on cancel', async () => {
+  const room = handoffRoom();
+  Object.assign(room.getSnapshot().splitJob, { phase: 'complete', role: 'rank0', jobId: 'local-job', answer: 'Actual model output' });
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  clickHandoff(view, 'Share an agent reply');
+  clickHandoff(view, 'Shared model');
+  expect(view.querySelector('pre')?.textContent).toBe('Actual model output');
+  clickHandoff(view, 'Cancel');
+  expect(room.publishVerifiedText).not.toHaveBeenCalled();
+  expect(view.querySelector('pre')).toBeNull();
+});
+
+it('shares only the marked answer of a tool-assisted turn and waits out unidentifiable streams', () => {
+  const room = handoffRoom();
+  const prefix = 'Private progress before tool use. ';
+  useCommandCenter.setState({ chatMessages: [{
+    id: 'aggregate', role: 'assistant', timestamp: new Date().toISOString(),
+    content: prefix + 'Final report', liveAnswerStart: prefix.length,
+  }] });
+  expect(recentReplies(room).map(r => r.text)).toEqual(['Final report']);
+  useCommandCenter.setState({ isStreaming: true, _streamingMessageId: null });
+  expect(recentReplies(room)).toEqual([]);
+});
+
+it('shows only measured gaps and a clear empty completion', async () => {
+  const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'direct' });
+  Object.assign(room.getSnapshot().splitJob, {
+    phase: 'complete', role: 'rank0', answer: '', timing: {
+      promptPositions: 22, generatedTokens: 0, activationPacketBytes: 2048,
+      firstTokenMs: null, medianGapMs: null, p95GapMs: null, totalMs: 171,
+    },
+  });
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(view.textContent).toContain('stopped without returning text');
+  expect(view.textContent).toContain('Activation messages sent2 KiB');
+  expect(view.textContent).not.toContain('Median gap');
 });

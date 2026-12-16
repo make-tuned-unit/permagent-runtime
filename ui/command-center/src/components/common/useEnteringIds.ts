@@ -13,11 +13,14 @@
  * `ids === null` means "not loaded": it changes nothing (a failed refresh is
  * not news and does not reset the baseline).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { surfaceMotion } from '../../styles/tokens';
 import { readWindowActive } from '../../lib/windowActivity';
 
-const SEEN_MAX = 500;
+// Never evict a row still on screen. Otherwise opening a 501-row chat
+// makes the oldest row look new with every subsequent turn.
+const RECENT_IDS = 500;
+const RECENT_SCOPES = 64;
 const scopes = new Map<string, { seeded: boolean; seen: Set<string> }>();
 
 /** Test hook: a fresh window. */
@@ -25,14 +28,20 @@ export function resetEnteringIds() { scopes.clear(); }
 
 export function useEnteringIds(scope: string, ids: readonly string[] | null): ReadonlySet<string> {
   const [entering, setEntering] = useState<ReadonlySet<string>>(() => new Set());
-  const key = ids ? ids.join('\u0001') : null;
+  const key = useMemo(() => ids ? ids.join('\u0001') : null, [ids]);
   useEffect(() => {
     if (ids === null) return;
     let s = scopes.get(scope);
-    if (!s) { s = { seeded: false, seen: new Set() }; scopes.set(scope, s); }
+    if (!s) s = { seeded: false, seen: new Set() };
+    scopes.delete(scope);
+    scopes.set(scope, s);
+    if (scopes.size > RECENT_SCOPES) scopes.delete(scopes.keys().next().value!);
     const fresh = ids.filter(id => !s!.seen.has(id));
     for (const id of fresh) s.seen.add(id);
-    if (s.seen.size > SEEN_MAX) s.seen = new Set([...s.seen].slice(-SEEN_MAX));
+    if (s.seen.size > Math.max(RECENT_IDS, ids.length)) {
+      s.seen = new Set([...s.seen].slice(-RECENT_IDS));
+      for (const id of ids) s.seen.add(id);
+    }
     if (!s.seeded) { s.seeded = true; return; }
     if (fresh.length === 0 || !readWindowActive()) return;
     const play = fresh.slice(0, surfaceMotion.maxAnimatedElements);

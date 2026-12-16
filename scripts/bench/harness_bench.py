@@ -13,25 +13,25 @@ Method (one benchmark run = one task x one configuration):
      worker under test (goal_advance worker=...);
   3. poll the card's execution receipt to terminal state;
   4. harvest:
-       - claude_code workers ("cli-*" sessions): sum per-message usage from
+       - claude_code workers: sum per-message usage from
          the worker's own transcript under ~/.claude/projects/<worktree-slug>/;
        - permagent harness workers: the daemon session row's accumulated
          token columns;
   5. append a JSON record to results/; render a markdown table with
-     `--report`.
+     `report`.
 
 Honesty rules baked in:
   - n=1 per cell until you rerun; the report prints run counts, and nothing
     is averaged silently.
   - A run whose completion check failed is recorded as FAILED, not dropped —
     a cheap model that fails the task is not "cheaper".
-  - Wall-clock is receipt dispatched_at -> terminal_at (includes queueing);
-    model time is what the transcript shows. Both are recorded.
+  - Timing and usage describe the observed receipt attempt. Earlier retries
+    are not included. Missing or ambiguous usage is left unpriced.
 
 Usage:
   harness_bench.py list-tasks
-  harness_bench.py run --task lookup --worker claude_code --project <slug> --label baseline
-  harness_bench.py run --task multi_file --worker permagent --project <slug> --label kimi-k2.6
+  harness_bench.py run --task lookup --worker claude_code --project <slug> --label baseline --session <id>
+  harness_bench.py run --task multi_file --worker permagent --project <slug> --label kimi-k2.6 --session <id>
   harness_bench.py report
 
 The per-role model behind the `permagent` worker comes from the live
@@ -49,11 +49,15 @@ import time
 import urllib.request
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 HOME = os.path.expanduser("~")
 DAEMON = "http://127.0.0.1:3001"
 APP_DB = f"{HOME}/.permagent/spectral/permagent.db"
 RESULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
+# Match execution_receipt.rs ReceiptState::is_terminal and accept the old
+# "timed_out" spelling. Both running and waiting are nonterminal.
+TERMINAL_STATES = {"completed", "failed", "timeout", "stale_worker", "blocked", "timed_out"}
 
 # ── The task suite: one per work class, blog post -> build from scratch ──────
 # Each description is intentionally verbatim-stable so reruns are comparable.
@@ -166,35 +170,61 @@ def wait_terminal(card_id: str, timeout_s: int = 2400) -> dict:
         if rows:
             meta = json.loads(rows[0][0] or "{}")
             receipt = meta.get("execution_receipt") or {}
-            if receipt.get("state") in ("completed", "failed", "timed_out", "blocked"):
+            if receipt.get("state") in TERMINAL_STATES:
                 return meta
         time.sleep(20)
     sys.exit(f"goal {card_id} did not reach a terminal state in {timeout_s}s")
 
 
 def harvest_cli(worker_session: str) -> dict:
-    pat = f"{HOME}/.claude/projects/*{worker_session}*/*.jsonl"
-    files = sorted(glob.glob(pat), key=os.path.getmtime)
+    # Worktrees end in the run ID. Project slugs can replace underscores
+    # with hyphens. A substring match would also pick e.g. _10 for _1.
+    projects = glob.escape(os.path.join(HOME, ".claude", "projects"))
+    files = {path for suffix in {worker_session, worker_session.replace("_", "-")}
+             for path in glob.glob(f"{projects}/*-{glob.escape(suffix)}/*.jsonl")}
     if not files:
         return {"harvest": "cli-transcript-missing"}
-    out = cc = cr = inp = turns = tools = 0
-    for line in open(files[-1]):
-        try:
-            d = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if d.get("type") != "assistant":
-            continue
-        m = d.get("message") or {}
-        u = m.get("usage") or {}
-        out += u.get("output_tokens", 0)
-        cc += u.get("cache_creation_input_tokens", 0)
-        cr += u.get("cache_read_input_tokens", 0)
-        inp += u.get("input_tokens", 0)
-        turns += 1
-        tools += sum(1 for c in m.get("content", [])
-                     if isinstance(c, dict) and c.get("type") == "tool_use")
-    return {"harvest": "cli-transcript", "turns": turns, "tool_calls": tools,
+    if len(files) != 1:
+        return {"harvest": "cli-transcript-ambiguous"}
+
+    # Assistant blocks can repeat cumulative usage for the same message.
+    # Keep the highest reported counter per message and each tool ID once.
+    counters = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                "cache_read_input_tokens")
+    messages = {}
+    tools = set()
+    with open(files.pop()) as transcript:
+        for line_number, line in enumerate(transcript):
+            if not line.strip():
+                continue
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                return {"harvest": "cli-usage-incomplete"}
+            if not isinstance(d, dict):
+                return {"harvest": "cli-usage-incomplete"}
+            if d.get("type") != "assistant":
+                continue
+            m = d.get("message")
+            if not isinstance(m, dict) or not isinstance(m.get("usage") or {}, dict):
+                return {"harvest": "cli-usage-incomplete"}
+            key = m.get("id") or d.get("requestId") or line_number
+            if not isinstance(key, (str, int)):
+                return {"harvest": "cli-usage-incomplete"}
+            usage = messages.setdefault(key, {})
+            for field, value in (m.get("usage") or {}).items():
+                if field in counters:
+                    if type(value) is not int or value < 0:
+                        return {"harvest": "cli-usage-incomplete"}
+                    usage[field] = max(usage.get(field, 0), value)
+            for i, block in enumerate(m.get("content") or []):
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tools.add(block.get("id") or (line_number, i))
+    if not messages or any("input_tokens" not in u or "output_tokens" not in u
+                           for u in messages.values()):
+        return {"harvest": "cli-usage-incomplete"}
+    inp, out, cc, cr = (sum(u.get(k, 0) for u in messages.values()) for k in counters)
+    return {"harvest": "cli-transcript", "turns": len(messages), "tool_calls": len(tools),
             "output_tokens": out, "input_tokens": inp,
             "cache_creation": cc, "cache_read": cr,
             "billed_input": inp + cc + cr}
@@ -209,6 +239,8 @@ def harvest_internal(worker_session: str) -> dict:
         "FROM sessions WHERE id=?", (worker_session,))
     if not rows:
         return {"harvest": "session-row-missing"}
+    if rows[0][0] is None or rows[0][1] is None:
+        return {"harvest": "session-usage-missing"}
     inp, out, cr, cw = (v or 0 for v in rows[0])
     try:
         msgs = sq("SELECT COUNT(*) FROM messages WHERE session_id=?", (worker_session,))[0][0]
@@ -220,9 +252,16 @@ def harvest_internal(worker_session: str) -> dict:
             "billed_input": inp + cw + cr}
 
 
+def outcome(state, check_status):
+    # A worker can exit successfully while its authored check fails.
+    return "failed" if state == "completed" and check_status == "fail" else state
+
+
 def cmd_run(args):
     task = TASKS[args.task]
-    nonce = datetime.now(timezone.utc).strftime("%m%d%H%M")
+    # Runs launched in parallel must use distinct completion targets, even
+    # for the same task and model. Keep this a valid Rust identifier suffix.
+    nonce = datetime.now(timezone.utc).strftime("%m%d%H%M") + uuid.uuid4().hex[:12]
     fill = lambda s: s.replace("{nonce}", nonce)
     pid = project_id(args.project)
 
@@ -239,25 +278,38 @@ def cmd_run(args):
 
     meta = wait_terminal(card["id"])
     receipt = meta.get("execution_receipt") or {}
-    ws = meta.get("worker_session_id") or ""
-    usage = harvest_cli(ws) if ws.startswith("cli-") else harvest_internal(ws)
+    # The receipt owns this attempt. Top-level card fields can have been
+    # cleared or reassigned during recovery and are a legacy fallback only.
+    ws = receipt.get("session_id", meta.get("worker_session_id")) or ""
+    worker = receipt.get("worker_key", meta.get("worker_key"))
+    if not ws:
+        usage = {"harvest": "worker-session-missing"}
+    elif worker == "claude_code" or (not worker and ws.startswith("cli-")):
+        # ExternalCliEngine now allocates ordinary SessionManager IDs.
+        usage = harvest_cli(ws)
+    else:
+        usage = harvest_internal(ws)
 
     verdict = (meta.get("dispatch_evidence") or {}).get("verdict") or {}
     record = {
         "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "task": args.task, "task_class": task["class"], "nonce": nonce,
-        "label": args.label, "worker": meta.get("worker_key"),
+        "label": args.label, "worker": worker, "requested_worker": args.worker,
+        "attempt": receipt.get("attempt"),
         "card_id": card["id"], "worker_session": ws,
         "state": receipt.get("state"),
         "check_status": verdict.get("status"),
+        "outcome": outcome(receipt.get("state"), verdict.get("status")),
         "dispatched_at": receipt.get("dispatched_at"),
         "terminal_at": receipt.get("terminal_at"),
         "first_output_at": receipt.get("first_output_at"),
         "usage": usage,
     }
     os.makedirs(RESULTS_DIR, exist_ok=True)
-    path = os.path.join(RESULTS_DIR, f"{args.task}-{args.label}-{nonce}.json")
-    with open(path, "w") as f:
+    # Labels like "permagent/haiku-4.5" belong to a single filename.
+    label = quote(args.label, safe="")[:120]
+    path = os.path.join(RESULTS_DIR, f"{args.task}-{label}-{nonce}.json")
+    with open(path, "x") as f:
         json.dump(record, f, indent=2)
     print(json.dumps(record, indent=2))
     print(f"\nrecorded -> {path}")
@@ -271,15 +323,20 @@ def cmd_report(_args):
     if not rows:
         print("no results recorded yet")
         return
-    print("| task | label | worker | state | check | tools | turns | out tok | billed in | run |")
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    print("| task | label | requested | worker | attempt | outcome | check | tools | messages | turns | out tok | billed in | run |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         u = r.get("usage", {})
-        print(f"| {r['task']} | {r['label']} | {r.get('worker')} | {r.get('state')} "
-              f"| {r.get('check_status')} | {u.get('tool_calls', u.get('messages', '—'))} "
+        result = outcome(r.get("state"), r.get("check_status"))
+        label = " ".join(r["label"].splitlines()).replace("|", "&#124;")
+        attempt = r.get("attempt")
+        print(f"| {r['task']} | {label} | {r.get('requested_worker') or '—'} | {r.get('worker') or '—'} "
+              f"| {attempt if attempt is not None else '—'} | {result} | {r.get('check_status') or '—'} "
+              f"| {u.get('tool_calls', '—')} | {u.get('messages', '—')} "
               f"| {u.get('turns', '—')} | {u.get('output_tokens', '—')} "
               f"| {u.get('billed_input', '—')} | {r['nonce']} |")
     print(f"\n{len(rows)} run(s). n=1 cells are n=1 — rerun before believing a delta.")
+    print("Usage covers the recorded attempt only. A dash means unavailable.")
 
 
 def main():

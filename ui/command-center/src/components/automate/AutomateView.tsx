@@ -6,6 +6,7 @@ import { concentric, duration, ease, font, radius, space, textSize, pageInset } 
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
+import { formatInterval, reviewSchedule, scheduleId } from './scheduleDraft';
 import { cronToEnglish } from '../../lib/schedule-format';
 import { useCommandCenter } from '../../lib/store';
 import { AUTOMATION } from '../../lib/vocabulary';
@@ -13,6 +14,7 @@ import { useCopyToClipboard } from '../../lib/clipboard';
 import { apiFetch } from '../../lib/api';
 import { useScheduleEvents } from '../../lib/useScheduleEvents';
 import { usePollWhenVisible } from '../../lib/usePollWhenVisible';
+import { consumeNavigationRequest, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import {
   formatBytes,
@@ -20,7 +22,6 @@ import {
   sumPendingBytes,
   type RecoveryTotals,
 } from '../../lib/cleanupRecovery';
-import { usePersona } from '../settings/useSettings';
 import { RunRoster } from './RunRoster';
 import { ModelReviewFindings } from './ModelReviewFindings';
 import { Button, SUCCESS_FLASH_MS, sizeVars } from '../common/Button';
@@ -60,7 +61,6 @@ import { summarizeHealth, type DeadLetterEntry, type JobHealthDigest } from './j
 import { SECTION_NAV_OFFSET } from './SectionNav';
 import { Chip } from '../common/Chip';
 import { cardAttrs } from '../common/Card';
-import { slabAttrs } from '../common/Slab';
 import { StateBlock } from '../common/StateBlock';
 import { Expand } from '../common/Expand';
 import { GlassView } from '../common/GlassView';
@@ -183,6 +183,12 @@ interface ExtensionInfo {
 // hidden.
 export const SCHEDULE_LIST_POLL_MS = 60_000;
 
+const STARTERS = [
+  { title: 'Morning priorities', prompt: 'Review today’s calendar, due tasks and open commitments. Suggest three priorities, flag conflicts and link to the relevant items. Report any missing sources. Leave all items unchanged.' },
+  { title: 'Project check-in', prompt: 'Review active projects. List newly completed work, unresolved blockers and a suggested next step for each project. Cite the project records and leave them unchanged.' },
+  { title: 'Meeting follow-ups', prompt: 'Review meeting notes from the previous workday. Draft follow-ups with owners, dates and open questions. Link each draft to its source. Leave all drafts unsent and do not change any records.' },
+];
+
 const CRON_PRESETS = [
   { label: 'Every weekday morning (8 AM)', cron: '0 8 * * 1-5' },
   { label: 'Every morning (8 AM)', cron: '0 8 * * *' },
@@ -235,14 +241,6 @@ function scheduleSummary(job: ScheduledJob): string {
 function rawCronTooltip(job: ScheduledJob): string | undefined {
   if (job.at || job.every_seconds != null) return undefined;
   return job.cron?.trim() ? `cron: ${job.cron}` : undefined;
-}
-
-function formatInterval(secs: number): string {
-  const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
-  if (secs % 86400 === 0) return plural(secs / 86400, 'day');
-  if (secs % 3600 === 0) return plural(secs / 3600, 'hour');
-  if (secs % 60 === 0) return plural(secs / 60, 'minute');
-  return plural(secs, 'second');
 }
 
 // Derive a translucent tint from a semantic token so status backgrounds track
@@ -444,12 +442,11 @@ export function AutomateView() {
   const workspaceVisible = useWorkspaceVisible();
   const workspaceVisibleRef = useRef(workspaceVisible);
   workspaceVisibleRef.current = workspaceVisible;
-  const { data: persona } = usePersona();
-  const agentName = persona?.display_name ?? 'your agent';
   const [jobs, setJobs] = useState<ScheduledJob[]>([]);
   const [sessions, setSessions] = useState<Map<string, SessionInfo[]>>(new Map());
   const [extensions, setExtensions] = useState<ExtensionInfo[]>([]);
-  const [extensionsError, setExtensionsError] = useState<string | null>(null);
+  const [extensionsLoading, setExtensionsLoading] = useState(true);
+  const [extensionsError, setExtensionsError] = useState(false);
   const [editor, setEditor] = useState<{ draft?: AutomationDraft } | null>(null);
   const [automationDrafts, setAutomationDrafts] = useState<AutomationDraft[]>([]);
   const [automationDraftsError, setAutomationDraftsError] = useState(false);
@@ -484,12 +481,31 @@ export function AutomateView() {
   const prevRunningRef = useRef<Set<string>>(new Set());
   /** The page's own scroller — SectionNav reads/drives it (A5). */
   const scrollRootRef = useRef<HTMLDivElement>(null);
+  const destination = useAppNavigationRequests(s => s.automateArea);
+  useEffect(() => {
+    if (!workspaceVisible || !destination) return;
+    // Do not put a second panel over an unfinished draft.
+    if (destination.jobId && (jobsLoading || editor)) return;
+    consumeNavigationRequest('automateArea', destination);
+    if (destination.jobId) {
+      const job = jobs.find(j => j.id === destination.jobId);
+      setDetail(job ? { kind: 'recipe', job } : null);
+      if (!job && !jobsError) setRunError('This automation is no longer in your schedule.');
+    }
+    setArea(destination.area === 'create' ? 'automations' : destination.area);
+    setSearch('');
+    setShowSearch(false);
+    if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0;
+    // A repeated navigation request must never reset an in-progress draft.
+    if (destination.area === 'create') setEditor(current => current ?? {});
+  }, [destination, workspaceVisible, jobs, jobsLoading, jobsError, editor]);
   const jobsRequestGeneration = useRef(0);
   const draftRequestGeneration = useRef(0);
   const sessionsRequestGeneration = useRef(0);
   const { colors } = useTheme();
 
   const skills = useCommandCenter(s => s.skills);
+  const skillsError = useCommandCenter(s => s.skillsError);
   const skillsLoading = useCommandCenter(s => s.skillsLoading);
   const loadSkills = useCommandCenter(s => s.loadSkills);
   const proposals = useCommandCenter(s => s.proposals);
@@ -513,6 +529,12 @@ export function AutomateView() {
     try { localStorage.setItem('automate:installed-expanded', String(val)); } catch {}
   }, []);
 
+  useEffect(() => {
+    if (!completionToast) return;
+    const timer = window.setTimeout(() => setCompletionToast(null), 30_000);
+    return () => window.clearTimeout(timer);
+  }, [completionToast]);
+
   // ── Data fetching ──
 
   const fetchJobs = useCallback(async () => {
@@ -523,17 +545,10 @@ export function AutomateView() {
       const newJobs: ScheduledJob[] = data.jobs || [];
       setJobs(newJobs);
       const nowRunning = new Set(newJobs.filter(j => j.currently_running).map(j => j.id));
-      const prev = prevRunningRef.current;
-      for (const id of prev) {
-        if (!nowRunning.has(id)) {
-          const name = newJobs.find(j => j.id === id)?.display_name || humanizeId(id);
-          // The banner is the gateway to the produced result (Review button) —
-          // give it a longer life than a plain "completed" note, and only let
-          // the timer clear ITS OWN toast (not a newer completion's).
-          setCompletionToast({ name, jobId: id });
-          setTimeout(() => setCompletionToast(p => (p?.jobId === id ? null : p)), 30000);
-        }
-      }
+      // A missing row may have been deleted. A stopped run may have failed.
+      // Only the run detail has the result for this particular execution.
+      const ended = newJobs.find(job => !job.currently_running && prevRunningRef.current.has(job.id));
+      if (ended) setCompletionToast({ name: ended.display_name || humanizeId(ended.id), jobId: ended.id });
       prevRunningRef.current = nowRunning;
       setJobsError(null);
     } catch (err) {
@@ -582,25 +597,18 @@ export function AutomateView() {
     }
   }, []);
 
-  /**
-   * The only bare `catch {}` left on this page — its two siblings above both
-   * track their failures and render `SectionState`. Swallowing here produced a
-   * specific false sentence: "{agent} has 0 capabilities", which is a claim
-   * about the agent when the truth was a claim about the connection. Zero is
-   * also the one count that reads as "this feature does nothing", so it is the
-   * worst possible thing to guess.
-   */
   const fetchExtensions = useCallback(async () => {
+    setExtensionsLoading(true);
     try {
       const data = await apiFetch<{ extensions: ExtensionInfo[]; warnings: string[] }>('/config/extensions');
       setExtensions((data.extensions || []).filter(e => e.enabled));
-      setExtensionsError(null);
+      setExtensionsError(false);
       return true;
-    } catch (e) {
-      setExtensionsError(e instanceof Error ? e.message : 'the daemon did not answer');
-      // `false` is the Button contract's "it failed" — a retry that could not
-      // reach the daemon must not tick as though it had.
+    } catch {
+      setExtensionsError(true);
       return false;
+    } finally {
+      setExtensionsLoading(false);
     }
   }, []);
 
@@ -620,18 +628,25 @@ export function AutomateView() {
     }
   }, []);
 
+  useEffect(() => { mountedRef.current = true; }, []);
+
+  // Schedules and activity don't depend on the skills library. Start its
+  // reads on first use, and keep disclosure state when switching tabs.
+  const libraryRequested = useRef(false);
   useEffect(() => {
-    mountedRef.current = true;
-    fetchExtensions();
-    loadSkills();
-    loadProposals();
-  }, [fetchExtensions, loadSkills, loadProposals]);
+    if (!workspaceVisible || area !== 'skills' || libraryRequested.current) return;
+    libraryRequested.current = true;
+    void fetchExtensions();
+    void loadSkills();
+    void loadProposals();
+  }, [workspaceVisible, area, fetchExtensions, loadSkills, loadProposals]);
 
   // WorkspaceRenderer keeps hidden workspaces mounted. Only load schedule
   // data while this instance owns the foreground; one effect performs both
   // the initial read and the single catch-up when it becomes visible again.
   useEffect(() => {
     if (!workspaceVisible) {
+      setJobsLoading(true);
       ++jobsRequestGeneration.current;
       ++draftRequestGeneration.current;
       ++sessionsRequestGeneration.current;
@@ -675,22 +690,29 @@ export function AutomateView() {
 
   // ── Derived data ──
 
-  const allRuns = useMemo(() =>
-    Array.from(sessions.entries())
-      .flatMap(([jobId, runs]) => runs.map(r => ({ ...r, jobId })))
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .slice(0, 10),
-    [sessions],
-  );
-  const jobNameMap = new Map(jobs.map(j => [j.id, j.display_name || j.id]));
-
-  // ── Search filter ──
-
+  const jobNameMap = useMemo(() => new Map(jobs.map(j => [j.id, j.display_name || j.id])), [jobs]);
   const q = search.toLowerCase().trim();
-  const filteredJobs = q ? jobs.filter(j => (j.display_name || j.id).toLowerCase().includes(q) || (j.description || '').toLowerCase().includes(q)) : jobs;
-  const filteredSkills = q ? skills.filter(s => s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)) : skills;
-  const filteredProposals = q ? proposals.filter(p => p.description.toLowerCase().includes(q)) : proposals;
-  const filteredExtensions = q ? extensions.filter(e => e.display_name.toLowerCase().includes(q) || e.description.toLowerCase().includes(q)) : extensions;
+  const filterLabel = { automations: 'Filter automations', activity: 'Filter recent runs', skills: 'Filter skills and extensions' }[area];
+  const allRuns = useMemo(() => {
+    if (area !== 'activity') return [];
+    // Match the entire recent history before taking the ten newest results.
+    return Array.from(sessions.entries())
+      .flatMap(([jobId, runs]) => {
+        const jobName = jobNameMap.get(jobId) || humanizeId(jobId);
+        const match = !q || jobName.toLowerCase().includes(q) || jobId.toLowerCase().includes(q);
+        return runs.filter(run => match || run.name?.toLowerCase().includes(q))
+          .map(run => ({ ...run, jobId, time: Date.parse(run.createdAt) }));
+      })
+      .sort((a, b) => b.time - a.time)
+      .slice(0, 10);
+  }, [area, sessions, q, jobNameMap]);
+
+  const filteredJobs = useMemo(() => area !== 'automations' ? [] : jobs.filter(job => !job.currently_running && (!q
+    || (job.display_name || job.id).toLowerCase().includes(q)
+    || job.description?.toLowerCase().includes(q))), [area, jobs, q]);
+  const filteredSkills = area === 'skills' && q ? skills.filter(s => s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q)) : skills;
+  const filteredProposals = area === 'skills' && q ? proposals.filter(p => p.description.toLowerCase().includes(q)) : proposals;
+  const filteredExtensions = area === 'skills' && q ? extensions.filter(e => e.display_name.toLowerCase().includes(q) || e.description.toLowerCase().includes(q)) : extensions;
 
   // A6: the standing health line at the top of the page — see jobHealthModel.
   // Recomputed from the same `jobs` list the cards use, so a resume that
@@ -906,9 +928,9 @@ export function AutomateView() {
   // ── Truly-empty check ──
   // Only "truly empty" once loads have settled with no error — otherwise the
   // invitation would flash over a loading state or hide a failed fetch.
-  const draftsToReview = automationDrafts.filter(draft => !jobs.some(job => job.id === draft.scheduleId));
-  const trulyEmpty = draftsToReview.length === 0 && jobs.length === 0 && skills.length === 0 && proposals.length === 0
-    && !skillsLoading && !jobsLoading && !jobsError;
+  const draftsToReview = automationDrafts.filter(draft => !jobIds.has(draft.scheduleId));
+  const trulyEmpty = draftsToReview.length === 0 && jobs.length === 0
+    && !jobsLoading && !jobsError && !automationDraftsError;
 
 
   return (
@@ -929,8 +951,9 @@ export function AutomateView() {
                 id="automate-filter"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                placeholder="Filter..."
-                style={{ width: 180, fontFamily: font.mono }}
+                aria-label={filterLabel}
+                placeholder={filterLabel}
+                style={{ width: 'min(210px, 30vw)', fontFamily: font.body }}
                 onKeyDown={e => { if (e.key === 'Escape') { setSearch(''); setShowSearch(false); } }}
               />
             )}
@@ -944,10 +967,10 @@ export function AutomateView() {
               colors={colors}
               size="regular"
               type="button"
-              label={`Filter ${AUTOMATION.many}`}
+              label={filterLabel}
               aria-expanded={showSearch}
               aria-controls="automate-filter"
-              onClick={() => setShowSearch(!showSearch)}
+              onClick={() => { if (showSearch) setSearch(''); setShowSearch(!showSearch); }}
             >
               <FiSearch size={ICON_BUTTON.regular.glyph} />
             </IconButton>
@@ -971,13 +994,11 @@ export function AutomateView() {
             visibly through that strip above it (Q21, still reproducible). */}
         <div aria-hidden style={{ height: space.xxxl }} />
 
-        {/* A5: sticky jump bar — the page is one long scroll, and Learned was
-            reachable only by scrolling past everything above it. */}
         <nav aria-label="Automate views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginBottom: space.xxl }}>
           {(['automations', 'activity', 'skills'] as const).map(value => (
             <Button key={value} colors={colors} variant={area === value ? 'ghostOn' : 'ghost'} size="regular"
               aria-pressed={area === value} aria-controls={`automate-view-${value}`}
-              onClick={() => { setArea(value); if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0; }}>
+              onClick={() => { if (area !== value) { setSearch(''); setShowSearch(false); setArea(value); } if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0; }}>
               {{ automations: 'Automations', activity: 'Activity', skills: 'Skills' }[value]}
             </Button>
           ))}
@@ -1009,26 +1030,16 @@ export function AutomateView() {
             "Review result" opens the run detail (findings / report) directly. */}
         {completionToast && (
           <div style={{
-            marginBottom: space.xxl, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md,
-            background: withAlpha(colors.success, 0.1), border: `1px solid ${withAlpha(colors.success, 0.25)}`,
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl,
+            marginBottom: space.xxl, paddingBlock: space.md, borderBottom: `1px solid ${colors.border}`,
+            display: 'flex', alignItems: 'center', gap: space.md,
           }}>
-            <span style={{ fontSize: textSize.small, color: colors.success, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              &#10003; "{completionToast.name}" completed.
+            <span role="status" style={{ fontSize: textSize.small, flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+              {completionToast.name} · Run ended
             </span>
-            <Button
-              colors={colors}
-              variant="primary"
-              onClick={() => reviewCompleted(completionToast.jobId, completionToast.name)}
-              size="regular"
-              style={{
-                '--pa-btn-bg': colors.success,
-                '--pa-btn-bg-hover': colors.success,
-                '--pa-btn-bg-active': colors.success,
-                fontFamily: font.body,
-                flexShrink: 0,
-              } as CSSProperties}
-            >Review result</Button>
+            <Button colors={colors} size="regular" style={{ flexShrink: 0 }}
+              onClick={() => reviewCompleted(completionToast.jobId, completionToast.name)}>
+              Review result
+            </Button>
             <IconButton
               colors={colors}
               size="large"
@@ -1057,65 +1068,42 @@ export function AutomateView() {
           </div>
         )}
 
-        {/* Truly-empty invitation */}
-        {area === 'automations' && trulyEmpty && jobs.length === 0 && (
-          <div {...slabAttrs} style={{
-            padding: '32px 28px', borderRadius: radius.lg, marginBottom: space.huge,
-            background: colors.surface, border: `1px solid ${colors.border}`, textAlign: 'center',
-          }}>
-            <div style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, marginBottom: space.md }}>
-              Your agent can do a lot already
+        {area === 'automations' && trulyEmpty && (
+          <section style={{ paddingBlock: space.xl }}>
+            <h2 style={{ fontSize: textSize.title, fontWeight: 600, fontFamily: font.display, margin: 0 }}>
+              No scheduled tasks
+            </h2>
+            <p style={{ fontSize: textSize.body, color: colors.textMuted, lineHeight: 1.5, marginBlock: space.md }}>
+              Choose a task and when it should run. You can review the schedule before saving.
+            </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginTop: space.lg }}>
+              <Button colors={colors} variant="primary" onClick={() => setEditor({})}>Schedule a task</Button>
+              <Button colors={colors} variant="ghost" onClick={() => {
+                setSearch(''); setShowSearch(false); setArea('skills'); toggleInstalledExpanded(true);
+              }}>Browse skills</Button>
             </div>
-            <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6, maxWidth: 420, margin: '0 auto' }}>
-              Try asking {agentName} to summarize your Downloads folder — if you like the result,
-              ask to remember how. Skills appear here when you save them.
-            </div>
-            <div style={{ marginTop: space.xxl, display: 'flex', gap: space.xl, justifyContent: 'center' }}>
-              <Button
-                colors={colors}
-                variant="primary"
-                onClick={() => setEditor({})}
-                size="large"
-                style={{ fontFamily: font.body }}
-              >Schedule a task</Button>
-            </div>
-            <Button size="legacy"
-              colors={colors}
-              variant="bare"
-              onClick={() => { setArea('skills'); toggleInstalledExpanded(true); }}
-              style={{
-                '--pa-btn-fg': colors.textDim,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': 'transparent',
-                '--pa-btn-pad': '0',
-                fontFamily: font.body,
-                fontSize: textSize.micro,
-                marginTop: space.xl,
-              } as CSSProperties}
-            >or browse what your agent can do &rarr;</Button>
-          </div>
+          </section>
         )}
 
-        {/* ── RECENT ACTIVITY ── (above Recipes: a finished run's produced
-            result is the thing most likely to need a click — confirm/reject —
-            so it must be reachable without scrolling.) */}
         <div id="automate-view-activity" hidden={area !== 'activity'}>
-          <Section id="recent-activity" title="Recent Activity" count={allRuns.length}>
+          {area === 'activity' && <Section id="recent-activity" title="Recent Activity" count={allRuns.length}>
             {runsLoading && allRuns.length === 0 ? (
               <StateBlock tone="loading" title="Loading run history…" compact />
             ) : runsError && allRuns.length === 0 ? (
               <StateBlock tone="error" title={runsError!} onRetry={() => { setRunsLoading(true); fetchAllSessions(); }} compact />
             ) : allRuns.length === 0 ? (
               <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '8px 0' }}>
-                No runs yet. History appears here once an {AUTOMATION.one} runs — use "Run Now" on one to try it.
+                {q ? 'No recent runs match this filter.' : 'No runs yet.'}
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxs }}>
                 {allRuns.map(run => {
-                  const displayName = jobNameMap.get(run.jobId) || humanizeId(run.jobId);
+                  const jobName = jobNameMap.get(run.jobId) || humanizeId(run.jobId);
+                  const displayName = q && !jobName.toLowerCase().includes(q) && run.name?.toLowerCase().includes(q)
+                    ? `${jobName} · ${run.name}` : jobName;
                   return (
                     /* Keeps the element, takes the rules: this row IS the button
-                       and its four pieces are flex children OF it (a `flex: 1`
+                       and its three pieces are flex children OF it (a `flex: 1`
                        name that truncates, meta pushed right). `Button` folds
                        its children into one `pa-btn__label` span, which would
                        collapse that distribution — so this gets `.pa-btn` the
@@ -1142,18 +1130,17 @@ export function AutomateView() {
                         textAlign: 'left',
                       } as CSSProperties}
                     >
-                      <span style={{ fontSize: textSize.micro, color: colors.success }}>&#10003;</span>
                       <Tooltip content={run.jobId} disabled={displayName === run.jobId}>
                         <span style={{ fontSize: textSize.caption, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</span>
                       </Tooltip>
-                      <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{run.messageCount} msgs</span>
+                      <span style={{ fontSize: textSize.caption, color: colors.textMuted, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{run.messageCount} {run.messageCount === 1 ? 'message' : 'messages'}</span>
                       <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{timeAgo(run.createdAt)}</span>
                     </button>
                   );
                 })}
               </div>
             )}
-          </Section>
+          </Section>}
         </div>
 
         {/* ── AUTOMATIONS ── (the word is the tab's own: this header said
@@ -1175,7 +1162,7 @@ export function AutomateView() {
             ))}
           </Section>
         )}
-        {!trulyEmpty && (
+        {area === 'automations' && !trulyEmpty && (
           <Section title={AUTOMATION.title} count={filteredJobs.length} id="automations">
             {jobsLoading && jobs.length === 0 ? (
               <StateBlock tone="loading" title="Loading automations…" compact />
@@ -1185,11 +1172,11 @@ export function AutomateView() {
               <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '8px 0' }}>
                 {q
                   ? `No ${AUTOMATION.many} match "${search.trim()}".`
-                  : `No ${AUTOMATION.many} yet. Click "+ Create ${AUTOMATION.one}" to schedule your first one.`}
+                  : jobs.length ? 'All scheduled tasks are running.' : 'No scheduled tasks.'}
               </div>
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: space.xl }}>
-                {filteredJobs.filter(j => !j.currently_running).map(job => (
+                {filteredJobs.map(job => (
                   <RecipeCard key={job.id} job={job} onRunNow={handleRunNow} onPause={handlePause}
                     onUnpause={handleUnpause} onDelete={handleDelete} onKill={handleKill}
                     onResetToDefault={handleResetToDefault} actionStates={actionStates} onActionDone={handleActionDone}
@@ -1204,27 +1191,19 @@ export function AutomateView() {
 
         </div>
         <div id="automate-view-skills" hidden={area !== 'skills'}>
+        {(area === 'skills' || libraryRequested.current) && <>
         {/* ── LEARNED ── */}
         <Section id="learned" title="Learned" count={filteredSkills.length + filteredProposals.length}>
+          {skillsError && <StateBlock tone="error" title="Couldn’t refresh saved skills." onRetry={loadSkills} compact />}
           {skillsLoading && filteredSkills.length === 0 && filteredProposals.length === 0 ? (
             // Only the FIRST load shows a placeholder: a revisit keeps the
             // skills already in the store on screen while it refreshes (QA
             // 2026-10-07 Q23: "Loading…" forever on the second visit).
-            <div style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading...</div>
+            <StateBlock tone="loading" title="Loading skills…" compact />
           ) : filteredSkills.length === 0 && filteredProposals.length === 0 ? (
-            <div {...slabAttrs} style={{
-              padding: `${space.xxxl}px ${space.huge}px`, borderRadius: radius.lg,
-              background: colors.surface, border: `1px solid ${colors.border}`,
-            }}>
-              <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6 }}>
-                When you repeat tasks, {agentName} notices patterns and offers to save them.
-                Your first skill will appear here.
-              </div>
-              <div style={{ fontSize: textSize.caption, color: colors.textDim, marginTop: space.md }}>
-                Try asking {agentName} to do something twice — like "summarize my Downloads folder"
-                — and you'll be offered a way to remember how.
-              </div>
-            </div>
+            !skillsError && <p style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.5 }}>
+              {q ? 'No skills match this filter.' : 'Saved skills and suggestions from repeated tasks appear here.'}
+            </p>
           ) : (
             <LearnedList
               skills={filteredSkills}
@@ -1246,13 +1225,19 @@ export function AutomateView() {
 
         {/* ── INSTALLED ── */}
         <Section id="installed" title="Installed" count={filteredExtensions.length} collapsed>
-          {extensionsError ? (
+          {extensionsLoading ? (
+            <StateBlock tone="loading" title="Loading extensions…" compact />
+          ) : extensionsError ? (
             <StateBlock
               tone="error"
-              title={`Couldn't read what ${agentName} can do. ${extensionsError}`}
+              title="Couldn’t load extensions."
               onRetry={fetchExtensions}
               compact
             />
+          ) : filteredExtensions.length === 0 ? (
+            <p style={{ fontSize: textSize.small, color: colors.textMuted }}>
+              {q ? 'No extensions match this filter.' : 'No extensions enabled.'}
+            </p>
           ) : !showInstalledExpanded ? (
             /* Disclosure pair (this and "Hide ↑" below): both do nothing but
                open/close the capability list, so they keep the element plus the
@@ -1273,7 +1258,7 @@ export function AutomateView() {
                 textAlign: 'left',
               } as CSSProperties}
             >
-              {agentName} has {extensions.length} capabilities &middot; <span style={{ color: colors.accentText }}>Show what your agent can do &rarr;</span>
+              Show {filteredExtensions.length} {filteredExtensions.length === 1 ? 'extension' : 'extensions'}
             </button>
           ) : (
             <>
@@ -1292,7 +1277,7 @@ export function AutomateView() {
                   fontFamily: font.body,
                   textAlign: 'left',
                 } as CSSProperties}
-              >Hide &uarr;</button>
+              >Hide extensions</button>
               <div id="automate-installed-list" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
                 {filteredExtensions.map(ext => {
                   const isSelected = detail?.kind === 'extension' && detail.ext.name === ext.name;
@@ -1330,6 +1315,7 @@ export function AutomateView() {
             </>
           )}
         </Section>
+        </>}
         </div>
 
         </div>
@@ -1354,6 +1340,9 @@ export function AutomateView() {
           fetchAutomationDrafts();
         }
         setEditor(null);
+        setArea('automations');
+        setSearch('');
+        setShowSearch(false);
         fetchJobs();
       }} />}
     </GlassView>
@@ -2858,8 +2847,8 @@ function NewAutomationModal({
   const [maxRetries, setMaxRetries] = useState('0');
 
   const cron = selectedPreset < 0 ? '' : selectedPreset === CRON_PRESETS.length - 1 ? customCron : CRON_PRESETS[selectedPreset].cron;
-  const unitSecs: Record<typeof intervalUnit, number> = { minutes: 60, hours: 3600, days: 86400 };
-  const everySeconds = Math.max(0, Math.round(Number(intervalValue) || 0)) * unitSecs[intervalUnit];
+  const schedule = { kind, cron, tz, atLocal, intervalValue, intervalUnit, maxRetries };
+  const review = reviewSchedule(schedule);
 
   // Throws on every path that did NOT create an automation. `FormModal` turns
   // that into the sentence above the action row and keeps the modal open — so a
@@ -2869,28 +2858,19 @@ function NewAutomationModal({
   const handleSave = async () => {
     if (!name.trim() || !prompt.trim()) throw new Error('a name and a task are both required.');
     const recipe = { version: '1.0.0', title: name.trim(), description: prompt.trim().slice(0, 120), prompt: prompt.trim() };
-    const body: Record<string, unknown> = {
-      id: draft?.scheduleId ?? name.trim().replace(/\s+/g, '-').toLowerCase(),
+    const checked = reviewSchedule(schedule);
+    if ('error' in checked) throw new Error(checked.error);
+    const body = {
+      id: draft?.scheduleId ?? scheduleId(name.trim()),
       recipe,
-      max_retries: Math.max(0, Math.round(Number(maxRetries) || 0)),
+      max_retries: checked.retries,
+      ...checked.timing,
     };
-    if (kind === 'cron') {
-      if (!cron.trim()) throw new Error('choose or enter a schedule.');
-      body.cron = cron;
-      if (tz.trim()) body.tz = tz.trim();
-    } else if (kind === 'once') {
-      if (!atLocal) throw new Error('pick a date and a time.');
-      const d = new Date(atLocal);
-      if (Number.isNaN(d.getTime())) throw new Error('that date and time did not parse.');
-      body.at = d.toISOString();
-    } else {
-      if (everySeconds < 1) throw new Error('enter an interval of at least a minute.');
-      body.every_seconds = everySeconds;
-    }
     try {
       await apiFetch<unknown>('/schedule/create', { method: 'POST', body: JSON.stringify(body) });
     } catch (error) {
-      if (!draft || (error as { status?: number }).status !== 409) throw error;
+      if ((error as { status?: number } | null)?.status !== 409) throw error;
+      if (!draft) throw new Error('A schedule already uses this name. Check your automations or choose a different name.');
       const { jobs } = await apiFetch<{ jobs: ScheduledJob[] }>('/schedule/list');
       if (!jobs.some(job => job.id === draft.scheduleId)) throw error;
     }
@@ -2920,6 +2900,18 @@ function NewAutomationModal({
       onCancel={onClose}
     >
       <>
+
+        {!draft && !name && !prompt && (
+          <div role="group" aria-label="Start from an example" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.lg }}>
+            {STARTERS.map(example => (
+              <Button key={example.title} colors={colors} type="button" size="small" onClick={() => {
+                setName(example.title);
+                setPrompt(example.prompt);
+                document.getElementById(`${fieldId}-task`)?.focus();
+              }}>{example.title}</Button>
+            ))}
+          </div>
+        )}
 
         <label htmlFor={`${fieldId}-name`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>What should we call this?</label>
         <TextField id={`${fieldId}-name`} value={name} onChange={e => setName(e.target.value)} placeholder="e.g., Weekly Cleanup"
@@ -2987,7 +2979,6 @@ function NewAutomationModal({
             {selectedPreset === CRON_PRESETS.length - 1 && (
               <div style={{ marginBottom: space.xl }}>
                 <TextField aria-label="Custom cron expression" value={customCron} onChange={e => setCustomCron(e.target.value)} placeholder="0 9 * * 1-5" style={{ ...fieldStyle, fontFamily: font.mono }} />
-                {customCron.trim() && <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs, fontFamily: font.mono }}>Preview: {cronToEnglish(customCron)}</div>}
               </div>
             )}
           </>
@@ -3024,6 +3015,14 @@ function NewAutomationModal({
         <TextField id={`${fieldId}-retries`} type="number" min={0} max={10} value={maxRetries} onChange={e => setMaxRetries(e.target.value)} style={{ ...fieldStyle, marginBottom: space.xs }} />
         <div style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xxl }}>0 = no retry. If retries are exhausted, the job is escalated to your Decision Inbox.</div>
 
+        <div role="status" aria-live="polite" style={{ padding: space.lg, borderRadius: radius.md, background: colors.bgDeeper, color: colors.text, fontSize: textSize.small, overflowWrap: 'anywhere' }}>
+          {'error' in review ? review.error : <>
+            <strong>{review.preview}</strong>
+            <div style={{ marginTop: space.xs, color: colors.textMuted, fontSize: textSize.caption }}>
+              {review.retries ? `Up to ${review.retries + 1} attempts per run` : 'One attempt per run'}
+            </div>
+          </>}
+        </div>
       </>
     </FormModal>
   );

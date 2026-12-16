@@ -25,7 +25,10 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   sendMessage.mockReset();
-  act(() => { useCommandCenter.setState({ isStreaming: false, chatDraft: { text: '', files: [] }, chatDraftInsert: null, sendMessage } as never); });
+  act(() => useCommandCenter.setState({
+    isStreaming: false, chatSessionId: null, chatDraft: { text: '', files: [] },
+    chatDraftsBySession: {}, sendMessage,
+  }));
   act(() => root.render(<ChatInput />));
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
@@ -54,4 +57,23 @@ describe('askAbout with the composer already mounted', () => {
     expect(field().value).toBe('Hello\n\nWhy this one?');
     expect(sendMessage).not.toHaveBeenCalled();
   });
+});
+
+it('asks in the newly selected session even when the dock was closed during navigation', () => {
+  act(() => useCommandCenter.setState({ chatSessionId: 'A' }));
+  type('Private to A');
+  act(() => root.unmount());
+  root = createRoot(container);
+  const store = useCommandCenter.getState();
+  const file = new File(['b'], 'for-b.txt');
+  store.saveChatDraftForSession('B', { text: 'Work in B', files: [file] });
+  useCommandCenter.setState({ chatSessionId: 'B' });
+  askAbout('What is this charge?');
+  askAbout('What is this charge?');
+  act(() => root.render(<ChatInput />));
+
+  expect(field().value).toBe('Work in B\n\nWhat is this charge?');
+  expect(store.getChatDraftForSession('B').files[0]).toBe(file);
+  expect(store.getChatDraftForSession('A').text).toBe('Private to A');
+  expect(sendMessage).not.toHaveBeenCalled();
 });

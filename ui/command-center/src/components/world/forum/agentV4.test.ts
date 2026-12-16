@@ -53,6 +53,8 @@ afterAll(() => {
 describe('assembleAgentV4', () => {
   it('keeps the shader behind the explicit worldOptic=shader query', () => {
     vi.stubGlobal('window', { location: { search: '' } });
+    expect(getWorldOpticMode()).toBe('expressive');
+    vi.stubGlobal('window', { location: { search: '?worldOptic=legacy' } });
     expect(getWorldOpticMode()).toBe('legacy');
     vi.stubGlobal('window', { location: { search: '?worldOptic=shader' } });
     expect(getWorldOpticMode()).toBe('shader');
@@ -114,9 +116,47 @@ describe('assembleAgentV4', () => {
     }
   });
 
-  it('uses per-agent ceramic tints and builds a face emissive texture', () => {
+  it('poses each sculpted face on its visor without redrawing at rest', () => {
+    const signatures = new Set<string>();
+    for (const id of AGENT_LOOK_IDS) {
+      const robot = assembleAgentV4(v4Kit, id);
+      const face = robot.head!.getObjectByName('AgentExpression') as Mesh;
+      const released = vi.spyOn(face.geometry, 'dispose');
+      try {
+        expect(robot.mouth.visible).toBe(false);
+        expect(robot.ownMaterials).toContain(face.material);
+        const attr = face.geometry.getAttribute('position');
+        const upload = vi.spyOn(attr, 'needsUpdate', 'set');
+        const pose = createAgentPose();
+        const binding = robot.opticBinding!;
+        const neutral = attr.array.slice();
+        signatures.add(neutral.join(','));
+        binding.updatePose(pose);
+        expect(upload).not.toHaveBeenCalled();
+        for (const blink of [0, .5, 1]) {
+          pose.eyesY = blink;
+          pose.eyesX = .012;
+          pose.mouth = { w: .054, h: .04 };
+          binding.greet!(true, .016, false);
+          binding.updatePose(pose);
+          expect(attr.array.some((n,i) => n !== neutral[i])).toBe(true);
+          expect(attr.array.every(Number.isFinite)).toBe(true);
+          expect(face.geometry.boundingSphere!.radius).toBeLessThan(.25);
+        }
+        binding.greet!(false, .016, true);
+        binding.updatePose(createAgentPose());
+        expect(attr.array.every((n,i) => n === neutral[i])).toBe(true);
+      } finally {
+        disposeHeroRobot(robot);
+      }
+      expect(released).toHaveBeenCalledTimes(1);
+    }
+    expect(signatures.size).toBe(AGENT_LOOK_IDS.length);
+  });
+
+  it('uses per-agent ceramic tints and supports a legacy emissive texture', () => {
     const henry = assembleAgentV4(v4Kit, 'henry');
-    const strix = assembleAgentV4(v4Kit, 'strix');
+    const strix = assembleAgentV4(v4Kit, 'strix', 'legacy');
     try {
       const hCer = henry.materials.find(m => m instanceof MeshPhysicalMaterial && m.name.startsWith('Ceramic')) as MeshPhysicalMaterial;
       const sCer = strix.materials.find(m => m instanceof MeshPhysicalMaterial && m.name.startsWith('Ceramic')) as MeshPhysicalMaterial;
@@ -132,7 +172,7 @@ describe('assembleAgentV4', () => {
   });
 
   it('keeps CanvasTexture and mouth in legacy mode; shader mode is opt-in and suppresses only duplicate mouth drawing', () => {
-    const legacy = assembleAgentV4(v4Kit, 'henry');
+    const legacy = assembleAgentV4(v4Kit, 'henry', 'legacy');
     const shader = assembleAgentV4(v4Kit, 'henry', 'shader');
     const readerShader = assembleAgentV4(v4Kit, 'reader', 'shader');
     try {

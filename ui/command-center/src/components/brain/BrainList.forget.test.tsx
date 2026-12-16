@@ -183,6 +183,20 @@ describe('BrainList memory row — Forget / undo', () => {
 });
 
 describe('BrainList source and date filtering', () => {
+  it('keeps previously loaded rows and retries a failed page at the same cursor', async () => {
+    getBrainMemoriesMock.mockResolvedValueOnce({ memories: [KNOWN_MEMORY], total: 2, has_more: true });
+    await renderList();
+    getBrainMemoriesMock.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { container.querySelector('[data-testid="brain-list-content"]')!.dispatchEvent(new Event('scroll')); });
+    expect(container.textContent).toContain("Couldn't load more memories.");
+    expect(container.textContent).toContain(KNOWN_MEMORY.text);
+    getBrainMemoriesMock.mockResolvedValueOnce({ memories: [UNKNOWN_SOURCE_MEMORY], total: 2, has_more: false });
+    await act(async () => { [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry')!.click(); });
+    expect(getBrainMemoriesMock).toHaveBeenLastCalledWith(expect.objectContaining({ before_id: KNOWN_MEMORY.id }), expect.any(AbortSignal));
+    expect(container.textContent).toContain(KNOWN_MEMORY.text);
+    expect(container.textContent).toContain(UNKNOWN_SOURCE_MEMORY.text);
+  });
+
   it('offers project notes as a real source filter and distinguishes an empty filtered result', async () => {
     const note = { ...KNOWN_MEMORY, source: 'permagent.note', key: 'note:qa:1' };
     getBrainMemoriesMock.mockResolvedValueOnce({ memories: [note], total: 1, has_more: false });
@@ -192,19 +206,19 @@ describe('BrainList source and date filtering', () => {
     expect(notes).toBeTruthy();
     getBrainMemoriesMock.mockResolvedValue({ memories: [], total: 0, has_more: false });
     await act(async () => { notes!.click(); });
-    expect(getBrainMemoriesMock).toHaveBeenLastCalledWith({ limit: 50, source: 'permagent.note' });
+    expect(getBrainMemoriesMock).toHaveBeenLastCalledWith({ limit: 50, source: 'permagent.note' }, expect.any(AbortSignal));
     expect(container.textContent).toContain('No memories match these filters.');
     expect(container.textContent).not.toContain('No memories yet.');
     const all = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'all sources');
     await act(async () => { all!.click(); });
-    expect(getBrainMemoriesMock).toHaveBeenLastCalledWith({ limit: 50 });
+    expect(getBrainMemoriesMock).toHaveBeenLastCalledWith({ limit: 50 }, expect.any(AbortSignal));
     expect(container.textContent).toContain('No memories yet.');
   });
 
   it('does not describe an empty date window as an empty Brain', async () => {
     getBrainMemoriesMock.mockResolvedValue({ memories: [], total: 0, has_more: false });
     await act(async () => { root.render(<BrainList onSelect={() => {}} selectedId={null} timeValue={0.1} />); });
-    expect(getBrainMemoriesMock).toHaveBeenCalledWith(expect.objectContaining({ after: expect.any(String) }));
+    expect(getBrainMemoriesMock).toHaveBeenCalledWith(expect.objectContaining({ after: expect.any(String) }), expect.any(AbortSignal));
     expect(container.textContent).toContain('No memories match these filters.');
     expect(container.textContent).not.toContain('No memories yet.');
   });

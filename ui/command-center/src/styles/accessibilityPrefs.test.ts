@@ -5,7 +5,7 @@
  * WebKit has no `prefers-reduced-transparency`, and Increase Contrast may
  * arrive natively, so tokens.ts mirrors both onto <html> as
  * `data-reduce-transparency` / `data-increase-contrast` ('true'|'false',
- * the same convention as useTheme's `data-reduce-motion`) for stylesheets,
+ * the same convention as `data-reduce-motion`) for stylesheets,
  * and swaps colours and glass to their high-contrast forms for inline styles.
  */
 import { afterEach, describe, expect, it } from 'vitest';

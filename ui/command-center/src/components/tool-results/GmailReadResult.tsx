@@ -1,6 +1,6 @@
 import { font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { MarkdownContent } from '../chat/MarkdownContent';
+import { DeferredMarkdown } from '../chat/DeferredMarkdown';
 
 interface GmailReadResultProps {
   subject?: string;
@@ -26,7 +26,7 @@ export function GmailReadResult({ subject, from, to, date, body }: GmailReadResu
       </div>
       {body && (
         <div className="pt-2 text-pa-caption leading-relaxed" style={{ borderTop: `1px solid ${colors.border}`, fontFamily: font.body, color: colors.text }}>
-          <MarkdownContent content={body} />
+          <DeferredMarkdown content={body} />
         </div>
       )}
     </div>

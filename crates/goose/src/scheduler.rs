@@ -34,14 +34,17 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
                 body: "Show them where recurring automations and reminders live.",
                 open_surface: Some(crate::agents::self_knowledge::SurfaceRef {
                     tab: "Automate",
-                    section: None,
+                    section: Some("automations"),
                 }),
                 confirm: None,
             },
             crate::agents::self_knowledge::TeachingStep {
-                title: "Schedule something real",
-                body: "Offer to set up a simple recurring job — a daily digest, a weekly check-in — and create it for them so they see it actually works.",
-                open_surface: None,
+                title: "Review a schedule",
+                body: "Open the editor and suggest a useful starter. Check the task, time zone and retries together. Blank means the scheduler’s local time for recurring jobs. Fixed offsets do not follow daylight saving. Let the user decide whether to submit. Opening an editor is never proof a job exists.",
+                open_surface: Some(crate::agents::self_knowledge::SurfaceRef {
+                    tab: "Automate",
+                    section: Some("create"),
+                }),
                 confirm: Some(crate::agents::self_knowledge::ConfirmCheck::HasScheduledJob),
             },
         ],

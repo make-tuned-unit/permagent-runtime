@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -23,6 +24,7 @@ MANIFEST = "b10eb8615b8db89ccb99225bf48fe3cfe6c3d7dfe8f2e0bbcfcc736df5a7294b"
 CAPACITY = dict(maxPromptTokens=512, maxOutputTokens=64, maxChunkPositions=8,
                 maxActivationBytes=9216, maxInFlightJobs=1)
 TTL_SECONDS = 120
+MAX_RECENT_JOBS = 128
 MAX_BODY = 24576
 
 
@@ -32,6 +34,20 @@ def integer(value, low, high):
 
 class BadRequest(ValueError):
     pass
+
+
+def validate_job_id(key):
+    try:
+        if str(UUID(key, version=4)) != key:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise BadRequest("Invalid job ID.") from None
+
+
+def lease_expired(job):
+    # Wall time includes system sleep. The monotonic limit also survives a
+    # backwards clock correction. Neither clock may extend the original grant.
+    return time.monotonic() >= job["deadline"] or time.time_ns() >= job["expires_ns"]
 
 
 class Stage:
@@ -76,30 +92,47 @@ class Stage:
                                                 eos_token_ids=eos if isinstance(eos, list) else [eos])
         self.job = None
         self.used = {}
+        self.admit_after = 0.0
 
     def expire(self):
         now = time.monotonic()
-        if self.job and self.job["deadline"] <= now:
+        if self.job and lease_expired(self.job):
             self.job = None
         self.used = {key: until for key, until in self.used.items() if until > now}
+
+    def close(self, key):
+        validate_job_id(key)
+        self.expire()
+        if self.job and self.job["id"] == key:
+            self.job = None
+        # The browser can abort /jobs and send /close on a different socket.
+        # Remember a close that arrived first for the longest possible lease.
+        if key not in self.used:
+            until = time.monotonic() + TTL_SECONDS
+            if len(self.used) < MAX_RECENT_JOBS:
+                self.used[key] = until
+            else:
+                # Never evict a live ID to make space for another cancellation.
+                self.admit_after = until
+        return {"closed": True}
 
     def start(self, data):
         self.expire()
         key = data.get("jobId")
-        try:
-            if str(UUID(key, version=4)) != key:
-                raise ValueError()
-        except (ValueError, TypeError, AttributeError):
-            raise BadRequest("Invalid job ID.") from None
-        if self.job or key in self.used or len(self.used) >= 128:
+        validate_job_id(key)
+        now = time.monotonic()
+        if self.job or key in self.used or len(self.used) >= MAX_RECENT_JOBS or now < self.admit_after:
             raise BadRequest("Stage is busy or this job has already been admitted.")
         if data.get("model") != self.pin or data.get("role") != self.description["role"]:
             raise BadRequest("The job is for a different model or layer partition.")
         output, limit, expiry = (data.get(k) for k in ("maxOutputTokens", "maxPromptTokens", "expiresAt"))
-        now_ms = time.time_ns() // 1_000_000
+        now_ns = time.time_ns()
+        now_ms = now_ns // 1_000_000
         if not (integer(limit, 1, 512) and integer(output, 1, 64)
                 and integer(expiry, now_ms + 1, now_ms + TTL_SECONDS * 1000)):
             raise BadRequest("Job exceeds this stage's time or token budget.")
+        expires_ns = expiry * 1_000_000
+        deadline = now + (expires_ns - now_ns) / 1_000_000_000
         prompt_ids = []
         if self.rank == 0:
             prompt = data.get("prompt")
@@ -110,11 +143,13 @@ class Stage:
                 raise BadRequest(f"Prompt uses {len(prompt_ids)} tokens. This job allows {limit}.")
         elif "prompt" in data:
             raise BadRequest("This stage accepts activations only.")
-        deadline = time.monotonic() + (expiry - now_ms) / 1000
         self.used[key] = deadline + TTL_SECONDS
-        self.job = dict(id=key, deadline=deadline, limit=limit, output=output,
-                        ids=prompt_ids, generated=[], cache=self.model.make_cache(), position=0,
-                        sequence=0, prefilled=False, tokens=0, waiting=False)
+        job = dict(id=key, deadline=deadline, expires_ns=expires_ns, limit=limit, output=output,
+                   ids=prompt_ids, generated=[], cache=self.model.make_cache(), position=0,
+                   sequence=0, prefilled=False, tokens=0, waiting=False)
+        if lease_expired(job):
+            raise BadRequest("This job expired or was closed.")
+        self.job = job
         return {"ready": True}
 
     def step(self, job_id, data):
@@ -128,6 +163,8 @@ class Stage:
         # A partial or invalid step cannot be retried against mutated KV state.
         try:
             result = self.front(job, data) if self.rank == 0 else self.back(job, data)
+            if lease_expired(job):
+                raise BadRequest("This job expired or was closed.")
         except Exception:
             self.job = None
             raise
@@ -221,6 +258,31 @@ class StageHandler(BaseHTTPRequestHandler):
         self.connection.settimeout(3)
         self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
+    def wait_for_reuse(self):
+        # Keep MLX on one thread. While this socket is idle, yield to a
+        # different pooled connection rather than blocking /close or /step
+        # for the entire keep-alive timeout.
+        timeout = self.connection.gettimeout()
+        self.connection.setblocking(False)
+        try:
+            if self.rfile.peek(1):  # Already buffered bytes are invisible to select.
+                return True
+        finally:
+            self.connection.settimeout(timeout)
+        ready, _, _ = select.select([self.connection, self.server.socket], [], [], timeout)
+        return self.connection in ready
+
+    def handle_one_request(self):
+        try:
+            if not self.close_connection and not self.wait_for_reuse():
+                self.close_connection = True
+                return
+            self.server.stage.expire()
+            super().handle_one_request()
+        except ConnectionError:
+            # Aborting a fetch can reset the socket before /close arrives.
+            self.close_connection = True
+
     def reply(self, code, value=None, *, cors=False):
         body = b"" if value is None else json.dumps(value, separators=(",", ":")).encode()
         self.send_response(code)
@@ -275,12 +337,7 @@ class StageHandler(BaseHTTPRequestHandler):
                 if not route:
                     return self.reply(404, cors=True)
                 job_id, action = route.groups()
-                if action == "step":
-                    result = stage.step(job_id, value)
-                else:
-                    if stage.job and stage.job["id"] == job_id:
-                        stage.job = None
-                    result = {"closed": True}
+                result = stage.step(job_id, value) if action == "step" else stage.close(job_id)
             self.reply(200, result, cors=True)
         except (BadRequest, json.JSONDecodeError, UnicodeDecodeError) as exc:
             self.reply(400, {"error": str(exc) if isinstance(exc, BadRequest) else "Invalid JSON."}, cors=True)

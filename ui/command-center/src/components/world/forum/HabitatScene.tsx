@@ -2,22 +2,25 @@ import { useForumBuild } from './useForumBuild';
 import { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
 import { OrbitControls } from '@react-three/drei';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
-import { Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera, Vector3 } from 'three';
+import { FogExp2, Mesh, MeshStandardMaterial, Object3D, PerspectiveCamera, Vector3 } from 'three';
 import { loadForumModule, measureForumStartup } from './forumStartup';
 const HabitatArchitecture=lazy(()=>loadForumModule('architecture module',async()=>({default:(await import('./HabitatArchitecture')).HabitatArchitecture})));
 const HabitatPlanting=lazy(()=>loadForumModule('planting module',async()=>({default:(await import('./HabitatPlanting')).HabitatPlanting})));
-import { HABITAT_ARRIVAL, habitatOverviewCamera, TABLE_CONVERSATION_CAMERA, habitatCollisionSource, habitatElevation, terrainGeometry, type Point3 } from './habitatLayout';
+import { habitatArrivalCamera, WATER_GARDEN_CAMERA, HABITAT_STATIONS, habitatOverviewCamera, TABLE_CONVERSATION_CAMERA, habitatCollisionSource, habitatElevation, terrainGeometry, type Point3 } from './habitatLayout';
 import { prepareForumCollision } from './walkCollision';
 import { getForumMotion } from './ForumInhabitants';
 import { commandHabitatAgent } from './habitatMotion';
+import { SkyIslands } from './SkyIslands';
+import { MarineWeather } from './MarineWeather';
 import { HabitatSky } from './HabitatSky';
 import { ShadowGovernor } from './ShadowGovernorEffect';
+import { GardenLights } from './GardenLight';
 import { HabitatWater } from './HabitatWater';
 import type { ForumDistrict } from './districts';
 import { useForumReducedMotion } from './useForumReducedMotion';
 import { useForumActivity } from './ForumActivity';
 import { HABITAT_SUN_DIR } from './habitatVista';
-import { agentFocusCamera } from './agentFocusCamera';
+import { habitatAgentCamera } from './habitatAgentCamera';
 
 function* prepareHabitat(){
   const ground=measureForumStartup('terrain',terrainGeometry);let cleanup:(()=>void)|undefined,completed=false;
@@ -29,7 +32,7 @@ function* prepareHabitat(){
     completed=true;return{ground,dispose(){ground.dispose();cleanup?.();}};
   }finally{if(!completed){ground.dispose();cleanup?.();}}
 }
-export function HabitatScene({directing,onDirected,onReady}:{directing:string|null;onDirected:(point:Point3,ok:boolean)=>void;onReady?:()=>void}){
+export function HabitatScene({directing,onDirected,onReady,night=false}:{night?:boolean;directing:string|null;onDirected:(point:Point3,ok:boolean)=>void;onReady?:()=>void}){
   const built=useForumBuild('HabitatScene terrain / collision',prepareHabitat,[],value=>value.dispose());
   // Stage readiness means the walkable ground and its collision data exist.
   // Architecture and planting are progressive details and report their own
@@ -39,32 +42,50 @@ export function HabitatScene({directing,onDirected,onReady}:{directing:string|nu
   const direct=(e:ThreeEvent<MouseEvent>)=>{if(!directing)return;e.stopPropagation();const p:Point3=[e.point.x,habitatElevation(e.point.x,e.point.z),e.point.z];onDirected(p,commandHabitatAgent(directing,p));};
   return <group onClick={direct}>
     {built&&<mesh geometry={built.ground} position={[0,-.06,0]} receiveShadow><meshStandardMaterial color="#ac9f87" roughness={1}/></mesh>}
-    <Suspense fallback={null}><HabitatArchitecture/></Suspense><Suspense fallback={null}><HabitatPlanting/></Suspense><HabitatWater/>
+    <Suspense fallback={null}><HabitatArchitecture/></Suspense><Suspense fallback={null}><HabitatPlanting night={night}/></Suspense><HabitatWater night={night}/>
+    <GardenLights night={night}/>
   </group>;
 }
+// A portrait overview travels several hundred metres back. Keep the same
+// optical depth at the garden centre instead of fogging out the whole island.
+export function gardenFogDensity(day: boolean, distance: number) {
+  return (day ? .009 : .015) * Math.min(1, 24 / Math.max(1, distance));
+}
+
+function GardenHaze({ day }: { day: boolean }) {
+  const fog = useRef<FogExp2>(null);
+  useFrame(({ camera }) => {
+    const p = camera.position;
+    if (fog.current) fog.current.density = gardenFogDensity(day, Math.hypot(p.x, p.y, p.z + 12));
+  });
+  return <fogExp2 ref={fog} attach="fog" args={[day ? '#ffdfa8' : '#203861', 0]} />;
+}
+
 export function HabitatLighting({appearance,skyAttempt=0}:{appearance:'day'|'night';skyAttempt?:number}){
   const day=appearance==='day';
   const sunTarget=useMemo(()=>{const target=new Object3D();target.position.set(1,0,-20);return target;},[]);
   const sunPosition=useMemo(()=>HABITAT_SUN_DIR.clone().multiplyScalar(52).add(sunTarget.position),[]);
   return <>
   <HabitatSky key={skyAttempt} appearance={appearance}/>
+  <MarineWeather day={day}/>
+  <SkyIslands appearance={appearance}/>
   <ShadowGovernor/>
   <color attach="background" args={[day?'#2A1E14':'#010208']}/>
-  {day
-    ? <fogExp2 attach="fog" args={['#C4D2DC', .0021]}/>
-    : <fog attach="fog" args={['#010208', 180, 480]}/>}
-  <hemisphereLight args={[day?'#E8C99A':'#89a5c3', day?'#3D5A66':'#62553e', day?1.05:.95]}/>
+  <GardenHaze day={day} />
+  <hemisphereLight args={[day?'#ffe3bf':'#96bcff', day?'#549094':'#353565', day?1.23:.76]}/>
   <primitive object={sunTarget}/>
-  <directionalLight target={sunTarget} position={day?sunPosition.toArray():[-20,32,-10]} color={day?'#FFC882':'#ffdbaa'} intensity={day?3.85:2.1}
+  <directionalLight target={sunTarget} position={day?sunPosition.toArray():[-20,32,-10]} color={day?'#ffbf73':'#90bcff'} intensity={day?4.15:1.53}
     castShadow shadow-mapSize={[2048,2048]} shadow-camera-left={-38} shadow-camera-right={38} shadow-camera-top={42} shadow-camera-bottom={-42} shadow-normalBias={day?.028:.025}/>
-  <directionalLight position={[8,10,18]} color={day?'#7AB8C4':'#b9d5e6'} intensity={day?.58:.7}/>
+  <directionalLight position={[8,10,18]} color={day?'#89ddea':'#b3cdff'} intensity={day?.72:.46}/>
   <pointLight position={[4,7,-43]} color={day?'#A8C8D8':'#c3dce9'} intensity={day?5:11} distance={21} decay={2}/>
-  <pointLight position={[-3,2.7,3]} color="#ffd199" intensity={day?5.5:15} distance={10} decay={2}/>
+  <pointLight position={[-3,2.7,3]} color="#ffb35c" intensity={day?7:24} distance={10} decay={2}/>
+  <pointLight position={[-.9,1.55,-5.15]} color="#51efe8" intensity={day?5:13} distance={5} decay={2}/>
   <pointLight position={[-10,5.6,-19]} color="#ffcf97" intensity={day?4.5:20} distance={11} decay={2}/>
   <pointLight position={[10,5.7,-19]} color="#ffd4a1" intensity={day?2.8:20} distance={10} decay={2}/>
 </>;}
-export function HabitatNavigation({district,focusAgent,overview,overviewRevision=0,follow,conversation=false}:{district:ForumDistrict;focusAgent:{id:string;revision:number}|null;overview:boolean;overviewRevision?:number;follow:string|null;conversation?:boolean}){
-  const camera=useThree(s=>s.camera),controls=useRef<React.ComponentRef<typeof OrbitControls>>(null),last=useRef<Vector3|null>(null);
+export function HabitatNavigation({district,focusAgent,overview,waterGarden=false,overviewRevision=0,follow,conversation=false}:{district:ForumDistrict;focusAgent:{id:string;revision:number}|null;overview:boolean;waterGarden?:boolean;overviewRevision?:number;follow:string|null;conversation?:boolean}){
+  const camera=useThree(s=>s.camera),controls=useRef<React.ComponentRef<typeof OrbitControls>>(null);
+  const portrait=useRef<ReturnType<typeof habitatAgentCamera>|null>(null);
   const size=useThree(s=>s.size),reducedMotion=useForumReducedMotion();
   const active=useForumActivity();
   const keyboardInput=useRef(false);
@@ -75,7 +96,7 @@ export function HabitatNavigation({district,focusAgent,overview,overviewRevision
     return()=>{document.removeEventListener('keydown',key,true);document.removeEventListener('pointerdown',pointer,true);};
   },[active]);
   const initialized=useRef(false);
-  const previousView=useRef<{district:ForumDistrict;focusAgent:typeof focusAgent;overview:boolean;overviewRevision:number;conversation:boolean;aspect:number}|null>(null);
+  const previousView=useRef<{district:ForumDistrict;focusAgent:typeof focusAgent;overview:boolean;waterGarden:boolean;overviewRevision:number;conversation:boolean;aspect:number}|null>(null);
   const manuallyFramed=useRef(false);
   const transition=useRef<{elapsed:number;retargetedAt:number;from:Vector3;to:Vector3;lookFrom:Vector3;lookTo:Vector3;fovFrom:number;fovTo:number}|null>(null);
   useEffect(()=>{
@@ -84,22 +105,31 @@ export function HabitatNavigation({district,focusAgent,overview,overviewRevision
     // only the automatic Overview fit responds to a real aspect change.
     if(!active||size.width<=1||size.height<=1)return;
     const aspect=size.width/size.height,previous=previousView.current;
-    const changed=!previous||previous.district!==district||previous.focusAgent!==focusAgent||previous.overview!==overview||previous.overviewRevision!==overviewRevision||previous.conversation!==conversation;
+    const changed=!previous||previous.district!==district||previous.focusAgent!==focusAgent||previous.overview!==overview||previous.waterGarden!==waterGarden||previous.overviewRevision!==overviewRevision||previous.conversation!==conversation;
     const finishTravel=reducedMotion&&transition.current!==null;
     if(!changed&&!finishTravel&&(!overview||manuallyFramed.current||previous.aspect===aspect))return;
-    previousView.current={district,focusAgent,overview,overviewRevision,conversation,aspect};
+    previousView.current={district,focusAgent,overview,waterGarden,overviewRevision,conversation,aspect};
     if(changed)manuallyFramed.current=false;
-    const p=focusAgent&&getForumMotion(focusAgent.id),at:Point3=p?[p.x,p.y,p.z]:district.position,arrival=district.id==='commons'&&!p;
+    const id=!conversation&&!overview&&!waterGarden?focusAgent?.id:null;
+    // An explicit selection can beat the progressively loaded agent rig.
+    const motion=id?getForumMotion(id):undefined;
+    const home=id&&!motion?HABITAT_STATIONS.find(s=>s.id===id):undefined;
+    const p=motion??(home&&{x:home.position[0],y:home.position[1],z:home.position[2],heading:home.heading});
+    const at=district.position,arrival=district.id==='commons'&&!p;
     // Approach the archive through its central bay. The generic side view puts
     // its near column directly between the camera and the furnished room.
     const archive=district.id==='gallery'&&!p;
-    const framing=habitatOverviewCamera(aspect);
-    const focusFrame=p?agentFocusCamera(at,p.heading,2.05,1.0):null;
-    const genericPosition:Point3=focusFrame?.position??[at[0]+2.9,at[1]+2.05,at[2]+4.1];
-    const genericTarget:Point3=focusFrame?.target??[at[0],at[1]+1.0,at[2]];
-    const to=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.position:overview?framing.position:arrival?HABITAT_ARRIVAL.position:archive?[-10,5.7,-12.5]:genericPosition) as Point3);
-    const lookTo=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.target:overview?framing.target:arrival?HABITAT_ARRIVAL.target:archive?[-10,4.65,-20.7]:genericTarget) as Point3);
-    const fovTo=conversation?TABLE_CONVERSATION_CAMERA.fov:overview?framing.fov:arrival?HABITAT_ARRIVAL.fov:58;
+    const framing = conversation ? TABLE_CONVERSATION_CAMERA
+      : overview ? habitatOverviewCamera(aspect)
+      : waterGarden ? WATER_GARDEN_CAMERA
+      : arrival ? habitatArrivalCamera(aspect) : null;
+    const genericPosition:Point3=[at[0]+2.9,at[1]+2.05,at[2]+4.1];
+    const genericTarget:Point3=[at[0],at[1]+1.0,at[2]];
+    const to=new Vector3(...(framing?.position ?? (archive ? [-10,5.7,-12.5] : genericPosition)) as Point3);
+    const lookTo=new Vector3(...(framing?.target ?? (archive ? [-10,4.65,-20.7] : genericTarget)) as Point3);
+    portrait.current=id&&p?habitatAgentCamera(id,p):null;
+    if(p)portrait.current?.place(p,to,lookTo);
+    const fovTo=framing?.fov ?? 58;
     if(initialized.current&&!reducedMotion&&!keyboardInput.current){
       // A ResizeObserver update refits the destination of the same command.
       // Start its remaining segment at the current pose, but keep the original
@@ -111,13 +141,16 @@ export function HabitatNavigation({district,focusAgent,overview,overviewRevision
       camera.position.copy(to);controls.current?.target.copy(lookTo);
       if(camera instanceof PerspectiveCamera){camera.fov=fovTo;camera.updateProjectionMatrix();}controls.current?.update();
     }
-    initialized.current=true;last.current=null;
-  },[camera,district,focusAgent,overview,overviewRevision,conversation,size.width,size.height,reducedMotion,active]);
-  useEffect(()=>{last.current=null;},[follow]);
+    initialized.current=true;
+  },[camera,district,focusAgent,overview,waterGarden,overviewRevision,conversation,size.width,size.height,reducedMotion,active]);
   useFrame((_,dt)=>{
     if(!active)return;
-    const travel=transition.current;
+    const travel=transition.current,subject=portrait.current;
+    // Track a moving endpoint throughout the approach, including the last
+    // frame. Only an explicit Follow continues to track after arrival.
+    const p=subject&&(travel||follow===subject.id)?getForumMotion(subject.id):undefined;
     if(travel){
+      if(subject&&p)subject.place(p,travel.to,travel.lookTo,reducedMotion?Infinity:dt);
       // This is a timed camera command, not a physics integrator. Capping dt
       // stretched the 0.85 s action over many seconds on slow native frames.
       travel.elapsed+=dt;const t=Math.min(1,(travel.elapsed-travel.retargetedAt)/(.85-travel.retargetedAt)),ease=t*t*(3-2*t);
@@ -125,7 +158,10 @@ export function HabitatNavigation({district,focusAgent,overview,overviewRevision
       if(camera instanceof PerspectiveCamera){camera.fov=travel.fovFrom+(travel.fovTo-travel.fovFrom)*ease;camera.updateProjectionMatrix();}
       controls.current?.update();if(t===1)transition.current=null;return;
     }
-    if(conversation||!follow||!controls.current)return;const p=getForumMotion(follow);if(!p)return;const next=new Vector3(p.x,p.y+1,p.z);if(last.current){const delta=next.clone().sub(last.current);camera.position.add(delta);controls.current.target.add(delta);}last.current=next;controls.current.update();
+    if(!subject||!p||!controls.current)return;
+    if(manuallyFramed.current)subject.translate(p,camera.position,controls.current.target);
+    else subject.place(p,camera.position,controls.current.target,reducedMotion?Infinity:dt);
+    controls.current.update();
   });
   // ForumCanvasActivity owns hidden-control suspension and restores the prior
   // enabled value. Keep conversation ownership separate from that lifecycle.

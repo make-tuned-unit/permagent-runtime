@@ -1,6 +1,5 @@
 use crate::model::ModelConfig;
 use crate::providers::base::Usage;
-use crate::providers::errors::ProviderError;
 use crate::providers::utils::{is_valid_function_name, sanitize_function_name};
 use anyhow::Result;
 use rmcp::model::{
@@ -331,30 +330,66 @@ pub fn response_to_message(response: Value) -> Result<Message> {
     Ok(Message::new(role, created, content))
 }
 
-/// Extract usage information from Google's API response
-pub fn get_usage(data: &Value) -> Result<Usage> {
-    if let Some(usage_meta_data) = data.get("usageMetadata") {
-        let input_tokens = usage_meta_data
-            .get("promptTokenCount")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as i32);
-        let output_tokens = usage_meta_data
-            .get("candidatesTokenCount")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as i32);
-        let total_tokens = usage_meta_data
-            .get("totalTokenCount")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as i32);
-        Ok(Usage::new(input_tokens, output_tokens, total_tokens))
-    } else {
-        tracing::debug!(
-            "Failed to get usage data: {}",
-            ProviderError::UsageError("No usage data found in response".to_string())
-        );
-        // If no usage data, return None for all values
-        Ok(Usage::new(None, None, None))
+/// Gemini reports cumulative snapshots. Keep the latest count for each field
+/// so a partial final chunk cannot discard an earlier prompt or cache count.
+#[derive(Default)]
+struct GoogleTokenCounts {
+    prompt: Option<i32>,
+    cached: Option<i32>,
+    tool_prompt: Option<i32>,
+    candidates: Option<i32>,
+    thoughts: Option<i32>,
+    total: Option<i32>,
+}
+
+impl GoogleTokenCounts {
+    fn observe(&mut self, data: &Value) {
+        let Some(metadata) = data.get("usageMetadata") else {
+            return;
+        };
+        let count = |key: &str| {
+            metadata
+                .get(key)
+                .and_then(Value::as_u64)
+                .map(|n| i32::try_from(n).unwrap_or(i32::MAX))
+        };
+        self.prompt = count("promptTokenCount").or(self.prompt);
+        self.cached = count("cachedContentTokenCount").or(self.cached);
+        self.tool_prompt = count("toolUsePromptTokenCount").or(self.tool_prompt);
+        self.candidates = count("candidatesTokenCount").or(self.candidates);
+        self.thoughts = count("thoughtsTokenCount").or(self.thoughts);
+        // An earlier snapshot's total may no longer cover the latest counts.
+        self.total = count("totalTokenCount");
     }
+
+    fn into_usage(self) -> Usage {
+        fn combine(a: Option<i32>, b: Option<i32>) -> Option<i32> {
+            match (a, b) {
+                (Some(x), Some(y)) => Some(x.saturating_add(y)),
+                _ => a.or(b),
+            }
+        }
+
+        // https://ai.google.dev/api/generate-content#UsageMetadata
+        // Cached content is a subset of the prompt. Tool results fed back to
+        // the model are additional input, and thinking is billed as output.
+        let input = combine(self.prompt, self.tool_prompt);
+        let output = combine(self.candidates, self.thoughts);
+        let total = self.total.or_else(|| combine(input, output));
+        // An impossible cache subset would erase fresh input and attribute
+        // savings to tokens the caller never sent. Fall back to normal input.
+        let cached = self
+            .cached
+            .filter(|n| self.prompt.is_none_or(|prompt| *n <= prompt));
+        Usage::new(input, output, total).with_cache_tokens(cached, None)
+    }
+}
+
+/// Extract usage information from Google's API response.
+pub fn get_usage(data: &Value) -> Result<Usage> {
+    let mut counts = GoogleTokenCounts::default();
+    counts.observe(data);
+    Ok(counts.into_usage())
 }
 
 pub fn response_to_streaming_message<S>(
@@ -372,7 +407,8 @@ where
     use futures::StreamExt;
 
     try_stream! {
-        let mut final_usage: Option<crate::providers::base::ProviderUsage> = None;
+        let mut counts = GoogleTokenCounts::default();
+        let mut model = None;
         let mut last_signature: Option<String> = None;
         let stream_id = Uuid::new_v4().to_string();
         let mut incomplete_data: Option<String> = None;
@@ -440,13 +476,10 @@ where
                 Err(anyhow::anyhow!("Google API error ({}): {}", status, message))?;
             }
 
-            if let Ok(usage) = get_usage(&chunk) {
-                if usage.input_tokens.is_some() || usage.output_tokens.is_some() {
-                    let model = chunk.get("modelVersion")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown")
-                        .to_string();
-                    final_usage = Some(crate::providers::base::ProviderUsage::new(model, usage));
+            counts.observe(&chunk);
+            if let Some(version) = chunk.get("modelVersion").and_then(Value::as_str) {
+                if model.as_deref() != Some(version) {
+                    model = Some(version.to_owned());
                 }
             }
 
@@ -472,8 +505,10 @@ where
             }
         }
 
-        if let Some(usage) = final_usage {
-            yield (None, Some(usage));
+        let usage = counts.into_usage();
+        if usage.input_tokens.is_some() || usage.output_tokens.is_some() {
+            let model = model.unwrap_or_else(|| "unknown".to_owned());
+            yield (None, Some(crate::providers::base::ProviderUsage::new(model, usage)));
         }
     }
 }
@@ -691,6 +726,89 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(1));
         assert_eq!(usage.output_tokens, Some(2));
         assert_eq!(usage.total_tokens, Some(3));
+        assert_eq!(usage.cache_read_input_tokens, None);
+    }
+
+    #[test]
+    fn google_cache_reads_cannot_include_tool_prompt_tokens() {
+        let usage = get_usage(&json!({
+            "usageMetadata": {
+                "promptTokenCount": 20,
+                "toolUsePromptTokenCount": 10,
+                "cachedContentTokenCount": 25,
+                "candidatesTokenCount": 5
+            }
+        }))
+        .unwrap();
+        assert_eq!(usage.input_tokens, Some(30));
+        assert_eq!(usage.cache_read_input_tokens, None);
+        assert_eq!(usage.total_tokens, Some(35));
+    }
+
+    #[test]
+    fn google_usage_counts_thoughts_even_without_visible_candidates() {
+        let usage = get_usage(&json!({
+            "usageMetadata": {
+                "promptTokenCount": 500,
+                "cachedContentTokenCount": 400,
+                "thoughtsTokenCount": 70
+            }
+        }))
+        .unwrap();
+        assert_eq!(usage.input_tokens, Some(500));
+        assert_eq!(usage.cache_read_input_tokens, Some(400));
+        assert_eq!(usage.cache_write_input_tokens, None);
+        assert_eq!(usage.output_tokens, Some(70));
+        assert_eq!(usage.total_tokens, Some(570));
+
+        let absent = get_usage(&json!({})).unwrap();
+        assert_eq!(absent.input_tokens, None);
+        assert_eq!(absent.output_tokens, None);
+        assert_eq!(absent.total_tokens, None);
+    }
+
+    #[tokio::test]
+    async fn google_stream_bills_cached_prompt_tool_input_and_thoughts_once() {
+        use crate::providers::canonical::{cache_savings_of, cost_breakdown, Pricing};
+        use futures::StreamExt;
+
+        let chunks = [
+            json!({"modelVersion": "gemini-test", "usageMetadata": {
+                "promptTokenCount": 10000, "cachedContentTokenCount": 8000,
+                "thoughtsTokenCount": 1000, "totalTokenCount": 11000
+            }}),
+            json!({"usageMetadata": {
+                "promptTokenCount": 10000, "toolUsePromptTokenCount": 500,
+                "candidatesTokenCount": 100, "thoughtsTokenCount": 1200
+            }}),
+            json!({"usageMetadata": {
+                "candidatesTokenCount": 300, "totalTokenCount": 12000
+            }}),
+        ];
+        let lines = chunks.into_iter().map(|chunk| Ok(format!("data: {chunk}")));
+        let mut stream = Box::pin(response_to_streaming_message(futures::stream::iter(lines)));
+        let (_, provider_usage) = stream.next().await.unwrap().unwrap();
+        assert!(stream.next().await.is_none());
+        let provider_usage = provider_usage.unwrap();
+        assert_eq!(provider_usage.model, "gemini-test");
+        let usage = provider_usage.usage;
+        assert_eq!(usage.input_tokens, Some(10500));
+        assert_eq!(usage.cache_read_input_tokens, Some(8000));
+        assert_eq!(usage.output_tokens, Some(1500));
+        assert_eq!(usage.total_tokens, Some(12000));
+
+        let rates = Pricing {
+            input: Some(2.0),
+            output: Some(10.0),
+            cache_read: Some(0.2),
+            cache_write: None,
+        };
+        let cost = cost_breakdown(&usage, &rates).unwrap();
+        assert!((cost.input_cost - 0.005).abs() < 1e-12);
+        assert!((cost.output_cost - 0.015).abs() < 1e-12);
+        assert!((cost.cache_read_cost - 0.0016).abs() < 1e-12);
+        assert!((cost.total_cost - 0.0216).abs() < 1e-12);
+        assert!((cache_savings_of(&usage, &rates) - 0.0144).abs() < 1e-12);
     }
 
     #[test]

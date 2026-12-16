@@ -1,0 +1,21 @@
+{
+  "api_usd": 0.0,
+  "calls_planned": 68,
+  "files": {
+    "answers.jsonl": "78961f95b07cafd473d0b03e69b5e58c136b7531862731cedf97d92c564dd132",
+    "repair.json": "684482386263a88b536106dedd17f0ac678b21f9c64081fbaa5b9dca0bbfd7b5",
+    "verdicts.jsonl": "fb11b34fcff2729b4ffc3f00a7f107eb11b5b8a8b7023ddcd670b46dbff326e0"
+  },
+  "input_tokens": 159181,
+  "operational_errors": 0,
+  "output_tokens": 20384,
+  "rate": 0.0,
+  "scope": "Post-hoc compact repair study. Includes both rounds. Recorded feedback is reused for replay.",
+  "scorer_sha256": "34f110e3c2aeccd7d82711abd2aa634099b553d88c7822bc314ecb06732abc56",
+  "seconds": 1647.554,
+  "solved": 0,
+  "solved_tasks": [],
+  "tasks": 34,
+  "tokens": 179565,
+  "tokens_per_solve": null
+}

@@ -14,7 +14,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { create } from 'zustand';
 
-const hoisted = vi.hoisted(() => ({ store: null as unknown as ReturnType<typeof makeStore> }));
+const hoisted = vi.hoisted(() => ({ speak: vi.fn(), store: null as unknown as ReturnType<typeof makeStore> }));
 
 function makeStore() {
   return create<{
@@ -43,10 +43,10 @@ vi.mock('../../lib/store', () => {
   hoisted.store = s;
   return { useCommandCenter: s };
 });
-vi.mock('../settings/useSettings', () => ({ usePersona: () => ({ data: undefined }) }));
-vi.mock('../../lib/useVoices', () => ({ useVoicePreview: () => ({ preview: vi.fn(), playingId: null }) }));
+vi.mock('../settings/useSettings', () => ({ usePersona: () => ({ data: { opening_greeting: 'Welcome back' } }) }));
+vi.mock('../../lib/useVoices', () => ({ useVoicePreview: () => ({ preview: hoisted.speak, playingId: null }) }));
 vi.mock('../../lib/speakReplies', () => ({
-  hasSpokenKey: () => true,
+  hasSpokenKey: () => false,
   markReplySpoken: vi.fn(),
   replyDedupeKey: () => 'k',
 }));
@@ -96,11 +96,16 @@ describe('MessageList daemon-auth surface', () => {
   });
 
   it('clears the banner once auth recovers', () => {
+    hoisted.speak.mockClear();
     act(() => { hoisted.store.setState({ daemonAuthError: 'boom' }); });
     act(() => { root.render(<MessageList />); });
     expect(banner()).not.toBeNull();
+    expect(container.textContent).not.toContain('Welcome back');
+    expect(hoisted.speak).not.toHaveBeenCalled();
 
     act(() => { hoisted.store.setState({ daemonAuthError: null }); });
     expect(banner()).toBeNull();
+    expect(container.textContent).toContain('Welcome back');
+    expect(hoisted.speak).toHaveBeenCalledOnce();
   });
 });

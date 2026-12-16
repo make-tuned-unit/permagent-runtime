@@ -1,0 +1,32 @@
+{
+  "gcd": {
+    "baseline": "failed",
+    "cases": 4096,
+    "proposal": "passed",
+    "reference": "passed"
+  },
+  "knapsack": {
+    "baseline": "failed",
+    "cases": 3069,
+    "proposal": "passed",
+    "reference": "passed"
+  },
+  "next_permutation": {
+    "baseline": "failed",
+    "cases": 867,
+    "proposal": "passed",
+    "reference": "passed"
+  },
+  "quicksort": {
+    "baseline": "failed",
+    "cases": 3280,
+    "proposal": "passed",
+    "reference": "passed"
+  },
+  "rpn_eval": {
+    "baseline": "failed",
+    "cases": 4032,
+    "proposal": "passed",
+    "reference": "passed"
+  }
+}

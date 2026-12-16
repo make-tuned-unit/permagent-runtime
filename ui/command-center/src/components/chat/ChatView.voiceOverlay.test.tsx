@@ -110,7 +110,7 @@ it('takes the surface over and says its own words', () => {
   const takeover = container.querySelector<HTMLElement>('[data-testid="voice-orb-takeover"]');
   expect(takeover).toBeTruthy();
   expect(takeover!.textContent).toContain('Say "Hey Henry"');
-  expect(takeover!.textContent).toContain('click anywhere to end the conversation');
+  expect(takeover!.textContent).toContain('Click anywhere to end voice chat');
 });
 
 it('renders no decision card and no approval button anywhere in chat', () => {

@@ -17,6 +17,21 @@ verifies, and installs it, then relaunches. So the *first* install is a website
 arm64 prebuilts and `ort` has no darwin-x64 prebuilt, so there is no honest
 universal build today. The workflow builds `aarch64-apple-darwin`.
 
+## Standalone terminal package
+
+The [terminal guide](scripts/terminal/README.md) also ships inside the ZIP. The macOS workflow packages the exact CLI from the app, checks the architecture, dynamic libraries, signature and version, then installs in an isolated home. It runs the offline developer-tools demo and a scripted `permagent code --auto` decision in a new Git repository, and removes the installation. Signed runs check the Developer ID team and hardened runtime and submit the ZIP for separate notarization. Public releases require a byte-for-byte match after downloading both assets from the draft. Standalone upgrades are manual.
+
+For local testing on Apple silicon, from the repository root run
+
+```sh
+./build_cli.sh --no-default-features --features rustls-tls
+scripts/terminal/test-install.sh
+scripts/terminal/package.sh target/release/permagent target/terminal
+scripts/terminal/smoke.sh target/terminal
+```
+
+Without a required team ID, the package is marked as a local preview. Keep previews out of public releases. Release candidates use the full default feature set.
+
 ## First-run daemon behavior
 
 On a fresh Mac (no daemon on `127.0.0.1:3001` and no
@@ -116,7 +131,8 @@ an agent turn): hardened-runtime issues only show up signed.
 # 1. Bump the version — tauri.conf.json is the source of truth
 #    edit ui/desktop/src-tauri/tauri.conf.json   "version": "1.32.0"
 #    mirror it in ui/desktop/package.json and ui/desktop/src-tauri/Cargo.toml,
-#    then sync the shell lockfile (CI checks it with --locked):
+#    and in the root Cargo.toml [workspace.package]. Refresh both lockfiles.
+cargo update --offline -p permagent-cli
 cargo update -p permagent-app --manifest-path ui/desktop/src-tauri/Cargo.toml
 git commit -am "chore(release): 1.32.0"
 git push
@@ -133,12 +149,12 @@ tagged publish. It uploads to a draft release first, verifies the app and DMG
 signatures, notarization tickets, bundled UI/helper, updater signature, and
 manifest assets, then makes the release public:
 the versioned `.dmg`, the updater `.tar.gz` + `.sig`, `latest.json`, and a
-stable-named `Permagent.dmg`. Installed apps find the new version on their
+stable-named `Permagent.dmg`, plus the standalone ZIP and checksum. Installed apps find the new version on their
 next launch.
 
 After the run, verify the release page has all of: `Permagent.dmg`,
 `Permagent_<version>_aarch64.dmg`, `Permagent.app.tar.gz`, its `.sig`, and
-`latest.json`.
+`latest.json`, `permagent-macos-arm64.zip` and `permagent-macos-arm64.zip.sha256`.
 
 **If the run fails while the release is still a draft:** fix and re-run via
 Actions → Release on the same tag with dry_run unchecked. The workflow refuses

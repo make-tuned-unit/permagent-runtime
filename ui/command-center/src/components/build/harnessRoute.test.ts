@@ -68,6 +68,12 @@ describe('readHarnessLaunchRoute', () => {
 });
 
 describe('formatPricePerMtok', () => {
+  it('distinguishes zero, missing, invalid and tiny prices', () => {
+    expect(formatPricePerMtok('custom', 0, undefined)).toBe('$0.00 in / unknown out per Mtok');
+    expect(formatPricePerMtok('custom', -0.1, 0.000001)).toBe('unknown in / <$0.0001 out per Mtok');
+    expect(formatPricePerMtok('custom', NaN, Infinity)).toBe('no published price');
+  });
+
   it('keeps sub-cent rates visible', () => {
     expect(formatPricePerMtok('deepseek', 0.003, 0.6)).toBe('$0.0030 in / $0.60 out per Mtok');
   });

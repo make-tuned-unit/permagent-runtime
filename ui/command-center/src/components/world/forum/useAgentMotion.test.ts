@@ -51,6 +51,17 @@ describe('motion driver on real signals', () => {
     expect(walk.head.yaw).toBeCloseTo(0, 1);
   });
 
+  it('keeps eye contact across the heading seam and looks up at an elevated viewer', () => {
+    const sim = { ...frame(0).sim, heading: Math.PI - .05 };
+    const look = (x: number, y: number, z: number) => drive('reader', { current: { ...base, selected: true } },
+      1.5, 0, { sim, camera: { x, y, z } }).pose.head;
+    const above = look(-.3, 4, -3);
+    expect(above.yaw).toBeCloseTo(.05 + Math.atan(.1), 2);
+    expect(above.pitch).toBeCloseTo(-.28, 2);
+    expect(look(.3, .1, -3).pitch).toBeCloseTo(.24, 2);
+    for (const x of [-.01,.01]) expect(look(x, 1.6, 3).yaw).toBeCloseTo(0, 3);
+  });
+
   it('an auth-error flip while working stops claiming work but fires no release or gather beat; a selection acks', () => {
     const props = { current: { ...base, hud: 'working', live: true } }; const d = createAgentMotionDriver('reader', 0, props); let t = 0;
     let lean = 0;

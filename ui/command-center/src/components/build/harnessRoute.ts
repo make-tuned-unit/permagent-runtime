@@ -11,11 +11,13 @@
  * one the user chose.
  */
 import { useEffect, useState } from 'react';
+import { fmtUsd } from '../../lib/costMeter';
 import { api, type ResolvedModelRoute, type ResolvedWorkerRoute } from '../../lib/api';
 
-export interface HarnessLaunchRoute {
+export interface HarnessLaunchRoute extends ResolvedModelRoute {
   /** `provider/model` the coordinator starts on. */
   runs: string;
+  declinedFallback: string | null;
   /** `provider/model` the user's config asked for, when the daemon reports it. */
   requested: string | null;
   /** True when what runs is not what the user chose. */
@@ -28,14 +30,13 @@ export interface HarnessLaunchRoute {
   workers: string[];
 }
 
-const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio', 'llamacpp', 'local']);
-
-function perMtok(n: number): string {
-  // Two decimals for ordinary prices; more for sub-cent rates so $0.003
-  // does not print as $0.00.
-  if (n > 0 && n < 0.01) return `$${n.toFixed(4)}`;
-  return `$${n.toFixed(2)}`;
+// Chat and Harness share model_roles.rs precedence. Either key can
+// explicitly disable the override, even when the other key is stale.
+export function usesSessionModel(provider: string | null, model: string | null) {
+  return [provider, model].some(key => ['session', 'off', 'none'].includes(key?.trim().toLowerCase() ?? ''));
 }
+
+const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio', 'llamacpp', 'local']);
 
 /** Pure: a route's published price per million tokens, in words. */
 export function formatPricePerMtok(
@@ -43,11 +44,11 @@ export function formatPricePerMtok(
   input: number | null | undefined,
   output: number | null | undefined,
 ): string {
-  const i = typeof input === 'number' && Number.isFinite(input) ? input : null;
-  const o = typeof output === 'number' && Number.isFinite(output) ? output : null;
-  if (i !== null && o !== null) return `${perMtok(i)} in / ${perMtok(o)} out per Mtok`;
-  if (i !== null) return `${perMtok(i)} in per Mtok`;
-  if (o !== null) return `${perMtok(o)} out per Mtok`;
+  const i = typeof input === 'number' && Number.isFinite(input) && input >= 0 ? input : null;
+  const o = typeof output === 'number' && Number.isFinite(output) && output >= 0 ? output : null;
+  if (i !== null || o !== null) {
+    return `${i === null ? 'unknown' : fmtUsd(i)} in / ${o === null ? 'unknown' : fmtUsd(o)} out per Mtok`;
+  }
   if (LOCAL_PROVIDERS.has(provider.trim().toLowerCase())) return 'local — no per-token price';
   return 'no published price';
 }
@@ -77,6 +78,10 @@ export function readHarnessLaunchRoute(cfg: unknown): HarnessLaunchRoute | null 
     .map((w) => `${w.role}: ${w.provider}/${w.model} (${formatPricePerMtok(w.provider, w.input_usd_per_mtok, w.output_usd_per_mtok)})`);
   return {
     runs,
+    provider: h.provider,
+    model: h.model,
+    source: typeof h.source === 'string' ? h.source : '',
+    declinedFallback: typeof h.declined_fallback === 'string' ? h.declined_fallback.trim() || null : null,
     requested,
     // An older daemon without requested_* falls back to its source label.
     differsFromChosen: requested !== null ? requested !== runs : h.source === 'coordinator_fallback',
@@ -98,22 +103,25 @@ export function harnessLaunchLine(route: HarnessLaunchRoute): string {
 /** Pure: the longer tooltip text — line, reason, workers. */
 export function harnessLaunchDetail(route: HarnessLaunchRoute): string {
   const lines = [`Coordinator ${harnessLaunchLine(route)}.`];
-  if (route.notice) lines.push(route.notice + '.');
+  if (route.notice) lines.push(route.notice);
+  if (route.declinedFallback) lines.push(`Provider switch blocked: ${route.declinedFallback}.`);
   if (route.workers.length > 0) {
-    lines.push(`Worker roles: ${route.workers.join('; ')}. Other roles run on the coordinator.`);
+    lines.push(`Configured worker roles: ${route.workers.join('; ')}.`);
   } else {
-    lines.push('No worker roles are configured, so every step runs on the coordinator.');
+    lines.push('No worker overrides reported.');
   }
+  lines.push('Unassigned roles may be routed automatically when work is delegated.');
   return lines.join(' ');
 }
 
 /** `GET /config` once per mount (and again whenever `refreshKey` changes, e.g.
  *  after the user saves a new harness model) → the launch route. `null` until
  *  read, or on an old daemon / an unreachable one. */
-export function useHarnessLaunchRoute(refreshKey?: string): HarnessLaunchRoute | null {
+export function useHarnessLaunchRoute(refreshKey?: number): HarnessLaunchRoute | null {
   const [route, setRoute] = useState<HarnessLaunchRoute | null>(null);
   useEffect(() => {
     let live = true;
+    setRoute(null);
     // `Promise.resolve().then` so a missing/mocked `getConfig` rejects
     // instead of throwing inside the effect.
     Promise.resolve()

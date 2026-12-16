@@ -1,0 +1,21 @@
+{
+  "is_valid_parenthesization": {
+    "exit": 0,
+    "stderr": [
+      "offline edits tried 7 \u00b7 tests 3 \u00b7 trying one local suggestion",
+      "qwen2.5-coder:7b \u00b7 1448 input \u00b7 9 output",
+      "Verified proposal \u00b7 passed twice \u00b7 review only"
+    ],
+    "patch_sha256": "a9ec58c1f3bfe88c9ed22e86f0a52a8c7ca1035c0872cd90dd0fa037434aad82"
+  },
+  "detect_cycle": {
+    "exit": 1,
+    "stderr": [
+      "offline edits tried 0 \u00b7 tests 6 \u00b7 trying one local suggestion",
+      "qwen2.5-coder:7b \u00b7 1404 input \u00b7 10 output",
+      "Rejected a change to a function signature or return path."
+    ],
+    "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "binary_sha256": "db8e327517a866e80dd7046699196dfd735ab1cf64879601e769c12155cea1e6"
+}

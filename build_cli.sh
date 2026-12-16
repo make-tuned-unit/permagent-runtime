@@ -1,4 +1,5 @@
-#!/bin/bash
-export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
-cargo build --release -p permagent-cli 2>&1 | tail -60
-echo "EXIT_CODE=$?"
+#!/usr/bin/env bash
+# Build just the terminal client and propagate Cargo's exit status.
+set -euo pipefail
+cd "$(dirname "$0")"
+exec cargo build --locked --release -p permagent-cli --bin permagent "$@"

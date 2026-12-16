@@ -1761,14 +1761,18 @@ function _syncCssVars() {
   // The accessibility state, as attributes stylesheets can key on (A9). CSS
   // cannot see Reduce Transparency at all in WebKit, and Increase Contrast
   // may arrive natively, so both are mirrored here from the one place that
-  // knows. `'true'`/`'false'`, like useTheme's `data-reduce-motion`.
+  // knows. CSS-only motion primitives also follow the in-app motion setting.
   const ds = document.documentElement.dataset;
-  ds.reduceTransparency = getReduceTransparency() ? 'true' : 'false';
-  ds.increaseContrast = getIncreaseContrast() ? 'true' : 'false';
+  const motion = String(getReduceMotion());
+  const flat = getReduceTransparency();
+  const contrast = getIncreaseContrast();
+  if (ds.reduceMotion !== motion) ds.reduceMotion = motion;
+  ds.reduceTransparency = String(flat);
+  ds.increaseContrast = String(contrast);
   // Native glass: the canvas is a tint over the window material (the wallpaper
   // reads through) in the normal state; Reduce Transparency and Increase
   // Contrast keep the opaque field. Only read under html.native-vibrancy.
-  ds.nativeGlass = !getReduceTransparency() && !getIncreaseContrast() ? 'true' : 'false';
+  ds.nativeGlass = String(!flat && !contrast);
   // Glass tiers for stylesheets (A5): `--pa-glass-<tier>-{bg,filter,shadow}`,
   // already collapsed to the flat surface with no filter under Reduce
   // Transparency — a CSS file cannot call getReduceTransparency().
@@ -1776,7 +1780,7 @@ function _syncCssVars() {
   // read by rules gated on `html.native-vibrancy`, so a browser never sees
   // them. Reduce Transparency wins over Increase Contrast: both turn the field
   // off, but only RT also drops the translucent fill.
-  const planeState: PlaneState = getReduceTransparency() ? 'opaque' : getIncreaseContrast() ? 'contrast' : 'glass';
+  const planeState: PlaneState = flat ? 'opaque' : contrast ? 'contrast' : 'glass';
   root.setProperty('--pa-canvas-inset', `${GLASS_INSET}px`);
   root.setProperty('--pa-canvas-radius', `${concentric(WINDOW_RADIUS, GLASS_INSET)}px`);
   root.setProperty('--pa-titlebar-h', `${shell.titlebar}px`);
@@ -1801,7 +1805,6 @@ function _syncCssVars() {
   root.setProperty('--pa-canvas-tint', canvasTintCss(_activeTheme));
   root.setProperty('--field-over-native', planeState === 'glass' ? fieldOverNativeCss(_activeTheme) : canvasTintCss(_activeTheme));
   const glass = getThemedGlass();
-  const flat = getReduceTransparency();
   for (const tier of ['control', 'bar', 'panel'] as const) {
     root.setProperty(`--pa-glass-${tier}-bg`, flat ? glass[tier].opaque : glass[tier].background);
     root.setProperty(`--pa-glass-${tier}-filter`, flat ? 'none' : glass[tier].backdropFilter);
@@ -1867,6 +1870,15 @@ function _reloadAppearanceFromStorage() {
     normalizeThemePref(_get('permagent-theme', 'dark')),
     clampTextScale(parseFloat(_get('permagent-text-scale', '1'))),
   );
+  _syncMotionPreference();
+}
+
+// A webview may miss storage events while hidden. Check the effective value
+// on wake too, including an OS change when no app override is stored.
+function _syncMotionPreference() {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion !== String(getReduceMotion())) {
+    _notify();
+  }
 }
 
 /** A Tauri event payload, validated: anything malformed is ignored. */
@@ -1883,7 +1895,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key === 'permagent-theme') _applyAppearance(normalizeThemePref(e.newValue));
     if (e.key === 'permagent-text-scale') _applyAppearance(undefined, clampTextScale(parseFloat(e.newValue ?? '1')));
+    if (e.key === 'permagent-reduce-motion' || e.key === null) _syncMotionPreference();
   });
+  window.matchMedia?.('(prefers-reduced-motion: reduce)')?.addEventListener?.('change', _syncMotionPreference);
   window.addEventListener('focus', _reloadAppearanceFromStorage);
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {

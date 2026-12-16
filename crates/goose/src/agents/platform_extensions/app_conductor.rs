@@ -174,6 +174,7 @@ const ITEM_CATALOG: &[(&str, &str)] = &[
 ];
 
 const PROJECT_SECTIONS: &[&str] = &["overview", "details", "kanban", "notes"];
+const AUTOMATE_SECTIONS: &[&str] = &["automations", "create", "activity", "skills"];
 const FINANCE_SECTIONS: &[&str] = &["household", "holdings", "research"];
 const HOME_CARD_TYPES: &[&str] = &[
     "decisions",
@@ -250,6 +251,15 @@ fn validate_navigation_section(
     }
     if tool == "dashboard" && section != "overview" && !HOME_CARD_TYPES.contains(&section) {
         return Err(format!("Home sections: overview (collapse focus), {}. A card must already be visible in the current layout.", HOME_CARD_TYPES.join(", ")));
+    }
+    if tool == "automate" && !AUTOMATE_SECTIONS.contains(&section) {
+        return Err(format!(
+            "Automate sections: {}.",
+            AUTOMATE_SECTIONS.join(", ")
+        ));
+    }
+    if tool == "meetings" {
+        return Err("Meetings opens the library without a section.".into());
     }
     if tool == "finance" && !FINANCE_SECTIONS.contains(&section) {
         return Err(format!(
@@ -614,6 +624,9 @@ impl AppConductorClient {
                  it rendered; request acceptance and rendered-state confirmation are different. \
                  If the user asked for a walkthrough or tour, explain the tab directly in \
                  concise plain text — there is no separate tour-playback tool.\n\n\
+                 Meetings opens the meeting library. For recording setup use app_action record open. \
+                 Automate sections are automations, create (opens the editor without scheduling), \
+                 activity (run history), and skills. Never claim a job was created by navigation. \
                  Home is the Dashboard; History opens the records destination. \
                  Home section overview collapses focus; a bundled card type such as calendar, \
                  decisions, todos, today_focus or weather focuses that existing visible card. \
@@ -752,6 +765,12 @@ mod tests {
             assert!(validate_navigation_section("world", Some(place), None).is_ok());
         }
         assert!(validate_navigation_section("world", Some("teleport-anywhere"), None).is_err());
+        for area in AUTOMATE_SECTIONS {
+            assert!(validate_navigation_section("automate", Some(area), None).is_ok());
+        }
+        assert!(validate_navigation_section("automate", Some("run"), None).is_err());
+        assert!(validate_navigation_section("meetings", None, None).is_ok());
+        assert!(validate_navigation_section("meetings", Some("record"), None).is_err());
         for area in FINANCE_SECTIONS {
             assert!(validate_navigation_section("finance", Some(area), None).is_ok());
         }

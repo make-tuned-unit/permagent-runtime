@@ -196,6 +196,7 @@ enum StreamEvent {
     },
     Complete {
         total_tokens: Option<i32>,
+        status: &'static str,
     },
 }
 
@@ -453,6 +454,15 @@ fn detach_from_closed_terminal() {
         unsafe {
             libc::dup2(null.as_raw_fd(), target);
         }
+    }
+}
+
+/// A stream can end normally after a typed refusal. Keep the historical
+/// success spelling, and expose the same failures as the headless exit code.
+fn machine_turn_status(observed: Option<&str>) -> &'static str {
+    match spend_announce::classify_terminal_result(&Ok(()), observed) {
+        "succeeded" => "completed",
+        other => other,
     }
 }
 
@@ -2262,7 +2272,29 @@ impl CliSession {
             )
             .await;
         match run_outcome::run_verdict(&outcomes, auto_land) {
-            run_outcome::RunVerdict::Success => Ok(()),
+            run_outcome::RunVerdict::Success => {
+                // The coordinator may need a decision before it can create
+                // even the first goal. Only consider this invocation's rows,
+                // and exclude questions already answered by headless policy.
+                let mut pending = Vec::new();
+                for id in permagent::receipts::session_decisions(&self.session_id) {
+                    let decision = permagent::decisions::get_decision(&pool, &id)
+                        .await
+                        .map_err(anyhow::Error::msg)?
+                        .ok_or_else(|| anyhow::anyhow!("Cannot verify decision {id}"))?;
+                    if decision.status == "open" {
+                        // A provider may supply the headline. Escape controls
+                        // before rendering it in a terminal or build log.
+                        pending.push(format!("{id} — {:?}", decision.headline));
+                    }
+                }
+                if !pending.is_empty() {
+                    return Err(anyhow::Error::new(run_outcome::HeadlessAwaitingReview {
+                        summary: format!("open coordinator decisions\n  {}", pending.join("\n  ")),
+                    }));
+                }
+                Ok(())
+            }
             run_outcome::RunVerdict::AwaitingReview => {
                 Err(anyhow::Error::new(run_outcome::HeadlessAwaitingReview {
                     summary: run_outcome::tally(&outcomes),
@@ -2899,31 +2931,7 @@ impl CliSession {
             return Err(e);
         }
 
-        if is_json_mode {
-            let metadata = match self
-                .agent
-                .config
-                .session_manager
-                .get_session(&self.session_id, false)
-                .await
-            {
-                Ok(session) => JsonMetadata {
-                    total_tokens: session.total_tokens,
-                    status: "completed".to_string(),
-                },
-                Err(_) => JsonMetadata {
-                    total_tokens: None,
-                    status: "completed".to_string(),
-                },
-            };
-            let json_output = JsonOutput {
-                messages: self.messages.messages().to_vec(),
-                metadata,
-            };
-            let rendered = serde_json::to_string_pretty(&json_output)?;
-            println!("{}", rendered);
-            return Ok(());
-        } else if is_stream_json_mode {
+        if is_json_mode || is_stream_json_mode {
             let total_tokens = self
                 .agent
                 .config
@@ -2932,7 +2940,25 @@ impl CliSession {
                 .await
                 .ok()
                 .and_then(|s| s.total_tokens);
-            emit_stream_event(&StreamEvent::Complete { total_tokens });
+            let status = harness_telemetry.as_ref().map_or("completed", |telemetry| {
+                machine_turn_status(telemetry.terminal_result().as_deref())
+            });
+            if is_json_mode {
+                let json_output = JsonOutput {
+                    messages: self.messages.messages().to_vec(),
+                    metadata: JsonMetadata {
+                        total_tokens,
+                        status: status.to_owned(),
+                    },
+                };
+                let rendered = serde_json::to_string_pretty(&json_output)?;
+                println!("{}", rendered);
+            } else {
+                emit_stream_event(&StreamEvent::Complete {
+                    total_tokens,
+                    status,
+                });
+            }
         } else {
             println!();
         }
@@ -3932,6 +3958,32 @@ mod tests {
     use permagent::config::ExtensionConfig;
     use std::time::Duration;
     use test_case::test_case;
+
+    #[test]
+    fn machine_output_reports_the_terminal_outcome_after_a_normal_stream_end() {
+        for (observed, expected) in [
+            (Some("succeeded"), "completed"),
+            (Some("failed"), "failed"),
+            (Some("timeout"), "timeout"),
+            (Some("denied"), "denied"),
+            (Some("cancelled"), "cancelled"),
+            (None, "unknown"),
+        ] {
+            let status = machine_turn_status(observed);
+            let event = StreamEvent::Complete {
+                total_tokens: Some(1636),
+                status,
+            };
+            let json = serde_json::to_value(event).unwrap();
+            assert_eq!(json["status"], expected);
+            assert_eq!(json["total_tokens"], 1636);
+            let terminal = spend_announce::classify_terminal_result(&Ok(()), observed);
+            assert_eq!(
+                headless_response_result(Ok(()), terminal).is_ok(),
+                status == "completed"
+            );
+        }
+    }
 
     #[test]
     fn typed_agent_outcome_controls_headless_result() {

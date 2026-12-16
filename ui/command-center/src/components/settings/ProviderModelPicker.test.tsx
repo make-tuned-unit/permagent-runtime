@@ -49,6 +49,19 @@ describe('ProviderModelPicker', () => {
     expect(onChange).toHaveBeenCalledWith({ provider: 'anthropic', model: 'fetched-model' });
   });
 
+  it('marks only the session action current when the other role key still names a model', async () => {
+    await act(async () => {
+      root.render(<ProviderModelPicker value={{ provider: 'openai', model: 'gpt-5' }}
+        sessionActive onChange={vi.fn()} onUseSession={vi.fn()} />);
+    });
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup]')!;
+    expect(trigger.textContent).toBe('Use session model');
+    await act(async () => { trigger.click(); });
+    const current = document.querySelectorAll('[role="menuitem"][aria-current="true"]');
+    expect(current).toHaveLength(1);
+    expect(current[0].textContent).toContain('Use session model');
+  });
+
   it('offers session action and labels known models as fallback when fetch fails', async () => {
     const onUseSession = vi.fn(); getProviderModels.mockRejectedValueOnce(new Error('offline'));
     await act(async () => { root.render(<ProviderModelPicker value={{ provider: null, model: null }} onChange={vi.fn()} onUseSession={onUseSession} />); });

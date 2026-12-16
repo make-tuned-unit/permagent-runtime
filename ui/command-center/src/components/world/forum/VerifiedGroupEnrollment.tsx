@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { AgentPassport } from './AgentPassport';
+import { forgetPassport } from '../../../services/passportWallet';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../../common/Button';
 import { Select, TextArea, TextField } from '../../common/Field';
 import { Toggle } from '../../common/Toggle';
@@ -16,7 +18,13 @@ import type { MeshRoomController } from './meshRoom';
 import { MeshRunnerConnection } from './MeshRunnerConnection';
 
 /** Explicit local group administration; package exchange is manual and out of band. */
-export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) {
+export function VerifiedGroupEnrollment({ room, request = 0 }: { room: MeshRoomController; request?: number }) {
+  const enrollment = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!request || !enrollment.current) return;
+    enrollment.current.open = true;
+    enrollment.current.querySelector('summary')?.focus();
+  }, [request]);
   const { colors } = useTheme();
   const [groups, setGroups] = useState<VerifiedGroupRecord[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -92,9 +100,14 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
     setSelectedId(id);
   };
 
-  return <details className="forum-verified-enrollment">
+  return <details ref={enrollment} className="forum-verified-enrollment">
     <summary>Verified groups</summary>
-    <p>The group owner approves each device and must be online to verify a new room. Guests can join for presence. A verified room also supports private text.</p>
+    <p>Permagent ID uses a key on this device. A group owner approves each device and joins each new room to confirm the roster.</p>
+    <ol className="agora-steps">
+      <li>Create a group or import the owner’s setup.</li>
+      <li>Compare the owner and issuer fingerprints over a separate trusted channel. Exchange the enrollment request and approval privately.</li>
+      <li>Select the enrolled peer on both devices before exchanging room codes.</li>
+    </ol>
     {!storageSupported && <p role="status">Device keys need browser storage. Open this page in a browser with IndexedDB enabled to join a verified group.</p>}
     {status && <p role="status" className="forum-enrollment-feedback">{status}</p>}
     {error && <p role="alert" className="forum-enrollment-feedback">{error}</p>}
@@ -146,6 +159,8 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
       </div>
     </details>
     {selected && <>
+      <AgentPassport key={selected.groupId + selected.localDeviceKeyId + selected.membershipEpoch}
+        target={{ groupId: selected.groupId, agentId: selected.localAgentId, deviceKeyId: selected.localDeviceKeyId }} />
       <details className="forum-enrollment-task"><summary>Group identity</summary>
         <p>{storedTrustAssurance(selected)}</p>
         <dl className="forum-enrollment-keys"><dt>Owner fingerprint</dt><dd>{selected.ownerKeyId}</dd><dt>Issuer fingerprint</dt><dd>{selected.issuerKeyId}</dd></dl>
@@ -280,6 +295,7 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
         room.leave();
         room.configureVerifiedIdentity(null);
         await deleteVerifiedGroup(selected.groupId); clearExchange(); await refresh();
+        forgetPassport(selected.groupId);
         setPeerDeviceKeyId(''); setStatus('Deleted this group from this browser profile.');
       })}>Delete this local group</Button>
       </details>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { api, type OwnerResponse } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 
@@ -19,13 +19,19 @@ export function useOwner() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const readVersion = useRef(0);
+  const writing = useRef(false);
   const load = useCallback(async () => {
+    if (writing.current) return;
+    const version = ++readVersion.current;
     try {
       const res = await api.getOwner();
+      if (version !== readVersion.current) return;
       ownerCache = res;
       setData(res);
       setError(null);
     } catch {
+      if (version !== readVersion.current) return;
       setError('Failed to load owner info');
     }
     setLoading(false);
@@ -40,6 +46,7 @@ export function useOwner() {
 
   /** Retry a failed initial load. */
   const reload = useCallback(async () => {
+    if (writing.current) return;
     setLoading(true);
     await load();
   }, [load]);
@@ -51,19 +58,24 @@ export function useOwner() {
   const save = useCallback(async (update: {
     display_name?: string | null; email?: string | null; linked_person_id?: string | null;
   }): Promise<boolean> => {
+    if (writing.current) return false;
+    writing.current = true;
+    ++readVersion.current;
+    setLoading(false);
     setSaving(true);
     setError(null);
     try {
       const saved = await api.putOwner(update);
       ownerCache = saved;
       setData(saved);
-      setSaving(false);
       return true;
     } catch (e) {
       const message = e instanceof Error ? e.message : '';
       setError(message || 'Failed to save owner info');
-      setSaving(false);
       return false;
+    } finally {
+      writing.current = false;
+      setSaving(false);
     }
   }, []);
 

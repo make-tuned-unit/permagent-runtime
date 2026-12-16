@@ -23,10 +23,8 @@
  * turns `.pa-enter` into a static state in index.css.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { FiMessageCircle } from 'react-icons/fi';
-import { font, radius, shape, space, surfaceMotion, tabularNums, textSize, type } from '../../styles/tokens';
+import { font, radius, space, surfaceMotion, tabularNums, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { Slab } from '../common/Slab';
 import { Button } from '../common/Button';
 import { apiFetch, type SpendSnapshot } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
@@ -192,54 +190,52 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
       </div>
 
       {(insights?.watcherInsight || watcherInsightFailed) && (
-        <Slab
-          as="section"
+        <section
           aria-label="Daily Watcher insight"
           data-testid="home-watcher-insight"
-          padding={space.lg}
           className={enterClass(first)}
-          style={{ ...enterStyle(first, 1), marginBottom: space.xl, borderRadius: shape.card }}
+          style={{ ...enterStyle(first, 1), display: 'flex', flexWrap: 'wrap', alignItems: 'baseline',
+            columnGap: space.lg, rowGap: space.xs, paddingBlock: space.md, marginBottom: showHero ? space.lg : 0 }}
         >
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md, marginBottom: space.xs }}>
-            <strong style={{ fontFamily: font.display, fontSize: textSize.body, color: colors.text }}>The Watcher</strong>
-            <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>Daily insight</span>
-          </div>
-          {watcherInvalid ? (
-            <p data-testid="home-watcher-error" role="status" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
-              Couldn’t verify the latest Watcher insight timestamp.
-            </p>
-          ) : watcherInsightFailed ? (
-            <>
+          <span style={{ color: colors.textMuted, fontSize: textSize.caption, fontWeight: 600 }}>Watcher</span>
+          <div style={{ flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>
+            {watcherInvalid ? (
               <p data-testid="home-watcher-error" role="status" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
-                {watcherLatest
-                  ? `Couldn’t refresh today’s Watcher insight. Showing the last confirmed observation from ${formatWatcherDate(watcherLatest.createdAt)}.`
-                  : 'Couldn’t load today’s Watcher insight. No confirmed observation is available.'}
+                Couldn’t verify the date of the latest update.
               </p>
-              {watcherLatest && (
-                <p data-testid="home-watcher-stale-text" style={{ margin: `${space.xs}px 0 0`, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+            ) : watcherInsightFailed ? (
+              <>
+                <p data-testid="home-watcher-error" role="status" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+                  {watcherLatest
+                    ? `Couldn’t refresh. Last updated ${formatWatcherDate(watcherLatest.createdAt)}.`
+                    : 'Couldn’t load today’s update.'}
+                </p>
+                {watcherLatest && (
+                  <p data-testid="home-watcher-stale-text" style={{ margin: `${space.xs}px 0 0`, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+                    {watcherLatest.text}
+                  </p>
+                )}
+              </>
+            ) : watcherIsToday && watcherLatest ? (
+              <>
+                <p data-testid="home-watcher-text" style={{ margin: `0 0 ${space.xs}px`, fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5, color: colors.text }}>
                   {watcherLatest.text}
                 </p>
-              )}
-            </>
-          ) : watcherIsToday && watcherLatest ? (
-            <>
-              <p data-testid="home-watcher-text" style={{ margin: `0 0 ${space.xs}px`, fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5, color: colors.text }}>
-                {watcherLatest.text}
+                <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>
+                  {`${watcherLatest.projectName} · ${formatWatcherDate(watcherLatest.createdAt)}`}
+                </div>
+              </>
+            ) : watcherLatest ? (
+              <p data-testid="home-watcher-quiet" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+                No new insight today. Last updated {formatWatcherDate(watcherLatest.createdAt)}.
               </p>
-              <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>
-                {`${watcherLatest.projectName} · ${formatWatcherDate(watcherLatest.createdAt)}`}
-              </div>
-            </>
-          ) : watcherLatest ? (
-            <p data-testid="home-watcher-quiet" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
-              No new insight today. Last insight: {formatWatcherDate(watcherLatest.createdAt)}.
-            </p>
-          ) : (
-            <p data-testid="home-watcher-quiet" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
-              No Watcher insight yet.
-            </p>
-          )}
-        </Slab>
+            ) : (
+              <p data-testid="home-watcher-quiet" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+                No updates yet.
+              </p>
+            )}
+          </div>
+        </section>
       )}
 
       {showHero && lead && (
@@ -296,29 +292,25 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
       )}
 
       {brandNew && (
-        <Slab
-          as="section"
-          aria-label="Nothing yet"
+        <section
+          aria-label="Recent work"
           data-testid="home-empty"
-          padding={space.huge * 1.5}
           className={enterClass(first)}
-          style={{ ...enterStyle(first, 1), display: 'flex', alignItems: 'center', gap: space.xxl, flexWrap: 'wrap', borderRadius: shape.card }}
+          style={{ ...enterStyle(first, 1), display: 'flex', alignItems: 'center', flexWrap: 'wrap',
+            gap: space.lg, paddingBlock: space.xl, borderTop: '1px solid ' + colors.border }}
         >
-          <div style={{ flex: '1 1 320px', minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: space.md, color: colors.textMuted, marginBottom: space.md }}>
-              <FiMessageCircle size={16} aria-hidden />
-            </div>
-            <div style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, letterSpacing: '-0.015em', color: colors.text }}>
-              {agentName} will report here
-            </div>
-            <p style={{ margin: `${space.md}px 0 0`, fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5, color: colors.textMuted, maxWidth: 520 }}>
-              Ask for something and hand it off. What your agents did, found and need from you shows up on this page.
+          <div style={{ flex: '1 1 280px', minWidth: 0 }}>
+            <h3 style={{ margin: 0, fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, color: colors.text }}>
+              Recent work
+            </h3>
+            <p style={{ margin: `${space.xs}px 0 0`, fontSize: textSize.body, lineHeight: 1.5, color: colors.textMuted }}>
+              Tasks and requests for approval will appear here.
             </p>
           </div>
           <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={onChat}>
             Chat with {agentName}
           </Button>
-        </Slab>
+        </section>
       )}
     </section>
   );

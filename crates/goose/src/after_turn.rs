@@ -3990,7 +3990,7 @@ pub const FIRST_EDIT_NUDGE_TURN: u32 = 8;
 pub struct TurnProgress {
     /// A file-writing tool call ([`is_mutating_tool_name`]) succeeded.
     pub mutated: bool,
-    /// A verify call returned an authoritative, non-vacuous pass.
+    /// New verification evidence, from a genuine verify pass or a shell test.
     pub verified: bool,
     /// The runaway-loop guard blocked a call this turn.
     pub guard_blocked: bool,
@@ -4015,9 +4015,8 @@ pub fn turn_progress(messages: &[Message]) -> TurnProgress {
 /// [`turn_progress`], reading this turn's `shell` results in `dir` (the
 /// worker's worktree) and counting a recognised test run that passed as
 /// verification progress (`developer::verify::shell_run_counts_as_verification_progress`).
-/// `seen` holds the progress keys (`ShellObservedEvidence::progress_key`)
-/// already counted in this session: the same command with the same result,
-/// re-run on a later turn, counts once.
+/// `seen` holds progress keys already counted in this session. The same shell
+/// evidence or native check on the same unchanged target counts once.
 pub fn turn_progress_with_shell_runs(
     messages: &[Message],
     dir: Option<&std::path::Path>,
@@ -4047,12 +4046,7 @@ pub fn turn_progress_for_worker(
     // `scan_verify_positions` already drops a successful "no change" result
     // (`developer::edit::is_no_change_result`).
     let mutated = positions.last_mutation.is_some();
-    // Every signal that proves this turn checked the work: a genuine verify
-    // pass, or (2026-09-29, M3) a recognised test run through the shell that
-    // passed and has not been counted before.
-    let verify_passed = positions.last_verify.is_some() && !positions.vacuous_pass;
-    let shell_verified = shell_runs_count_as_progress(messages, dir, seen, real_work);
-    let verified = verify_passed || shell_verified;
+    let verified = verification_progress(messages, &positions, dir, seen, real_work);
     let committed = real_work && shell_commits_count_as_progress(messages, seen);
     TurnProgress {
         mutated,
@@ -4381,23 +4375,61 @@ pub fn wall_reserve_stop_notice(
     })
 }
 
-/// Whether any `shell` result in `messages` is a recognised test run that
-/// counts as verification progress and whose progress key is new to `seen`
-/// (every new key is recorded). H4 (2026-11-06): with `real_work`, a
-/// recognised check that passed without a parsable summary
-/// ([`shell_check_passed`]) counts too.
-fn shell_runs_count_as_progress(
+const VERIFY_PROGRESS_PREFIX: &str = "native-verify\0";
+
+/// Identify what passed, independent of invocation IDs, elapsed time and
+/// human-readable output. Older observations without a tree or command
+/// retain their previous credit: we cannot prove they are repeats.
+fn verify_progress_key(
+    call: &rmcp::model::CallToolRequestParams,
+    result: &rmcp::model::CallToolResult,
+) -> Option<String> {
+    let observation = result.structured_content.as_ref()?;
+    let tree = observation.get("tree_hash_at_pass")?.as_str()?;
+    let command = observation.get("command")?.as_str()?.trim();
+    if tree.is_empty() || command.is_empty() {
+        return None;
+    }
+    let arg = |key: &str| call.arguments.as_ref()?.get(key);
+    let path = arg("path").and_then(|v| v.as_str()).unwrap_or(".");
+    let scope = arg("scope").and_then(|v| v.as_str()).unwrap_or("auto");
+    let mut files = ["changed_paths", "files", "changed_files"]
+        .into_iter()
+        .find_map(arg)
+        .and_then(|v| v.as_array())
+        .map(|paths| paths.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
+    if let Some(paths) = &mut files {
+        paths.sort_unstable();
+        paths.dedup();
+    }
+    let target = serde_json::json!([tree, command, path, scope, files]);
+    Some(format!("{VERIFY_PROGRESS_PREFIX}{target}"))
+}
+
+/// Count each new check for the turn budget only. Check execution and the
+/// completion guard still see every observation, including a repeated pass.
+fn verification_progress(
     messages: &[Message],
+    positions: &VerifyPositions,
     dir: Option<&std::path::Path>,
     seen: &mut std::collections::HashSet<String>,
     real_work: bool,
 ) -> bool {
     use crate::agents::platform_extensions::developer::verify;
+    use crate::agents::platform_extensions::orchestrator::is_verify_tool_name;
     use crate::conversation::message::{tool_requests_by_id, MessageContent};
     let requests = tool_requests_by_id(messages.iter().flat_map(|msg| &msg.content));
     let mut counted = false;
+    let mut index = 0;
     for msg in messages {
         for content in &msg.content {
+            index += 1;
+            if positions.last_mutation == Some(index) {
+                // The recorded tree hash excludes untracked files. A real
+                // write to one must still make the next check count. Reset at
+                // the response position so edits and checks can share a turn.
+                seen.retain(|key| !key.starts_with(VERIFY_PROGRESS_PREFIX));
+            }
             let MessageContent::ToolResponse(resp) = content else {
                 continue;
             };
@@ -4410,6 +4442,16 @@ fn shell_runs_count_as_progress(
             let Ok(result) = resp.tool_result.as_ref() else {
                 continue;
             };
+            if is_verify_tool_name(call.name.as_ref()) {
+                if !positions.vacuous_pass
+                    && positions.last_verify.is_some_and(|last| index <= last)
+                    && verify::is_genuine_pass(result)
+                    && verify_progress_key(call, result).is_none_or(|key| seen.insert(key))
+                {
+                    counted = true;
+                }
+                continue;
+            }
             let Some((command, exit_code, output)) = shell_call_parts(call, result) else {
                 continue;
             };
@@ -5224,6 +5266,115 @@ mod worker_turn_budget_tests {
         assert_eq!(turn_progress(&[nudge]), TurnProgress::default());
     }
 
+    fn native_verify(
+        id: &str,
+        tree: Option<&str>,
+        command: &str,
+        args: serde_json::Value,
+        vacuous: Option<&str>,
+    ) -> Message {
+        use crate::conversation::message::MessageContent;
+        use rmcp::model::{CallToolRequestParams, CallToolResult, Content, Role};
+        let call = CallToolRequestParams::new("developer__verify")
+            .with_arguments(args.as_object().unwrap().clone());
+        let mut result = CallToolResult::success(vec![Content::text(format!("PASS {id}"))]);
+        result.structured_content = Some(serde_json::json!({
+            "kind": crate::agents::platform_extensions::developer::verify::VERIFICATION_OBSERVATION_KIND,
+            "verdict": "pass",
+            "command": command,
+            "tree_hash_at_pass": tree,
+            "vacuous_reason": vacuous,
+            "evidence": format!("PASS {id}"),
+        }));
+        Message::new(
+            Role::Assistant,
+            0,
+            vec![
+                MessageContent::tool_request(id, Ok(call)),
+                MessageContent::tool_response(id, Ok(result)),
+            ],
+        )
+    }
+
+    #[test]
+    fn native_verify_progress_requires_new_work_or_a_distinct_target() {
+        use serde_json::json;
+        let mut seen = std::collections::HashSet::new();
+        let mut credit = |id, tree, command, args| {
+            let pass = native_verify(id, Some(tree), command, args, None);
+            turn_progress_for_worker(&[pass], None, &mut seen, true).verified
+        };
+        assert!(credit("first", "a", "cargo test", json!({})));
+        assert!(!credit(
+            "second",
+            "a",
+            "cargo test",
+            json!({"timeout_secs": 90})
+        ));
+        assert!(credit("second", "b", "cargo test", json!({})));
+        assert!(credit("second", "b", "cargo clippy", json!({})));
+        assert!(credit("second", "b", "cargo test", json!({"path":"other"})));
+        assert!(credit(
+            "second",
+            "b",
+            "cargo test",
+            json!({"scope":"integration"})
+        ));
+        assert!(credit(
+            "second",
+            "b",
+            "cargo test",
+            json!({"changed_paths":["a","b"]})
+        ));
+        assert!(!credit(
+            "again",
+            "b",
+            "cargo test",
+            json!({"files":["b","a"]})
+        ));
+    }
+
+    #[test]
+    fn native_verify_repeats_do_not_extend_the_budget_or_change_acceptance() {
+        let mut seen = std::collections::HashSet::new();
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        for turn in [1, 23, 25] {
+            let pass = native_verify(
+                &turn.to_string(),
+                Some("tree"),
+                "test",
+                serde_json::json!({}),
+                None,
+            );
+            let progress =
+                turn_progress_for_worker(std::slice::from_ref(&pass), None, &mut seen, false);
+            assert_eq!(progress.verified, turn == 1);
+            assert!(scan_verify_positions(&[pass]).last_verify.is_some());
+            budget.record_turn(turn, progress);
+            if turn < 25 {
+                budget.record_turn(turn + 1, READ);
+            }
+        }
+        assert_eq!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+    }
+
+    #[test]
+    fn native_verify_vacuous_and_legacy_observations_keep_their_rules() {
+        let mut seen = std::collections::HashSet::new();
+        let mut credit = |tree, reason| {
+            let pass = native_verify("id", tree, "test", serde_json::json!({}), reason);
+            turn_progress_for_worker(&[pass], None, &mut seen, true).verified
+        };
+        assert!(!credit(Some("tree"), Some("zero tests")));
+        assert!(credit(Some("tree"), None));
+        assert!(!credit(Some("tree"), None));
+        assert!(credit(None, None));
+        assert!(credit(None, None));
+    }
+
     /// 2026-09-29 (M3/P6): a recognised test run through `shell` that
     /// passed counts as verification progress — once per command and
     /// result, however many turns re-run it; a failing run does not count.
@@ -5318,6 +5469,19 @@ mod worker_turn_budget_tests {
         let real = edit_turn("r1", "a = 1", "a = 3");
         let progress = turn_progress(std::slice::from_ref(&real));
         assert!(progress.mutated && progress.is_progress());
+
+        // Editing an untracked file leaves the verifier's tracked hash alone.
+        // A no-op cannot refresh verification credit, but a real edit can.
+        let pass = native_verify("v", Some("tree"), "test", serde_json::json!({}), None);
+        let mut seen = std::collections::HashSet::from(["unrelated".to_string()]);
+        let mut credit = |messages: &[Message]| {
+            turn_progress_for_worker(messages, None, &mut seen, true).verified
+        };
+        assert!(credit(std::slice::from_ref(&pass)));
+        assert!(!credit(&[noop.clone(), pass.clone()]));
+        assert!(credit(&[real.clone(), pass.clone()]));
+        assert!(!credit(std::slice::from_ref(&pass)));
+        assert!(seen.contains("unrelated"));
 
         let mut budget = WorkerTurnBudget::new(3, Some(10), true);
         budget.record_turn(1, turn_progress(std::slice::from_ref(&noop)));

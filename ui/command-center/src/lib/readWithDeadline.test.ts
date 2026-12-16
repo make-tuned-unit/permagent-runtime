@@ -19,3 +19,18 @@ it('returns successful data and removes its deadline', async () => {
 it('preserves transport failures', async () => {
   await expect(readWithDeadline(async () => { throw new Error('offline'); })).rejects.toThrow('offline');
 });
+
+it('cancels a stuck read immediately and skips a read cancelled before dispatch', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  let signal!: AbortSignal;
+  const read = readWithDeadline(s => { signal = s; return new Promise(() => {}); }, 100, controller.signal);
+  await Promise.resolve();
+  controller.abort();
+  await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+  expect(signal.aborted).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+  const transport = vi.fn();
+  await expect(readWithDeadline(transport, 100, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(transport).not.toHaveBeenCalled();
+});

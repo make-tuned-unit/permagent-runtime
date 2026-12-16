@@ -20,7 +20,7 @@ export function VoicePresence() {
   const floatShown = useFloatActive();
   const voiceLive = !!engine && (engine.handsFree || !['idle', 'error'].includes(engine.state));
   if (!engine || !showPresenceOrb({ voiceLive, phase, worldConversation, chatOrbVisible, floatShown })) return null;
-  const label = LABEL[engine.state] ?? 'Listening';
+  const label = engine.state === 'ready' && !engine.handsFree ? 'Voice ready' : LABEL[engine.state] ?? 'Voice active';
   const end = () => { void engine.setHandsFree(false); engine.deactivate(); };
   return (
     <Button

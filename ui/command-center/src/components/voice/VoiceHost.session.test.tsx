@@ -15,6 +15,7 @@ vi.mock('../../hooks/useVoice', () => ({ useVoice: useVoiceMock }));
 vi.mock('../../lib/voiceHomeSession', () => ({
   resolveVoiceHomeSession: resolveMock,
   resolveCurrentChatSession: resolveMock,
+  forgetVoiceSession: () => false,
   setCachedCurrentChatSession: () => undefined,
 }));
 
@@ -48,7 +49,7 @@ describe('VoiceHost session binding', () => {
     useVoiceMock.mockReset();
     useVoiceMock.mockImplementation(() => engineStub());
     resolveMock.mockReset();
-    useCommandCenter.setState({ chatSessionId: 'coding-session-7', voiceEngine: null, currentChatSessionId: null, pendingFollowSessionId: null, switchToSession: vi.fn(async () => {}) } as never);
+    useCommandCenter.setState({ chatSessionId: 'coding-session-7', voiceEngine: null, voiceHomeRevision: 0, currentChatSessionId: null, pendingFollowSessionId: null, switchToSession: vi.fn(async () => {}) } as never);
   });
   afterEach(() => {
     act(() => root.unmount());
@@ -270,6 +271,21 @@ describe('VoiceHost session binding', () => {
     expect(useCommandCenter.getState().pendingFollowSessionId).toBeNull();
     // The voice engine still uses its dedicated home identity.
     expect(lastOpts().sessionId).toBe('voice-home-A');
+  });
+
+  it('withdraws voice controls until a new home resolves after deletion, without switching a different chat', async () => {
+    const follow = vi.fn(async () => {});
+    useCommandCenter.setState({ switchToSession: follow, currentChatSessionId: 'deleted' });
+    let resolve!: (id: string) => void;
+    resolveMock.mockResolvedValueOnce('deleted').mockReturnValueOnce(new Promise<string>(done => { resolve = done; }));
+    await act(async () => { root.render(<VoiceHost />); });
+    expect(lastOpts().sessionId).toBe('deleted');
+    await act(async () => { useCommandCenter.getState().forgetDeletedVoiceSession('deleted'); });
+    expect(useCommandCenter.getState().voiceEngine).toBeNull();
+    await act(async () => { resolve('replacement'); });
+    expect(lastOpts().sessionId).toBe('replacement');
+    expect(useCommandCenter.getState().chatSessionId).toBe('coding-session-7');
+    expect(follow).not.toHaveBeenCalled();
   });
 
   it('defers a change while a voice turn is in flight, then applies it', async () => {

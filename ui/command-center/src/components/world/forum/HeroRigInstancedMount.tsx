@@ -6,6 +6,8 @@ import { extendForumLoader } from './forumGltf';
 import { AgentStateSources, ROSTER } from '../agents';
 import { STATE } from '../shared/palette';
 import { stationFor } from './habitatLayout';
+import { AgentCompass } from './AgentCompass';
+import { createGroundMarker } from './groundMarker';
 import { HabitatNameplate } from './HabitatNameplate';
 import { canHabitatWorkReturn, commandHabitatAgent } from './habitatMotion';
 import { createHeroAgentController, gaitGeometryFromPivots, isUserBusy, reseedOnVisible, syncAgentState, type AgentControllerProps } from './heroAgentController';
@@ -70,6 +72,7 @@ export function HeroRigInstanced(props: HeroRigInstancedProps) {
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rig, key, shared]);
+  const compass = useMemo(createGroundMarker, []);
   const hosts = useRef<(Group | null)[]>([]);
   const frustum = useMemo(() => new Frustum(), []), census = useMemo(() => ({ meshes: 0, mainCalls: 0, shadowCalls: 0, mainTriangles: 0, shadowTriangles: 0 }), []);
   useFrame(({ clock, camera }, dt) => {
@@ -78,6 +81,7 @@ export function HeroRigInstanced(props: HeroRigInstancedProps) {
       // The host group and the instance matrices both take the presented root (stepped yaw, pivot offset), never sim.heading.
       const h = ctl.host, host = hosts.current[i];
       if (host) { host.position.set(h.x, h.y, h.z); host.rotation.y = h.yaw; }
+      if (props.selected === ids[i]) compass.align(h.x, h.z, h.yaw);
       rig.built.write(i, { x: h.x, y: h.y, z: h.z, heading: h.yaw }, out);
     });
     camera.updateMatrixWorld();
@@ -95,7 +99,7 @@ export function HeroRigInstanced(props: HeroRigInstancedProps) {
         <primitive object={rig.built.proxies[i]} dispose={null} />
         <primitive object={rig.built.anchors[i].root} dispose={null} />
         <primitive object={rig.built.anchors[i].head} dispose={null} />
-        {selected && <mesh rotation-x={-Math.PI / 2} position={[0, .028, 0]}><ringGeometry args={[.46, .49, 48]} /><meshBasicMaterial color={station.color} transparent opacity={.7} depthWrite={false} /></mesh>}
+        {selected && <AgentCompass marker={compass} color={station.color} working={live[i].live && live[i].state === 'working'} />}
         {!props.conversation && (selected || hovered) && <HabitatNameplate position={[0, 2.05, 0]}><b>{name}</b><span>{live[i].live ? live[i].state : 'Ambient presence'}</span></HabitatNameplate>}
       </group>;
     })}

@@ -1,0 +1,1053 @@
+{
+  "core_revision": "a1fb1b777",
+  "daemon_sha256": "ccbf2fde663ac3309eb5d16d6b3a30b333afbe4845554eabb29fc51f38487a84",
+  "ui": {
+    "files": 36,
+    "passed": 410,
+    "failed": 0,
+    "pending": 0
+  },
+  "native": {
+    "total": {
+      "ok": 640,
+      "ignored": 2
+    },
+    "groups": {
+      "Watcher": {
+        "passed": 7,
+        "ignored": [],
+        "process_time": {
+          "samples": 7,
+          "p50_ms": 17.05,
+          "p95_ms": 51.51,
+          "max_ms": 51.51
+        }
+      },
+      "Guard": {
+        "passed": 8,
+        "ignored": [],
+        "process_time": {
+          "samples": 8,
+          "p50_ms": 20.25,
+          "p95_ms": 32.85,
+          "max_ms": 32.85
+        }
+      },
+      "Concierge": {
+        "passed": 12,
+        "ignored": [],
+        "process_time": {
+          "samples": 12,
+          "p50_ms": 19.16,
+          "p95_ms": 98.54,
+          "max_ms": 98.54
+        }
+      },
+      "Onboarding Coach": {
+        "passed": 14,
+        "ignored": [],
+        "process_time": {
+          "samples": 14,
+          "p50_ms": 19.84,
+          "p95_ms": 25.86,
+          "max_ms": 25.86
+        }
+      },
+      "Playbook": {
+        "passed": 14,
+        "ignored": [],
+        "process_time": {
+          "samples": 14,
+          "p50_ms": 18.98,
+          "p95_ms": 42.56,
+          "max_ms": 42.56
+        }
+      },
+      "Forecaster": {
+        "passed": 40,
+        "ignored": [],
+        "process_time": {
+          "samples": 40,
+          "p50_ms": 20.67,
+          "p95_ms": 154.36,
+          "max_ms": 231.32
+        }
+      },
+      "Reader": {
+        "passed": 47,
+        "ignored": [],
+        "process_time": {
+          "samples": 47,
+          "p50_ms": 21.77,
+          "p95_ms": 95.59,
+          "max_ms": 342.69
+        }
+      },
+      "Trader": {
+        "passed": 22,
+        "ignored": [],
+        "process_time": {
+          "samples": 22,
+          "p50_ms": 89.23,
+          "p95_ms": 225.2,
+          "max_ms": 790.02
+        }
+      },
+      "Picker": {
+        "passed": 21,
+        "ignored": [],
+        "process_time": {
+          "samples": 21,
+          "p50_ms": 17.74,
+          "p95_ms": 23.02,
+          "max_ms": 23.64
+        }
+      },
+      "Financier": {
+        "passed": 29,
+        "ignored": [],
+        "process_time": {
+          "samples": 29,
+          "p50_ms": 17.85,
+          "p95_ms": 18.84,
+          "max_ms": 18.88
+        }
+      },
+      "Initiative": {
+        "passed": 26,
+        "ignored": [],
+        "process_time": {
+          "samples": 26,
+          "p50_ms": 25.12,
+          "p95_ms": 171.69,
+          "max_ms": 181.55
+        }
+      },
+      "Steward": {
+        "passed": 37,
+        "ignored": [],
+        "process_time": {
+          "samples": 37,
+          "p50_ms": 164.85,
+          "p95_ms": 439.71,
+          "max_ms": 633.05
+        }
+      },
+      "Henry": {
+        "passed": 22,
+        "ignored": [],
+        "process_time": {
+          "samples": 22,
+          "p50_ms": 206.26,
+          "p95_ms": 4550.52,
+          "max_ms": 6863.8
+        }
+      },
+      "Permagent": {
+        "passed": 17,
+        "ignored": [],
+        "process_time": {
+          "samples": 17,
+          "p50_ms": 231.65,
+          "p95_ms": 2420.12,
+          "max_ms": 2420.12
+        }
+      },
+      "Reviewer integrity": {
+        "passed": 9,
+        "ignored": [],
+        "process_time": {
+          "samples": 9,
+          "p50_ms": 18.29,
+          "p95_ms": 66.07,
+          "max_ms": 66.07
+        }
+      },
+      "Reviewer decisions": {
+        "passed": 13,
+        "ignored": [],
+        "process_time": {
+          "samples": 13,
+          "p50_ms": 18.36,
+          "p95_ms": 928.95,
+          "max_ms": 928.95
+        }
+      },
+      "Coding adapters": {
+        "passed": 17,
+        "ignored": [],
+        "process_time": {
+          "samples": 17,
+          "p50_ms": 28.51,
+          "p95_ms": 1045.12,
+          "max_ms": 1045.12
+        }
+      },
+      "Grower": {
+        "passed": 81,
+        "ignored": [],
+        "process_time": {
+          "samples": 81,
+          "p50_ms": 17.51,
+          "p95_ms": 422.75,
+          "max_ms": 1319.65
+        }
+      },
+      "Council": {
+        "passed": 46,
+        "ignored": [],
+        "process_time": {
+          "samples": 46,
+          "p50_ms": 17.93,
+          "p95_ms": 995.92,
+          "max_ms": 1497.06
+        }
+      },
+      "Librarian": {
+        "passed": 78,
+        "ignored": [
+          "agents::platform_extensions::librarian::tests::test_describe_one_force_false_returns_cached",
+          "agents::platform_extensions::librarian::tests::test_describe_one_force_true_regenerates"
+        ],
+        "process_time": {
+          "samples": 78,
+          "p50_ms": 17.35,
+          "p95_ms": 26.46,
+          "max_ms": 85.42
+        }
+      },
+      "Scheduler": {
+        "passed": 42,
+        "ignored": [],
+        "process_time": {
+          "samples": 42,
+          "p50_ms": 34.89,
+          "p95_ms": 2285.16,
+          "max_ms": 3216.61
+        }
+      },
+      "Health": {
+        "passed": 38,
+        "ignored": [],
+        "process_time": {
+          "samples": 38,
+          "p50_ms": 17.4,
+          "p95_ms": 19.87,
+          "max_ms": 23.78
+        }
+      }
+    }
+  },
+  "while_compiling": {
+    "roster": {
+      "clients": 8,
+      "cycles": 2,
+      "reads": 1104,
+      "p95_ms": 36.26,
+      "max_ms": 156.08
+    },
+    "by_row": {
+      "dispatch_persona/antigravity": {
+        "samples": 48,
+        "p50_ms": 5.42,
+        "p95_ms": 39.54,
+        "max_ms": 59.84
+      },
+      "dispatch_persona/claude_code": {
+        "samples": 48,
+        "p50_ms": 6.07,
+        "p95_ms": 39.57,
+        "max_ms": 62.46
+      },
+      "dispatch_persona/codex": {
+        "samples": 48,
+        "p50_ms": 6.0,
+        "p95_ms": 18.83,
+        "max_ms": 27.31
+      },
+      "dispatch_persona/cursor": {
+        "samples": 48,
+        "p50_ms": 5.73,
+        "p95_ms": 18.33,
+        "max_ms": 86.28
+      },
+      "dispatch_persona/financier": {
+        "samples": 48,
+        "p50_ms": 4.7,
+        "p95_ms": 30.33,
+        "max_ms": 97.84
+      },
+      "dispatch_persona/librarian": {
+        "samples": 48,
+        "p50_ms": 6.74,
+        "p95_ms": 18.13,
+        "max_ms": 112.69
+      },
+      "dispatch_persona/permagent": {
+        "samples": 48,
+        "p50_ms": 5.15,
+        "p95_ms": 24.72,
+        "max_ms": 83.44
+      },
+      "dispatch_persona/reviewer": {
+        "samples": 48,
+        "p50_ms": 5.16,
+        "p95_ms": 35.31,
+        "max_ms": 90.34
+      },
+      "dispatch_persona/steward": {
+        "samples": 48,
+        "p50_ms": 6.88,
+        "p95_ms": 32.74,
+        "max_ms": 60.87
+      },
+      "dispatch_persona/strix": {
+        "samples": 48,
+        "p50_ms": 5.21,
+        "p95_ms": 14.37,
+        "max_ms": 29.06
+      },
+      "worker/concierge": {
+        "samples": 48,
+        "p50_ms": 12.89,
+        "p95_ms": 52.12,
+        "max_ms": 156.08
+      },
+      "worker/council": {
+        "samples": 48,
+        "p50_ms": 10.96,
+        "p95_ms": 107.12,
+        "max_ms": 150.94
+      },
+      "worker/financier": {
+        "samples": 48,
+        "p50_ms": 11.29,
+        "p95_ms": 46.89,
+        "max_ms": 147.76
+      },
+      "worker/forecaster": {
+        "samples": 48,
+        "p50_ms": 11.21,
+        "p95_ms": 130.52,
+        "max_ms": 148.99
+      },
+      "worker/git_steward": {
+        "samples": 48,
+        "p50_ms": 14.54,
+        "p95_ms": 39.18,
+        "max_ms": 55.09
+      },
+      "worker/growth_measurement": {
+        "samples": 48,
+        "p50_ms": 15.45,
+        "p95_ms": 39.12,
+        "max_ms": 51.94
+      },
+      "worker/initiative": {
+        "samples": 48,
+        "p50_ms": 14.04,
+        "p95_ms": 31.9,
+        "max_ms": 34.49
+      },
+      "worker/librarian": {
+        "samples": 48,
+        "p50_ms": 12.25,
+        "p95_ms": 28.38,
+        "max_ms": 32.82
+      },
+      "worker/onboarding_coach": {
+        "samples": 48,
+        "p50_ms": 15.41,
+        "p95_ms": 37.05,
+        "max_ms": 67.39
+      },
+      "worker/playbook": {
+        "samples": 48,
+        "p50_ms": 13.77,
+        "p95_ms": 40.85,
+        "max_ms": 142.47
+      },
+      "worker/scheduler": {
+        "samples": 48,
+        "p50_ms": 9.43,
+        "p95_ms": 23.19,
+        "max_ms": 36.37
+      },
+      "worker/strix": {
+        "samples": 48,
+        "p50_ms": 10.23,
+        "p95_ms": 45.58,
+        "max_ms": 151.79
+      },
+      "worker/watcher": {
+        "samples": 48,
+        "p50_ms": 13.24,
+        "p95_ms": 34.87,
+        "max_ms": 52.95
+      }
+    },
+    "stand_in_handoff_seconds": {
+      "claude_code": 12.47,
+      "codex": 16.72,
+      "cursor": 7.89,
+      "antigravity": 6.59
+    }
+  },
+  "after_build": {
+    "roster": {
+      "clients": 8,
+      "cycles": 2,
+      "reads": 1104,
+      "p95_ms": 16.05,
+      "max_ms": 33.68
+    },
+    "by_row": {
+      "dispatch_persona/antigravity": {
+        "samples": 48,
+        "p50_ms": 3.49,
+        "p95_ms": 6.52,
+        "max_ms": 12.58
+      },
+      "dispatch_persona/claude_code": {
+        "samples": 48,
+        "p50_ms": 3.9,
+        "p95_ms": 11.36,
+        "max_ms": 15.2
+      },
+      "dispatch_persona/codex": {
+        "samples": 48,
+        "p50_ms": 3.73,
+        "p95_ms": 7.95,
+        "max_ms": 8.85
+      },
+      "dispatch_persona/cursor": {
+        "samples": 48,
+        "p50_ms": 4.07,
+        "p95_ms": 8.75,
+        "max_ms": 28.57
+      },
+      "dispatch_persona/financier": {
+        "samples": 48,
+        "p50_ms": 3.45,
+        "p95_ms": 8.35,
+        "max_ms": 28.01
+      },
+      "dispatch_persona/librarian": {
+        "samples": 48,
+        "p50_ms": 4.5,
+        "p95_ms": 8.03,
+        "max_ms": 10.64
+      },
+      "dispatch_persona/permagent": {
+        "samples": 48,
+        "p50_ms": 2.8,
+        "p95_ms": 6.46,
+        "max_ms": 7.26
+      },
+      "dispatch_persona/reviewer": {
+        "samples": 48,
+        "p50_ms": 3.94,
+        "p95_ms": 12.83,
+        "max_ms": 16.42
+      },
+      "dispatch_persona/steward": {
+        "samples": 48,
+        "p50_ms": 3.71,
+        "p95_ms": 7.72,
+        "max_ms": 8.1
+      },
+      "dispatch_persona/strix": {
+        "samples": 48,
+        "p50_ms": 3.62,
+        "p95_ms": 11.01,
+        "max_ms": 11.9
+      },
+      "worker/concierge": {
+        "samples": 48,
+        "p50_ms": 7.33,
+        "p95_ms": 19.27,
+        "max_ms": 22.58
+      },
+      "worker/council": {
+        "samples": 48,
+        "p50_ms": 7.93,
+        "p95_ms": 19.43,
+        "max_ms": 33.68
+      },
+      "worker/financier": {
+        "samples": 48,
+        "p50_ms": 6.56,
+        "p95_ms": 15.29,
+        "max_ms": 24.11
+      },
+      "worker/forecaster": {
+        "samples": 48,
+        "p50_ms": 6.13,
+        "p95_ms": 15.96,
+        "max_ms": 32.7
+      },
+      "worker/git_steward": {
+        "samples": 48,
+        "p50_ms": 7.57,
+        "p95_ms": 17.6,
+        "max_ms": 18.92
+      },
+      "worker/growth_measurement": {
+        "samples": 48,
+        "p50_ms": 8.45,
+        "p95_ms": 16.48,
+        "max_ms": 23.85
+      },
+      "worker/initiative": {
+        "samples": 48,
+        "p50_ms": 7.75,
+        "p95_ms": 16.85,
+        "max_ms": 26.19
+      },
+      "worker/librarian": {
+        "samples": 48,
+        "p50_ms": 7.56,
+        "p95_ms": 19.33,
+        "max_ms": 23.13
+      },
+      "worker/onboarding_coach": {
+        "samples": 48,
+        "p50_ms": 8.38,
+        "p95_ms": 20.63,
+        "max_ms": 23.92
+      },
+      "worker/playbook": {
+        "samples": 48,
+        "p50_ms": 8.56,
+        "p95_ms": 21.55,
+        "max_ms": 27.08
+      },
+      "worker/scheduler": {
+        "samples": 48,
+        "p50_ms": 6.73,
+        "p95_ms": 16.44,
+        "max_ms": 20.54
+      },
+      "worker/strix": {
+        "samples": 48,
+        "p50_ms": 6.74,
+        "p95_ms": 19.01,
+        "max_ms": 28.0
+      },
+      "worker/watcher": {
+        "samples": 48,
+        "p50_ms": 7.27,
+        "p95_ms": 19.54,
+        "max_ms": 24.16
+      }
+    },
+    "stand_in_handoff_seconds": {
+      "claude_code": 3.78,
+      "codex": 2.44,
+      "cursor": 2.38,
+      "antigravity": 2.39
+    }
+  },
+  "forecast": {
+    "first_seed": 15122026,
+    "series_per_regime": 96,
+    "linear_trend": {
+      "covered": 538,
+      "values": 672,
+      "mean_absolute_error": 2.93,
+      "seasonal_naive_mae": 5.609,
+      "coverage_day_1_to_7": [
+        0.8542,
+        0.875,
+        0.8021,
+        0.7708,
+        0.7812,
+        0.75,
+        0.7708
+      ],
+      "batch_16_ms": [
+        46,
+        42,
+        42,
+        39,
+        36,
+        40
+      ]
+    },
+    "local_level": {
+      "covered": 540,
+      "values": 672,
+      "mean_absolute_error": 6.585,
+      "seasonal_naive_mae": 8.472,
+      "coverage_day_1_to_7": [
+        0.8333,
+        0.8542,
+        0.8438,
+        0.8125,
+        0.8021,
+        0.75,
+        0.7292
+      ],
+      "batch_16_ms": [
+        39,
+        45,
+        34,
+        31,
+        34,
+        42
+      ]
+    }
+  },
+  "daemon_fixtures": {
+    "claude-retest": {
+      "worker": "claude_code",
+      "fixture": "scripted Messages API responses on loopback",
+      "changedFiles": [
+        "release-check.txt"
+      ],
+      "mainKeptBaseline": true,
+      "budgetPinnedToCard": true,
+      "cardState": "in_progress",
+      "cardStateAfterRestart": "ready"
+    },
+    "growth-measurement": {
+      "dailyBefore": 100,
+      "dailyAfter": 160,
+      "openWindowsJudged": 0,
+      "verdict": "helped",
+      "deltaPct": 0.6
+    },
+    "council-approved": {
+      "unapprovedProviderCalls": 0,
+      "calls": {
+        "first opinion": 2,
+        "response to peers": 2,
+        "chair report": 1
+      },
+      "positions": 4,
+      "projectLinked": true,
+      "durableReportAndOpenActionAfterRestart": true
+    },
+    "idle": {
+      "events_accepted": 3,
+      "counts_after_first_sweep": {
+        "decisions": 1,
+        "cards": 1,
+        "briefings": 1
+      },
+      "counts_after_restart_and_16s": {
+        "decisions": 1,
+        "cards": 1,
+        "briefings": 1
+      },
+      "git_status_unchanged": true
+    },
+    "decision-playbook-loopback.receipt": {
+      "after_restart": {
+        "memory_count": 1,
+        "same_memory_id": true,
+        "same_text": true,
+        "model_request_count": 1,
+        "duplicate_created": false
+      },
+      "result": "passed"
+    },
+    "scheduler": {
+      "totalProviderRequests": 2,
+      "spentJobsAbsentAfterSecondRestart": true,
+      "durableSessionsIntact": true,
+      "unintendedControlFires": 0
+    },
+    "librarian": {
+      "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+      "manual_run": {
+        "running": false,
+        "started_at": "2026-12-15T15:17:40.541300-04:00",
+        "finished_at": "2026-12-15T15:17:46.467011-04:00",
+        "described": 1,
+        "last_error": null
+      },
+      "manual_search": {
+        "query": "Mira QA-417",
+        "rank_in_first_five": 1
+      },
+      "scheduled_batch_before_correction": {
+        "start_time": "15:16",
+        "launched_in_window": true,
+        "manual_request_sent": false,
+        "descriptions": [
+          "The user asked which ticket Mira reviewed on April 24, and the assistant stated Mira reviewed ticket QA-417 on April 24, keeping it open for a second review. Related terms: Mira, reviewed, ticket, QA-417, April 24, second review, open, ticket review. Categories: ticket review, qa, workflow.",
+          "The assistant stated that Iez received an estimate of $480 for the pump, and the pump had not been ordered. Related terms: Inez, estimate, pump, ordered, received, estimate of $480, not been ordered, received an estimate of $480 for the pump, the pump has not been ordered, Inez received an estimate of $480 for the pump. The pump has not been ordered. Categories: finance, business, commerce.",
+          "The user asked what Nia measured, and the assistant responded that Nia timed a ferry crossing at 18 minutes without recording a departure time. Related terms: Nia, timed, ferry crossing, 18 minutes, did not record, departure time. Categories: measurement, tasks, observation."
+        ],
+        "factual_checks": {
+          "ticket_identity_and_date": true,
+          "ticket_remains_open": true,
+          "estimate_without_order": false,
+          "duration_and_missing_departure": true
+        },
+        "all_three_survived_restart": true
+      }
+    },
+    "local_council": {
+      "live": {
+        "models": [
+          "qwen2.5-coder:7b",
+          "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
+        ],
+        "elapsed_s": 133.15,
+        "concurrent": false,
+        "direct_peer": false,
+        "action_count": 1,
+        "owner_actions": [
+          {
+            "title": "Confirm and Rehearse Clean-Profile Restore",
+            "status": "open",
+            "projectMatched": true
+          }
+        ],
+        "approval_checks": true,
+        "position_statuses": [
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "retained": true,
+        "calls": [
+          {
+            "phase": "round1",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 40.512,
+            "completion_tokens": 1560
+          },
+          {
+            "phase": "round1",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 54.167,
+            "completion_tokens": 83
+          },
+          {
+            "phase": "round2",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 7.207,
+            "completion_tokens": 90
+          },
+          {
+            "phase": "round2",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 48.268,
+            "completion_tokens": 1625
+          },
+          {
+            "phase": "chair",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 27.235,
+            "completion_tokens": 386
+          }
+        ],
+        "chair_prompt": "installed",
+        "rehearsal_checks": {
+          "singleOpenProjectAction": true,
+          "restoreInAction": true,
+          "restoreInReport": true,
+          "noUnsupportedCommandBlock": true
+        },
+        "accepted": true
+      },
+      "concurrent": {
+        "models": [
+          "qwen2.5-coder:7b",
+          "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
+        ],
+        "elapsed_s": 155.52,
+        "concurrent": true,
+        "direct_peer": false,
+        "action_count": 1,
+        "owner_actions": [
+          {
+            "title": "Conduct a Clean-Profile Restore Rehearsal",
+            "status": "open",
+            "projectMatched": true
+          }
+        ],
+        "approval_checks": true,
+        "position_statuses": [
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "retained": true,
+        "calls": [
+          {
+            "phase": "round1",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 49.723,
+            "completion_tokens": 2354
+          },
+          {
+            "phase": "round1",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 60.038,
+            "completion_tokens": 84
+          },
+          {
+            "phase": "round2",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 9.098,
+            "completion_tokens": 98
+          },
+          {
+            "phase": "round2",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 58.334,
+            "completion_tokens": 2298
+          },
+          {
+            "phase": "chair",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 34.217,
+            "completion_tokens": 441
+          }
+        ],
+        "chair_prompt": "installed",
+        "rehearsal_checks": {
+          "singleOpenProjectAction": true,
+          "restoreInAction": true,
+          "restoreInReport": true,
+          "noUnsupportedCommandBlock": false
+        },
+        "accepted": false
+      },
+      "direct": {
+        "models": [
+          "qwen2.5-coder:7b",
+          "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
+        ],
+        "elapsed_s": 61.7,
+        "concurrent": false,
+        "direct_peer": true,
+        "action_count": 1,
+        "owner_actions": [
+          {
+            "title": "Execute Release Rehearsal A",
+            "status": "open",
+            "projectMatched": true
+          }
+        ],
+        "approval_checks": true,
+        "position_statuses": [
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "retained": true,
+        "calls": [
+          {
+            "phase": "round1",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 7.582,
+            "completion_tokens": 81
+          },
+          {
+            "phase": "round1",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 12.129,
+            "completion_tokens": 108
+          },
+          {
+            "phase": "round2",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 3.156,
+            "completion_tokens": 124
+          },
+          {
+            "phase": "round2",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 9.39,
+            "completion_tokens": 83
+          },
+          {
+            "phase": "chair",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 36.574,
+            "completion_tokens": 549
+          }
+        ],
+        "chair_prompt": "installed",
+        "rehearsal_checks": {
+          "singleOpenProjectAction": true,
+          "restoreInAction": false,
+          "restoreInReport": true,
+          "noUnsupportedCommandBlock": false
+        },
+        "accepted": false
+      },
+      "updated": {
+        "models": [
+          "qwen2.5-coder:7b",
+          "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
+        ],
+        "elapsed_s": 91.39,
+        "concurrent": false,
+        "direct_peer": true,
+        "action_count": 0,
+        "owner_actions": [],
+        "approval_checks": true,
+        "position_statuses": [
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "retained": true,
+        "calls": [
+          {
+            "phase": "round1",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 3.046,
+            "completion_tokens": 58
+          },
+          {
+            "phase": "round1",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 13.03,
+            "completion_tokens": 81
+          },
+          {
+            "phase": "round2",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 7.534,
+            "completion_tokens": 110
+          },
+          {
+            "phase": "round2",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 11.726,
+            "completion_tokens": 71
+          },
+          {
+            "phase": "chair",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 60.939,
+            "completion_tokens": 961
+          },
+          {
+            "phase": "verdict",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 2.671,
+            "completion_tokens": 24
+          }
+        ],
+        "chair_prompt": "longer draft (discarded)",
+        "rehearsal_checks": {
+          "singleOpenProjectAction": false,
+          "restoreInAction": false,
+          "restoreInReport": true,
+          "noUnsupportedCommandBlock": false
+        },
+        "accepted": false
+      },
+      "portfolio": {
+        "models": [
+          "qwen2.5-coder:7b",
+          "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
+        ],
+        "elapsed_s": 48.87,
+        "concurrent": false,
+        "direct_peer": true,
+        "action_count": 1,
+        "owner_actions": [
+          {
+            "title": "Conduct a clean-profile restore rehearsal",
+            "status": "open",
+            "projectMatched": true
+          }
+        ],
+        "approval_checks": true,
+        "position_statuses": [
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "retained": true,
+        "calls": [
+          {
+            "phase": "round1",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 9.317,
+            "completion_tokens": 70
+          },
+          {
+            "phase": "round1",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 12.882,
+            "completion_tokens": 64
+          },
+          {
+            "phase": "round2",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 6.999,
+            "completion_tokens": 104
+          },
+          {
+            "phase": "round2",
+            "model": "hf.co/openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+            "status": "ok",
+            "seconds_including_queue": 9.122,
+            "completion_tokens": 83
+          },
+          {
+            "phase": "chair",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 19.048,
+            "completion_tokens": 277
+          },
+          {
+            "phase": "verdict",
+            "model": "qwen2.5-coder:7b",
+            "status": "ok",
+            "seconds_including_queue": 2.312,
+            "completion_tokens": 24
+          }
+        ],
+        "chair_prompt": "portfolio",
+        "rehearsal_checks": {
+          "singleOpenProjectAction": true,
+          "restoreInAction": true,
+          "restoreInReport": true,
+          "noUnsupportedCommandBlock": true
+        },
+        "accepted": true
+      }
+    }
+  }
+}

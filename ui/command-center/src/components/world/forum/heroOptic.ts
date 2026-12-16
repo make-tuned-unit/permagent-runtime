@@ -96,6 +96,7 @@ export function opticGridCellCenter(col: number, row: number, px: number, gap: n
 }
 
 export interface OpticShaderBinding {
+  greet?(active: boolean, dt: number, reduced: boolean): void;
   updatePose(pose: Pick<AgentPose, 'eyesX' | 'eyesY' | 'mouth'>): void;
   updateState(hue: string, intensity: number): void;
 }

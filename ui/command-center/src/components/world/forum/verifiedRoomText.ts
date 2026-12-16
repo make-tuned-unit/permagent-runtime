@@ -49,15 +49,20 @@ function bindingKey(b: VerifiedRoomBinding): string {
 
 export class VerifiedRoomTextSession {
   private readonly listeners = new Set<() => void>();
-  private readonly stopMessages: () => void;
+  private stopMessages: (() => void) | null = null;
   private currentKey: string | null = null;
   private snapshot: VerifiedTextSnapshot = {
     active: false, groupId: null, roomId: null, peerAgentId: null, messages: [],
   };
 
-  constructor(private readonly adapter: VerifiedTextAdapter, private readonly now: () => number = Date.now) {
-    this.stopMessages = adapter.subscribeVerifiedText((message) => this.receive(message));
+  constructor(private readonly adapter: VerifiedTextAdapter, private readonly now: () => number = Date.now) {}
+
+  // Attach only after React commits. StrictMode can render an abandoned
+  // session and can detach and reattach the same mounted instance.
+  connect() {
+    this.stopMessages ??= this.adapter.subscribeVerifiedText((message) => this.receive(message));
     this.refresh();
+    return this;
   }
 
   getSnapshot = (): VerifiedTextSnapshot => this.snapshot;
@@ -109,7 +114,10 @@ export class VerifiedRoomTextSession {
   }
 
   dispose(): void {
-    this.stopMessages();
+    this.stopMessages?.();
+    this.stopMessages = null;
+    this.currentKey = null;
+    this.snapshot = { active: false, groupId: null, roomId: null, peerAgentId: null, messages: [] };
     this.listeners.clear();
   }
 

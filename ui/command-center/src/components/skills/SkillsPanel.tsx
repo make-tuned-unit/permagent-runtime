@@ -7,6 +7,7 @@ import { Button } from '../common/Button';
 import { TextField } from '../common/Field';
 import { IconButton } from '../common/IconButton';
 import { SkillCard } from './SkillCard';
+import type { SkillDraft } from './SkillEditor';
 import { SkillDetailPanel } from './SkillDetailPanel';
 
 import { Tooltip } from '../common/Tooltip';
@@ -28,6 +29,8 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
   const selectedSkillId = useCommandCenter(s => s.selectedSkillId);
   const setSelectedSkillId = useCommandCenter(s => s.setSelectedSkillId);
 
+  // In-memory only. Changing selection keeps unfinished edits in this panel.
+  const [drafts] = useState(() => new Map<string, SkillDraft>());
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
 
@@ -46,7 +49,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
 
   const filtered = useMemo(() => {
     if (!search.trim()) return skills;
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
     return skills.filter(s =>
       s.name.toLowerCase().includes(q) ||
       (s.description && s.description.toLowerCase().includes(q))
@@ -134,12 +137,21 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
 
         {/* Skills list */}
         <div className="flex-1 overflow-y-auto p-4">
-          {skillsLoading ? (
+          {skills.length > 0 && skillsError && (
+            <div role="status" style={{ marginBottom: space.md, color: colors.textMuted, fontSize: textSize.caption }}>
+              Couldn’t refresh. Showing the last saved list.{' '}
+              <Button type="button" colors={colors} size="small" onClick={async () => {
+                await loadSkills();
+                return !useCommandCenter.getState().skillsError;
+              }}>Retry</Button>
+            </div>
+          )}
+          {skillsLoading && skills.length === 0 ? (
             <div className="flex items-center justify-center h-32" style={{ color: colors.textMuted }}>
               <FiLoader size={16} className="animate-spin mr-2" />
               <span className="text-xs" style={{ fontFamily: font.mono }}>Loading skills...</span>
             </div>
-          ) : skillsError ? (
+          ) : skillsError && skills.length === 0 ? (
             // A failed load is not an empty library. The copy below is a good
             // invitation and a false statement when the fetch never landed.
             <div
@@ -224,7 +236,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
       {selectedSkill && (
         <div className="w-1/2" style={{ padding: space.xl, display: 'flex' }}>
           <SolidPlane tone="surface" style={{ flex: 1 }}>
-            <SkillDetailPanel skill={selectedSkill} />
+            <SkillDetailPanel skill={selectedSkill} drafts={drafts} />
           </SolidPlane>
         </div>
       )}

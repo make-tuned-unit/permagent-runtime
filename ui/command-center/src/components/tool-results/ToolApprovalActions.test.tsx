@@ -192,7 +192,7 @@ describe('ToolResult wiring', () => {
   });
 });
 
-describe('StreamingIndicator pill', () => {
+describe('StreamingIndicator status', () => {
   const msg = (calls: ToolCall[]) => ({ id: 'live', role: 'assistant', content: '', timestamp: 't', tool_calls: calls });
 
   it('says "Waiting for you" while a call is parked on approval, never "not stuck"', async () => {
@@ -205,18 +205,46 @@ describe('StreamingIndicator pill', () => {
       expect(container.textContent).toContain(WAITING_FOR_OWNER_LABEL);
       expect(container.textContent).toContain('approve or deny above');
       expect(container.textContent).not.toContain('not stuck');
-      expect(container.querySelector('[data-testid="streaming-dots-waiting"]')).not.toBeNull();
+      expect(container.querySelector('[role=status]')?.textContent).toBe(WAITING_FOR_OWNER_LABEL);
     } finally {
       vi.useRealTimers();
       act(() => { useCommandCenter.setState({ chatMessages: [] } as never); });
     }
   });
 
-  it('keeps the staged copy when nothing is waiting on the owner', async () => {
+  it('only ticks while visible and keeps elapsed time out of the live status', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const visibility = (value: boolean) => act(() => {
+      hidden.mockReturnValue(value);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    try {
+      act(() => { useCommandCenter.setState({ chatMessages: [] }); root.render(<StreamingIndicator />); });
+      act(() => { vi.advanceTimersByTime(2000); });
+      expect(container.textContent).toBe('Waiting for a reply');
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(container.textContent).toContain('3s');
+      visibility(true);
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(container.textContent).toContain('3s');
+      expect(container.textContent).not.toContain('1m');
+      visibility(false);
+      expect(container.textContent).toContain('1m 3s');
+      expect(container.querySelector('[role=status]')?.textContent).toBe('Waiting for a reply');
+      act(() => root.render(null));
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('describes a live tool without claiming progress', async () => {
     const { useCommandCenter } = await import('../../lib/store');
     act(() => { useCommandCenter.setState({ chatMessages: [msg([{ ...call, awaitingApproval: false }])] } as never); });
     act(() => { root.render(<StreamingIndicator />); });
-    expect(container.textContent).toContain('Thinking');
+    expect(container.textContent).toContain('Waiting for a tool');
     expect(container.textContent).not.toContain('Waiting for you');
     act(() => { useCommandCenter.setState({ chatMessages: [] } as never); });
   });
@@ -275,7 +303,31 @@ describe('after Approve (R2)', () => {
     act(() => { useCommandCenter.setState({ chatMessages: [msg([{ ...call, name: 'developer__shell', approvalAnswered: true }])] } as never); });
     expect(container.textContent).not.toContain('Waiting for you');
     expect(container.textContent).not.toContain(CONTINUING_DESKTOP_LABEL);
-    expect(container.textContent).toContain('Thinking');
+    expect(container.textContent).toContain('Waiting for a reply');
     act(() => { useCommandCenter.setState({ chatMessages: [] } as never); });
   });
+});
+
+it('disarms a reused card immediately when the active session changes', async () => {
+  const client = fakeClient();
+  act(() => root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />));
+  await flush();
+  await arm();
+  expect(q('tool-approval-approve')!.disabled).toBe(false);
+  act(() => root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-2" />));
+  expect(q('tool-approval-approve')!.disabled).toBe(true);
+  act(() => q('tool-approval-approve')!.click());
+  expect(client.answer).not.toHaveBeenCalled();
+});
+
+it('lets the owner inspect the end of a long action before answering', async () => {
+  const d = decision('call-1');
+  d.payload = { ...d.payload as object, arguments: { text: 'x'.repeat(750) + ' final words' } };
+  const client = fakeClient({ list: vi.fn(async () => ({ decisions: [d] })) as never });
+  act(() => root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />));
+  await flush();
+  expect(q('tool-approval-action')!.textContent).not.toContain('final words');
+  act(() => container.querySelector<HTMLButtonElement>('[aria-expanded=false]')!.click());
+  expect(q('tool-approval-action')!.textContent).toContain('final words');
+  expect(client.answer).not.toHaveBeenCalled();
 });

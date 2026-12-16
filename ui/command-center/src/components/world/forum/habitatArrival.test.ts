@@ -1,6 +1,7 @@
 import { GARDEN_GATE } from './meshPortal';
+import { cascadeLandingPoint, cascadeLipPoint } from './habitatWaterFlow';
 import { expect, it } from 'vitest';
-import { HABITAT_ARRIVAL, HABITAT_ARRIVAL_REVERSE, HABITAT_OVERVIEW, HABITAT_SOLIDS, HABITAT_START, HABITAT_STATIONS, ORCHESTRATOR_TABLE_SEAT, stationFor, type HabitatSolid } from './habitatLayout';
+import { HABITAT_ARRIVAL, HABITAT_ARRIVAL_REVERSE, HABITAT_OVERVIEW, HABITAT_SOLIDS, HABITAT_START, HABITAT_STATIONS, ORCHESTRATOR_TABLE_SEAT, WATER_GARDEN_CAMERA, habitatArrivalCamera, habitatWalkable, stationFor, type HabitatSolid } from './habitatLayout';
 
 type Vec3 = readonly [number, number, number];
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -57,6 +58,32 @@ it('opens at eye height clear of every runtime body and solid, aimed down the in
   }
   expect(HABITAT_ARRIVAL.target[2]).toBeLessThan(HABITAT_ARRIVAL.position[2]);
   expect(HABITAT_STATIONS.length).toBeGreaterThan(0);
+});
+
+it.each([430 / 830, .6])('keeps Henry, the gate and the cascade in the phone arrival at aspect %s', aspect => {
+  const view = habitatArrivalCamera(aspect);
+  const [hx, , hz] = stationFor('henry').position;
+  const lip = cascadeLipPoint();
+  for (const point of [[hx, 1.55, hz], [GARDEN_GATE.x, 5.42, GARDEN_GATE.z], [lip.x, lip.y, lip.z]] as const) {
+    const projected = project(point, view, aspect);
+    expect(projected.depth).toBeGreaterThan(0);
+    expect(Math.max(Math.abs(projected.x), Math.abs(projected.y))).toBeLessThan(.9);
+  }
+  expect(habitatArrivalCamera(.61)).toBe(HABITAT_ARRIVAL);
+});
+
+it.each([430 / 830, 1.6])('looks over the cascade from a walkable bank with a collaborator in frame at %s', aspect => {
+  const view = WATER_GARDEN_CAMERA;
+  expect(habitatWalkable(view.position[0], view.position[2])).toBe(true);
+  const [x, y, z] = stationFor('growth_measurement').position;
+  const lip = cascadeLipPoint(), landing = cascadeLandingPoint();
+  const points = [[x, y + 1.55, z], [lip.x, lip.y, lip.z], [landing.x, landing.y, landing.z]] as const;
+  const projected = points.map(p => project(p, view, aspect));
+  for (const p of projected) {
+    expect(p.depth).toBeGreaterThan(0);
+    expect(Math.max(Math.abs(p.x), Math.abs(p.y))).toBeLessThan(.9);
+  }
+  expect(projected[1].y - projected[2].y).toBeGreaterThan(.4);
 });
 
 it.each([1280 / 800, 1440 / 900])('keeps the compact footprint in the overview at aspect %s', aspect => {

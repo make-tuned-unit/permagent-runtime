@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useId, useState, type CSSProperties } from 'react';
 import { FiCheck, FiX } from 'react-icons/fi';
 import { useCommandCenter, type SkillState } from '../../lib/store';
 import { font, alpha } from '../../styles/tokens';
@@ -6,16 +6,27 @@ import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { TextArea, TextField } from '../common/Field';
 
+export type SkillDraft = { name: string; description: string };
+
 interface SkillEditorProps {
+  drafts?: Map<string, SkillDraft>;
   skill: SkillState;
   onClose: () => void;
 }
 
-export function SkillEditor({ skill, onClose }: SkillEditorProps) {
+export function SkillEditor({ skill, onClose, drafts }: SkillEditorProps) {
   const { colors } = useTheme();
   const updateSkill = useCommandCenter(s => s.updateSkill);
-  const [name, setName] = useState(skill.name);
-  const [description, setDescription] = useState(skill.description || '');
+  const fieldId = useId();
+  const [draft, setDraft] = useState<SkillDraft>(() => drafts?.get(skill.id)
+    ?? { name: skill.name, description: skill.description || '' });
+  const { name, description } = draft;
+  const edit = (patch: Partial<SkillDraft>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    drafts?.set(skill.id, next);
+    setError(null);
+  };
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,15 +38,17 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
     if (!hasChanges || !name.trim()) return false;
     setSaving(true);
     setError(null);
-    const ok = await updateSkill(skill.id, { name: name.trim(), description: description.trim() });
-    setSaving(false);
-    // Only close if it actually persisted; otherwise keep the edits and tell the user.
-    if (ok) {
-      onClose();
-    } else {
-      setError('Could not save. Please try again.');
-    }
-    return ok;
+    try {
+      const ok = await updateSkill(skill.id, { name: name.trim(), description: description.trim() });
+      if (ok) {
+        if (drafts?.get(skill.id) === draft) drafts.delete(skill.id);
+        onClose();
+        return true;
+      }
+    } catch { /* Keep this draft and offer the same recovery as a refused update. */ }
+    finally { setSaving(false); }
+    setError('Could not save. Your edits are still here. Try again.');
+    return false;
   };
 
   // C8: the fields are the Field primitive (rim, hover rim, the global ring
@@ -45,30 +58,30 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
   return (
     <div className="space-y-3">
       <div>
-        <label
+        <label htmlFor={`${fieldId}-name`}
           className="block text-pa-micro mb-1"
           style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
         >
           Name
         </label>
-        <TextField
+        <TextField id={`${fieldId}-name`} readOnly={saving}
           type="text"
           value={name}
-          onChange={e => setName(e.target.value)}
+          onChange={e => edit({ name: e.target.value })}
           style={{ width: '100%' }}
           placeholder="Skill name"
         />
       </div>
       <div>
-        <label
+        <label htmlFor={`${fieldId}-description`}
           className="block text-pa-micro mb-1"
           style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
         >
           Description
         </label>
-        <TextArea
+        <TextArea id={`${fieldId}-description`} readOnly={saving}
           value={description}
-          onChange={e => setDescription(e.target.value)}
+          onChange={e => edit({ description: e.target.value })}
           rows={3}
           style={{ width: '100%', resize: 'none' }}
           placeholder="What does this skill do?"
@@ -103,7 +116,8 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
           colors={colors}
           variant="bare"
           type="button"
-          onClick={onClose}
+          disabled={saving}
+          onClick={() => { drafts?.delete(skill.id); onClose(); }}
           size="regular"
           style={{
             '--pa-btn-fg': colors.textMuted,
@@ -120,7 +134,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
         </Button>
       </div>
       {error && (
-        <p className="text-pa-micro text-red-400" style={{ fontFamily: font.mono }}>{error}</p>
+        <p role="alert" className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.danger }}>{error}</p>
       )}
     </div>
   );

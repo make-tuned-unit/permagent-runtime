@@ -44,7 +44,7 @@ class FakeRoom implements VerifiedTextAdapter {
 describe('verified Agora text', () => {
   it('rejects guests and derives the displayed sender from the live binding', () => {
     const room = new FakeRoom();
-    const session = new VerifiedRoomTextSession(room, () => 100);
+    const session = new VerifiedRoomTextSession(room, () => 100).connect();
     expect(session.send('hello')).toEqual({ ok: false, reason: 'unverified' });
     expect(room.sent).toEqual([]);
 
@@ -69,7 +69,7 @@ describe('verified Agora text', () => {
     let now = 10;
     const room = new FakeRoom();
     room.current = binding(20);
-    const session = new VerifiedRoomTextSession(room, () => now);
+    const session = new VerifiedRoomTextSession(room, () => now).connect();
     expect(session.send('x'.repeat(VERIFIED_TEXT_MAX_BYTES + 1))).toEqual({ ok: false, reason: 'too_long' });
     expect(session.send('🙂'.repeat(600))).toEqual({ ok: false, reason: 'too_long' });
     for (let i = 0; i < VERIFIED_TEXT_HISTORY_LIMIT + 2; i++) {
@@ -92,7 +92,7 @@ describe('verified Agora text', () => {
   it('clears history when the connection or group changes and fails closed on channel errors', () => {
     const room = new FakeRoom();
     room.current = binding();
-    const session = new VerifiedRoomTextSession(room, () => 100);
+    const session = new VerifiedRoomTextSession(room, () => 100).connect();
     expect(session.send('private to group a')).toMatchObject({ ok: true });
     room.current = { ...binding(), groupId: 'group-b', local: { ...binding().local, groupId: 'group-b' }, peer: { ...binding().peer, groupId: 'group-b' } };
     session.refresh();

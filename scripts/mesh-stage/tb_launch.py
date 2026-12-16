@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Plug-and-play M4 <-> M1 Thunderbolt / LAN split inference launcher.
+"""Research-only M4 <-> M1 split inference launcher for isolated test links.
+Its raw TCP transport lacks the verified Agora room's protections. Use public
+fixtures only. For offline Wi-Fi comparisons use office_plan.py.
 
 Combines:
-  - placement.py (asymmetric layer split + adaptive bf16/int8 & speculative K policy)
+  - placement.py (capacity fit, BF16 by default)
   - shard_download.py (downloads ONLY each device's assigned safetensors shards)
   - pipeline_stage.py (persistent binary TCP with TCP_NODELAY, 1-shot prefill, compiled head)
 
@@ -52,12 +54,13 @@ def build_two_mac_plan(
     rtt_ms: float,
     m4_usable_gb: float = 11.5,
     m1_usable_gb: float = 10.5,
+    *, experimental_int8: bool = False,
 ):
     is_tb = rtt_ms < 2.0
     bw_mbps = 20000.0 if is_tb else 300.0
     m4 = DeviceProfile("m4", "Apple M4", int(m4_usable_gb * GIB), speed_score=1.75, rtt_ms=0.0, bandwidth_mbps=bw_mbps, is_initiator=True)
     m1 = DeviceProfile("m1", "Apple M1", int(m1_usable_gb * GIB), speed_score=1.0, rtt_ms=rtt_ms, bandwidth_mbps=bw_mbps)
-    return plan_group_placement([m4, m1], spec)
+    return plan_group_placement([m4, m1], spec, experimental_int8=experimental_int8)
 
 
 def model_spec_from_local_config(model_dir: Path, repo_id: str, max_context: int = 8192) -> ModelSpec:
@@ -104,6 +107,8 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=64)
     ap.add_argument("--plan-only", action="store_true", help="Print the placement plan & shard commands without running")
     ap.add_argument("--rtt-ms", type=float, default=None, help="Override RTT probe (ms)")
+    ap.add_argument("--experimental-int8", action="store_true",
+                    help="Lossy activation transport for parity experiments. Can change the answer.")
     args = ap.parse_args()
 
     rtt_ms = args.rtt_ms if args.rtt_ms is not None else probe_rtt_ms(args.m1_host)
@@ -112,7 +117,7 @@ def main():
     else:
         spec = QWEN_27B_4BIT_SPEC
 
-    plan = build_two_mac_plan(spec, rtt_ms)
+    plan = build_two_mac_plan(spec, rtt_ms, experimental_int8=args.experimental_int8)
     if args.plan_only or not plan.feasible:
         print(json.dumps({"rttMs": rtt_ms, "plan": plan.to_dict()}, indent=2), flush=True)
         return 0 if plan.feasible else 1
@@ -121,6 +126,8 @@ def main():
         raise SystemExit("Pass --m4-model-dir and --m1-model-dir (or use --plan-only).")
 
     stages = plan.replicas[0].stages
+    if len(stages) == 1:
+        raise SystemExit("The model fits on the initiating Mac. Use local inference or --plan-only.")
     s0, s1 = stages[0], stages[1]
     use_int8 = plan.replicas[0].wire_policy.activation_dtype == "int8"
     flags = 2 if use_int8 else 0
@@ -180,7 +187,7 @@ def main():
             m1_total_ms += c_ms
             tok, = struct.unpack("!i", recv_exact(sock, 4 * count))
         t_end = time.perf_counter()
-        decode_tps = max(len(out) - 1, 1) / max(t_end - t_first, 1e-6)
+        decode_tps = (len(out) - 1) / (t_end - t_first) if len(out) > 1 and t_end > t_first else None
         print(json.dumps({
             "rttMs": rtt_ms,
             "wireDtype": "int8" if use_int8 else "bfloat16",
@@ -191,7 +198,7 @@ def main():
             "ttftMs": round((t_first - t0) * 1000, 1),
             "totalMs": round((t_end - t0) * 1000, 1),
             "m1ComputeMs": round(m1_total_ms, 1),
-            "decodeTokPerSec": round(decode_tps, 1),
+            "decodeTokPerSec": round(decode_tps, 1) if decode_tps is not None else None,
             "generatedTokens": len(out),
             "answer": tokenizer.decode(out, skip_special_tokens=True),
         }, indent=2), flush=True)

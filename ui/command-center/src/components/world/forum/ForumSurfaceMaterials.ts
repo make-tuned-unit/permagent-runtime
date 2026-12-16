@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { getReduceMotion } from '../../../styles/tokens';
+import { FORUM_WEATHER_GLSL, forumWeather } from './forumWeather';
 
 /**
  * Runtime surface pass for the forum GLB and future forum geometry.
@@ -27,8 +29,6 @@ type SurfaceProfile = {
    *  Everything else on the island is static stone, timber and glass, and a
    *  crawling wall would read as a bug rather than as life. */
   waveSpeed?: number;
-  /** How far the highlight bands travel, in world units per noise period. */
-  waveScale?: number;
 };
 
 const SURFACE_PROFILES: Record<SurfaceKind, SurfaceProfile> = {
@@ -43,7 +43,7 @@ const SURFACE_PROFILES: Record<SurfaceKind, SurfaceProfile> = {
   water: {
     id: 'water', colorVariation: 0.03, roughnessVariation: 0.05,
     broadFrequency: 0.12, fineFrequency: 0.8, roughnessMin: 0.04, roughnessMax: 0.2,
-    waveSpeed: 0.05, waveScale: 1.0,
+    waveSpeed: 0.18,
   },
   metal: {
     id: 'metal', colorVariation: 0.018, roughnessVariation: 0.035,
@@ -82,18 +82,6 @@ type AppliedSurfaceState = {
 const appliedRoots = new WeakMap<THREE.Object3D, AppliedSurfaceState>();
 
 /**
- * The water clock.
- *
- * Every animated surface material shares one value, held by reference in the
- * compiled shader's uniform object, so the whole lagoon moves together and a
- * frame costs one number per material rather than a shader recompile. The set
- * is weak-keyed by nothing — materials are disposed explicitly by
- * `disposeForumSurfaceMaterials`, and a stale uniform here would keep an object
- * alive — so `releaseForumSurfaceClock` clears it when the scene unmounts.
- */
-let forumSurfaceClock = 0;
-
-/**
  * The baked water data, shared by every water material.
  *
  * Held as uniform objects by reference, the same way the clock is, so the bake
@@ -120,20 +108,20 @@ export function setForumWaterInfo(
   waterInfoUniforms.uWaterRanges.value = new THREE.Vector2(depthRange, shoreRange);
   waterInfoUniforms.uWaterInfoOn.value = texture ? 1 : 0;
 }
-const animatedUniforms = new Set<{ value: number }>();
+
 
 /** Advance the water by `deltaSeconds`; call once per frame from the scene. */
 export function advanceForumSurfaceClock(deltaSeconds: number): void {
-  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) return;
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0 || getReduceMotion()) return;
   // Clamped so a backgrounded tab returning after a minute does not teleport
   // the swell, and wrapped so the float never loses precision in a long session.
-  forumSurfaceClock = (forumSurfaceClock + Math.min(deltaSeconds, 0.1)) % 10000;
-  for (const uniform of animatedUniforms) uniform.value = forumSurfaceClock;
+  const time = forumWeather.forumTime;
+  time.value = (time.value + Math.min(deltaSeconds, 0.1)) % 10000;
 }
 
-/** Drop every tracked uniform — the scene is going away. */
+/** Reset the shared sky and water clock when the scene unmounts. */
 export function releaseForumSurfaceClock(): void {
-  animatedUniforms.clear();
+  forumWeather.forumTime.value = 0;
 }
 
 export type ForumSurfaceCleanup = () => void;
@@ -228,7 +216,7 @@ function addSurfaceVariation(fragmentShader: string, profile: SurfaceProfile): s
   const animated = (profile.waveSpeed ?? 0) > 0;
   if (fragmentShader.includes(FRAGMENT_MARKER)) return fragmentShader;
   const waterDeclarations = animated
-    ? 'uniform float forumTime;\nuniform sampler2D uWaterInfo;\nuniform vec4 uWaterBounds;\nuniform vec2 uWaterRanges;\nuniform float uWaterInfoOn;\n'
+    ? FORUM_WEATHER_GLSL + 'uniform sampler2D uWaterInfo;\nuniform vec4 uWaterBounds;\nuniform vec2 uWaterRanges;\nuniform float uWaterInfoOn;\n'
     : '';
   const marker = `${FRAGMENT_MARKER}\n${waterDeclarations}${FORUM_SURFACE_HELPERS}`;
   const withHelpers = fragmentShader.replace('varying vec3 vViewPosition;', `varying vec3 vViewPosition;\nvarying vec3 forumSurfaceWorldPosition;\n${marker}`);
@@ -246,77 +234,14 @@ function addSurfaceVariation(fragmentShader: string, profile: SurfaceProfile): s
   const roughnessValue = `float forumSurfaceRoughnessValue = forumSurfaceValueNoise( ${sampleB} * ${profile.broadFrequency.toFixed(3)} ) * 0.35 + forumSurfaceValueNoise( ${sampleA} * ${profile.fineFrequency.toFixed(3)} ) * 0.65;`;
   const colour = `\n\t${colourValue}\n\tdiffuseColor.rgb = clamp( diffuseColor.rgb * ( 1.0 + ( forumSurfaceColorValue - 0.5 ) * ${profile.colorVariation.toFixed(4)} ), 0.0, 1.0 );`;
   const roughness = `\n\t${roughnessValue}\n\troughnessFactor = clamp( roughnessFactor + ( forumSurfaceRoughnessValue - 0.5 ) * ${profile.roughnessVariation.toFixed(4)}, 0.0, 1.0 );`;
-  // Depth absorption and shoreline foam, from the baked water texture.
-  //
-  // Beer-Lambert: light loses more of its red end the further it travels
-  // through water, which is why a lagoon is pale sand-green at the edge and
-  // deep blue-green out in the middle. Doing it from a BAKED depth costs one
-  // texture read instead of a depth prepass, and the depth never changes
-  // because the bed does not move.
-  //
-  // Foam is the second half of the same story: water that meets land makes a
-  // bright, moving band there, and its absence is one of the strongest tells
-  // that a surface is a plane rather than a liquid.
-  const waterBody = animated
-    ? `
-\tif ( uWaterInfoOn > 0.5 ) {
-\t\tvec2 forumWaterUv = ( forumSurfaceWorldPosition.xz - uWaterBounds.xy ) * uWaterBounds.zw;
-\t\tvec4 forumWater = texture2D( uWaterInfo, forumWaterUv );
-\t\tif ( forumWater.a > 0.02 ) {
-\t\t\tfloat forumDepthM = forumWater.r * uWaterRanges.x;
-\t\t\t// Absorption, tuned for a lagoon that now HAS depth.
-\t\t\t//
-\t\t\t// These constants were set when the bed was a flat tray fifteen
-\t\t\t// centimetres under the surface, where no curve could tell them apart.
-\t\t\t// Against a real eight-metre basin the old pair took the lagoon to
-\t\t\t// near black: pure Beer-Lambert absorbs and never scatters, so depth
-\t\t\t// only ever subtracts light, while a real lagoon stays bright because
-\t\t\t// its pale bed scatters light back up through the column.
-\t\t\t//
-\t\t\t// So the coefficients are gentler and the deep colour is a colour
-\t\t\t// rather than an absence — the cheap stand-in for that scattering.
-\t\t\t// Over sand this now runs pale aqua in the shallows, through turquoise,
-\t\t\t// to a deep blue-green at the middle, which is the gradient that makes
-\t\t\t// water read as water.
-\t\t\tvec3 forumAbsorb = vec3( 0.30, 0.09, 0.05 );
-\t\t\tvec3 forumDeep = vec3( 0.02, 0.16, 0.22 );
-\t\t\tvec3 forumTransmit = exp( -forumAbsorb * forumDepthM );
-\t\t\tdiffuseColor.rgb = mix( forumDeep, diffuseColor.rgb, forumTransmit );
-\t\t\t// Foam follows DEPTH, not the distance field.
-\t\t\t//
-\t\t\t// Two reasons, one physical and one practical. Physically, surf is
-\t\t\t// where water shoals: it breaks over the shallows, not at an arbitrary
-\t\t\t// radius from the bank. Practically, the distance-to-shore channel is
-\t\t\t// a chamfer over a 1.1m-per-texel mask, and this lagoon is a ring only
-\t\t\t// a few texels wide — so nearly every water texel reads as "near
-\t\t\t// shore" and the first two tunings foamed the whole lagoon. Depth is
-\t\t\t// smooth, is measured in metres, and does not care about texel size.
-\t\t\tfloat forumSurf = smoothstep( 0.5, 0.08, forumDepthM );
-\t\t\tfloat forumSurfNoise = forumSurfaceValueNoise( ( forumSurfaceWorldPosition + forumDriftA * 2.0 ) * 3.5 );
-\t\t\tfloat forumFoam = forumSurf * smoothstep( 0.40, 0.90, forumSurfNoise );
-\t\t\tdiffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.92, 0.96, 0.97 ), forumFoam * 0.45 );
-\t\t\troughnessFactor = mix( roughnessFactor, 0.85, forumFoam );
-\t\t\t// Fresnel. Water seen from above is mostly the bed; water seen at a
-\t\t\t// grazing angle is mostly the sky, which is why a lagoon has a bright
-\t\t\t// horizon band and a dark near edge. Without this the surface reads as
-\t\t\t// coloured glass at every angle. The environment map — Unreal's baked
-\t\t\t// sky — is what it reflects, so the two stay consistent by construction.
-\t\t\tvec3 forumViewDir = normalize( vViewPosition );
-\t\t\tfloat forumFacing = clamp( dot( normalize( normal ), forumViewDir ), 0.0, 1.0 );
-\t\t\tfloat forumFresnel = pow( 1.0 - forumFacing, 5.0 );
-\t\t\t// Schlick with water's own reflectance at normal incidence (0.02).
-\t\t\tfloat forumReflect = 0.02 + 0.98 * forumFresnel;
-\t\t\troughnessFactor = mix( roughnessFactor, 0.02, forumReflect * 0.8 );
-\t\t\tdiffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * 0.35, forumReflect * 0.6 );
-\t\t}
-\t}`
-    : '';
   const withColour = withHelpers.replace('#include <color_fragment>', `#include <color_fragment>${colour}`);
-  const withRoughness = withColour.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>${roughness}${waterBody}`);
+  const withRoughness = withColour.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>${roughness}`);
   if (!animated) return withRoughness;
-  const scale = (profile.waveScale ?? 1).toFixed(3);
-  const ripple = `\n\tfloat forumWaveA = forumSurfaceValueNoise( ( forumSurfaceWorldPosition + forumDriftA ) * ${scale} );\n\tfloat forumWaveB = forumSurfaceValueNoise( ( forumSurfaceWorldPosition.zyx + forumDriftB ) * ${(Number(scale) * 1.7).toFixed(3)} );\n\tnormal = normalize( normal + vec3( ( forumWaveA - 0.5 ) * 0.22, 0.0, ( forumWaveB - 0.5 ) * 0.22 ) );`;
-  return withRoughness.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>${ripple}`);
+  // Three declares normal *after* roughnessmap_fragment. Finish the water
+  // surface after its normal map and before Three evaluates direct lights.
+  return withRoughness
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${WATER_WAVES}`)
+    .replace('#include <opaque_fragment>', `${WATER_REFLECTION}\n#include <opaque_fragment>`);
 }
 
 function cloneForProfile(source: StandardMaterial, profile: SurfaceProfile): StandardMaterial {
@@ -362,10 +287,7 @@ function cloneForProfile(source: StandardMaterial, profile: SurfaceProfile): Sta
         shader.uniforms.uWaterBounds = waterInfoUniforms.uWaterBounds;
         shader.uniforms.uWaterRanges = waterInfoUniforms.uWaterRanges;
         shader.uniforms.uWaterInfoOn = waterInfoUniforms.uWaterInfoOn;
-        // The uniform object is created here and held by reference, so
-        // advancing it later reaches the compiled program without recompiling.
-        shader.uniforms.forumTime = { value: forumSurfaceClock };
-        animatedUniforms.add(shader.uniforms.forumTime as { value: number });
+        Object.assign(shader.uniforms, forumWeather);
       }
     };
     replacement.customProgramCacheKey = () => `${SHADER_VERSION}:${profile.id}:${sourceProgramCacheKey}`;
@@ -443,3 +365,71 @@ export function applyForumSurfaceMaterials(root: THREE.Object3D): ForumSurfaceCl
 export function disposeForumSurfaceMaterials(root: THREE.Object3D): void {
   appliedRoots.get(root)?.cleanup();
 }
+
+// The campus GLB combines large lagoon triangles, thin streams and vertical
+// falls in one mesh. Work in metres, leaving the shore and collision mesh
+// fixed. Crossed swell and wind chop follow deep-water dispersion (ω² = gk).
+const WATER_WAVES = /* glsl */ `
+  vec2 forumP = forumSurfaceWorldPosition.xz;
+  float forumPixel = length(fwidth(forumP));
+  float forumHorizontal = smoothstep(.48, .92, abs((normal * mat3(viewMatrix)).y));
+  float forumFoam = 0.0;
+  float forumShallow = 0.0;
+  float forumWaveTime = forumTime;
+  float forumWarp = (forumSurfaceColorValue - .5) * 1.65;
+  vec3 forumWavePhase = vec3(
+    dot(forumP, vec2(.72, .27)) - 2.75 * forumWaveTime,
+    dot(forumP, vec2(1.25, -.88)) - 3.87 * forumWaveTime,
+    dot(forumP, vec2(1.29, 3.37)) - 5.95 * forumWaveTime
+  ) + forumWarp;
+  vec3 forumSwell = cos(forumWavePhase) * vec3(.058, .043, .032);
+  vec3 forumWind = cos(vec3(
+    dot(forumP, vec2(7.34, .82)) - 8.51 * forumWaveTime,
+    dot(forumP, vec2(12.2, -8.9)) - 12.17 * forumWaveTime,
+    dot(forumP, vec2(26.0, 15.2)) - 17.19 * forumWaveTime
+  ) + 4.2 * forumWarp);
+  // Remove unresolved crests before they alias into distant glitter.
+  forumWind *= vec3(.039, .029, .021)
+    * (1.0 - smoothstep(vec3(.15, .08, .034), vec3(.41, .20, .104), vec3(forumPixel)));
+  vec2 forumSlope = vec2(
+    dot(forumSwell, vec3(.94, .82, .36)) + dot(forumWind, vec3(.99, .81, .86)),
+    dot(forumSwell, vec3(.35, -.58, .93)) + dot(forumWind, vec3(.11, -.59, .51))
+  );
+
+  if (uWaterInfoOn > .5) {
+    vec2 forumUv = (forumP - uWaterBounds.xy) * uWaterBounds.zw;
+    vec4 forumWater = texture2D(uWaterInfo, forumUv);
+    float forumMask = smoothstep(.03, .72, forumWater.a) * forumHorizontal;
+    float forumDepth = forumWater.r * uWaterRanges.x;
+    forumShallow = (1.0 - smoothstep(.1, 2.1, forumDepth)) * forumMask;
+    vec3 forumTransmit = exp(-vec3(.30, .095, .052) * forumDepth);
+    vec3 forumBed = mix(vec3(.016, .124, .196), diffuseColor.rgb, forumTransmit);
+    float forumCaustic = abs(sin(forumWavePhase.y * 1.5 + forumWarp)
+                            + .62 * sin(forumWavePhase.z * 1.7 - forumWarp));
+    forumBed += vec3(.12, .20, .145) * (1.0 - smoothstep(.0, .19, forumCaustic))
+              * forumShallow * (1.0 - smoothstep(.12, .42, forumPixel));
+    diffuseColor.rgb = mix(diffuseColor.rgb, forumBed, forumMask);
+    float forumWash = .38 + .11 * sin(forumDepth * 8.0 + forumTime * 1.8 + forumWarp);
+    forumFoam = (1.0 - smoothstep(.05, forumWash, forumDepth)) * forumMask
+              * smoothstep(.32, .76, forumSurfaceRoughnessValue + .11 * forumWind.x);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.85, .96, .97), forumFoam * .84);
+  }
+
+  vec3 forumTilt = vec3(-forumSlope.x, 0.0, -forumSlope.y);
+  normal = normalize(normal + mat3(viewMatrix) * forumTilt
+                      * forumHorizontal * (1.0 - .43 * forumShallow));
+  metalnessFactor = mix(metalnessFactor, .012, forumHorizontal);
+  roughnessFactor = mix(roughnessFactor, .127 + .074 * smoothstep(.09, .42, forumPixel), forumHorizontal);
+  roughnessFactor = mix(roughnessFactor, .73, forumFoam);
+`;
+
+// The sky reflection bends with the perturbed normal in world space. Keep
+// Three's direct specular highlights, cast shadows and baked environment.
+const WATER_REFLECTION = /* glsl */ `
+  vec3 forumViewDir = normalize(vViewPosition);
+  vec3 forumRay = inverseTransformDirection(reflect(-forumViewDir, normal), viewMatrix);
+  float forumFacing = clamp(dot(normal, forumViewDir), 0., 1.);
+  float forumReflect = .02 + .98 * pow(1.0 - forumFacing, 5.);
+  float forumWeight = forumHorizontal * (1.0 - forumFoam) * (.075 + .64 * forumReflect);
+  outgoingLight += (forumAtmosphere(forumRay) - totalDiffuse) * forumWeight;
+`;

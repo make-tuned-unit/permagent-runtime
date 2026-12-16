@@ -303,8 +303,8 @@ async fn demote_check_privilege(pool: &Pool<Sqlite>, decision: &Decision, why: &
 ///
 /// The three answers and what each one costs:
 ///
-/// - **approve once** — a grant for this exact command string, spent the first
-///   time it is seen. Widens nothing.
+/// - **approve once** — a grant for this exact command string on goal checks,
+///   or for one bound invocation on skills.
 /// - **approve and allowlist** — adds the command's *first token* to this
 ///   project's allowlist, so every future check starting with that token is
 ///   Tier 0. This is the only way the allowlist ever grows, and only a person
@@ -343,7 +343,31 @@ async fn apply_check_approval(
             .unwrap_or(decisions::CHECK_APPROVAL_DENY),
     };
 
+    let skill_grant = if chosen == decisions::CHECK_APPROVAL_ONCE && subject.skill_id.is_some() {
+        let Some(digest) = subject
+            .skill_action_digest
+            .as_deref()
+            .filter(|d| decisions::valid_skill_digest(d))
+        else {
+            return already_applied("This skill request predates bound approvals. Retry the skill for a fresh decision.");
+        };
+        if decision.goal_id.is_some()
+            || decision.project_id.as_ref() != Some(&subject.project_id)
+            || !is_users_verdict(pool, decision, acted_by).await?
+        {
+            return Err(GuardError::Invalid(
+                "Skill approval requires the user's verdict on the original project.".into(),
+            ));
+        }
+        Some((digest.to_string(), decision.id.clone()))
+    } else {
+        None
+    };
     let (row_decision, note) = match chosen {
+        decisions::CHECK_APPROVAL_ONCE if skill_grant.is_some() => (
+            approval::GateDecision::ApprovedOnce,
+            "approved once for this skill, project, inputs and session".to_string(),
+        ),
         decisions::CHECK_APPROVAL_ONCE => (
             approval::GateDecision::ApprovedOnce,
             format!("approved once: `{}`", subject.command),
@@ -383,7 +407,13 @@ async fn apply_check_approval(
 
     let settings = approval::update(pool, &subject.project_id, move |s| {
         match row_decision {
-            approval::GateDecision::ApprovedOnce => s.grant_once(&command),
+            approval::GateDecision::ApprovedOnce => {
+                if let Some((digest, decision_id)) = skill_grant {
+                    s.skill_once_grants.insert(digest, decision_id);
+                } else {
+                    s.grant_once(&command);
+                }
+            }
             approval::GateDecision::ApprovedAndAllowlisted => {
                 if let Some(tok) = first_token.as_deref() {
                     s.allowlist_token(tok);

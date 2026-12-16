@@ -87,21 +87,34 @@ export function approvalTargetApp(prompt: string | undefined): string | null {
 }
 
 /** The exact action: the tool and its arguments, bounded. */
-export function exactActionText(call: ToolCall, decision: Decision | null): string {
+export function exactActionText(call: ToolCall, decision: Decision | null, limit = ACTION_MAX): string {
   const raw = (decision ? toolArgumentsText(decision) : null) ?? safeJson(call.arguments);
   const args = raw && raw !== '{}' ? raw : '';
-  return sanitizeApprovalText(`${humanToolName(call.name)}${args ? `\n${args}` : ''}`, ACTION_MAX, true);
+  return sanitizeApprovalText(`${humanToolName(call.name)}${args ? `\n${args}` : ''}`, limit, true);
 }
 
 function safeJson(v: unknown): string {
   try { return JSON.stringify(v, null, 2) ?? ''; } catch { return ''; }
 }
 
-export function ToolApprovalActions({ call, client = decisionsClient, sessionId }: { call: ToolCall; client?: Pick<DecisionsClient, 'list' | 'answer'>; sessionId?: string | null }) {
-  const { colors } = useTheme();
+type ApprovalProps = { call: ToolCall; client?: Pick<DecisionsClient, 'list' | 'answer'>; sessionId?: string | null };
+
+export function ToolApprovalActions({ call, client = decisionsClient, sessionId }: ApprovalProps) {
   const storeSession = useCommandCenter(s => s.chatSessionId);
-  const markAnswered = useCommandCenter(s => s.markApprovalAnswered);
   const session = sessionId ?? storeSession;
+  // Change ownership synchronously. A previous decision must never be
+  // actionable for even one render of a new request or conversation.
+  return <BoundApproval key={JSON.stringify([session, call.id, call.name])}
+    call={call} client={client} session={session} />;
+}
+
+function BoundApproval({ call, client, session }: {
+  call: ToolCall; client: NonNullable<ApprovalProps['client']>; session: string | null;
+}) {
+  const { colors } = useTheme();
+  const markAnswered = useCommandCenter(s => s.markApprovalAnswered);
+  const [attemptId, retry] = useState(0);
+  const [expanded, setExpanded] = useState(false);
   const [lookup, setLookup] = useState<Lookup>('searching');
   const [decision, setDecision] = useState<Decision | null>(null);
   const [outcome, setOutcome] = useState<Outcome>(null);
@@ -124,12 +137,16 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
     };
     void attempt(0);
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [call.id, client, session]);
+  }, [call.id, client, session, attemptId]);
 
   const reason = sanitizeApprovalText(
     call.approvalPrompt ?? decision?.summary ?? decision?.headline ?? 'This action needs your okay before it runs.',
     REASON_MAX,
   );
+
+  const action = exactActionText(call, decision, Number.MAX_SAFE_INTEGER);
+  const long = action.length > ACTION_MAX;
+  const target = isDesktopCall(call.name) ? approvalTargetApp(call.approvalPrompt) : null;
 
   // Armed only ARM_DELAY_MS after the panel shows, and again after its reason
   // or request changes. A ref mirrors it so a click that beats the re-render
@@ -142,7 +159,7 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
     if (lookup !== 'found') return undefined;
     const t = setTimeout(() => { armedRef.current = true; setArmed(true); }, ARM_DELAY_MS);
     return () => clearTimeout(t);
-  }, [lookup, decision?.id, reason]);
+  }, [lookup, decision?.id, reason, action]);
 
   const answer = useCallback(async (kind: 'approve' | 'reject') => {
     if (!decision || !armedRef.current || inFlight.current || outcome) return false;
@@ -156,7 +173,7 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
         return false;
       }
       setOutcome(kind === 'approve' ? 'approved' : 'denied');
-      if (call.id) markAnswered(call.id);
+      if (call.id && useCommandCenter.getState().chatSessionId === session) markAnswered(call.id);
       return true;
     } catch {
       setError('That did not go through. Try again, or answer it in the Decision Inbox on Home.');
@@ -183,8 +200,15 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
         <div data-testid="tool-approval-reason" style={{ fontSize: textSize.small, color: colors.text, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{reason}</div>
       </div>
       <div>
-        <div style={label}>Exact action</div>
-        <pre data-testid="tool-approval-action" style={block}>{exactActionText(call, decision)}</pre>
+        {target && <div style={{ marginBottom: space.sm, fontSize: textSize.small }}>
+          Target app <strong>{target}</strong>
+        </div>}
+        <div style={label}>{long && !expanded ? 'Action preview' : 'Exact action'}</div>
+        <pre data-testid="tool-approval-action" style={block}>{long && !expanded ? exactActionText(call, decision) : action}</pre>
+        {long && <Button type="button" colors={colors} size="small" variant="bare"
+          aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : 'Review full action'}
+        </Button>}
       </div>
       {outcome ? (
         <div role="status" data-testid="tool-approval-outcome" style={{ fontSize: textSize.small, color: colors.textMuted }}>
@@ -196,7 +220,14 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
         </div>
       ) : lookup === 'missing' ? (
         <div role="status" data-testid="tool-approval-missing" style={{ fontSize: textSize.small, color: colors.textMuted }}>
-          This request is not showing here yet. Answer it in the Decision Inbox on Home.
+          This request is not showing here yet. Check the Decision Inbox on Home.
+          <div className="flex flex-wrap gap-2 mt-2">
+            {session && call.id && <Button type="button" colors={colors} size="small" variant="ghost"
+              onClick={() => { setLookup('searching'); retry(id => id + 1); }}>Check again</Button>}
+            <Button type="button" colors={colors} size="small" variant="ghost" onClick={() => {
+              if (!useCommandCenter.getState().openDecisionInbox()) setError('Home is unavailable in this workspace.');
+            }}>Open Decision Inbox</Button>
+          </div>
         </div>
       ) : (
         <div className="flex items-center gap-2">

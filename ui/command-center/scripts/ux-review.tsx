@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client';
 import '../src/index.css';
 import { ProjectsView } from '../src/components/projects/ProjectsView';
 import { PeopleView } from '../src/components/people/PeopleView';
+import { ChatView } from '../src/components/chat/ChatView';
+import { QuickActions } from '../src/components/sidebar/QuickActions';
 import { AutomateView } from '../src/components/automate/AutomateView';
 import { FinanceView } from '../src/components/finance/FinanceView';
 import { GrowAnalytics } from '../src/components/grow/GrowAnalytics';
@@ -57,10 +59,32 @@ window.fetch = async (input, init) => {
   if (path === '/api/people/calendar/import') return response({imported: 0});
   if (method !== 'GET') return response({error: 'Writes are disabled in this review fixture'}, 405);
   if (params.get('state') === 'error') return response({error: 'Synthetic unavailable state'}, 503);
+  if (path === '/api/dashboard/insights') return response({fleetKpis: {pendingDecisionCount: empty ? 0 : 2, stalledGoalCount: 0}});
+  if (path === '/api/onboarding/status') return response({learn_next: [{id: 'meeting_dictation'}]});
+  if (path === '/api/agents/roster') return response({workers: [
+    {id: 'initiative', gate: {config_key: 'initiative_enabled', enabled: true}, health_state: 'never_run'},
+    {id: 'playbook', gate: {config_key: 'playbook_enabled', enabled: false}, health_state: 'disabled'},
+  ], capabilities: []});
+  const q = url.searchParams.get('q')?.trim() ?? '';
+  const matches = (text: string) => !empty && text.toLowerCase().includes(q.toLowerCase());
+  if (path === '/api/meetings') return response({meetings: matches('Garden planning') ? [
+    {id: 'planning', title: 'Garden planning', projectId: project.id, projectName: project.name, noteId: 'garden-notes'},
+  ] : []});
+  if (path === '/permagent/skills') return response(empty ? [] : [
+    {id: 'weekly', name: 'Weekly garden review', description: 'Collect planting updates.'},
+  ]);
+  if (path === '/api/brain/search') {
+    const source = url.searchParams.get('source');
+    if (source === 'memory' && params.get('state') === 'partial') return response({error: 'Memory unavailable'}, 503);
+    const preview = source === 'memory' ? 'The community garden opens in May.' : 'When should we start the garden this spring?';
+    return response({query: q, results: matches(preview) ? [
+      {source, preview, id: 'fixture-hit', session_id: source === 'chat' ? 'planning' : null, timestamp: now, score: 0.8},
+    ] : []});
+  }
   if (path === '/api/projects') return response(projects);
   if (path.endsWith('/columns')) return response([{id: 'todo', stateBinding: null}]);
   if (path.endsWith('/cards')) return response(Array.from({length: 3}, (_, i) => ({id: `card-${i}`, columnId: 'todo', cardType: i === 0 ? 'goal' : 'task', archivedAt: null, updatedAt: now})));
-  if (path === '/api/people' || path === '/api/people/directory') return response(people);
+  if (path === '/api/people' || path === '/api/people/directory') return response(people.filter(person => matches(person.display_name)));
   if (path.endsWith('/projects') && path.includes('/people/')) return response([{ project_id: project.id, project_name: project.name, project_role: 'Collaborator', associated_at: now }]);
   if (/\/(relationships|activity|meetings|notes|memories|documents)$/.test(path)) return response([]);
   if (path === '/api/finance') return response(finance);
@@ -86,10 +110,27 @@ window.fetch = async (input, init) => {
 };
 window.WebSocket = class {close() {} send() {}} as unknown as typeof WebSocket;
 useCommandCenter.setState({agentName: 'Aria', currentProjectId: null, loadSkills: async () => {}, loadProposals: async () => {}, skills: [], proposals: [], currentModel: 'fixture', loadProviders: async () => {}, pendingSettingsSection: params.get('section')});
+if (page === 'chat') useCommandCenter.setState({
+  chatSessionId: 'review', chatHistoryLoaded: true, daemonAuthError: null, ensureSession: async () => null,
+  loadSessionMessages: async () => {}, connectSession: () => {}, disconnectSession: () => {},
+  chatResolvedRoute: {provider: 'fixture', model: 'local', source: 'session_model'},
+  providers: [{name: 'fixture', displayName: 'On device', description: '', defaultModel: 'local', configKeys: [], knownModels: ['local'], isConfigured: true, isDefault: true, providerType: 'Builtin'}],
+  chatMessages: empty ? [] : [
+    {id:'1',role:'user',content:'What did we decide about the garden?', timestamp: now},
+    {id:'2',role:'assistant',content:'The garden opens in **May**. Sam is collecting the seed orders by Friday.\n\nWe still need someone to pick up the trays.',timestamp: now},
+    {id:'3',role:'user',content:'What else is on the list?',timestamp: now},
+  ], isStreaming: !empty,
+});
+if (page === 'quick') useCommandCenter.setState({
+  workspaces: (['dashboard', 'automate', 'memory', 'world', 'people', 'projects'] as const).map((tool, sortOrder) => ({
+    id: tool, name: tool, icon: tool, layoutJson: {type: 'panel', tool, config: {}}, sortOrder, isDefault: true,
+  })),
+});
 setTheme(params.get('theme') === 'silver' ? 'silver' : 'dark');
 setReduceMotion(params.has('motion') ? false : true);
 const colors = getThemedColors();
 const surfaces: Record<string, React.ReactNode> = {
+ chat: <ChatView />, quick: <QuickActions close={() => {}} />,
  projects: <ProjectsView />, people: <PeopleView />, automate: <AutomateView />, finance: <FinanceView />,
  analytics: <GrowAnalytics project={project} posts={[]} colors={colors} />, actions: <GrowActions project={project} colors={colors} />, results: <GrowResults project={project} colors={colors} />,
  strategy: <StrategyLens active={project} colors={colors} send={() => {}} agentName="Aria" />,

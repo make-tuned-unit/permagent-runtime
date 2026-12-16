@@ -729,6 +729,9 @@ async fn describe_one_with_context(
         }
         return Err("Ollama returned an empty response".to_string());
     }
+    if cross_context.is_none() && matches!(quality, DescriptionQuality::Structured) {
+        restore_indexed_spelling(&mut description, &memory.content);
+    }
 
     // 3a. Provenance (#626): a description produced with cross-source context
     //     records which chats/projects/decisions/journal rows informed it, so
@@ -1456,6 +1459,66 @@ fn mask_opaque_ids(content: &str) -> String {
 pub fn parse_structured_description(raw: &str) -> Option<String> {
     let (facts, terms, categories) = extract_labeled_fields(raw);
     assemble_description(facts?, terms.as_deref()?, categories.as_deref()?)
+}
+
+/// A small model can drop a letter in a name in FACTS even when it copied
+/// the spelling into TERMS. Only repair a single internal omission when the
+/// original phrase and a standalone index term agree on a unique spelling.
+fn restore_indexed_spelling(description: &mut String, source: &str) {
+    let Some((facts, index)) = description.split_once(" Related terms: ") else {
+        return;
+    };
+    let Some((terms, _)) = index.split_once(". Categories: ") else {
+        return;
+    };
+    // Stay inside the same 2,000-character excerpt as the prompt.
+    let end = source
+        .char_indices()
+        .nth(2000)
+        .map_or(source.len(), |(i, _)| i);
+    let (source, _) = source.split_at(end);
+    let source_words: Vec<_> = source.split_whitespace().collect();
+    let words: Vec<_> = facts.split_whitespace().take(64).collect();
+    let mut edits = Vec::new();
+    for phrase in words.windows(3) {
+        let word = phrase[0];
+        if !(3..=40).contains(&word.len())
+            || !word.as_bytes()[0].is_ascii_uppercase()
+            || !word.as_bytes()[1..].iter().all(u8::is_ascii_lowercase)
+            || source
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|s| s.eq_ignore_ascii_case(word))
+        {
+            continue;
+        }
+        let mut candidates = source_words.iter().copied().filter(|name| {
+            // The repair rule only accepts ASCII names. Compare bytes so a
+            // multibyte candidate is never sliced at a non-character boundary.
+            let name = name.as_bytes();
+            let word = word.as_bytes();
+            name.len() == word.len() + 1
+                && name[0] == word[0]
+                && name[1..].iter().all(u8::is_ascii_lowercase)
+                && (1..word.len()).any(|i| name[..i] == word[..i] && name[i + 1..] == word[i..])
+        });
+        let Some(name) = candidates.next() else {
+            continue;
+        };
+        if candidates.any(|other| other != name) || !terms.split(", ").any(|t| t == name) {
+            continue;
+        }
+        if source_words
+            .windows(3)
+            .any(|w| w == [name, phrase[1], phrase[2]])
+        {
+            // Each word is a slice of facts, the prefix of description.
+            let start = word.as_ptr() as usize - facts.as_ptr() as usize;
+            edits.push((start..start + word.len(), name.to_owned()));
+        }
+    }
+    for (range, name) in edits.into_iter().rev() {
+        description.replace_range(range, &name);
+    }
 }
 
 /// Last-ditch index from a near-miss: FACTS present but TERMS/CATEGORIES thin
@@ -4152,6 +4215,48 @@ CATEGORIES: team meeting, project planning, engineering"#;
         let prompt = build_description_prompt(&mem, None);
         assert!(!prompt.contains("task_0e7a5d3f"));
         assert!(prompt.contains("run [id] via Slack"));
+    }
+
+    #[test]
+    fn restores_missing_letter_in_indexed_name_in_the_facts_only() {
+        let source =
+            "Inez received an estimate of $480 for the pump. The pump has not been ordered.";
+        let mut result = parse_structured_description(
+            "FACTS: The assistant stated that Iez received an estimate of $480 for the pump, and the pump had not been ordered.\nTERMS: Inez, estimate, pump, ordered\nCATEGORIES: finance, business",
+        ).unwrap();
+        restore_indexed_spelling(&mut result, source);
+        assert_eq!(result, "The assistant stated that Inez received an estimate of $480 for the pump, and the pump had not been ordered. Related terms: Inez, estimate, pump, ordered. Categories: finance, business.");
+    }
+
+    #[test]
+    fn spelling_uses_the_prompt_character_limit_with_multibyte_text() {
+        let original =
+            "Iez received an estimate. Related terms: Inez, estimate. Categories: finance.";
+        let mut result = original.to_owned();
+        let inside = format!("{} Inez received an {}", "海".repeat(1975), "é".repeat(50));
+        restore_indexed_spelling(&mut result, &inside);
+        assert!(result.starts_with("Inez received an estimate."));
+        let mut result = original.to_owned();
+        let outside = format!("{} Inez received an estimate.", "海".repeat(2000));
+        restore_indexed_spelling(&mut result, &outside);
+        assert_eq!(result, original);
+    }
+
+    #[test]
+    fn spelling_requires_an_unambiguous_name_term_and_source_phrase() {
+        let original = "Iez received an estimate. Related terms: Inez, estimate, pump, ordered. Categories: finance, business.";
+        for source in [
+            "Inez received an estimate from Iez.",
+            "Inez received an estimate. Irez received one too.",
+            "Inez sent an estimate.",
+            "Irez received an estimate.",
+            "Zoë received an estimate.",
+            "NotInez received an estimate.",
+        ] {
+            let mut result = original.to_owned();
+            restore_indexed_spelling(&mut result, source);
+            assert_eq!(result, original, "{source}");
+        }
     }
 
     #[test]

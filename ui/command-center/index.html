@@ -28,7 +28,52 @@
     <title>Permagent</title>
   </head>
   <body>
+    <style>
+      #pa-launch {
+        position: fixed; inset: 0; z-index: 1; display: grid; place-content: center;
+        justify-items: center; gap: 12px; padding: 16px; text-align: center;
+        font: 500 15px/1.5 system-ui, sans-serif; color: #184456;
+      }
+      .dark #pa-launch { color: #dcebf7 }
+      #pa-launch svg { color: #087c8b }
+      .dark #pa-launch svg { color: #5ad9d0 }
+      #pa-launch[hidden], #pa-launch button[hidden] { display: none }
+      #pa-launch button {
+        border-radius: 12px; border: 1px solid currentColor; color: inherit;
+        background: transparent; font: inherit; padding: 8px 16px; cursor: pointer;
+      }
+    </style>
     <div id="root"></div>
+    <!-- This screen must work even when the entry bundle cannot load. -->
+    <div id="pa-launch" role="status" aria-live="polite" hidden>
+      <svg width="58" height="36" viewBox="0 0 58 36" fill="none" aria-hidden="true">
+        <path d="M29 18C22 9 19 6 13 6A12 12 0 0 0 13 30C25 30 33 6 45 6A12 12 0 0 1 45 30C39 30 36 27 29 18Z"
+          stroke="currentColor" stroke-width="3.5" transform="translate(2.9 1.8) scale(.9)" />
+      </svg>
+      <span>Opening Permagent…</span>
+      <button type="button" hidden>Reload window</button>
+    </div>
+    <script>
+      (function () {
+        const launch = document.getElementById('pa-launch');
+        const reload = launch.querySelector('button');
+        reload.addEventListener('click', () => window.location.reload());
+        // The base stylesheet paints a dark body until the theme module runs.
+        // Keep recovery readable even if that module never arrives.
+        launch.style.backgroundColor = document.documentElement.style.backgroundColor;
+        if (new URLSearchParams(location.search).get('view') === 'float') {
+          // The native widget can be visible before its lazy import resolves.
+          document.documentElement.style.background = document.body.style.background = 'transparent';
+        } else {
+          setTimeout(() => { if (!launch.dataset.state) launch.hidden = false; }, 300);
+        }
+        setTimeout(() => {
+          if (launch.dataset.state) return;
+          launch.querySelector('span').textContent = 'Permagent is taking longer than expected to open.';
+          launch.hidden = reload.hidden = false;
+        }, 10000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

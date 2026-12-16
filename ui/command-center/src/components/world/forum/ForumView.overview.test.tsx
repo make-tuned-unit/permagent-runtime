@@ -128,6 +128,47 @@ function leaveAndReturn() {
   expectVector(scene.controls.target, target.toArray()); expect(scene.camera.fov).toBe(fov);
 }
 
+it('frames Henry and the water on phone entry without resetting the camera on return', async () => {
+  resize(430, 830); await settleStartup();
+  expectVector(scene.camera.position, [-1.1, 1.6, 6.35]);
+  expectVector(scene.controls.target, [.6, 1.4, -2.5]);
+  expect(scene.camera.fov).toBe(72);
+  leaveAndReturn();
+  retainManualView(false);
+});
+
+it('travels to Water garden, keeps the orbit on return and restores the framing on demand', async () => {
+  await start(1024, 640);
+  click('Water garden');
+  const press = () => host.querySelector('.world-water-garden')?.getAttribute('aria-pressed');
+  expect(press()).toBe('true');
+  frames(.425);
+  expectVector(scene.camera.position, [.625, 1.6, 1.05]);
+  frames(.425);
+  expectVector(scene.camera.position, [1.25, 1.6, -3.9]);
+  expectVector(scene.controls.target, [5.45, .67, -7.15]);
+  expect(scene.camera.fov).toBeCloseTo(68, 8);
+  retainManualView(false);
+  click('Water garden'); frames(.85);
+  expectVector(scene.camera.position, [1.25, 1.6, -3.9]);
+  click('Overview'); frames(.85); expectOverview();
+  expect(press()).toBe('false');
+});
+
+it('hands off between Follow and Water garden immediately with reduced motion', async () => {
+  setReduceMotion(true);
+  await start(1024, 640);
+  click('Movement +'); click('Follow');
+  const focused = scene.camera.position.clone();
+  click('Water garden');
+  expectVector(scene.camera.position, [1.25, 1.6, -3.9]);
+  frames(1);
+  expectVector(scene.camera.position, [1.25, 1.6, -3.9]);
+  click('Follow');
+  expectVector(scene.camera.position, focused.toArray());
+  expect(host.querySelector('.world-water-garden')?.getAttribute('aria-pressed')).toBe('false');
+});
+
 // 1024x640 and 1280x800 both have aspect 1.6. The shell's sidebar/dock
 // allocations produce the narrower cases; they are not window aspect ratios.
 for (const [width, height] of [[1280, 800], [1024, 640], [784, 612], [464, 612]]) {

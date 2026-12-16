@@ -620,21 +620,31 @@ export interface Skill {
   updated_at?: string;
 }
 
-export interface PacksRoleRec {
+export interface PacksMapping {
   role: string;
   provider: string;
   model: string;
+}
+
+export interface PacksRoleRec extends PacksMapping {
   display_name?: string;
   blended_cost_per_mtok?: number;
+  floor_met?: boolean;
+  warnings?: string[];
   reason?: string;
 }
 
 export interface PacksResponse {
   prompt: boolean;
-  configured: Array<{ role: string; provider: string; model: string }>;
+  /** Older daemons ignore preview bodies and may overwrite existing mappings. */
+  can_fill_unconfigured?: boolean;
+  configured: PacksMapping[];
   recommendation: {
     recommendations: PacksRoleRec[];
     considered: string[];
+    unknown_models?: string[];
+    excluded_models?: string[];
+    estimated_models?: string[];
   };
 }
 
@@ -652,8 +662,8 @@ export interface PermagentConfig {
    *  coordinator a coding-harness launch actually runs, after the gate. */
   resolved_routes?: Record<string, ResolvedModelRoute>;
   /** Configured coding-harness worker roles (backend
-   *  ConfigResponse.harness_workers, 2026-11-06). A role not listed runs on
-   *  the coordinator (`resolved_routes.harness`). */
+   *  ConfigResponse.harness_workers, 2026-11-06). Unlisted worker roles may
+   *  still use automatic routing at dispatch. */
   harness_workers?: ResolvedWorkerRoute[];
   [key: string]: unknown;
 }
@@ -2127,8 +2137,8 @@ export const api = {
   },
 
   // Session detail — GET /api/sessions/{id} returns Session with conversation
-  getSession: (id: string) =>
-    apiFetch<Session>(`/api/sessions/${encodeURIComponent(id)}`),
+  getSession: (id: string, signal?: AbortSignal) =>
+    apiFetch<Session>(`/api/sessions/${encodeURIComponent(id)}`, { signal }),
 
   /** Parent + child cost rollup — GET /api/sessions/{id}/cost */
   getSessionCost: (id: string) =>
@@ -2192,9 +2202,9 @@ export const api = {
    * id this returns is folded into the label-based match, never a replacement
    * for it, so a daemon that 500s (or an offline session) still searches.
    */
-  searchSessions: (query: string, limit = 50) =>
+  searchSessions: (query: string, limit = 50, signal?: AbortSignal) =>
     apiFetch<Session[]>(
-      `/api/sessions/search?query=${encodeURIComponent(query)}&limit=${limit}`,
+      `/api/sessions/search?query=${encodeURIComponent(query)}&limit=${limit}`, { signal },
     ),
 
   /** Compact History header — GET /api/sessions/insights: total session count
@@ -2742,9 +2752,9 @@ export const api = {
   getPacks: (): Promise<PacksResponse> =>
     apiFetch<PacksResponse>('/api/packs'),
 
-  /** Persist the recommended role→model map (same triples as `permagent packs apply`). */
-  applyPacks: (): Promise<{ applied: Array<{ role: string; provider: string; model: string }> }> =>
-    apiFetch('/api/packs/apply', { method: 'POST' }),
+  /** Only persist the unconfigured, qualifying mappings the user reviewed. */
+  applyPacks: (expected: PacksMapping[]): Promise<{ applied: PacksMapping[] }> =>
+    apiFetch('/api/packs/apply', { method: 'POST', body: JSON.stringify({ expected }) }),
 
   /** Create a user-defined custom provider (writes a declarative provider
    *  definition + stores its API key, then hot-registers it). The new provider
@@ -2764,7 +2774,7 @@ export const api = {
 
   // Skills CRUD — never silently swallow into `[]`; callers distinguish an
   // empty library from a daemon/network failure.
-  getSkills: () => apiFetch<Skill[]>('/permagent/skills'),
+  getSkills: (signal?: AbortSignal) => apiFetch<Skill[]>('/permagent/skills', { signal }),
 
   createSkill: (skill: {
     name: string;
@@ -3063,7 +3073,7 @@ export const api = {
 
   /** The library (`GET /api/meetings`), newest first. A service without the
    *  route answers 404/405 (thrown with `.status`). */
-  listMeetings: (query: MeetingListQuery = {}) => {
+  listMeetings: (query: MeetingListQuery = {}, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (query.projectId) qs.set('projectId', query.projectId);
     if (query.person) qs.set('person', query.person);
@@ -3072,7 +3082,7 @@ export const api = {
     if (query.beforeId) qs.set('beforeId', query.beforeId);
     if (query.limit) qs.set('limit', String(query.limit));
     const tail = qs.toString();
-    return apiFetchOptional<MeetingList>(`/api/meetings${tail ? `?${tail}` : ''}`);
+    return apiFetchOptional<MeetingList>(`/api/meetings${tail ? `?${tail}` : ''}`, { signal });
   },
 
   /** Rename in place (`PATCH /api/meetings/{id}` `{ title }`; the server sets `title_source='user'`). */
@@ -3487,7 +3497,7 @@ export const api = {
       slices: { start: string; end: string; memory_count: number; described_count: number }[];
     }>(`/api/world/strata?slices=${encodeURIComponent(String(slices))}`),
 
-  searchBrain: (params: { q: string; since?: string; until?: string; source?: string; offset?: number; limit?: number }) => {
+  searchBrain: (params: { q: string; since?: string; until?: string; source?: string; offset?: number; limit?: number }, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     qs.set('q', params.q);
     if (params.since) qs.set('since', params.since);
@@ -3504,10 +3514,10 @@ export const api = {
       fts_count: number;
       spectral_count: number;
       dedup_count: number;
-    }>(`/api/brain/search?${qs.toString()}`);
+    }>(`/api/brain/search?${qs.toString()}`, { signal });
   },
 
-  getBrainMemories: (params: { q?: string; before?: string; before_id?: string; after?: string; source?: string; offset?: number; limit?: number }) => {
+  getBrainMemories: (params: { q?: string; before?: string; before_id?: string; after?: string; source?: string; offset?: number; limit?: number }, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (params.q) qs.set('q', params.q);
     if (params.before) qs.set('before', params.before);
@@ -3520,7 +3530,7 @@ export const api = {
       memories: { id: string; key: string | null; text: string; description: string | null; ent: string[]; age: number; weight: number; timestamp: string; source?: string | null; last_reinforced_at?: string | null }[];
       total: number;
       has_more: boolean;
-    }>(`/api/brain/memories?${qs.toString()}`);
+    }>(`/api/brain/memories?${qs.toString()}`, { signal });
   },
 
   /** Existence check for a memory key (GET /api/brain/memory?key=; there is no lighter route).

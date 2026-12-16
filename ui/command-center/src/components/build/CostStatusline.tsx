@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import { useTheme } from '../../styles/useTheme';
 import { font, space, textSize } from '../../styles/tokens';
@@ -14,7 +14,7 @@ import { api } from '../../lib/api';
 import { RoleRoutingPrompt } from '../chat/RoleRoutingPrompt';
 import { ProviderModelPicker } from '../settings/ProviderModelPicker';
 import { CHAT_LAUNCHER_MARGIN } from '../chat/ChatLauncher';
-import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from './harnessRoute';
+import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute, usesSessionModel } from './harnessRoute';
 
 import { Tooltip } from '../common/Tooltip';
 /**
@@ -28,7 +28,7 @@ function budgetTitle(codingSpend: ReturnType<typeof useCommandCenter.getState>['
   const budget = codingSpend?.budget;
   if (!budget) return GLOSSARY.costMeter;
   return (
-    <div data-testid="cost-budget-detail" style={{ display: 'flex', flexDirection: 'column', whiteSpace: 'pre' }}>
+    <div data-testid="cost-budget-detail" style={{ display: 'flex', flexDirection: 'column', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
       {formatBudgetDetail(budget).split('\n').map((line, i) => <div key={i}>{line}</div>)}
     </div>
   );
@@ -62,15 +62,19 @@ function HarnessModelControl() {
   const request = useCommandCenter((s) => s.harnessModelRequest);
   const requestHarnessModel = useCommandCenter((s) => s.requestHarnessModel);
 
-  // The harness role's saved default, for the no-session case below. Read once
-  // per mount; written straight back through the same call Settings makes, so
-  // the two surfaces cannot drift.
+  // Refresh the saved pair and the daemon's decision together, only after
+  // persistence. Using an optimistic picker value as the fetch key can show
+  // the previous coordinator and its price indefinitely after a slow save.
+  const configRev = useCommandCenter(s => s.configRev);
+  const launchRoute = useHarnessLaunchRoute(configRev);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'failed'>('idle');
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const latestSave = useRef(0);
   const [defaultRoute, setDefaultRoute] = useState<{ provider: string | null; model: string | null }>(
     { provider: null, model: null },
   );
-  // What the gate will actually start on; re-read when the saved default changes.
-  const launchRoute = useHarnessLaunchRoute(`${defaultRoute.provider ?? ''}/${defaultRoute.model ?? ''}`);
   useEffect(() => {
+    if (saveState === 'saving') return;
     let live = true;
     Promise.all([api.readConfig('harness_provider'), api.readConfig('harness_model')])
       .then(([provider, model]) => {
@@ -80,26 +84,22 @@ function HarnessModelControl() {
           model: typeof model === 'string' && model ? model : null,
         });
       })
-      .catch(() => { /* an unreadable config just leaves the picker unset */ });
+      .catch(() => { if (live) setDefaultRoute({ provider: null, model: null }); });
     return () => { live = false; };
-  }, []);
-  const saveDefaultRoute = useCallback(async (value: { provider: string; model: string }) => {
-    setDefaultRoute(value);
-    try {
-      await api.setModelRoute('harness', value.provider, value.model);
-    } catch {
-      // Put the picker back to what the daemon still holds rather than showing
-      // a choice that was never saved.
-      const [provider, model] = await Promise.all([
-        api.readConfig('harness_provider').catch(() => null),
-        api.readConfig('harness_model').catch(() => null),
-      ]);
-      setDefaultRoute({
-        provider: typeof provider === 'string' && provider ? provider : null,
-        model: typeof model === 'string' && model ? model : null,
-      });
-    }
-  }, []);
+  }, [configRev, saveState]);
+  const saveDefaultRoute = (value: { provider: string; model: string }) => {
+    const requestId = ++latestSave.current;
+    setSaveState('saving');
+    const pending = saveQueue.current.catch(() => undefined)
+      .then(() => api.setModelRoute('harness', value.provider, value.model));
+    saveQueue.current = pending;
+    const finish = (success: boolean) => {
+      if (requestId !== latestSave.current) return;
+      setSaveState(success ? 'idle' : 'failed');
+      useCommandCenter.getState().bumpConfig();
+    };
+    void pending.then(() => finish(true), () => finish(false));
+  };
 
   // `marginLeft: auto` pins this to the right end and `flexShrink: 0` keeps it
   // whole: the bar clips from the right, so anything that shrinks must be the
@@ -129,7 +129,9 @@ function HarnessModelControl() {
             next run
           </span>
         </Tooltip>
-        {launchRoute && (
+        {saveState === 'saving' && <span>Saving model…</span>}
+        {saveState === 'failed' && <span role="alert" style={{ color: colors.danger }}>Model save failed</span>}
+        {saveState !== 'saving' && launchRoute && (
           <span
             data-testid="statusline-next-run-route"
             style={{
@@ -146,7 +148,9 @@ function HarnessModelControl() {
         <div style={{ width: 190, maxWidth: '26vw' }}>
           <ProviderModelPicker
             value={defaultRoute}
-            onChange={(value) => { void saveDefaultRoute(value); }}
+            onChange={saveDefaultRoute}
+            onUseSession={() => saveDefaultRoute({ provider: '', model: 'session' })}
+            sessionActive={usesSessionModel(defaultRoute.provider, defaultRoute.model)}
             compact
             aria-label="Choose the model the next harness run uses"
           />

@@ -60,11 +60,14 @@ vi.mock('../../lib/api', () => ({
   },
 }));
 vi.mock('../settings/ProviderModelPicker', () => ({
-  ProviderModelPicker: ({ onChange, value, 'aria-label': label }: {
+  ProviderModelPicker: ({ onChange, onUseSession, sessionActive, value, 'aria-label': label }: {
+    onUseSession?: () => void;
+    sessionActive?: boolean;
     onChange: (value: { provider: string; model: string }) => void;
     value: { provider: string | null; model: string | null };
     'aria-label'?: string;
-  }) => (
+  }) => (<>
+    {onUseSession && <button data-testid="use-session" aria-current={sessionActive} onClick={onUseSession}>Use session</button>}
     <button
       type="button"
       data-testid="mock-provider-model"
@@ -72,7 +75,7 @@ vi.mock('../settings/ProviderModelPicker', () => ({
       data-value={`${value.provider ?? ''}/${value.model ?? ''}`}
       onClick={() => onChange({ provider: 'openai', model: 'gpt-5' })}
     >pick</button>
-  ),
+  </>),
 }));
 
 import { CostStatusline } from './CostStatusline';
@@ -218,6 +221,47 @@ describe('CostStatusline model picker', () => {
     expect(api.setModelRoute).toHaveBeenCalledWith('harness', 'openai', 'gpt-5');
     expect(invoke).not.toHaveBeenCalledWith('write_to_pty', expect.anything(), expect.anything());
     expect(useCommandCenter.getState().harnessModelRequest).toBeNull();
+  });
+
+  it('can return the next run to the session model without sending a terminal command', async () => {
+    const { api } = await import('../../lib/api');
+    await act(async () => { root.render(<CostStatusline />); });
+    vi.mocked(api.readConfig).mockResolvedValueOnce(' off ').mockResolvedValueOnce('stale-model');
+    const session = container.querySelector<HTMLButtonElement>('[data-testid="use-session"]')!;
+    await act(async () => { session.click(); });
+    expect(api.setModelRoute).toHaveBeenCalledWith('harness', '', 'session');
+    expect(session.getAttribute('aria-current')).toBe('true');
+    expect(invoke).not.toHaveBeenCalledWith('write_to_pty', expect.anything(), expect.anything());
+  });
+
+  it('waits for the write to commit before quoting a price, then drops stale quotes on failure', async () => {
+    const { api } = await import('../../lib/api');
+    let commit!: () => void;
+    vi.mocked(api.setModelRoute).mockImplementationOnce(() => new Promise<void>(resolve => { commit = resolve; }));
+    await act(async () => { root.render(<CostStatusline />); });
+    const preview = () => container.querySelector('[data-testid="statusline-next-run-route"]');
+    expect(preview()?.textContent).toContain('gpt-5.4-mini');
+    vi.mocked(api.getConfig).mockClear().mockResolvedValueOnce({
+      resolved_routes: { harness: { source: 'configured', provider: 'openai', model: 'gpt-5' } },
+    });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="mock-provider-model"]')!.click(); });
+    expect(api.getConfig).not.toHaveBeenCalled();
+    expect(preview()).toBeNull();
+    await act(async () => { commit(); });
+    expect(preview()?.textContent).toContain('openai/gpt-5 · no published price');
+    vi.mocked(api.getConfig).mockRejectedValueOnce(new Error('Offline'));
+    await act(async () => { useCommandCenter.getState().bumpConfig(); });
+    expect(preview()).toBeNull();
+  });
+
+  it('reports a failed default change and keeps the saved model selected', async () => {
+    const { api } = await import('../../lib/api');
+    vi.mocked(api.setModelRoute).mockRejectedValueOnce(new Error('Write rejected'));
+    await act(async () => { root.render(<CostStatusline />); });
+    const picker = container.querySelector<HTMLButtonElement>('[data-testid="mock-provider-model"]')!;
+    await act(async () => { picker.click(); });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Model save failed');
+    expect(picker.dataset.value).toBe('zai/glm-5.3');
   });
 
   // 2026-11-06, flow-tests Area 3 B1: before launch, the bar names the model

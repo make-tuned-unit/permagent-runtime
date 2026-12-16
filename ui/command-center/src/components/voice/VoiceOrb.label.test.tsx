@@ -34,15 +34,18 @@ describe('orbLabel', () => {
   });
 
   it('falls back to the generic error word without a diagnosis (mirror window)', () => {
-    expect(orbLabel({ state: 'error' })).toBe('Voice error — click to exit');
+    expect(orbLabel({ state: 'error' })).toBe('Voice unavailable');
   });
 
-  it('keeps the live states unchanged', () => {
+  it('distinguishes connecting and waiting without guessing that a retry is in progress', () => {
     expect(orbLabel({ state: 'ready' })).toBe('Listening');
     expect(orbLabel({ state: 'ready', wakeHint: 'Say "Hey Henry"' })).toBe('Say "Hey Henry"');
     expect(orbLabel({ state: 'playing' })).toBe('Speaking');
-    expect(orbLabel({ state: 'processing' })).toBe('Thinking…');
-    expect(orbLabel({ state: 'idle' })).toBe('Reconnecting…');
+    expect(orbLabel({ state: 'connecting' })).toBe('Connecting');
+    expect(orbLabel({ state: 'processing' })).toBe('Waiting for a reply');
+    expect(orbLabel({ state: 'idle' })).toBe('Voice disconnected');
+    expect(orbLabel({ state: 'unknown' })).toBe('Voice disconnected');
+    expect(orbLabel({ state: 'recording', wakeHint: 'Say "Hey Henry"' })).toBe('Listening');
   });
 });
 

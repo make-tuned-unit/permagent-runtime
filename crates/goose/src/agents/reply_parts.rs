@@ -2115,7 +2115,7 @@ pub(crate) async fn record_provider_usage(
     let cache_savings_usd = if cost_tier.is_chargeable() {
         pricing
             .as_ref()
-            .map(|p| cache_savings_of(&usage.usage, p))
+            .map(|p| cache_savings_of(&usage.usage, p) * offpeak_factor)
             .unwrap_or(0.0)
     } else {
         0.0
@@ -3089,6 +3089,34 @@ pub(crate) struct AccountedFastCompletion {
     /// v60 (node A4): the purpose every call through this handle is made for,
     /// when the creator genuinely knows it; default (unknown) otherwise.
     provenance: CallProvenance,
+}
+
+/// Summarize a terminal transcript under a durable background budget. The
+/// desktop sends no agent session ID, so this work has its own ledger session.
+pub async fn complete_coding_session_summary(
+    manager: Arc<SessionManager>,
+    provider: Arc<dyn Provider>,
+    system: &str,
+    transcript: &Message,
+) -> Result<Message> {
+    let session = AccountedFastCompletion::ensure_background_session(
+        Arc::clone(&manager),
+        "coding-session-summary",
+    )
+    .await?;
+    let (response, _) = AccountedFastCompletion::complete_fast_accounted_with_purpose(
+        manager,
+        session,
+        provider,
+        system,
+        std::slice::from_ref(transcript),
+        &[],
+        false,
+        CallPurpose::ContextMaintenance,
+        FastModelPolicy::UseProviderFastModel,
+    )
+    .await?;
+    Ok(response)
 }
 
 impl Agent {
@@ -7435,6 +7463,68 @@ mod tests {
         let (selected, served) = run_with_policy(FastModelPolicy::UseProviderFastModel).await;
         assert_eq!(selected, ["provider-small-model"]);
         assert_eq!(served, "provider-small-model");
+    }
+
+    #[tokio::test]
+    async fn coding_session_summary_bills_the_fast_model_as_context_maintenance() {
+        let dir = TempDir::new().unwrap();
+        let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
+        let fixture = Arc::new(EchoServedModelProvider::new());
+        let selected = Arc::clone(&fixture.selected_models);
+        complete_coding_session_summary(
+            Arc::clone(&manager),
+            fixture,
+            "summarize",
+            &Message::user().with_text("terminal output"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            selected.lock().unwrap().as_slice(),
+            ["provider-small-model"]
+        );
+        let sessions = manager
+            .list_sessions_by_types(&[SessionType::Hidden])
+            .await
+            .unwrap();
+        let session = sessions
+            .iter()
+            .find(|s| s.name == "coding-session-summary")
+            .unwrap();
+        assert!(crate::session::session_manager::budget_task_id(&session.extension_data).is_some());
+        let pool = manager.storage().pool().await.unwrap();
+        let purposes: Vec<String> = sqlx::query_scalar(
+            "SELECT call_purpose FROM cost_ledger WHERE session_id = ? AND model = 'provider-small-model'",
+        )
+        .bind(&session.id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(purposes, ["context_maintenance"]);
+    }
+
+    #[tokio::test]
+    async fn coding_session_summary_never_retries_a_failed_paid_call_on_the_full_model() {
+        let dir = TempDir::new().unwrap();
+        let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
+        let mut fixture = FastAccountingProvider::paid(Usage::default());
+        fixture.fail = true;
+        fixture.model_config = ModelConfig::new("claude-sonnet-4-5")
+            .unwrap()
+            .with_canonical_limits("anthropic")
+            .with_fast("claude-haiku-4-5", "anthropic")
+            .unwrap();
+        let calls = Arc::clone(&fixture.calls);
+        let result = complete_coding_session_summary(
+            manager,
+            Arc::new(fixture),
+            "summarize",
+            &Message::user().with_text("terminal output"),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

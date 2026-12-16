@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
@@ -56,13 +56,19 @@ export function usePersona() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const readVersion = useRef(0);
+  const writing = useRef(false);
   const load = useCallback(async () => {
+    if (writing.current) return;
+    const version = ++readVersion.current;
     try {
       const res = await api.getIdentity();
+      if (version !== readVersion.current) return;
       personaCache = res as PersonaData;
       setData(res as PersonaData);
       setError(null);
     } catch {
+      if (version !== readVersion.current) return;
       setError('Failed to load persona');
     }
     setLoading(false);
@@ -75,6 +81,7 @@ export function usePersona() {
 
   /** Retry a failed initial load (shows a spinner again). */
   const reload = useCallback(async () => {
+    if (writing.current) return;
     setLoading(true);
     await load();
   }, [load]);
@@ -88,14 +95,17 @@ export function usePersona() {
    * surface "Failed to load persona" and appear to revert).
    */
   const save = useCallback(async (update: Partial<PersonaData>): Promise<boolean> => {
-    setSaving(true);
-    setError(null);
+    if (writing.current) return false;
     const payload = buildIdentityPayload(data, update);
     if (!payload) {
       setError('Give your agent a name before saving');
-      setSaving(false);
       return false;
     }
+    writing.current = true;
+    ++readVersion.current;
+    setLoading(false);
+    setSaving(true);
+    setError(null);
     try {
       const saved = await api.putIdentity(payload);
       personaCache = saved as PersonaData;
@@ -103,12 +113,13 @@ export function usePersona() {
       // The user configured their agent's identity — genuine engagement with
       // the persona feature, so the coach stops offering to teach it.
       emitActivity('persona_configured', 'settings', { persona_name: payload.first_name });
-      setSaving(false);
       return true;
     } catch {
       setError('Failed to save persona');
-      setSaving(false);
       return false;
+    } finally {
+      writing.current = false;
+      setSaving(false);
     }
   }, [data]);
 

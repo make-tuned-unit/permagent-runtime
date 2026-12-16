@@ -1,19 +1,9 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useForumTexture as useTexture } from './useForumTexture';
-import { useFrame, useThree } from '@react-three/fiber';
-import { BackSide, Color, DoubleSide, Group, Vector3 } from 'three';
+import { BackSide, Color, DoubleSide, Vector3 } from 'three';
 import { createCelestialBodies, SKY_RENDER_ORDER } from './ForumSky';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
-import { getReduceMotion } from '../../../styles/tokens';
-import {
-  HABITAT_DAY_PANORAMA_URLS,
-  HABITAT_HORIZON_CARDS,
-  HABITAT_PANORAMA_ROTATION_Y,
-  HABITAT_SUN_DIR,
-  HABITAT_VISTA_ASSETS,
-  habitatVistaAssetUrl,
-  type HabitatHorizonCard,
-} from './habitatVista';
+import { buildHeadlands, daylight, dayFragment, HABITAT_SUN_DIR, headlandFragment, headlandVertex } from './habitatVista';
 
 const celestialNoise = `
 float hash(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}
@@ -21,6 +11,8 @@ float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mi
 float cloud(vec3 p){return noise(p)*.57+noise(p*2.03+7.1)*.28+noise(p*4.11+13.2)*.15;}
 `;
 const planetFragment = `
+uniform float day;
+${daylight}
 uniform vec3 uLight; varying vec3 vLocal; varying vec3 vWorld;
 ${celestialNoise}
 void main(){
@@ -33,9 +25,14 @@ void main(){
   base*=.78+fine*.4;
   float light=max(dot(n,normalize(uLight)),0.);vec3 view=normalize(cameraPosition-vWorld);
   float facing=max(dot(n,view),0.),rim=pow(1.-facing,5.);
-  vec3 color=base*(.025+1.10*pow(light,.8))+vec3(.008,.015,.026)*(1.-light);
-  color+=vec3(.7,.39,.16)*rim*pow(light,.45)*.35;
+  vec3 color=base*(.025+1.10*pow(light,.8))+vec3(.009,.023,.069)*(1.-light);
+  color+=vec3(.93,.48,.21)*rim*pow(light,.45)*.62 + vec3(.12,.32,.58)*rim*.25;
+  if(day > .5){
+    vec3 sky = atmosphere(-view,uLight);
+    color = sky * (.76 + .16*rim) + (base + vec3(.18,.12,.07))*pow(light,.63) + rim*vec3(.12,.16,.17);
+  }
   gl_FragColor=vec4(color,1.);
+  #include <colorspace_fragment>
 }`;
 
 const moonFragment = `
@@ -48,56 +45,21 @@ void main(){
   gl_FragColor=vec4(base*(.04+.95*sqrt(light))+vec3(.004,.009,.016),1.);
 }`;
 
-const proceduralDayUniforms = {
-  uHorizon: { value: new Color('#FFE3BE') },
-  uZenith: { value: new Color('#1A3D6B') },
-  uSunGlow: { value: new Color('#FFD9A0') },
-  uSun: { value: HABITAT_SUN_DIR.clone() },
-  uLandWarm: { value: new Color('#8B7355') },
-  uWater: { value: new Color('#5A9AAA') },
-  uHaze: { value: new Color('#C8D8E4') },
-};
-
-const proceduralDayFragment = `
-uniform vec3 uHorizon;uniform vec3 uZenith;uniform vec3 uSunGlow;uniform vec3 uSun;
-uniform vec3 uLandWarm;uniform vec3 uWater;uniform vec3 uHaze;
-varying vec3 direction;
-float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
- return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
-void main(){
- vec3 d=normalize(direction);
- float height=pow(clamp(d.y,0.,1.),.28);
- vec3 color=mix(uHorizon,uZenith,height);
- float sun=pow(max(dot(d,normalize(uSun)),0.),6.);
- color+=uSunGlow*sun*.58;
- if(d.y<.12){
-   float below=smoothstep(.12,-.08,d.y);
-   float ridge=noise(vec2(atan(d.x,d.z)*2.2,d.y*18.))*.55+noise(vec2(d.x*8.,d.z*8.))*.45;
-   float land=smoothstep(.35,.78,ridge);
-   float waterBand=smoothstep(.18,.42,abs(d.z+.35))*smoothstep(.08,.22,-d.y);
-   vec3 terrain=mix(uWater,uLandWarm,land);
-   color=mix(color,terrain,below*.82);
-   color=mix(color,uHaze,below*waterBand*.45);
- }
- gl_FragColor=vec4(color,1.);
-}`;
-
 function ProceduralDaySky() {
-  const uniforms = useMemo(() => ({
-    uHorizon: { value: proceduralDayUniforms.uHorizon.value.clone() },
-    uZenith: { value: proceduralDayUniforms.uZenith.value.clone() },
-    uSunGlow: { value: proceduralDayUniforms.uSunGlow.value.clone() },
-    uSun: { value: HABITAT_SUN_DIR.clone() },
-    uLandWarm: { value: proceduralDayUniforms.uLandWarm.value.clone() },
-    uWater: { value: proceduralDayUniforms.uWater.value.clone() },
-    uHaze: { value: proceduralDayUniforms.uHaze.value.clone() },
-  }), []);
   return <mesh renderOrder={SKY_RENDER_ORDER.dome}>
     <sphereGeometry args={[4480, 48, 32]}/>
-    <shaderMaterial side={BackSide} depthWrite={false} toneMapped={false} uniforms={uniforms}
-      vertexShader={`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`}
-      fragmentShader={proceduralDayFragment}/>
+    <shaderMaterial side={BackSide} depthWrite={false} toneMapped={false} uniforms={{ sun: { value: HABITAT_SUN_DIR } }}
+      vertexShader={`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`}
+      fragmentShader={dayFragment}/>
+  </mesh>;
+}
+
+function Headlands({ night }: { night: boolean }) {
+  const geometry = useMemo(buildHeadlands, []);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  return <mesh name="The outer sound" geometry={geometry} raycast={() => {}}>
+    <shaderMaterial side={DoubleSide} toneMapped={false} uniforms={{ sun: { value: HABITAT_SUN_DIR }, night: { value: Number(night) } }}
+      vertexShader={headlandVertex} fragmentShader={headlandFragment}/>
   </mesh>;
 }
 
@@ -142,8 +104,8 @@ export function HabitatAtmosphere({ appearance }: { appearance: 'day' | 'night' 
 
 function GaiaSurveyBackdrop({ appearance }: { appearance: 'day' | 'night' }) {
   const map = useTexture(`${import.meta.env.BASE_URL}world/astronomy/gaia-edr3-milky-way.webp`);
-  const strength = appearance === 'night' ? .13 : .09;
-  const tint = useMemo(() => new Color(strength, strength, strength), [strength]);
+  const strength = appearance === 'night' ? .085 : .09;
+  const tint = useMemo(() => new Color(strength * .58, strength * .87, strength * 1.75), [strength]);
   return <mesh renderOrder={SKY_RENDER_ORDER.dome} rotation={[.22, 1.98, .18]}>
     <sphereGeometry args={[4480, 64, 32]}/>
     <meshBasicMaterial map={map} color={tint} onBeforeCompile={shader => {
@@ -151,97 +113,59 @@ function GaiaSurveyBackdrop({ appearance }: { appearance: 'day' | 'night' }) {
         #ifdef USE_MAP
           vec4 sampledDiffuseColor = texture2D(map, vMapUv, 1.8);
           diffuseColor *= sampledDiffuseColor;
+          diffuseColor.rgb += vec3(.001,.004,.023);
         #endif
       `);
-    }} customProgramCacheKey={() => 'gaia-survey-filter-v1'} side={BackSide} depthWrite={false} toneMapped={false} fog={false}/>
+    }} customProgramCacheKey={() => 'gaia-survey-filter-v2'} side={BackSide} depthWrite={false} toneMapped={false} fog={false}/>
   </mesh>;
 }
 
-function PanoramaDome({ url }: { url: string }) {
-  const map = useTexture(url, 'panorama');
-  return <mesh renderOrder={SKY_RENDER_ORDER.dome} rotation={[0, HABITAT_PANORAMA_ROTATION_Y, 0]}>
-    <sphereGeometry args={[4480, 64, 32]}/>
-    <meshBasicMaterial map={map} side={BackSide} depthWrite={false} toneMapped={false} fog={false}/>
-  </mesh>;
-}
+const ringVertex = `
+varying vec3 offset;
+void main() {
+  offset = mat3(modelMatrix) * position;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+}`;
+const ringFragment = `
+varying vec3 offset;
+uniform vec3 sun;
+uniform float day;
+void main() {
+  float r = length(offset) / 196.;
+  float phase = (r - 1.18) / .84;
+  float shadow = smoothstep(.91, 1.02, length(cross(offset, sun)) / 196.);
+  float light = mix(.11, 1., max(step(0., dot(offset, sun)), shadow));
+  float lines = .56 + .19 * sin(phase * 39.) + .11 * sin(phase * 81.) + .08 * cos(phase * 155.);
+  float gap = smoothstep(.011, .023, abs(phase - .63));
+  float dust = smoothstep(0., .16, phase) * (1. - smoothstep(.79, 1., phase)) * lines * gap;
+  vec3 color = mix(vec3(.19,.29,.42), vec3(.96,.69,.38), light);
+  color = mix(color,vec3(1.,.89,.68),day*.75);
+  gl_FragColor = vec4(color, dust * (.73 - .21*day));
+  #include <colorspace_fragment>
+}`;
 
-function PanoramaWithFallback() {
-  const procedural = <><ProceduralDaySky/><HabitatCelestialBodies/>      <mesh position={HABITAT_SUN_DIR.clone().multiplyScalar(760)}>
-        <sphereGeometry args={[5.2, 24, 16]}/>
-        <meshBasicMaterial color="#FFF0CE" fog={false} toneMapped={false}/>
-      </mesh></>;
-  return <GardenAssetBoundary onFailure={() => {}} fallback={
-    <GardenAssetBoundary onFailure={() => {}} fallback={procedural}>
-      <Suspense fallback={procedural}><PanoramaDome url={HABITAT_DAY_PANORAMA_URLS[1]}/></Suspense>
-    </GardenAssetBoundary>
-  }>
-    <Suspense fallback={
-      <GardenAssetBoundary onFailure={() => {}} fallback={procedural}>
-        <Suspense fallback={procedural}><PanoramaDome url={HABITAT_DAY_PANORAMA_URLS[1]}/></Suspense>
-      </GardenAssetBoundary>
-    }>
-      <PanoramaDome url={HABITAT_DAY_PANORAMA_URLS[0]}/>
-    </Suspense>
-  </GardenAssetBoundary>;
-}
-
-function TexturedHorizonCard({ card }: { card: HabitatHorizonCard }) {
-  const url = habitatVistaAssetUrl(HABITAT_VISTA_ASSETS.cards[card.kind]);
-  const map = useTexture(url);
-  return <CardMesh card={card} map={map}/>;
-}
-
-function CardMesh({ card, map }: { card: HabitatHorizonCard; map: import('three').Texture }) {
-  const group = useRef<Group>(null);
-  const origin = useMemo(() => new Vector3(...card.position), [card.position]);
-  const { camera } = useThree();
-  useFrame(() => {
-    if (!group.current) return;
-    if (getReduceMotion()) {
-      group.current.position.set(0, 0, 0);
-      return;
-    }
-    group.current.position.set(
-      (camera.position.x - origin.x) * card.parallax,
-      0,
-      (camera.position.z - origin.z) * card.parallax,
-    );
-  });
-  return <group position={origin}>
-    <group ref={group}>
-      <mesh rotation={[0, card.rotationY, 0]} renderOrder={SKY_RENDER_ORDER.bodies - 10}>
-        <planeGeometry args={[card.width, card.height]}/>
-        <meshBasicMaterial map={map} transparent alphaTest={0.08} depthWrite={false} toneMapped={false} side={DoubleSide}/>
-      </mesh>
-    </group>
-  </group>;
-}
-
-function HorizonCard({ card }: { card: HabitatHorizonCard }) {
-  // Missing optional cutouts should leave the distant panorama unobstructed.
-  // Flat procedural stand-ins read as enormous rectangular walls in overview.
-  const fallback = null;
-  return <GardenAssetBoundary onFailure={() => {}} fallback={fallback}>
-    <Suspense fallback={fallback}><TexturedHorizonCard card={card}/></Suspense>
-  </GardenAssetBoundary>;
-}
-
-function HabitatCelestialBodies() {
+function HabitatCelestialBodies({ day }: { day: boolean }) {
   const bodies = useMemo(() => {
     const b = createCelestialBodies();
-    b.gasGiant.position.set(190, 285, -1050);
+    b.gasGiant.position.set(-42, 323, -1050);
     b.gasGiant.scale.setScalar(1.75);
     b.gasGiant.material.fragmentShader = planetFragment;
+    b.gasGiant.material.uniforms.day = { value: Number(day) };
     b.gasGiant.material.uniforms.uLight.value = HABITAT_SUN_DIR.clone();
     b.moon.position.set(-420, 430, -1200);
     b.moon.material.fragmentShader = moonFragment;
     b.moon.material.uniforms.uLight.value = new Vector3(-.8, .3, .25).normalize();
     return b;
-  }, []);
+  }, [day]);
   useEffect(() => () => Object.values(bodies).forEach(b => { b.geometry.dispose(); b.material.dispose(); }), [bodies]);
   return <>
     <primitive object={bodies.gasGiant} dispose={null}/>
-    <primitive object={bodies.moon} dispose={null}/>
+    <mesh name="Inclined ice rings" position={bodies.gasGiant.position} rotation={[1.49, 0, -.22, 'ZXY']} renderOrder={SKY_RENDER_ORDER.stars - 1}>
+      <ringGeometry args={[196 * 1.18, 196 * 2.02, 144]}/>
+      <shaderMaterial side={DoubleSide} transparent depthWrite={false} forceSinglePass toneMapped={false}
+        uniforms={{ sun: { value: HABITAT_SUN_DIR }, day: { value: Number(day) } }} vertexShader={ringVertex} fragmentShader={ringFragment}/>
+    </mesh>
+    {!day && <primitive object={bodies.moon} dispose={null}/>}
   </>;
 }
 
@@ -252,11 +176,12 @@ export function HabitatSky({ appearance }: { appearance: 'day' | 'night' }) {
   return <>
     <HabitatAtmosphere appearance={appearance}/>
     {(seen.day || appearance === 'day') && <group visible={appearance === 'day'}>
-      <PanoramaWithFallback/>
-      {HABITAT_HORIZON_CARDS.map(card => <HorizonCard key={card.id} card={card}/>)}
+      <ProceduralDaySky/>
     </group>}
     {(seen.night || appearance === 'night') && <group visible={appearance === 'night'}><GardenAssetBoundary onFailure={() => {}} fallback={nightFallback}>
       <Suspense fallback={nightFallback}><GaiaSurveyBackdrop appearance="night"/></Suspense>
-    </GardenAssetBoundary><HabitatCelestialBodies/></group>}
+    </GardenAssetBoundary></group>}
+    <HabitatCelestialBodies day={appearance === 'day'}/>
+    <Headlands night={appearance === 'night'}/>
   </>;
 }

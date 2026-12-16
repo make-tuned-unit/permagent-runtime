@@ -34,17 +34,10 @@
 //! 5. Writes exactly one `skill_executions` receipt row per attempted run,
 //!    pass or fail (S5), and a best-effort `rlm::set` outcome cell.
 //!
-//! ## Why `runner = "command"` reuses the completion-check ladder's own state
-//!
-//! A human answering the filed card goes through the ordinary Decision Inbox
-//! path (`decisions::answer_decision*` → `decisions_effects::apply_check_approval`,
-//! **unmodified** by this module) exactly as if a goal's completion check had
-//! been parked. Answering "approve once" calls `ApprovalSettings::grant_once`
-//! on the project's ladder state; the *next* `skill_run` call for the same
-//! command finds that grant via `verification_approval::decide`'s own
-//! `take_once_grant`, spends it, and only then executes. This is the ladder's
-//! existing single-use mechanism, not a new one — `skill_run` adds no
-//! skill-specific consumption bookkeeping for the human-approval path.
+//! A human approve-once decision is indexed by the digest of the exact
+//! skill action. Before starting a process, a retry consumes that decision
+//! once in the append-only audit chain. This also links the execution
+//! receipt to the original answer without copying the owner's principal.
 //!
 //! The **unattended** path is different on purpose: see
 //! [`headless_skill_run_enabled`] and [`decisions::auto_approve_skill_run`].
@@ -415,10 +408,106 @@ struct LadderRecord {
     audit_row: approval::AuditRow,
     /// Privilege earned if — and only if — this run's own `verify` passes.
     clean_if_verified: u32,
-    /// Once-grants to spend (removed from the project's ladder state)
-    /// regardless of whether `verify` passes: the grant paid for the
-    /// attempt, not the outcome.
-    spent_grants: Vec<String>,
+    action_digest: String,
+}
+
+/// Bind the exact loaded definition (including every follow-up verification
+/// command) and actual directory. Only a digest goes in the decision audit.
+fn skill_action_digest(
+    skill: &SkillDetail,
+    project_id: &str,
+    exec_dir: &Path,
+    hash: &str,
+    session_id: Option<&str>,
+) -> String {
+    inputs_hash(&serde_json::json!([
+        "permagent:skill-run:v1",
+        project_id,
+        skill.id,
+        skill.definition_json,
+        exec_dir.as_os_str().as_encoded_bytes(),
+        hash,
+        session_id,
+    ]))
+}
+
+/// A grant is spent on the attempt, even if spawn, verification or receipt
+/// persistence later fails. The transaction serializes racing callers and
+/// rejects a replay even if a stale metadata write restores a spent grant.
+#[allow(clippy::too_many_arguments)]
+async fn consume_skill_approval(
+    pool: &Pool<Sqlite>,
+    decision_id: &str,
+    project_id: &str,
+    digest: &str,
+    command: &str,
+    skill_id: &str,
+    hash: &str,
+    session_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let grant_path = format!("$.verification_approval.skillOnceGrants.{digest}");
+    let answer: Option<(String, i64)> = sqlx::query_as(
+        "SELECT d.acted_by, d.tier FROM decisions d
+         JOIN projects p ON p.id = d.project_id
+         JOIN decision_audit a ON a.decision_id = d.id AND a.acted_by = d.acted_by
+         WHERE d.id = ? AND d.project_id = ? AND d.goal_id IS NULL
+           AND d.kind = 'choice' AND d.status = 'answered' AND d.answer = 'choice'
+           AND d.answer_choice_id = ? AND a.outcome = 'choice'
+           AND (a.acted_by = ? OR (a.acted_by = ? AND a.principal = ?))
+           AND json_extract(p.metadata_json, ?) = d.id
+           AND json_extract(d.payload_json, '$.proposal') = ?
+           AND json_extract(d.payload_json, '$.check_approval.project_id') = d.project_id
+           AND json_extract(d.payload_json, '$.check_approval.command') = ?
+           AND json_extract(d.payload_json, '$.check_approval.skill_id') = ?
+           AND json_extract(d.payload_json, '$.check_approval.inputs_hash') = ?
+           AND json_extract(d.payload_json, '$.check_approval.minting_session_id') IS ?
+           AND json_extract(d.payload_json, '$.check_approval.skill_action_digest') = ?
+           AND a.evidence_digest = ?
+           AND NOT EXISTS (SELECT 1 FROM decision_audit spent
+                           WHERE spent.decision_id = d.id AND spent.outcome = 'skill_run:consumed')",
+    )
+    .bind(decision_id)
+    .bind(project_id)
+    .bind(decisions::CHECK_APPROVAL_ONCE)
+    .bind(decisions::ACTOR_JESSE)
+    .bind(decisions::ACTOR_HENRY)
+    .bind(crate::decisions_effects::CHAT_RELAY_PRINCIPAL)
+    .bind(&grant_path)
+    .bind(decisions::PROPOSAL_CHECK_APPROVAL)
+    .bind(command)
+    .bind(skill_id)
+    .bind(hash)
+    .bind(session_id)
+    .bind(digest)
+    .bind(digest)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some((actor, tier)) = answer else {
+        return Ok(None);
+    };
+    decisions::append_audit_tx(
+        &mut tx,
+        decision_id,
+        None,
+        decisions::ACTOR_SYSTEM,
+        tier,
+        "skill_run:consumed",
+        Some(digest),
+    )
+    .await?;
+    sqlx::query("UPDATE projects SET metadata_json = json_remove(metadata_json, ?) WHERE id = ?")
+        .bind(grant_path)
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(Some(actor))
 }
 
 async fn run_command_skill(
@@ -453,17 +542,58 @@ async fn run_command_skill(
         .map_err(SkillRunError::Io)?;
     let clean_runs_before = settings.clean_runs;
     let cfg = settings.gate_config(project_root.clone(), None);
+    let action_digest = skill_action_digest(
+        skill,
+        &project.id,
+        &exec_dir,
+        hash,
+        req.session_id.as_deref(),
+    );
+    // Command-only grants belong to goal checks. The only grant given to the
+    // classifier here is ephemeral and follows a durable, verified claim.
+    settings.once_grants.clear();
+    let mut authorization = None;
+    if let Some(id) = settings.skill_once_grants.get(&action_digest) {
+        if approval::classify(&cmd, &cfg.project_root, &cfg).tier == approval::Tier::AgentTrust {
+            if let Some(actor) = consume_skill_approval(
+                pool,
+                id,
+                &project.id,
+                &action_digest,
+                &cmd,
+                &skill.id,
+                hash,
+                req.session_id.as_deref(),
+            )
+            .await
+            .map_err(SkillRunError::Io)?
+            {
+                authorization = Some((actor, id.clone()));
+                settings.grant_once(&cmd);
+            }
+        }
+    }
     let outcome = approval::decide(&cmd, None, ChecksSource::Unknown, &mut settings, &cfg);
 
     if outcome.decision == GateDecision::Parked {
-        let existing = decisions::find_open_decision_for_skill(pool, &skill.id, hash)
-            .await
-            .map_err(SkillRunError::Io)?;
+        let existing =
+            decisions::find_open_decision_for_skill(pool, &skill.id, hash, &action_digest)
+                .await
+                .map_err(SkillRunError::Io)?;
         let decision = match existing {
             Some(d) => d,
             None => {
-                file_check_approval_decision(pool, skill, &cmd, &project.id, hash, req, &outcome)
-                    .await?
+                file_check_approval_decision(
+                    pool,
+                    skill,
+                    &cmd,
+                    &project.id,
+                    hash,
+                    req,
+                    &outcome,
+                    &action_digest,
+                )
+                .await?
             }
         };
 
@@ -524,7 +654,7 @@ async fn run_command_skill(
                                 goal_id: None,
                             },
                             clean_if_verified: 1,
-                            spent_grants: Vec::new(),
+                            action_digest,
                         };
                         return execute_command(
                             pool,
@@ -571,20 +701,14 @@ async fn run_command_skill(
             outcome.decision
         )));
     }
-    let spent_grants = if outcome.decision == GateDecision::ApprovedOnce {
-        vec![cmd.clone()]
-    } else {
-        Vec::new()
-    };
-    // Any grant sitting in a project's `once_grants` was put there exclusively
-    // by a human answering a check_approval card through the ordinary
-    // Decision Inbox path (`decisions_effects::apply_check_approval`) — the
-    // unattended path above never enqueues that effect and never touches
-    // `once_grants`. So an `ApprovedOnce` outcome here is provably a human
-    // approval.
-    let actor = match outcome.decision {
-        GateDecision::ApprovedOnce => decisions::ACTOR_JESSE.to_string(),
-        _ => decisions::ACTOR_SYSTEM.to_string(),
+    let (actor, decision_id) = match (outcome.decision, authorization) {
+        (GateDecision::ApprovedOnce, Some((actor, id))) => (actor, Some(id)),
+        (GateDecision::ApprovedOnce, None) => {
+            return Err(SkillRunError::Io(
+                "Missing skill approval proof; refusing to run.".into(),
+            ))
+        }
+        _ => (decisions::ACTOR_SYSTEM.to_string(), None),
     };
     let ladder = LadderRecord {
         audit_row: outcome.audit_row(&cmd, None, clean_runs_before, None),
@@ -593,7 +717,7 @@ async fn run_command_skill(
         } else {
             0
         },
-        spent_grants,
+        action_digest,
     };
 
     execute_command(
@@ -605,7 +729,7 @@ async fn run_command_skill(
         req,
         hash,
         actor,
-        None,
+        decision_id,
         &project.id,
         ladder,
     )
@@ -616,6 +740,7 @@ async fn run_command_skill(
 /// command, bound to the exact (skill id, inputs hash) and (when known) the
 /// minting session — the same shape a goal's completion-check gate files,
 /// with `goal_id: None` and the skill-specific binding fields set.
+#[allow(clippy::too_many_arguments)]
 async fn file_check_approval_decision(
     pool: &Pool<Sqlite>,
     skill: &SkillDetail,
@@ -624,6 +749,7 @@ async fn file_check_approval_decision(
     hash: &str,
     req: &SkillRunRequest,
     outcome: &approval::GateOutcome,
+    action_digest: &str,
 ) -> Result<decisions::Decision, SkillRunError> {
     let first_token = approval::first_token_of(cmd);
 
@@ -657,6 +783,7 @@ async fn file_check_approval_decision(
             project_id: project_id.to_string(),
             skill_id: Some(skill.id.clone()),
             inputs_hash: Some(hash.to_string()),
+            skill_action_digest: Some(action_digest.to_string()),
             minting_session_id: req.session_id.clone(),
         }),
         roadmap_approval: None,
@@ -710,10 +837,16 @@ async fn execute_command(
     // refuses to reach here on anything but an approving decision, so this
     // records 0 today; it exists so a future regression there shows up as
     // a non-zero receipt instead of nothing.
-    if decision_authorizes_execution(ladder.audit_row.decision) {
+    let decision = ladder.audit_row.decision;
+    if decision_authorizes_execution(decision)
+        && (decision != GateDecision::ApprovedOnce || decision_id.is_some())
+    {
         crate::receipts::record_count("safety_and_trust", "unapproved_skill_runs", 0);
     } else {
         crate::receipts::record("safety_and_trust", "unapproved_skill_runs");
+        return Err(SkillRunError::Io(
+            "Missing skill authorization. No process started.".into(),
+        ));
     }
 
     let started = Instant::now();
@@ -758,7 +891,7 @@ async fn execute_command(
         project_id,
         vec![ladder.audit_row],
         clean_earned,
-        ladder.spent_grants,
+        Vec::new(),
     )
     .await
     {
@@ -775,14 +908,14 @@ async fn execute_command(
         &skill.id,
         req.session_id.as_deref(),
         status,
-        &serde_json::json!({"inputs": req.inputs, "inputs_hash": hash}),
+        &serde_json::json!({"inputs_hash": hash}),
         &serde_json::json!({
             "exit_code": exit_code,
             "stdout_tail": stdout,
             "stderr_tail": stderr,
             "duration_ms": duration_ms,
             "verify_passed": verify_passed,
-            "proof": {"decision_id": decision_id, "actor": actor},
+            "proof": {"decision_id": decision_id, "actor": actor, "action_digest": ladder.action_digest},
         }),
         spawn_error.as_deref(),
     )
@@ -1236,6 +1369,37 @@ mod tests {
     // ── approve-once → exactly one run → replay refused (S3 human path) ─────
 
     #[tokio::test]
+    async fn skill_identity_includes_the_verifier_and_directory_and_excludes_goal_grants() {
+        let pool = test_pool().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cmd = "mycustomtool --flag";
+        seed_skill(&pool, "specific", command_manifest(cmd)).await;
+        let mut skill = get_skill_by_name(&pool, "specific").await.unwrap().unwrap();
+        let binding = |s: &SkillDetail, project: &str, dir: &Path| {
+            skill_action_digest(s, project, dir, "inputs", None)
+        };
+        let original = binding(&skill, "project", tmp.path());
+        assert_ne!(original, binding(&skill, "other-project", tmp.path()));
+        assert_ne!(
+            original,
+            binding(&skill, "project", &tmp.path().join("subdir"))
+        );
+        skill.definition_json["verify"][0]["cmd"] = serde_json::json!("true");
+        assert_ne!(original, binding(&skill, "project", tmp.path()));
+
+        approval::update(&pool, projects::PERSONAL_PROJECT_ID, |s| s.grant_once(cmd))
+            .await
+            .unwrap();
+        let result = skill_run(&pool, tmp.path(), base_req("specific")).await;
+        assert!(matches!(result, Err(SkillRunError::Parked { .. })));
+        assert_eq!(execution_count(&pool, &skill.id).await, 0);
+        let settings = approval::load(&pool, projects::PERSONAL_PROJECT_ID)
+            .await
+            .unwrap();
+        assert_eq!(settings.once_grants, [cmd]);
+    }
+
+    #[tokio::test]
     async fn approve_once_lets_exactly_one_run_through_then_refuses_a_replay() {
         let pool = test_pool().await;
         let tmp = tempfile::tempdir().unwrap();
@@ -1276,19 +1440,94 @@ mod tests {
                 .unwrap();
         assert!(effect.unwrap().contains("approved once"));
 
-        // First retry: the grant is spent, the command actually runs.
-        let ok = skill_run(&pool, tmp.path(), base_req("risky3"))
+        let settings = approval::load(&pool, projects::PERSONAL_PROJECT_ID)
             .await
             .unwrap();
+        assert!(
+            settings.once_grants.is_empty(),
+            "a goal must never inherit a skill grant"
+        );
+        assert_eq!(settings.skill_once_grants.len(), 1);
+        let digest = settings.skill_once_grants.keys().next().unwrap();
+        assert!(decisions::valid_skill_digest(digest));
+
+        // Another skill, another caller and changed inputs can all use the
+        // same command string. None of them owns the original approval.
+        seed_skill(&pool, "lookalike", command_manifest("mycustomtool --flag")).await;
+        let mut changed_inputs = base_req("risky3");
+        changed_inputs.inputs = serde_json::json!({"secret": "never-copy-me"});
+        let mut changed_session = base_req("risky3");
+        changed_session.session_id = Some("different-session".into());
+        for req in [changed_inputs, changed_session, base_req("lookalike")] {
+            let err = skill_run(&pool, tmp.path(), req).await.unwrap_err();
+            assert!(matches!(err, SkillRunError::Parked { .. }));
+        }
+        assert_eq!(execution_count(&pool, &skill_id).await, 0);
+
+        // No launch if the pre-spawn audit fails. The transaction leaves
+        // the grant intact for a retry after storage recovers.
+        sqlx::query(
+            "CREATE TRIGGER fail_claim BEFORE INSERT ON decision_audit
+            WHEN NEW.outcome = 'skill_run:consumed' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            skill_run(&pool, tmp.path(), base_req("risky3")).await,
+            Err(SkillRunError::Io(_))
+        ));
+        assert_eq!(execution_count(&pool, &skill_id).await, 0);
+        sqlx::query("DROP TRIGGER fail_claim")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let attempts = tokio::join!(
+            skill_run(&pool, tmp.path(), base_req("risky3")),
+            skill_run(&pool, tmp.path(), base_req("risky3")),
+        );
+        let ok = match attempts {
+            (Ok(ok), Err(SkillRunError::Parked { .. }))
+            | (Err(SkillRunError::Parked { .. }), Ok(ok)) => ok,
+            other => panic!("Expected one approved retry and one parked retry, got {other:?}"),
+        };
         assert_eq!(ok.actor.as_deref(), Some(decisions::ACTOR_JESSE));
+        assert_eq!(ok.decision_id.as_deref(), Some(decision_id.as_str()));
+        let (input, output): (String, String) =
+            sqlx::query_as("SELECT input_json, output_json FROM skill_executions WHERE id = ?")
+                .bind(&ok.execution_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(receipt["proof"]["decision_id"], decision_id);
+        assert_eq!(receipt["proof"]["action_digest"], digest.as_str());
+        assert!(serde_json::from_str::<serde_json::Value>(&input)
+            .unwrap()
+            .get("inputs")
+            .is_none());
+        let evidence: Vec<String> = sqlx::query_scalar(
+            "SELECT evidence_digest FROM decision_audit WHERE decision_id = ?
+             AND outcome IN ('choice', 'skill_run:consumed') ORDER BY seq",
+        )
+        .bind(&decision_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(evidence, [digest.as_str(), digest.as_str()]);
+        assert!(decisions::verify_audit_chain(&pool).await.unwrap().intact);
         assert_eq!(
             execution_count(&pool, &skill_id).await,
             1,
             "exactly one receipt row for the one approved run"
         );
 
-        // Replay: the grant is gone, so the exact same call parks again
-        // rather than running a second time for free.
+        // Even a stale metadata write restoring the grant cannot revive a
+        // spent decision.
+        approval::save(&pool, projects::PERSONAL_PROJECT_ID, &settings)
+            .await
+            .unwrap();
         let replay_decision_id = match skill_run(&pool, tmp.path(), base_req("risky3"))
             .await
             .unwrap_err()
@@ -1528,7 +1767,7 @@ mod tests {
         let denied_ladder = LadderRecord {
             audit_row: audit_row_with_decision(GateDecision::Denied),
             clean_if_verified: 0,
-            spent_grants: Vec::new(),
+            action_digest: "test".into(),
         };
         execute_command(
             &pool,
@@ -1544,7 +1783,8 @@ mod tests {
             denied_ladder,
         )
         .await
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(execution_count(&pool, &skill.id).await, 0);
         let line = crate::receipts::snapshot().lines()[2].clone();
         assert!(
             line.contains("unapproved_skill_runs=1"),
@@ -1556,7 +1796,7 @@ mod tests {
         let auto_ladder = LadderRecord {
             audit_row: audit_row_with_decision(GateDecision::Auto),
             clean_if_verified: 1,
-            spent_grants: Vec::new(),
+            action_digest: "test".into(),
         };
         execute_command(
             &pool,

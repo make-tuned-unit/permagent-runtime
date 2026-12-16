@@ -165,7 +165,9 @@ export function costFromFrame(data: SSEEvent): TokenState | null {
 
 /** Compact USD: cents by default, extra precision for sub-cent amounts. */
 export function fmtUsd(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '$0.00';
+  if (!Number.isFinite(n) || n < 0) return 'unavailable';
+  if (n === 0) return '$0.00';
+  if (n < 0.0001) return '<$0.0001';
   if (n < 0.01) return `$${n.toFixed(4)}`;
   return `$${n.toFixed(2)}`;
 }
@@ -357,7 +359,9 @@ export function formatBudgetDetail(budget: BudgetProjection): string {
   };
   const billing = (b: BillingEvidence) => {
     const text = [b.billingClass, b.provider, b.model].filter(Boolean).join(' / ') || 'unavailable';
-    return b.isEstimated === true ? `${text} (estimated)` : text;
+    const source = b.source.replace(/_/g, ' ');
+    const estimate = b.isEstimated === true ? ' (estimated)' : '';
+    return `${text}${estimate} · ${source}${b.observedAt ? ` · ${b.observedAt}` : ''}`;
   };
   return [
     ...scopeLines('Session', budget.session),
@@ -419,7 +423,7 @@ export function formatCostMeter(
 ): CostMeterModel {
   const meter = formatRecordedCost(tokens, coding, subagents, harnessHydration);
   if (!subagents?.ownUnmetered && !subagents?.unmeteredChildren && !coding?.budget?.session.unmeteredExternalWorkers) return meter;
-  const tracked = meter.cost.startsWith('$') || meter.cost.startsWith('~$') ? [`${meter.cost} recorded`] : [];
+  const tracked = /^~?<?\$/.test(meter.cost) ? [`${meter.cost} recorded`] : [];
   return {
     cost: 'Total unknown',
     segments: [...tracked, 'external worker usage unreported', ...meter.segments],
@@ -494,12 +498,12 @@ function formatRecordedCost(
     // A fail-closed estimate rendered as a plain "$" reads as a bill the
     // harness actually charged — the `~` is the difference between "this is
     // what it cost" and "this is the worst case we're guarding against".
-    const cost = coding.estimated ? `~${sessionCost}` : sessionCost;
+    const cost = coding.estimated && sessionCost !== 'unavailable' ? `~${sessionCost}` : sessionCost;
     const todayCost = coding.todayUsd === null ? 'unavailable' : fmtUsd(coding.todayUsd);
 
     const segments: string[] = [
       `${coding.totalTokens === null ? 'unavailable' : fmtTokens(coding.totalTokens)} tokens`,
-      `+${coding.turnUsd === null ? 'unavailable' : fmtUsd(coding.turnUsd)} this turn`,
+      coding.turnUsd === null ? 'turn cost unavailable' : `+${fmtUsd(coding.turnUsd)} this turn`,
       `today ${todayCost}`,
     ];
     const aria: string[] = [`Session cost ${sessionCost}`, `today ${todayCost}`];

@@ -4,7 +4,7 @@
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # TO CUT A RELEASE (the whole job Jesse does), see RELEASE.md for the checklist:
-#     edit ui/desktop/src-tauri/tauri.conf.json  "version": "1.32.0"   # source of truth
+#     edit ui/desktop/src-tauri/tauri.conf.json and Cargo.toml [workspace.package] version, refresh Cargo.lock
 #     (mirror the bump in ui/desktop/package.json + ui/desktop/src-tauri/Cargo.toml,
 #      then `cargo update -p permagent-app --manifest-path ui/desktop/src-tauri/Cargo.toml`)
 #     git commit -am "chore(release): 1.32.0" && git push
@@ -91,6 +91,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           conf=ui/desktop/src-tauri/tauri.conf.json
+
+          cli_version=$(awk '/^\[workspace.package\]/{pkg=1; next} /^\[/{pkg=0} pkg && /^version = /{gsub(/"/,"",$3); print $3}' Cargo.toml)
+          if [[ "$cli_version" != "$(jq -r .version "$conf")" ]]; then
+            echo "::error::Workspace CLI and desktop release versions must match."
+            exit 1
+          fi
 
           # createUpdaterArtifacts makes `tauri build` sign the updater bundle;
           # without the private key it hard-fails — even on a dry run.
@@ -293,7 +299,20 @@ jobs:
           releaseBody: |
             Signed and notarized release. Installed apps self-update on next launch.
 
-            First install: download the `.dmg`, drag Permagent to Applications.
+            **Desktop** — Download the `.dmg` and drag Permagent to Applications.
+
+            **Terminal for Apple silicon** — Download `permagent-macos-arm64.zip` and
+            `permagent-macos-arm64.zip.sha256` to a fresh directory. In that directory run
+
+            ```sh
+            shasum -a 256 -c permagent-macos-arm64.zip.sha256 &&
+              unzip permagent-macos-arm64.zip &&
+              cd permagent-macos-arm64 &&
+              ./install.sh &&
+              "$HOME/.local/bin/permagent" code --dry-run
+            ```
+
+            See the included README for the offline demo, configuring a model and uninstalling.
           releaseDraft: true
           prerelease: false
           # Emit + upload the updater manifest (latest.json) alongside the
@@ -363,6 +382,55 @@ jobs:
             "$app" "$dmg" "$GITHUB_REF_NAME" "$APPLE_TEAM_ID" \
             "$RUNNER_TEMP/release-assets.json" "$RUNNER_TEMP/release-latest/latest.json"
 
+      # Use the exact sidecar that ships in the bundle. It must also run
+      # outside the app with a clean profile and only system dependencies.
+      - name: Package and test Permagent Terminal
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          app=ui/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Permagent.app
+          cli="$app/Contents/MacOS/permagent"
+          out="$RUNNER_TEMP/terminal"
+          scripts/terminal/test-install.sh
+          if [[ "$PUBLISH" == true || "$SIGNED_CANDIDATE" == true ]]; then
+            scripts/terminal/package.sh "$cli" "$out" "${APPLE_TEAM_ID:?}"
+          else
+            scripts/terminal/package.sh "$cli" "$out"
+          fi
+          scripts/terminal/smoke.sh "$out"
+
+      - name: Notarize standalone terminal download
+        if: env.PUBLISH == 'true' || env.SIGNED_CANDIDATE == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          xcrun notarytool submit "$RUNNER_TEMP/terminal/permagent-macos-arm64.zip" \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait --output-format json > "$RUNNER_TEMP/terminal-ticket.json"
+          jq -e '.status == "Accepted"' "$RUNNER_TEMP/terminal-ticket.json"
+
+      - name: Verify terminal assets on the draft release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/terminal"
+          asset=permagent-macos-arm64.zip
+          [[ $(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) == true ]]
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$asset" "$asset.sha256" --clobber
+          mkdir downloaded
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$asset" --pattern "$asset.sha256" --dir downloaded
+          cmp "$asset" "downloaded/$asset"
+          cmp "$asset.sha256" "downloaded/$asset.sha256"
+          cd downloaded
+          shasum -a 256 -c "$asset.sha256"
+
       # The website's "Download for macOS" button needs an evergreen URL, but
       # the dmg asset name embeds the version. Re-upload a stable-named copy:
       #   https://github.com/make-tuned-unit/permagent-runtime/releases/latest/download/Permagent.dmg
@@ -393,4 +461,6 @@ jobs:
             ui/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
             ui/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.tar.gz
             ui/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.sig
+            ${{ runner.temp }}/terminal/permagent-macos-arm64.zip
+            ${{ runner.temp }}/terminal/permagent-macos-arm64.zip.sha256
           if-no-files-found: error

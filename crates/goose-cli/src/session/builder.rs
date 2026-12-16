@@ -771,6 +771,72 @@ fn deliver_failover_notice(notice: String, interactive: bool) -> Option<String> 
     }
 }
 
+/// Keep the coordinator gate's authorization through the startup probe.
+/// An explicit fallback list authorizes its exact entries. A role assignment
+/// alone gives no permission to switch a coding session to another bill.
+struct HarnessStartupPolicy {
+    explicit_override: bool,
+    allow_cross_provider_fallback: bool,
+}
+
+impl HarnessStartupPolicy {
+    fn candidates(
+        &self,
+        failed_provider: &str,
+        read: impl Fn(&str) -> Option<String>,
+        ctx: &permagent::config::RoleContext,
+    ) -> Vec<permagent::cost_router::fallback::FallbackCandidate> {
+        use permagent::cost_router::fallback::{
+            failover_candidates_in, CandidateSource, SessionRole,
+        };
+
+        let mut candidates = failover_candidates_in(read, SessionRole::HarnessCoordinator, ctx);
+        candidates.retain(|candidate| {
+            let target = &candidate.target;
+            // The failed endpoint is provider-wide, regardless of model ID.
+            if target.provider.eq_ignore_ascii_case(failed_provider) {
+                return false;
+            }
+            match candidate.source {
+                CandidateSource::ExplicitOverride | CandidateSource::OrderedList => true,
+                CandidateSource::Role(_) => {
+                    !self.explicit_override
+                        && self.allow_cross_provider_fallback
+                        && ctx.availability.is_usable(&target.provider)
+                        && permagent::config::assess_harness_coordinator_in(
+                            &target.provider,
+                            &target.model,
+                            &ctx.trusted,
+                        )
+                        .is_eligible()
+                }
+            }
+        });
+        candidates
+    }
+}
+
+/// General failover can substitute a different installed Ollama model at a
+/// dead endpoint's rank. For coding, only a listed, authorized target may run.
+fn harness_startup_fallback(
+    resolved: &ResolvedProviderConfig,
+    candidates: &[permagent::cost_router::fallback::FallbackCandidate],
+    available: &permagent::cost_router::fallback::LocalAvailability,
+) -> Option<(ResolvedProviderConfig, String)> {
+    candidates
+        .iter()
+        .filter(|c| available.reach_of(&c.target) != permagent::cost_router::fallback::Reach::Down)
+        .find_map(|c| startup_failover(resolved, Some(&c.target)))
+}
+
+// The built-in Ollama provider has no declarative base_url. Reuse the
+// router's loopback validation but keep the provider's original host so an
+// IPv6-only localhost listener isn't mistaken for a dead IPv4 endpoint.
+fn harness_ollama_probe_url(host: Option<String>) -> Option<String> {
+    let (_, endpoint) = permagent::cost_router::recommend::local_ollama_probe_urls(host)?;
+    Some(format!("{endpoint}/api/tags"))
+}
+
 /// Probe a self-hosted endpoint BEFORE the first turn, and fail over now rather
 /// than burning a turn discovering it.
 ///
@@ -789,8 +855,14 @@ fn deliver_failover_notice(notice: String, interactive: bool) -> Option<String> 
 async fn failover_if_endpoint_is_dead(
     resolved: ResolvedProviderConfig,
     interactive: bool,
+    harness: Option<HarnessStartupPolicy>,
 ) -> (ResolvedProviderConfig, Option<String>) {
-    let Some(url) = super::provider_probe_url(&resolved.provider_name) else {
+    let probe = if harness.is_some() && resolved.provider_name.eq_ignore_ascii_case("ollama") {
+        harness_ollama_probe_url(Config::global().get_param::<String>("OLLAMA_HOST").ok())
+    } else {
+        super::provider_probe_url(&resolved.provider_name)
+    };
+    let Some(url) = probe else {
         return (resolved, None);
     };
     if super::endpoint_is_reachable(&url).await {
@@ -803,12 +875,23 @@ async fn failover_if_endpoint_is_dead(
     // and land the session on the metered REVIEW model (zai/glm-5.2) while
     // Ollama sat up on :11434 — the user's "assign basic tasks to qwen or
     // MiniCPM" never reached a local model.
-    let fallback = permagent::cost_router::fallback::permanent_failure_fallback_available(
-        &resolved.provider_name,
-    )
-    .await
-    .map(|choice| choice.target);
-    match startup_failover(&resolved, fallback.as_ref()) {
+    let fallback = if let Some(policy) = &harness {
+        let candidates = policy.candidates(
+            &resolved.provider_name,
+            |key| Config::global().get_param::<String>(key).ok(),
+            &permagent::config::RoleContext::live(),
+        );
+        let available =
+            permagent::cost_router::fallback::probe_local_availability(&candidates).await;
+        harness_startup_fallback(&resolved, &candidates, &available)
+    } else {
+        let choice = permagent::cost_router::fallback::permanent_failure_fallback_available(
+            &resolved.provider_name,
+        )
+        .await;
+        startup_failover(&resolved, choice.as_ref().map(|c| &c.target))
+    };
+    match fallback {
         Some((switched, notice)) => {
             tracing::warn!(
                 target: "permagent::cost_router",
@@ -822,6 +905,20 @@ async fn failover_if_endpoint_is_dead(
                 "startup probe found the endpoint dead; switched before the first turn"
             );
             (switched, deliver_failover_notice(notice, interactive))
+        }
+        // Starting on a known-dead endpoint would immediately invoke the
+        // mid-turn fallback chain without the startup authorization checks.
+        None if harness.is_some() => {
+            let message = format!(
+                "The coding coordinator on `{}` is unreachable and no authorized fallback is available. Start that provider or set PERMAGENT_FALLBACKS to an approved provider/model.",
+                resolved.provider_name,
+            );
+            if interactive {
+                output::render_error(&message);
+            } else {
+                eprintln!("error: {message}");
+            }
+            process::exit(1);
         }
         // Nothing to fall back to. Say what is wrong now, in a sentence that
         // names the port, instead of letting turn one die on a raw socket error.
@@ -1432,10 +1529,8 @@ async fn configure_session_prompts(
                 (_, Some(prev)) => prev,
                 (true, None) => {
                     let answer = cliclack::confirm(format!(
-                        "Map this codebase before starting? Permagent extracts symbols with \
-                         tree-sitter and ranks them (PageRank over the reference graph) into a \
-                         ~{budget}-token map, so the agent looks things up from signatures \
-                         instead of reading whole files. (Asked once per repo.)"
+                        "Include a code map of up to {budget} tokens in model context? \
+                         Permagent ranks local symbols to reduce file reads and remembers this choice for this repository."
                     ))
                     .initial_value(true)
                     .interact()
@@ -1622,21 +1717,30 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
 
     let resolved =
         resolve_provider_and_model(&session_config, config, saved_provider, saved_model_config);
+    let startup_policy = HarnessStartupPolicy {
+        explicit_override: session_config.provider.is_some()
+            || session_config.model.is_some()
+            || harness_role_selection_is_explicit(config),
+        allow_cross_provider_fallback:
+            permagent::config::harness_provider_fallback_allowed_from_config(),
+    };
     let (resolved, coordinator_notice) = enforce_harness_coordinator_route(
         resolved,
         coding_harness,
         harness_role_route(config),
-        session_config.provider.is_some()
-            || session_config.model.is_some()
-            || harness_role_selection_is_explicit(config),
-        permagent::config::harness_provider_fallback_allowed_from_config(),
+        startup_policy.explicit_override,
+        startup_policy.allow_cross_provider_fallback,
         session_config.interactive,
     );
     // Resolution answers "what is configured", not "what is up". Settle a dead
     // self-hosted endpoint HERE, so the banner below prints what will actually
     // serve and turn one is not spent finding a closed port.
-    let (resolved, headless_failover_notice) =
-        failover_if_endpoint_is_dead(resolved, session_config.interactive).await;
+    let (resolved, headless_failover_notice) = failover_if_endpoint_is_dead(
+        resolved,
+        session_config.interactive,
+        coding_harness.then_some(startup_policy),
+    )
+    .await;
 
     // Preserve both startup routing receipts when the coordinator fallback is
     // followed by an endpoint failover. Headless runs journal this combined
@@ -2235,6 +2339,108 @@ mod tests {
             model_name: "qwen3.8-27b".to_string(),
             model_config: permagent::model::ModelConfig::new("qwen3.8-27b").unwrap(),
         }
+    }
+
+    #[test]
+    fn harness_startup_probes_builtin_ollama_only_on_validated_loopback() {
+        assert_eq!(
+            harness_ollama_probe_url(None).as_deref(),
+            Some("http://localhost:11434/api/tags")
+        );
+        assert_eq!(
+            harness_ollama_probe_url(Some("127.0.0.1:1111".into())).as_deref(),
+            Some("http://127.0.0.1:1111/api/tags")
+        );
+        for host in [
+            "https://ollama.com",
+            "http://user@localhost",
+            "http://localhost?key=test",
+        ] {
+            assert!(harness_ollama_probe_url(Some(host.into())).is_none());
+        }
+    }
+
+    #[test]
+    fn harness_startup_respects_explicit_pins_and_cross_provider_permission() {
+        use permagent::config::{ProviderAvailability, RoleContext};
+        let mut ctx = RoleContext::with_availability(ProviderAvailability::only(&["openai"]));
+        ctx.trusted = vec![permagent::config::RoleModel::new("openai", "gpt-5.4-mini")];
+        for (explicit_override, allow_cross_provider_fallback) in
+            [(false, false), (true, false), (true, true), (false, true)]
+        {
+            let policy = HarnessStartupPolicy {
+                explicit_override,
+                allow_cross_provider_fallback,
+            };
+            let candidates = policy.candidates("qwen38_split", |_| None, &ctx);
+            let result = harness_startup_fallback(
+                &dead_split(),
+                &candidates,
+                &permagent::cost_router::fallback::LocalAvailability::unprobed(),
+            );
+            if allow_cross_provider_fallback && !explicit_override {
+                let (target, notice) = result.expect("the trusted provider is authorized");
+                assert_eq!(target.provider_name, "openai");
+                assert_eq!(target.model_name, "gpt-5.4-mini");
+                assert!(notice.contains("openai/gpt-5.4-mini"));
+            } else {
+                assert!(result.is_none(), "unexpected automatic provider change");
+            }
+        }
+    }
+
+    #[test]
+    fn harness_startup_does_not_promote_a_review_pin_or_unusable_trusted_model() {
+        use permagent::config::{ProviderAvailability, RoleContext};
+        use permagent::cost_router::fallback::{failover_candidates_in, SessionRole};
+        let mut ctx = RoleContext::with_availability(ProviderAvailability::only(&["zai"]));
+        ctx.trusted = vec![permagent::config::RoleModel::new("openai", "gpt-5.4-mini")];
+        let read = |key: &str| match key {
+            "PERMAGENT_ROLE_REVIEW_PROVIDER" => Some("zai".to_string()),
+            "PERMAGENT_ROLE_REVIEW_MODEL" => Some("glm-5.2".to_string()),
+            "PERMAGENT_ROLE_EDIT_PROVIDER" => Some("openai".to_string()),
+            "PERMAGENT_ROLE_EDIT_MODEL" => Some("gpt-5.4-mini".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            failover_candidates_in(read, SessionRole::General, &ctx).len(),
+            2
+        );
+        let policy = HarnessStartupPolicy {
+            explicit_override: false,
+            allow_cross_provider_fallback: true,
+        };
+        assert!(policy.candidates("qwen38_split", read, &ctx).is_empty());
+    }
+
+    #[test]
+    fn harness_startup_honors_exact_operator_fallbacks_without_substituting_a_standin() {
+        use permagent::cost_router::fallback::{LocalAvailability, Reach};
+        let policy = HarnessStartupPolicy {
+            explicit_override: true,
+            allow_cross_provider_fallback: false,
+        };
+        let candidates = policy.candidates(
+            "qwen38_split",
+            |key| match key {
+                "PERMAGENT_FALLBACK_PROVIDER" => Some("ollama".into()),
+                "PERMAGENT_FALLBACK_MODEL" => Some("chosen:latest".into()),
+                "PERMAGENT_FALLBACKS" => Some("QWEN38_SPLIT/other,zai/glm-5.2".into()),
+                _ => None,
+            },
+            &permagent::config::RoleContext::permissive(),
+        );
+        assert_eq!(candidates.len(), 2);
+        let mut available = LocalAvailability {
+            split: Reach::Down,
+            ollama: Reach::Up,
+            ollama_models: vec!["qwen2.5:7b".into()],
+        };
+        let choose =
+            |avail: &LocalAvailability| harness_startup_fallback(&dead_split(), &candidates, avail);
+        assert_eq!(choose(&available).unwrap().0.model_name, "glm-5.2");
+        available.ollama_models.push("chosen:latest".into());
+        assert_eq!(choose(&available).unwrap().0.model_name, "chosen:latest");
     }
 
     /// Source #4 (the harness role default) is an UNVERIFIED claim:

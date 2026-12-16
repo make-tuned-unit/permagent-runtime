@@ -5,7 +5,7 @@ import { copyText } from '../lib/clipboard';
 import { wireEventType } from '../lib/wireEvent';
 import { appendTraceRecord, claimTraceEventId, globalFrameToRecord } from '../lib/traceEvents';
 import { useCommandCenter, navigateToTool } from '../lib/store';
-import { requestProjectLens, requestProjectNotes, requestWorldPlace, requestRecordOpen, requestHomeFocus, isHomeSection, PROJECT_SECTIONS, WORLD_PLACE_IDS, requestFinanceArea, FINANCE_AREAS, useAppNavigationRequests } from '../lib/appNavigationRequests';
+import { requestProjectLens, requestProjectNotes, requestWorldPlace, requestRecordOpen, requestHomeFocus, isHomeSection, PROJECT_SECTIONS, WORLD_PLACE_IDS, requestFinanceArea, FINANCE_AREAS, requestAutomateArea, AUTOMATE_AREAS, useAppNavigationRequests } from '../lib/appNavigationRequests';
 import { panelForSection } from '../components/settings/sections';
 import type { ActivePanel } from '../lib/store';
 import { createChatWindow } from '../lib/chatWindow';
@@ -157,12 +157,14 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
   if (!tool_type) return false;
   const s = useCommandCenter.getState();
   if (panel_type === 'overlay') {
+    if (tool_type === 'meetings' && section) return false;
     const legacySection = LEGACY_OVERLAY_SECTIONS[tool_type];
     const target = section ?? legacySection;
     const targetPanel = legacySection || (tool_type === 'settings' && target)
       ? panelForSection(target) : tool_type as ActivePanel;
     if (target) s.setPendingSettingsSection(target);
     s.dismissInAppBrowser();
+    if (targetPanel === 'meetings') s.closeMeeting();
     s.setActivePanel(targetPanel);
     const observed = useCommandCenter.getState();
     if (observed.activePanel !== targetPanel || (target && observed.pendingSettingsSection !== target)) return false;
@@ -173,8 +175,9 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
       (!state?.project_id || !(PROJECT_SECTIONS as readonly string[]).includes(section))) return false;
     if (section && tool_type === 'world' && !(WORLD_PLACE_IDS as readonly string[]).includes(section)) return false;
     if (section && tool_type === 'dashboard' && !isHomeSection(section)) return false;
+    if (section && tool_type === 'automate' && !(AUTOMATE_AREAS as readonly string[]).includes(section)) return false;
     if (section && tool_type === 'finance' && !(FINANCE_AREAS as readonly string[]).includes(section)) return false;
-    if (section && !['projects', 'world', 'dashboard', 'finance'].includes(tool_type)) return false;
+    if (section && !['projects', 'world', 'dashboard', 'finance', 'automate'].includes(tool_type)) return false;
     const ws = s.workspaces.find(w => hasToolType(w.layoutJson, tool_type));
     if (!ws) return false;
     if (tool_type !== 'build') s.dismissInAppBrowser();
@@ -188,6 +191,7 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
     }
     if (tool_type === 'world' && section && !requestWorldPlace(section)) return false;
     if (tool_type === 'dashboard' && section && !requestHomeFocus(section)) return false;
+    if (tool_type === 'automate' && section && !requestAutomateArea(section)) return false;
     if (tool_type === 'finance' && section && !requestFinanceArea(section)) return false;
     if (tool_type === 'people' && (state?.entity_uuid || state?.person)) {
       s.setPendingPersonNavigation({ entity_uuid: state.entity_uuid, person: state.person });
@@ -206,6 +210,7 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
     }
     if (tool_type === 'world' && section && useAppNavigationRequests.getState().worldPlace?.placeId !== section) return false;
     if (tool_type === 'dashboard' && section && useAppNavigationRequests.getState().homeFocus?.section !== section) return false;
+    if (tool_type === 'automate' && section && useAppNavigationRequests.getState().automateArea?.area !== section) return false;
     if (tool_type === 'finance' && section && useAppNavigationRequests.getState().financeArea?.area !== section) return false;
     if (tool_type === 'people' && (state?.entity_uuid || state?.person)) {
       const pending = observed.pendingPersonNavigation;

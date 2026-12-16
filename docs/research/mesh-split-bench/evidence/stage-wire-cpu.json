@@ -1,0 +1,86 @@
+{
+  "device": "Device(cpu, 0)",
+  "mlx": "0.32.5",
+  "topology": "two stages in one process, payload only",
+  "model": {
+    "modelId": "mlx-community/SmolLM2-135M-Instruct",
+    "revision": "422de227b90002f443a21a58b1087f6ee7632731",
+    "manifestSha256": "b10eb8615b8db89ccb99225bf48fe3cfe6c3d7dfe8f2e0bbcfcc736df5a7294b"
+  },
+  "results": {
+    "Complete this sentence: A rainbow has colors such as red, orange, yellow, green, blue, and __.": {
+      "bf16": {
+        "tokens": 16,
+        "activation_bytes": 78336,
+        "greedy_sha256": "29421753aa0018d9cc851a3c917f3128e48cf4b62bc4d4c5870a440e217894bb",
+        "matches_reference": true
+      },
+      "int8_prefill": {
+        "tokens": 16,
+        "activation_bytes": 47914,
+        "greedy_sha256": "29421753aa0018d9cc851a3c917f3128e48cf4b62bc4d4c5870a440e217894bb",
+        "matches_reference": true
+      },
+      "int8": {
+        "tokens": 16,
+        "activation_bytes": 39304,
+        "greedy_sha256": "29421753aa0018d9cc851a3c917f3128e48cf4b62bc4d4c5870a440e217894bb",
+        "matches_reference": true
+      }
+    },
+    "In one short sentence, explain what a telescope does.": {
+      "bf16": {
+        "tokens": 16,
+        "activation_bytes": 64512,
+        "greedy_sha256": "5d4506838fa56817dd763a6dd7017bc9f4a9ebc663b893d8fad4191f98dae7f2",
+        "matches_reference": true
+      },
+      "int8_prefill": {
+        "tokens": 16,
+        "activation_bytes": 40978,
+        "greedy_sha256": "5d4506838fa56817dd763a6dd7017bc9f4a9ebc663b893d8fad4191f98dae7f2",
+        "matches_reference": true
+      },
+      "int8": {
+        "tokens": 16,
+        "activation_bytes": 32368,
+        "greedy_sha256": "5d4506838fa56817dd763a6dd7017bc9f4a9ebc663b893d8fad4191f98dae7f2",
+        "matches_reference": true
+      }
+    },
+    "What is 2 + 2? Answer with one number.": {
+      "bf16": {
+        "tokens": 8,
+        "activation_bytes": 58752,
+        "greedy_sha256": "8cabe3f2494d22b0615b00e3e4f17ca34927f1eb5856d1c4e867c9a5b8780fd2",
+        "matches_reference": true
+      },
+      "int8_prefill": {
+        "tokens": 8,
+        "activation_bytes": 34070,
+        "greedy_sha256": "8cabe3f2494d22b0615b00e3e4f17ca34927f1eb5856d1c4e867c9a5b8780fd2",
+        "matches_reference": true
+      },
+      "int8": {
+        "tokens": 7,
+        "activation_bytes": 28900,
+        "greedy_sha256": "ecf128e7ab2e1fb0c7b6f7d1e7d276f62982f3b6516cd36cbf099520c56d5658",
+        "matches_reference": false
+      }
+    }
+  },
+  "cancellation": {
+    "prefill": {
+      "sequence": 0,
+      "both_jobs_closed": true,
+      "late_steps_rejected": true,
+      "replay_rejected": true
+    },
+    "decode": {
+      "sequence": 7,
+      "both_jobs_closed": true,
+      "late_steps_rejected": true,
+      "replay_rejected": true
+    }
+  }
+}

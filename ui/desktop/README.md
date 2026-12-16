@@ -13,7 +13,7 @@ npm run build:all:local
 
 # Result:
 #   src-tauri/target/release/bundle/macos/Permagent.app
-#   src-tauri/target/release/bundle/dmg/Permagent_1.31.0_aarch64.dmg
+#   src-tauri/target/release/bundle/dmg/Permagent_1.32.0_aarch64.dmg
 ```
 
 For the signed release and updater artifacts, follow the [release guide](../../RELEASE.md).

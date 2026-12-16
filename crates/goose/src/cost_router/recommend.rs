@@ -466,6 +466,10 @@ pub struct Recommendation {
     /// Configured models NOT in the knowledge base — cannot be objectively
     /// recommended until a row is added. Reported, never silently dropped.
     pub unknown_models: Vec<String>,
+    /// Known deployments omitted from live comparison due to tool support
+    /// or missing or inconsistent rates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded_models: Vec<String>,
     /// Considered models that resolved to their knowledge row only by FAMILY
     /// (e.g. `ollama/qwen3-coder:30b` → the `qwen3-coder` row,
     /// [`LookupConfidence::FamilyEstimate`]) — their scores are estimates for that
@@ -1122,15 +1126,8 @@ pub fn parse_ollama_show_tool_support(show: &serde_json::Value) -> bool {
     let Some(object) = show.as_object() else {
         return false;
     };
-    for field in ["remote_host", "remote_model"] {
-        if let Some(value) = object.get(field) {
-            let Some(value) = value.as_str() else {
-                return false;
-            };
-            if !value.is_empty() {
-                return false;
-            }
-        }
+    if crate::providers::ollama::show_is_remote(show) {
+        return false;
     }
     let Some(capabilities) = object
         .get("capabilities")
@@ -1186,12 +1183,6 @@ pub fn local_ollama_probe_urls(raw_host: Option<String>) -> Option<(String, Stri
     })
 }
 
-fn ollama_cloud_model_name(model: &str) -> bool {
-    model
-        .rsplit_once(':')
-        .is_some_and(|(_, tag)| tag == "cloud" || tag.ends_with("-cloud"))
-}
-
 /// Probe only read-only `/api/show` on a literal loopback Ollama endpoint.
 /// Calls are bounded to eight model tags, 3 seconds in aggregate, and 1 MiB
 /// per response. Redirects and proxy environment variables are disabled.
@@ -1217,7 +1208,7 @@ pub async fn discover_ollama_tool_support_async(
         let mut observations = Vec::new();
         for model in models
             .iter()
-            .filter(|model| !ollama_cloud_model_name(model))
+            .filter(|model| !crate::providers::ollama::is_cloud_model_name(model))
             .take(MAX_MODELS)
         {
             let response = client
@@ -1279,25 +1270,30 @@ pub async fn discover_ollama_tool_support_async(
 /// `ollama` provider must be given; the knowledge base resolves the family via
 /// [`super::knowledge::lookup`]'s prefix fallback.
 pub fn parse_ollama_tags(body: &str) -> Vec<String> {
-    #[derive(serde::Deserialize)]
-    struct Tags {
-        #[serde(default)]
-        models: Vec<Tag>,
+    local_ollama_tags(body.as_bytes()).unwrap_or_default()
+}
+
+/// Inventory distinguishes an invalid response (retain the last observation)
+/// from a successful empty listing (invalidate prior local availability).
+pub(super) fn local_ollama_tags(body: &[u8]) -> Option<Vec<String>> {
+    use crate::providers::ollama::{is_cloud_model_name, show_is_remote};
+    let payload = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    let mut names = Vec::new();
+    for entry in payload.get("models")?.as_array()? {
+        let name = entry.get("name")?.as_str()?.trim();
+        if name.is_empty()
+            || is_cloud_model_name(name)
+            || entry
+                .get("model")
+                .and_then(|m| m.as_str())
+                .is_some_and(is_cloud_model_name)
+            || show_is_remote(entry)
+        {
+            continue;
+        }
+        names.push(name.to_string());
     }
-    #[derive(serde::Deserialize)]
-    struct Tag {
-        #[serde(default)]
-        name: String,
-    }
-    serde_json::from_str::<Tags>(body)
-        .map(|t| {
-            t.models
-                .into_iter()
-                .map(|m| m.name.trim().to_string())
-                .filter(|n| !n.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+    Some(names)
 }
 
 /// Detect the models the local Ollama daemon actually has pulled: a best-effort
@@ -1423,11 +1419,18 @@ pub fn recommend_configured() -> Recommendation {
     recommend_from_available(&available)
 }
 
-/// [`recommend_configured`] over the async discovery (live Ollama probe). IO
-/// entry point for `permagent packs recommend` and the Settings surface.
+/// Preview the exact deployment IDs, prices and evidence used by automatic
+/// dispatch. A later open circuit can still disqualify a route at run time.
 pub async fn recommend_configured_async() -> Recommendation {
-    let available = discover_available_models_async().await;
-    recommend_from_available(&available)
+    let map = super::derived::derived_role_map().await;
+    let available = map
+        .inventory_candidates
+        .iter()
+        .filter(|(_, c)| c.considered_for_derived_route)
+        .filter_map(|(label, _)| label.split_once('/'))
+        .map(|(provider, model)| AvailableModel::new(provider, model))
+        .collect::<Vec<_>>();
+    map.recommendation(&available)
 }
 
 /// Pure assembly of a [`Recommendation`] from a discovered list — split from
@@ -1458,6 +1461,7 @@ pub fn recommend_from_available(available: &[AvailableModel]) -> Recommendation 
         recommendations: recommend(&known),
         considered,
         unknown_models,
+        excluded_models: Vec::new(),
         estimated_models,
     }
 }
@@ -3774,6 +3778,25 @@ diff --git a/src/api.rs b/src/api.rs\n\
                 .is_empty()
         );
         let _ = server.await.unwrap();
+    }
+
+    #[test]
+    fn ollama_cloud_route_discovery_keeps_only_installed_local_models() {
+        let body = r#"{"models":[
+            {"name":"qwen3-coder:480b-cloud"},
+            {"name":"qwen3:CLOUD"},
+            {"name":"alias","model":"other:8B-CLOUD"},
+            {"name":"alias:latest","remote_model":"hosted"},
+            {"name":"renamed:7b","remote_host":"https://example.invalid"},
+            {"name":"malformed","remote_model":42},
+            {"name":"qwen3-coder:30b","remote_host":""}
+        ]}"#;
+        assert_eq!(parse_ollama_tags(body), vec!["qwen3-coder:30b"]);
+        assert_eq!(
+            local_ollama_tags(br#"{"models":[{"name":"m:cloud"}]}"#),
+            Some(vec![])
+        );
+        assert!(local_ollama_tags(br#"{"models":[{}]}"#).is_none());
     }
 
     #[test]

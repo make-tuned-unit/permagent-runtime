@@ -1,3 +1,4 @@
+use super::revisions::FileAccess;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -119,11 +120,19 @@ pub struct FileEditParams {
     pub after: String,
 }
 
-pub struct EditTools;
+pub struct EditTools {
+    session: Option<String>,
+}
 
 impl EditTools {
     pub fn new() -> Self {
-        Self
+        Self { session: None }
+    }
+
+    pub(super) fn for_session(id: &str) -> Self {
+        Self {
+            session: Some(id.to_owned()),
+        }
     }
 
     pub fn file_read_with_cwd(
@@ -153,17 +162,23 @@ impl EditTools {
             .with_priority(0.0)]);
         }
 
+        let mut access = FileAccess::lock(&path, self.session.as_deref());
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    access.observed(None);
+                }
                 return CallToolResult::error(vec![Content::text(format!(
                     "Failed to read {}: {}",
                     params.path, error
                 ))
-                .with_priority(0.0)])
+                .with_priority(0.0)]);
             }
         };
 
+        access.observed(Some(&bytes));
+        drop(access);
         let content = match String::from_utf8(bytes) {
             Ok(content) => content,
             Err(error) => {
@@ -224,24 +239,46 @@ impl EditTools {
             }
         }
 
+        let mut access = FileAccess::lock(&path, self.session.as_deref());
         let is_new = !path.exists();
         let previous_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
 
         // The file already holds exactly these bytes: writing them again
         // changes nothing, so say so instead of reporting a write.
-        if !is_new && path.is_file() {
-            if let Ok(existing) = fs::read(&path) {
-                if existing == params.content.as_bytes() {
-                    return CallToolResult::success(vec![Content::text(format!(
-                        "{NO_CHANGE_RESULT_PREFIX} {} already has exactly this content ({} \
-                         lines), so nothing was written and this does not count as an edit.",
-                        params.path,
-                        params.content.lines().count()
+        let existing = if path.is_file() {
+            match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    return CallToolResult::error(vec![Content::text(format!(
+                        "Cannot check the current content of {}: {}. Nothing was written. \
+                         Use `read` to confirm the file before retrying.",
+                        params.path, error
                     ))
                     .with_priority(0.0)]);
                 }
             }
+        } else {
+            None
+        };
+        if existing.as_deref() == Some(params.content.as_bytes()) {
+            access.observed(Some(params.content.as_bytes()));
+            return CallToolResult::success(vec![Content::text(format!(
+                "{NO_CHANGE_RESULT_PREFIX} {} already has exactly this content ({} \
+                 lines), so nothing was written and this does not count as an edit.",
+                params.path,
+                params.content.lines().count()
+            ))
+            .with_priority(0.0)]);
         }
+        if access.stale(existing.as_deref()) {
+            return CallToolResult::error(vec![Content::text(format!(
+                "{} changed or became unavailable since your last read. Nothing was written. \
+                 Use `read` on {} and merge the current changes before retrying `write`.",
+                params.path, params.path
+            ))
+            .with_priority(0.0)]);
+        }
+        drop(existing);
 
         match fs::write(&path, &params.content) {
             Ok(()) => {
@@ -250,6 +287,7 @@ impl EditTools {
                 // surfaces here instead of as a confusing downstream error.
                 match fs::read(&path) {
                     Ok(on_disk) if on_disk == params.content.as_bytes() => {
+                        access.observed(Some(&on_disk));
                         let line_count = params.content.lines().count();
                         let action = if is_new { "Created" } else { "Wrote" };
                         // Emptying a file that had content is a legal write, so
@@ -313,6 +351,7 @@ impl EditTools {
     ) -> CallToolResult {
         let path = resolve_path(&params.path, working_dir);
 
+        let mut access = FileAccess::lock(&path, self.session.as_deref());
         let content = match fs::read_to_string(&path) {
             Ok(c) => c,
             Err(error) => {
@@ -357,6 +396,18 @@ impl EditTools {
             );
         }
 
+        // Whitespace can be meaningful in string literals or indentation.
+        // Only an exact match can proceed on a revision this reader hasn't seen.
+        let stale = access.stale(Some(content.as_bytes()));
+        if stale && outcome.tier != MatchTier::Exact {
+            return CallToolResult::error(vec![Content::text(format!(
+                "{} changed since your last read and only a fuzzy match was found. Nothing was \
+                 written. Use `read` on {} and retry `edit` with the current exact text.",
+                params.path, params.path
+            ))
+            .with_priority(0.0)]);
+        }
+
         // Lint-on-edit guardrail: reject an edit that introduces a syntax error the
         // pre-edit file did not have. Only NET-NEW breakage blocks the write — edits
         // to already-broken files, and files in unsupported languages, pass through.
@@ -382,6 +433,11 @@ impl EditTools {
 
         match fs::write(&path, &outcome.new_content) {
             Ok(()) => {
+                // A targeted edit can preserve a peer change the agent has
+                // never seen. Do not clear its stale whole-file guard.
+                if !stale {
+                    access.observed(Some(outcome.new_content.as_bytes()));
+                }
                 let old_lines = params.before.lines().count();
                 let new_lines = params.after.lines().count();
                 let note = match outcome.tier.label() {
@@ -476,16 +532,18 @@ pub fn flexible_replace(content: &str, before: &str, after: &str) -> Result<Edit
     }
 
     // ── Tier 1: exact substring ─────────────────────────────────────
-    let exact: Vec<_> = content.match_indices(before).collect();
-    match exact.len() {
-        1 => {
-            return Ok(EditOutcome {
-                new_content: content.replacen(before, after, 1),
-                tier: MatchTier::Exact,
-            });
+    // match_indices skips overlapping matches. Searching from both ends
+    // detects them without collecting every occurrence in a repetitive file.
+    if let Some(first) = content.find(before) {
+        if let Some(last) = content.rfind(before).filter(|&last| last != first) {
+            return Err(multiple_exact_error(content, first, last));
         }
-        0 => {} // fall through to the fuzzy tiers
-        n => return Err(multiple_exact_error(content, &exact, n)),
+        let mut new_content = content.to_owned();
+        new_content.replace_range(first..first + before.len(), after);
+        return Ok(EditOutcome {
+            new_content,
+            tier: MatchTier::Exact,
+        });
     }
 
     let content_segments: Vec<&str> = content.split_inclusive('\n').collect();
@@ -679,22 +737,16 @@ fn normalize_ignore_indent(line: &str) -> String {
 
 // ── Error rendering ─────────────────────────────────────────────────────
 
-fn multiple_exact_error(content: &str, matches: &[(usize, &str)], n: usize) -> String {
-    let mut msg = format!(
-        "Found {n} exact matches for the search text. Add more surrounding context so exactly one location matches:\n"
+fn multiple_exact_error(content: &str, first: usize, last: usize) -> String {
+    let mut msg = String::from(
+        "Found multiple exact matches for the search text. Add more surrounding context so exactly one location matches:\n"
     );
-    for (i, (pos, _)) in matches.iter().enumerate().take(2) {
-        let line_num = count_lines_before(content, *pos);
+    for (label, pos) in [("First", first), ("Last", last)] {
+        let line_num = count_lines_before(content, pos);
         let context = get_line_context(content, line_num, 1);
         msg.push_str(&format!(
-            "\nMatch {} (line {}):\n```\n{}\n```",
-            i + 1,
-            line_num,
-            context
+            "\n{label} match (line {line_num}):\n```\n{context}\n```"
         ));
-    }
-    if n > 2 {
-        msg.push_str(&format!("\n\n...and {} more", n - 2));
     }
     msg
 }
@@ -928,11 +980,13 @@ fn count_lines_before(content: &str, byte_pos: usize) -> usize {
 }
 
 fn get_line_context(content: &str, target_line: usize, context: usize) -> String {
-    let lines: Vec<&str> = content.lines().collect();
     let start = target_line.saturating_sub(context + 1);
-    let end = (target_line + context).min(lines.len());
-
-    lines[start..end].join("\n")
+    content
+        .lines()
+        .skip(start)
+        .take(target_line + context - start)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn build_file_preview(content: &str, max_lines: usize) -> String {
@@ -973,6 +1027,179 @@ mod tests {
             RawContent::Text(text) => &text.text,
             _ => panic!("expected text"),
         }
+    }
+
+    fn read_revision(root: &Path, id: &str) -> CallToolResult {
+        EditTools::for_session(id).file_read_with_cwd(
+            FileReadParams {
+                path: "./shared.txt".into(),
+                start_line: Some(1),
+                end_line: Some(1),
+            },
+            Some(root),
+        )
+    }
+
+    fn replace_revision(root: &Path, id: &str, value: &str) -> CallToolResult {
+        EditTools::for_session(id).file_write_with_cwd(
+            FileWriteParams {
+                path: "shared.txt".into(),
+                content: value.into(),
+            },
+            Some(root),
+        )
+    }
+
+    #[test]
+    fn stale_write_requires_one_reread_after_many_changes() {
+        let dir = setup();
+        let root = dir.path();
+        fs::write(root.join("shared.txt"), "stable\n0").unwrap();
+        read_revision(root, "reader");
+        for n in 1..=10 {
+            let result = replace_revision(root, "peer", &format!("stable\n{n}"));
+            assert_ne!(result.is_error, Some(true));
+        }
+        for _ in 0..2 {
+            let result = replace_revision(root, "reader", "stale");
+            assert_eq!(result.is_error, Some(true));
+            assert!(extract_text(&result).contains("`read` on shared.txt"));
+            assert_eq!(
+                fs::read_to_string(root.join("shared.txt")).unwrap(),
+                "stable\n10"
+            );
+        }
+        read_revision(root, "reader");
+        assert_ne!(
+            replace_revision(root, "reader", "merged").is_error,
+            Some(true)
+        );
+        assert!(is_no_change_result(&replace_revision(
+            root, "reader", "merged"
+        )));
+    }
+
+    #[test]
+    fn revisions_are_per_checkout_and_external_edits_survive_targeted_edits() {
+        let first = setup();
+        let other = setup();
+        for dir in [&first, &other] {
+            fs::write(dir.path().join("shared.txt"), "original").unwrap();
+            read_revision(dir.path(), "a");
+        }
+        let file = first.path().join("shared.txt");
+        fs::write(&file, "original + external").unwrap();
+        let edit = EditTools::for_session("a").file_edit_with_cwd(
+            FileEditParams {
+                path: "shared.txt".into(),
+                before: "original".into(),
+                after: "updated".into(),
+            },
+            Some(first.path()),
+        );
+        assert_ne!(edit.is_error, Some(true));
+        assert_eq!(
+            replace_revision(first.path(), "a", "updated").is_error,
+            Some(true)
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "updated + external");
+        assert_ne!(
+            replace_revision(other.path(), "a", "updated").is_error,
+            Some(true)
+        );
+        fs::remove_file(&file).unwrap();
+        assert_eq!(
+            replace_revision(first.path(), "a", "resurrect").is_error,
+            Some(true)
+        );
+        assert!(!file.exists());
+        // A fresh read confirms deletion and allows an intentional recreation.
+        assert_eq!(read_revision(first.path(), "a").is_error, Some(true));
+        assert_eq!(read_revision(first.path(), "b").is_error, Some(true));
+        assert_ne!(
+            replace_revision(first.path(), "a", "recreated").is_error,
+            Some(true)
+        );
+        assert_eq!(
+            replace_revision(first.path(), "b", "late create").is_error,
+            Some(true)
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "recreated");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn missing_nested_file_through_checkout_alias_retains_creation_guard() {
+        let dir = setup();
+        let alias = dir.path().join("checkout");
+        let repo = dir.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        std::os::unix::fs::symlink(&repo, &alias).unwrap();
+        let through_alias = alias.join("tmp/../src/nested");
+        let real = repo.join("src/nested");
+        assert_eq!(read_revision(&through_alias, "reader").is_error, Some(true));
+        assert_ne!(replace_revision(&real, "peer", "peer").is_error, Some(true));
+        let stale = replace_revision(&through_alias, "reader", "overwrite");
+        assert_eq!(stale.is_error, Some(true));
+        assert_eq!(fs::read_to_string(real.join("shared.txt")).unwrap(), "peer");
+        read_revision(&through_alias, "reader");
+        assert_ne!(
+            replace_revision(&real, "reader", "merged").is_error,
+            Some(true)
+        );
+    }
+
+    #[test_case("label = \"a b\"", "label = \"a  b\"" ; "space inside a string")]
+    #[test_case("if ok:\n    run()", "if ok:\n        run()" ; "changed indentation")]
+    fn peer_changes_require_a_reread_before_fuzzy_edits(before: &str, peer: &str) {
+        let dir = setup();
+        let root = dir.path();
+        let file = root.join("shared.txt");
+        fs::write(&file, before).unwrap();
+        read_revision(root, "reader");
+        assert_ne!(replace_revision(root, "peer", peer).is_error, Some(true));
+        let edit = || {
+            EditTools::for_session("reader").file_edit_with_cwd(
+                FileEditParams {
+                    path: "shared.txt".into(),
+                    before: before.into(),
+                    after: "updated".into(),
+                },
+                Some(root),
+            )
+        };
+        for _ in 0..2 {
+            let result = edit();
+            assert_eq!(result.is_error, Some(true));
+            assert!(extract_text(&result).contains("`read` on shared.txt"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), peer);
+        }
+        read_revision(root, "reader");
+        assert_ne!(edit().is_error, Some(true));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "updated");
+    }
+
+    #[test]
+    fn competing_native_replacements_have_only_one_winner() {
+        let dir = setup();
+        let root = dir.path();
+        fs::write(root.join("shared.txt"), "base").unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let worker = |id| {
+            read_revision(root, id);
+            barrier.wait();
+            replace_revision(root, id, id).is_error != Some(true)
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| worker("first"));
+            let b = worker("second");
+            (a.join().unwrap(), b)
+        });
+        assert_ne!(a, b);
+        assert_eq!(
+            fs::read_to_string(root.join("shared.txt")).unwrap(),
+            if a { "first" } else { "second" }
+        );
     }
 
     #[test_case(None, None, "line1\nline2\nline3" ; "full content")]
@@ -1733,6 +1960,29 @@ mod tests {
     fn flex_absent_search_is_clean_error_and_no_content() {
         let err = flexible_replace("alpha\nbeta\ngamma\n", "nonexistent line", "x").unwrap_err();
         assert!(err.contains("No match found"));
+    }
+
+    #[test]
+    fn overlapping_exact_blocks_are_ambiguous_and_leave_the_file_unchanged() {
+        let dir = setup();
+        let path = dir.path().join("shared.txt");
+        let block = "étape()\nétape()\n";
+        fs::write(&path, block).unwrap();
+        read_revision(dir.path(), "reader");
+        let peer = format!("{block}étape()\n");
+        fs::write(&path, &peer).unwrap();
+        let result = EditTools::for_session("reader").file_edit_with_cwd(
+            FileEditParams {
+                path: "shared.txt".into(),
+                before: block.into(),
+                after: "finish()\n".into(),
+            },
+            Some(dir.path()),
+        );
+        assert_eq!(result.is_error, Some(true));
+        assert!(extract_text(&result).contains("exact matches"));
+        assert!(extract_text(&result).contains("line 2"));
+        assert_eq!(fs::read_to_string(path).unwrap(), peer);
     }
 
     #[test]

@@ -77,6 +77,82 @@ describe('the composer placeholder', () => {
   });
 });
 
+describe('draft ownership while the composer stays open', () => {
+  it('never publishes text or attachments into the destination chat during a switch', () => {
+    const a = new File(['a'], 'a.txt');
+    const b = new File(['b'], 'b.txt');
+    act(() => useCommandCenter.setState({ chatSessionId: 'A' }));
+    type('private to A');
+    act(() => chatInputRef.current!.addFiles([a]));
+    const destination = { text: 'unfinished in B', files: [b] };
+    useCommandCenter.getState().saveChatDraftForSession('B', destination);
+
+    const observed: typeof destination[] = [];
+    const unsubscribe = useCommandCenter.subscribe(state => {
+      if (state.chatSessionId === 'B') observed.push(state.getChatDraftForSession('B'));
+    });
+    try {
+      act(() => useCommandCenter.setState({ chatSessionId: 'B' }));
+    } finally {
+      unsubscribe();
+    }
+    expect(field().value).toBe(destination.text);
+    expect(observed.length).toBeGreaterThan(0);
+    for (const draft of observed) {
+      expect(draft.text).toBe(destination.text);
+      expect(draft.files).toHaveLength(1);
+      expect(draft.files[0]).toBe(b);
+    }
+    act(() => useCommandCenter.setState({ chatSessionId: 'A' }));
+    expect(field().value).toBe('private to A');
+    expect(useCommandCenter.getState().getChatDraftForSession('A').files[0]).toBe(a);
+  });
+
+  it('does not resurrect a provisional draft after it moves to the resolved chat', () => {
+    const file = new File(['private'], 'notes.txt');
+    type('working offline');
+    act(() => chatInputRef.current!.addFiles([file]));
+    act(() => {
+      useCommandCenter.getState().moveChatDraftToSession(null, 'A');
+      useCommandCenter.setState({ chatSessionId: 'A' });
+    });
+    expect(field().value).toBe('working offline');
+    expect(useCommandCenter.getState().getChatDraftForSession('A').files[0]).toBe(file);
+    act(() => useCommandCenter.setState({ chatSessionId: null }));
+    expect(field().value).toBe('');
+    expect(useCommandCenter.getState().getChatDraftForSession(null).files).toEqual([]);
+  });
+
+  it('keeps a recovered draft when its send fails in the same turn as navigation', () => {
+    const store = useCommandCenter.getState();
+    act(() => useCommandCenter.setState({ chatSessionId: 'A' }));
+    const failed = { text: 'retry me', files: [new File(['a'], 'a.txt')] };
+    act(() => store.beginChatDraftSubmission('A', 'failed', failed));
+    type('next thought');
+    act(() => {
+      store.settleChatDraftSubmission('failed', failed);
+      useCommandCenter.setState({ chatSessionId: 'B' });
+    });
+    expect(field().value).toBe('');
+    act(() => useCommandCenter.setState({ chatSessionId: 'A' }));
+    expect(field().value).toBe('retry me\n\nnext thought');
+    expect(store.getChatDraftForSession('A').files[0]).toBe(failed.files[0]);
+  });
+
+  it('rejects a stale Enter event after selection changes but before the composer repaints', () => {
+    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    act(() => useCommandCenter.setState({ sendMessage, chatSessionId: 'A' }));
+    type('only for A');
+    act(() => {
+      useCommandCenter.setState({ chatSessionId: 'B' });
+      field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(field().value).toBe('');
+    expect(useCommandCenter.getState().getChatDraftForSession('A').text).toBe('only for A');
+  });
+});
+
 describe('send button', () => {
   it('submits the trimmed draft to the store and clears the composer', async () => {
     const sendMessage = vi.fn().mockResolvedValue(undefined);
@@ -175,11 +251,15 @@ describe('send button', () => {
     act(() => root.render(<ChatInput ref={chatInputRef} />));
     type('newer A text');
     act(() => chatInputRef.current?.addFiles([newFile]));
+    expect(chatInputRef.current?.isSubmitting()).toBe(true);
+    expect(send().getAttribute('aria-busy')).toBe('true');
+    expect((send() as HTMLButtonElement).disabled).toBe(true);
     act(() => send().click());
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(chatInputRef.current?.freezeDraft()).toBeNull();
 
     await act(async () => { finish(false); await pending; });
+    expect(chatInputRef.current?.isSubmitting()).toBe(false);
     expect(field().value).toBe('submitted A\n\nnewer A text');
     expect(container.textContent).toContain('original.png');
     expect(container.textContent).toContain('new.txt');

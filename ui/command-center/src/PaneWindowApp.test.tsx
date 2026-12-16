@@ -8,6 +8,7 @@ import PaneWindowApp from './PaneWindowApp';
 
 const mocks = vi.hoisted(() => ({
   browserTabs: [] as unknown[],
+  suspendBrowser: false,
   closeHandler: undefined as ((event: { preventDefault: () => void }) => void) | undefined,
   destroy: vi.fn<() => Promise<void>>(),
   invoke: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('./components/browser', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
     Browser: forwardRef(function MockBrowser(props: { initialTab: unknown }, ref) {
+      if (mocks.suspendBrowser) throw new Promise<void>(() => {});
       mocks.browserTabs.push(props.initialTab);
       useImperativeHandle(ref, () => ({
         getActiveTab: () => props.initialTab,
@@ -73,6 +75,8 @@ beforeEach(() => {
   });
   history.replaceState(null, '', '?view=pane&kind=browser&owner=browser-test');
   mocks.browserTabs.length = 0;
+  mocks.suspendBrowser = false;
+  vi.mocked(paneWindows.emitRedock).mockClear();
   mocks.closeHandler = undefined;
   mocks.destroy.mockReset().mockResolvedValue(undefined);
   mocks.invoke.mockReset().mockResolvedValue(undefined);
@@ -96,6 +100,17 @@ describe('PaneWindowApp', () => {
     expect(mocks.removeItem).toHaveBeenCalledTimes(1);
     expect(mocks.browserTabs).toEqual([tab, tab]);
     expect(container.querySelector('[data-testid="browser"]')).not.toBeNull();
+  });
+
+  it('returns the original handoff if the window closes while the browser is loading', async () => {
+    const tab = { id: 'early', label: 'Docs', webviewId: 'browser-7', url: 'https://example.com', loading: false };
+    mocks.suspendBrowser = true;
+    paneWindows.stashPaneTab('browser-test', tab);
+    await renderBrowser();
+    expect(container.querySelector('[role=status]')?.textContent).toContain('Loading browser');
+    await act(async () => { mocks.closeHandler?.({ preventDefault: vi.fn() }); });
+    expect(paneWindows.emitRedock).toHaveBeenCalledExactlyOnceWith('browser', tab);
+    expect(mocks.destroy).toHaveBeenCalledOnce();
   });
 
   it('redocks the open site into the app and destroys the window on close', async () => {

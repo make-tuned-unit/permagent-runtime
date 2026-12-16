@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
-import type { LayoutNode } from '../../lib/store';
+import { QuickActions } from './QuickActions';
 import { RailActivePill } from './RailActivePill';
 import { RailStatus, type RailStatusProps } from './RailStatus';
 import { RAIL_FILL_OVER_VIBRANCY, font, glassSeamShadow, radius, space, shell, textSize, shape, z, metrics, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiSettings } from 'react-icons/fi';
+import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiSearch, FiSettings } from 'react-icons/fi';
 import type { IconType } from 'react-icons';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
@@ -19,16 +19,6 @@ import { MeetingRecorder } from '../voice/MeetingRecorder';
 import { CallDetectHost } from '../voice/CallDetectHost';
 import { RAIL_BLOCK_MIN_SPACE, RailOfferBlock } from '../voice/CallOfferSurfaces';
 import { useCallOfferStore } from '../../lib/callOfferStore';
-
-/** The workspace whose layout is a single `dashboard` panel — "Home". Walks
- *  split layouts too, though Home in practice is never split. Identifying it
- *  by tool rather than by name keeps this honest against a renamed workspace
- *  (workspace names, like the agent's, are user-configurable). */
-function hasDashboardTool(node: LayoutNode): boolean {
-  if (node.type === 'panel') return node.tool === 'dashboard';
-  return node.children.some(hasDashboardTool);
-}
-
 
 /** History row — Sessions, Downloads, Activity and Spend.
  *
@@ -288,6 +278,7 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
     : RAIL_FILL_OVER_VIBRANCY[theme];
   const [desktopOpen, setOpen] = useState(true);
   const open = expandedNavigation || desktopOpen;
+  const [finding, setFinding] = useState(false);
   const workspaces = useCommandCenter(s => s.workspaces);
   const activeWorkspaceId = useCommandCenter(s => s.activeWorkspaceId);
   const activePanel = useCommandCenter(s => s.activePanel);
@@ -335,10 +326,30 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
     onNavigate?.();
   }, [switchWorkspace, setActivePanel, overlayOpen, onNavigate]);
 
-  // Keyboard shortcuts: Cmd+1..5
+  // Capture the shifted chord before a visible terminal handles unshifted ⌘K.
+  useEffect(() => {
+    function find(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || !event.shiftKey || event.altKey
+          || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+      if (!finding && document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) setFinding(!finding);
+    }
+    window.addEventListener('keydown', find, true);
+    return () => window.removeEventListener('keydown', find, true);
+  }, [finding]);
+
+  useEffect(() => {
+    railRootRef.current?.querySelector<HTMLElement>('.pa-rail-row[aria-current="page"]')
+      ?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeWorkspaceId, activePanel]);
+
+  // Keyboard shortcuts: Cmd+1..9
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if (!e.metaKey && !e.ctrlKey) return;
+      if (e.defaultPrevented || e.isComposing || (!e.metaKey && !e.ctrlKey)
+          || document.querySelector('[aria-modal="true"]')) return;
       const num = parseInt(e.key, 10);
       if (num >= 1 && num <= workspaces.length) {
         e.preventDefault();
@@ -351,7 +362,7 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
   }, [workspaces, goToWorkspace]);
 
   return (
-    <div ref={railRootRef} data-pa-rail style={{
+    <div data-pa-rail style={{
       width: W, height: '100%', flexShrink: 0,
       // No `borderRight`: the rim draws the seam's hairline, and a border
       // beside it doubled it. The rim is the SEAMED one, hairline on the right
@@ -365,14 +376,12 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
       // the rail floats over the page rather than being a strip of it.
       position: 'relative', zIndex: z.rail,
       display: 'flex', flexDirection: 'column',
-      padding: '0 0 14px', gap: space.xs,
+      gap: space.xs,
       // C1: the rail's width SNAPS between open and collapsed — animating
       // `width` relaid out the whole content column on every frame. The
       // labels fade in instead (opacity, .pa-fade-in).
       overflow: 'hidden',
     }}>
-      {/* The sliding active pill: behind every row, one element (RailActivePill). */}
-      <RailActivePill railRef={railRootRef} />
 
       {/* The titlebar band, which belongs to the rail. The window runs
           `titleBarStyle: Overlay` + `hiddenTitle`, so this area is ours to draw
@@ -385,6 +394,11 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
           the window moves it. */}
       <div data-tauri-drag-region style={{ height: shell.titlebar, flexShrink: 0 }} />
 
+      {/* Keep the native titlebar fixed. The pill and rows share one scroll origin. */}
+      <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }} onScroll={hideTooltip}>
+      <div ref={railRootRef} style={{ position: 'relative', minHeight: '100%', display: 'flex',
+        flexDirection: 'column', gap: space.xs, paddingBottom: space.lg }}>
+      <RailActivePill railRef={railRootRef} />
       {/* Brand row */}
       <div className="pa-rail-brand" style={{
         display: 'flex', alignItems: 'center',
@@ -401,6 +415,10 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
             failures surface as messages, not as a light to interpret. */}
       </div>
 
+      <SidebarRow icon={FiSearch} label="Quick actions" open={open} active={false}
+        shortcut={navigator.platform.includes('Mac') ? '⌘⇧K' : 'Ctrl+Shift+K'}
+        onClick={() => setFinding(true)} onHover={showTooltip} onLeave={hideTooltip} />
+
       {/* Workspace items */}
       {workspaces.map((ws, i) => {
         const isActive = activeWorkspaceId === ws.id && !overlayOpen;
@@ -410,32 +428,6 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
         const shortcut = i < 9
           ? (navigator.platform.includes('Mac') ? `⌘${i + 1}` : `Ctrl+${i + 1}`)
           : undefined;
-        // Home carries the agent status indicator (2026-09-01 ruling) — the
-        // dashboard's old hero card, retired, in a quiet line beside its row
-        // instead of a whole card's worth of chrome. See NavAgentStatus.tsx.
-        // Every other row is unaffected — same bare SidebarRow as before.
-        if (!hasDashboardTool(ws.layoutJson)) {
-          return (
-            <SidebarRow
-              key={ws.id}
-              icon={iconPath}
-              label={ws.name}
-              count={counts?.[ws.name]}
-              active={isActive}
-              open={open}
-              onClick={() => goToWorkspace(ws.id)}
-              shortcut={shortcut}
-              onHover={showTooltip}
-              onLeave={hideTooltip}
-            />
-          );
-        }
-        // The agent's status used to hang off this row — a second line under
-        // Home when expanded, a loose green dot beside the icon when
-        // collapsed. The user asked for it on the Home heading instead, where it
-        // sits beside the name of the thing it is the status of. It lives on
-        // that H1 now (Dashboard's `afterTitle`), so Home is an ordinary row
-        // like every other one.
         return (
           <SidebarRow
             key={ws.id}
@@ -552,8 +544,9 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
         </Tooltip>
       )}
 
-      {/* Portalled to document.body — the rail sets overflow:hidden to animate
-          its width, which would clip a tooltip rendered inside it. */}
+      </div>
+      </div>
+      {finding && <QuickActions close={() => setFinding(false)} onNavigate={onNavigate} />}
       <SidebarTooltip target={tooltipTarget} onDismiss={hideTooltip} />
     </div>
   );

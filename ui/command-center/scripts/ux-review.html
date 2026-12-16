@@ -1,1 +1,25 @@
-<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>UX DAG — synthetic review</title></head><body style="margin:0"><div id="root"></div><script type="module" src="./ux-review.tsx"></script></body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Permagent preview</title>
+  </head>
+  <body style="margin:0">
+    <div id="root">Loading preview…</div>
+    <script>
+      // Make preview failures visible in browsers without a console.
+      function showPreviewError(message) {
+        if (document.getElementById('preview-error')) return
+        const error = document.createElement('pre')
+        error.id = 'preview-error'
+        error.setAttribute('role', 'alert')
+        error.textContent = String(message)
+        document.body.prepend(error)
+      }
+      window.addEventListener('error', event => showPreviewError(event.message))
+      window.addEventListener('unhandledrejection', event => showPreviewError(event.reason))
+    </script>
+    <script type="module" src="./ux-review.tsx"></script>
+  </body>
+</html>

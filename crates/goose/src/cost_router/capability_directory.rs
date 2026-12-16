@@ -59,10 +59,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, NaiveDate, Utc};
+use permagent_eval::graduate::SolveCostSample;
 use serde::{Deserialize, Serialize};
 
 use super::derived::DerivedRoleMap;
-use super::knowledge::{lookup_with_confidence, KB_SNAPSHOT_STALE_AFTER_DAYS};
+#[cfg(test)]
+use super::knowledge::KB_SNAPSHOT_STALE_AFTER_DAYS;
+use super::knowledge::{lookup_with_confidence, ModelKnowledge};
 use super::recommend::{AvailableModel, WorkflowRole};
 use super::role_map::RoleModel;
 use crate::config::agent_identity::WorkerBillingClass;
@@ -88,6 +91,76 @@ pub const PLANNER_STRENGTH_BAND: f64 = 0.03;
 /// ([`CapabilityDirectory::routine_planner`]). Named rather than inlined so a
 /// tighter routine band (e.g. 0.10) is a one-line, reviewable change.
 pub const ROUTINE_PLANNER_STRENGTH_BAND: f64 = f64::INFINITY;
+
+/// Apply the same quality band as the rate-based planner before comparing
+/// costs. A free finalist still wins on marginal cost. Never compare a
+/// coordinator's catalog rate against another model's measured solve cost.
+fn measured_planner<'a>(
+    candidates: &[&'a CapabilityCard],
+    band: f64,
+    coordinator: Option<&RoleModel>,
+    spend_capped: bool,
+) -> Option<(&'a CapabilityCard, PlannerReason)> {
+    let strongest = candidates
+        .iter()
+        .map(|c| c.strengths.orchestration)
+        .reduce(f64::max)?;
+    let finalists: Vec<_> = candidates
+        .iter()
+        .copied()
+        .filter(|c| c.strengths.orchestration + 1e-9 >= strongest - band)
+        .collect();
+    if finalists
+        .iter()
+        .any(|c| super::selection::reference_rate(c) == 0.0)
+    {
+        return None;
+    }
+    let role = WorkflowRole::Orchestrate;
+    super::selection::matched_samples(&finalists, role)?;
+    let sample = |card: &'a CapabilityCard| card.role(role)?.solve_cost_sample();
+    let cost = |card: &'a CapabilityCard| {
+        let s = sample(card).expect("matched planner sample");
+        s.total_cost_usd / s.solved as f64
+    };
+    let is_coordinator = |card: &CapabilityCard| {
+        coordinator.is_some_and(|rm| rm.provider == card.provider && rm.model == card.model)
+    };
+    let pick = *finalists.iter().min_by(|a, b| {
+        cost(a)
+            .total_cmp(&cost(b))
+            .then_with(|| {
+                b.strengths
+                    .orchestration
+                    .total_cmp(&a.strengths.orchestration)
+            })
+            .then_with(|| a.provider.cmp(&b.provider))
+            .then_with(|| a.model.cmp(&b.model))
+    })?;
+    // Resolve genuine ties in the coordinator's favor after finding the
+    // minimum. Equal decimal ratios such as 2.40/24 and 3.00/30 can differ
+    // by a floating point rounding step. Keep the sorting order transitive.
+    let pick = finalists
+        .iter()
+        .copied()
+        .find(|card| {
+            is_coordinator(card) && cost(card) - cost(pick) <= 8.0 * f64::EPSILON * cost(card)
+        })
+        .unwrap_or(pick);
+    let evidence = sample(pick)?;
+    Some((
+        pick,
+        PlannerReason::MeasuredCostPerSolved {
+            cost_usd: cost(pick),
+            solved: evidence.solved,
+            attempted: evidence.attempted,
+            cohort_sha256: evidence.cohort_sha256.clone(),
+            finalists: finalists.len(),
+            coordinator: is_coordinator(pick),
+            spend_capped,
+        },
+    ))
+}
 
 /// The micro-suite pass rate below which evidence EXCLUDES a role even when
 /// the KB heuristic would otherwise admit it (Excellence DAG's ≥80% gate).
@@ -161,6 +234,8 @@ struct RoleEvidenceRaw {
     observed_latency_s: Option<f64>,
     #[serde(default)]
     snapshot_date: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solve_cost_sample: Option<SolveCostSample>,
 }
 
 /// G0: whether a graduation claim is admissible. `graduated=false` needs
@@ -169,7 +244,7 @@ struct RoleEvidenceRaw {
 /// [`MICRO_SUITE_PASS_FLOOR`]; a `dag_selection_pct`, when present, at/above
 /// [`DAG_SELECTION_PASS_FLOOR`] (absent is skipped, not required — only
 /// Orchestrate's evidence populates it); at least one evidence-run id; AND a
-/// `snapshot_date` no older than [`KB_SNAPSHOT_STALE_AFTER_DAYS`] as of
+/// `snapshot_date` no older than [`super::knowledge::KB_SNAPSHOT_STALE_AFTER_DAYS`] as of
 /// `today` — a caller-supplied "today" so the rule is testable without the
 /// wall clock (mirrors [`super::knowledge::kb_is_stale`]'s own pattern).
 ///
@@ -188,52 +263,21 @@ pub fn validate_graduation(
     snapshot_date: Option<NaiveDate>,
     today: NaiveDate,
 ) -> Result<(), String> {
-    if !graduated {
-        return Ok(());
-    }
-    if !smoke_passed {
-        return Err("graduated=true requires smoke_passed".to_string());
-    }
-    match micro_suite_pass_pct {
-        None => return Err("graduated=true requires a micro_suite_pass_pct".to_string()),
-        Some(p) if p < MICRO_SUITE_PASS_FLOOR => {
-            return Err(format!(
-                "graduated=true requires micro_suite_pass_pct >= {MICRO_SUITE_PASS_FLOOR:.2} \
-                 (got {p:.2})"
-            ));
-        }
-        Some(_) => {}
-    }
-    if let Some(d) = dag_selection_pct {
-        if d < DAG_SELECTION_PASS_FLOOR {
-            return Err(format!(
-                "graduated=true requires dag_selection_pct >= {DAG_SELECTION_PASS_FLOOR:.2} \
-                 when present (got {d:.2})"
-            ));
-        }
-    }
-    if evidence_run_ids.is_empty() {
-        return Err("graduated=true requires at least one evidence_run_id".to_string());
-    }
-    match snapshot_date {
-        None => Err("graduated=true requires a snapshot_date".to_string()),
-        Some(d) => {
-            if (today - d).num_days() > KB_SNAPSHOT_STALE_AFTER_DAYS {
-                Err(format!(
-                    "graduated=true snapshot_date {d} is stale (> {KB_SNAPSHOT_STALE_AFTER_DAYS} \
-                     days old as of {today})"
-                ))
-            } else {
-                Ok(())
-            }
-        }
-    }
+    permagent_eval::graduate::validate_graduation(
+        graduated,
+        smoke_passed,
+        micro_suite_pass_pct,
+        dag_selection_pct,
+        evidence_run_ids,
+        snapshot_date,
+        today,
+    )
 }
 
 impl TryFrom<RoleEvidenceRaw> for RoleEvidence {
     type Error = String;
     fn try_from(raw: RoleEvidenceRaw) -> Result<Self, String> {
-        RoleEvidence::new(
+        let mut record = RoleEvidence::new(
             raw.graduated,
             raw.smoke_passed,
             raw.micro_suite_pass_pct,
@@ -243,7 +287,9 @@ impl TryFrom<RoleEvidenceRaw> for RoleEvidence {
             raw.observed_latency_s,
             raw.snapshot_date,
             Utc::now().date_naive(),
-        )
+        )?;
+        record.solve_cost_sample = raw.solve_cost_sample;
+        Ok(record)
     }
 }
 
@@ -263,6 +309,8 @@ pub struct RoleEvidence {
     observed_cost_usd: Option<f64>,
     observed_latency_s: Option<f64>,
     snapshot_date: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solve_cost_sample: Option<SolveCostSample>,
 }
 
 impl RoleEvidence {
@@ -298,7 +346,30 @@ impl RoleEvidence {
             observed_cost_usd,
             observed_latency_s,
             snapshot_date,
+            solve_cost_sample: None,
         })
+    }
+
+    /// A complete matched evaluation is distinct from the informational
+    /// observed_cost_usd, which can be partial or from an earlier batch.
+    pub fn solve_cost_sample(&self) -> Option<&SolveCostSample> {
+        let sample = self.solve_cost_sample.as_ref()?;
+        let required = permagent_eval::qualification::REQUIRED_CONSECUTIVE_RUNS;
+        let ids = self
+            .evidence_run_ids
+            .iter()
+            .filter(|id| !id.trim().is_empty())
+            .collect::<std::collections::HashSet<_>>();
+        (self.graduated
+            && ids.len() >= required
+            && sample.cohort_sha256.len() == 64
+            && sample.cohort_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            && sample.attempted >= required
+            && sample.solved <= sample.attempted
+            && sample.solved as f64 / sample.attempted as f64 >= MICRO_SUITE_PASS_FLOOR
+            && sample.total_cost_usd.is_finite()
+            && sample.total_cost_usd >= 0.0)
+            .then_some(sample)
     }
 
     pub fn graduated(&self) -> bool {
@@ -354,6 +425,34 @@ pub struct CapabilityCard {
 }
 
 impl CapabilityCard {
+    pub(super) fn from_known(
+        a: &AvailableModel,
+        known: &ModelKnowledge,
+        roles: BTreeMap<String, RoleEvidence>,
+    ) -> Self {
+        let strengths = StrengthProfile {
+            orchestration: known.orchestration_strength,
+            edit_format: known.edit_format_reliability,
+            mechanical: WorkflowRole::Mechanical.capability_floor().clears(known),
+            review: WorkflowRole::Review.capability_floor().clears(known),
+        };
+
+        Self {
+            provider: a.provider.clone(),
+            model: a.model.clone(),
+            display_name: known.display_name.to_string(),
+            family: known.family.to_string(),
+            billing_class: billing_class_for(&a.provider, &a.model, known.is_local),
+            is_local: known.is_local,
+            context_window: known.context_window,
+            input_usd_per_mtok: known.input_usd_per_mtok,
+            output_usd_per_mtok: known.output_usd_per_mtok,
+            strengths,
+            roles,
+            source: CardSource::KnowledgeBase,
+        }
+    }
+
     /// This card's evidence for `role`. Always `Some` for a card built by
     /// [`CapabilityDirectory::build_with_persisted`] — every role is seeded
     /// explicitly, unrated is never an absent key.
@@ -472,27 +571,7 @@ impl CapabilityDirectory {
                 }
             }
 
-            let strengths = StrengthProfile {
-                orchestration: known.orchestration_strength,
-                edit_format: known.edit_format_reliability,
-                mechanical: WorkflowRole::Mechanical.capability_floor().clears(known),
-                review: WorkflowRole::Review.capability_floor().clears(known),
-            };
-
-            cards.push(CapabilityCard {
-                provider: a.provider.clone(),
-                model: a.model.clone(),
-                display_name: known.display_name.to_string(),
-                family: known.family.to_string(),
-                billing_class: billing_class_for(&a.provider, &a.model, known.is_local),
-                is_local: known.is_local,
-                context_window: known.context_window,
-                input_usd_per_mtok: known.input_usd_per_mtok,
-                output_usd_per_mtok: known.output_usd_per_mtok,
-                strengths,
-                roles,
-                source: CardSource::KnowledgeBase,
-            });
+            cards.push(CapabilityCard::from_known(a, known, roles));
         }
         cards.sort_by(|x, y| x.provider.cmp(&y.provider).then(x.model.cmp(&y.model)));
         CapabilityDirectory {
@@ -578,6 +657,11 @@ impl CapabilityDirectory {
         if candidates.is_empty() {
             return None;
         }
+        if let Some((pick, reason)) =
+            measured_planner(&candidates, PLANNER_STRENGTH_BAND, None, false)
+        {
+            return Some((super::selection::route(pick), reason));
+        }
         // The one proportionality helper EDIT/ORCHESTRATE/REVIEW recommendations
         // also use (N1 finding 1), so the directory and the recommender can
         // never apply different near-tie rules.
@@ -585,7 +669,7 @@ impl CapabilityDirectory {
             &candidates,
             PLANNER_STRENGTH_BAND,
             |c: &CapabilityCard| c.strengths.orchestration,
-            CapabilityCard::blended_cost_per_mtok,
+            super::selection::reference_rate,
             card_id_order,
         )?;
         let (pick, strongest) = (banded.pick, banded.strongest);
@@ -598,7 +682,7 @@ impl CapabilityDirectory {
         } else {
             PlannerReason::CostTieBreak {
                 orchestration: pick.strengths.orchestration,
-                cost_per_mtok: pick.blended_cost_per_mtok(),
+                cost_per_mtok: super::selection::reference_rate(pick),
                 lead_over_strongest: strongest.strengths.orchestration
                     - pick.strengths.orchestration,
             }
@@ -665,19 +749,33 @@ impl CapabilityDirectory {
         excluded: &[RoleModel],
     ) -> Option<(Option<RoleModel>, PlannerReason)> {
         let candidates = self.planner_candidates_excluding(excluded);
+        if let Some((pick, reason)) = measured_planner(
+            &candidates,
+            ROUTINE_PLANNER_STRENGTH_BAND,
+            coordinator,
+            spend_capped,
+        ) {
+            let route = super::selection::route(pick);
+            return Some(((coordinator != Some(&route)).then_some(route), reason));
+        }
         let banded = super::recommend::cheapest_within_band(
             &candidates,
             ROUTINE_PLANNER_STRENGTH_BAND,
             |c: &CapabilityCard| c.strengths.orchestration,
-            CapabilityCard::blended_cost_per_mtok,
+            super::selection::reference_rate,
             card_id_order,
         )?;
         let pick = banded.pick;
         if let Some(rm) = coordinator {
-            if let Some((orchestration, cost)) = self.planner_profile(rm) {
-                if pin_clears_orchestrate_floor(&rm.provider, &rm.model, self)
-                    && cost <= pick.blended_cost_per_mtok()
-                {
+            // Never resurrect a filtered or already-tried deployment using
+            // the catalog price of an otherwise similar model.
+            if let Some(card) = candidates
+                .iter()
+                .find(|c| c.provider == rm.provider && c.model == rm.model)
+            {
+                let orchestration = card.strengths.orchestration;
+                let cost = super::selection::reference_rate(card);
+                if cost <= super::selection::reference_rate(pick) {
                     return Some((
                         None,
                         PlannerReason::RoutineCoordinator {
@@ -696,25 +794,10 @@ impl CapabilityDirectory {
             }),
             PlannerReason::RoutineCheapestCapable {
                 orchestration: pick.strengths.orchestration,
-                cost_per_mtok: pick.blended_cost_per_mtok(),
+                cost_per_mtok: super::selection::reference_rate(pick),
                 spend_capped,
             },
         ))
-    }
-
-    /// `(orchestration strength, blended $/Mtok)` for a provider/model: its card
-    /// when present, else its knowledge-base row. `None` when neither exists
-    /// (an unrated model is never assumed cheap or capable).
-    fn planner_profile(&self, rm: &RoleModel) -> Option<(f64, f64)> {
-        if let Some(card) = self
-            .cards
-            .iter()
-            .find(|c| c.provider == rm.provider && c.model == rm.model)
-        {
-            return Some((card.strengths.orchestration, card.blended_cost_per_mtok()));
-        }
-        lookup_with_confidence(&rm.provider, &rm.model)
-            .map(|(k, _)| (k.orchestration_strength, k.blended_cost_per_mtok()))
     }
 
     /// G7 finding F2: the model dispatch actually uses for `role` (or `None`
@@ -872,6 +955,15 @@ fn card_id_order(a: &CapabilityCard, b: &CapabilityCard) -> std::cmp::Ordering {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlannerReason {
+    MeasuredCostPerSolved {
+        cost_usd: f64,
+        solved: usize,
+        attempted: usize,
+        cohort_sha256: String,
+        finalists: usize,
+        coordinator: bool,
+        spend_capped: bool,
+    },
     /// Only one candidate cleared the floor / carried graduated evidence.
     OnlyCandidate,
     /// The strongest available orchestrator, with no cheaper contender
@@ -910,6 +1002,11 @@ pub enum PlannerReason {
 impl PlannerReason {
     pub fn describe(&self) -> String {
         match self {
+            PlannerReason::MeasuredCostPerSolved { cost_usd, solved, attempted, finalists, coordinator, spend_capped, .. } => format!(
+                "Lowest measured cost among {finalists} qualified planners at ${cost_usd:.4} per solve ({solved}/{attempted} solved){}{}",
+                if *coordinator { ", staying on the session coordinator" } else { "" },
+                if *spend_capped { ", spend cap active" } else { "" },
+            ),
             PlannerReason::OnlyCandidate => {
                 "only candidate clearing the ORCHESTRATE floor".to_string()
             }
@@ -924,7 +1021,7 @@ impl PlannerReason {
             } => format!(
                 "within {PLANNER_STRENGTH_BAND:.2} of the strongest orchestrator (lead \
                  {lead_over_strongest:.3}) — picked the cheaper of the two (agentic \
-                 {orchestration:.2}, ${cost_per_mtok:.2}/Mtok)"
+                 {orchestration:.2}, ${cost_per_mtok:.2}/Mtok at 8:1 input/output)"
             ),
             PlannerReason::Pinned { via } => format!("explicit pin ({via})"),
             PlannerReason::SessionFallback { reason } => reason.clone(),
@@ -934,7 +1031,7 @@ impl PlannerReason {
                 spend_capped,
             } => format!(
                 "{} — cheapest planner clearing the ORCHESTRATE floor (agentic \
-                 {orchestration:.2}, ${cost_per_mtok:.2}/Mtok); the expert planner is reserved \
+                 {orchestration:.2}, ${cost_per_mtok:.2}/Mtok at 8:1 input/output); the expert planner is reserved \
                  for complex plans",
                 routine_label(*spend_capped)
             ),
@@ -944,7 +1041,7 @@ impl PlannerReason {
                 spend_capped,
             } => format!(
                 "{} — the session coordinator clears the ORCHESTRATE floor (agentic \
-                 {orchestration:.2}, ${cost_per_mtok:.2}/Mtok) and no capable planner is cheaper",
+                 {orchestration:.2}, ${cost_per_mtok:.2}/Mtok at 8:1 input/output) and no capable planner is cheaper",
                 routine_label(*spend_capped)
             ),
         }
@@ -1802,6 +1899,21 @@ mod tests {
         assert!(matches!(reason, PlannerReason::SessionFallback { .. }));
     }
 
+    #[test]
+    fn planner_uses_the_worker_reference_mix_when_rates_cross() {
+        let dir = directory_of(vec![
+            card("one", "low-input", 0.89, 1.0, 10.0, false),
+            card("two", "low-output", 0.90, 3.0, 4.0, false),
+        ]);
+        // At equal volumes the second model looks cheaper ($7 vs $11).
+        // For 8k input and 1k output the first costs $0.018 vs $0.028.
+        let coordinator = rm("two", "low-output");
+        let (route, reason) = dir.routine_planner(Some(&coordinator), false).unwrap();
+        assert_eq!(route, Some(rm("one", "low-input")));
+        assert!(reason.describe().contains("$2.00/Mtok at 8:1"));
+        assert_eq!(dir.planner().unwrap().0, rm("one", "low-input"));
+    }
+
     /// A routine plan stays on the coordinator when it clears the floor and no
     /// capable planner is cheaper; a pricier coordinator does not.
     #[test]
@@ -1989,6 +2101,7 @@ mod tests {
                 observed_cost_usd: None,
                 observed_latency_s: None,
                 snapshot_date: Some(today()),
+                solve_cost_sample: None,
             },
         );
         let mut stale_card = card("anthropic", "claude-opus-4-8", 0.886, 5.0, 25.0, false);

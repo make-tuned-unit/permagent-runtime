@@ -1,0 +1,38 @@
+.agent-handoff {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 12px 0;
+  color: var(--forum-text);
+  font-size: var(--pa-text-small, 13px);
+  overflow-wrap: anywhere;
+}
+.agent-handoff-heading, .agent-handoff-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.agent-handoff-to {
+  padding-left: 10px;
+  border-left: 2px solid var(--forum-bronze);
+}
+.agent-handoff-to small { display: block; margin-top: 4px; }
+.agent-handoff-to code { font: var(--pa-text-micro, 11px) var(--forum-mono); }
+.agent-handoff-choice span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-handoff pre {
+  margin: 0;
+  max-height: 14em;
+  overflow: auto;
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+  padding: 10px;
+  border: 1px solid var(--forum-border);
+  border-radius: var(--pa-radius-md, 8px);
+  font: inherit;
+  line-height: 1.5;
+}
+.agent-handoff-receipt dl { display: grid; gap: 4px; }
+.agent-handoff-receipt dd { margin: 0 0 4px; color: var(--forum-text); }
+.agent-handoff-receipt code { user-select: text; }

@@ -1,0 +1,24 @@
+{
+  "binary_sha256": "ab381de86ea78d6e33817bd8e4e98fb8f8e56adafb5f7ddd7a352ea94f34d01c",
+  "checked": 40,
+  "matched_patches": [
+    "gcd",
+    "knapsack",
+    "next_permutation",
+    "quicksort",
+    "rpn_eval"
+  ],
+  "mismatches": [
+    {
+      "expected": "incomplete",
+      "expected_edits": 0,
+      "name": "mergesort",
+      "observed": "no verified change",
+      "observed_edits": 6,
+      "same_diff": true,
+      "same_exit": true
+    }
+  ],
+  "results_sha256": "8e7d8ed6fc35aa1b2956829d9a894ac845a646390ac6a27771af7e48b9d2f877",
+  "verified": 39
+}

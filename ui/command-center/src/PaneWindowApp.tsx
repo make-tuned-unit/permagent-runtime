@@ -1,18 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
-import { Browser } from './components/browser';
+import { lazyPanel, PanelLoading } from './components/common/lazyPanel';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 import type { BrowserTab } from './components/browser/BrowserTabs';
-import { TerminalManager, type TerminalManagerHandle, type TerminalTab } from './components/terminal/TerminalManager';
+import type { TerminalManagerHandle, TerminalTab } from './components/terminal/TerminalManager';
 import { emitRedock, takePaneTab, type PaneKind } from './lib/paneWindows';
 import { useTheme } from './styles/useTheme';
 import { reinsetTrafficLights, TITLEBAR_HEIGHT } from './lib/windowChrome';
+
+const Browser = lazyPanel(async () => ({ default: (await import('./components/browser')).Browser }));
+const TerminalManager = lazyPanel(async () => ({ default: (await import('./components/terminal/TerminalManager')).TerminalManager }));
 
 export default function PaneWindowApp() {
   const params = new URLSearchParams(location.search);
   const kind = params.get('kind') as PaneKind;
   const owner = params.get('owner') || '';
   const handoffConsumed = useRef(false);
+  // A close can race the first module load. Until the pane attaches its
+  // ref, the original tab is still ours to redock.
+  const handoff = useRef<TerminalTab | BrowserTab | null>(null);
   const [initial, setInitial] = useState<{ loaded: boolean; tab: TerminalTab | BrowserTab | null }>({ loaded: false, tab: null });
   const terminalRef = useRef<TerminalManagerHandle>(null);
   const browserRef = useRef<{ getActiveTab: () => BrowserTab; getAllTabs: () => BrowserTab[] }>(null);
@@ -34,7 +41,8 @@ export default function PaneWindowApp() {
   useEffect(() => {
     if (handoffConsumed.current) return;
     handoffConsumed.current = true;
-    setInitial({ loaded: true, tab: takePaneTab(owner) });
+    handoff.current = takePaneTab(owner);
+    setInitial({ loaded: true, tab: handoff.current });
   }, [owner]);
 
   useEffect(() => {
@@ -106,7 +114,7 @@ export default function PaneWindowApp() {
           // Hand EVERY loaded tab back (the old active-tab-only redock leaked
           // the rest). Reparent moves the native webview — DOM, history,
           // cookies intact — then the redock event re-tabs it in the app.
-          const tabs = (browserRef.current?.getAllTabs() ?? []).filter(tab => tab.webviewId);
+          const tabs = (browserRef.current?.getAllTabs() ?? (handoff.current ? [handoff.current as BrowserTab] : [])).filter(tab => tab.webviewId);
           const stranded: string[] = [];
           for (const tab of tabs) {
             try {
@@ -132,7 +140,7 @@ export default function PaneWindowApp() {
         } else {
           // PTYs live in the main process — redocking the tab is enough for
           // the shell to keep running; every live session goes back.
-          const tabs = (terminalRef.current?.getAllTabs() ?? []).filter(tab => tab.sessionId);
+          const tabs = (terminalRef.current?.getAllTabs() ?? (handoff.current ? [handoff.current as TerminalTab] : [])).filter(tab => tab.sessionId);
           for (const tab of tabs) {
             try {
               await emitRedock('terminal', tab);
@@ -172,9 +180,13 @@ export default function PaneWindowApp() {
           from that rect for free, and nothing about the bounds pump changes. */}
       <div data-tauri-drag-region style={{ height: TITLEBAR_HEIGHT, flexShrink: 0 }} />
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-        {kind === 'browser'
-          ? initial.loaded && <Browser ref={browserRef} initialTab={initial.tab as BrowserTab | null} ownerWindowLabel={owner} detached />
-          : initial.loaded && <TerminalManager ref={terminalRef} initialTab={initial.tab as TerminalTab | null} detached />}
+        {initial.loaded && <ErrorBoundary surface={kind}>
+          <Suspense fallback={<PanelLoading name={kind} />}>
+            {kind === 'browser'
+              ? <Browser ref={browserRef} initialTab={initial.tab as BrowserTab | null} ownerWindowLabel={owner} detached />
+              : <TerminalManager ref={terminalRef} initialTab={initial.tab as TerminalTab | null} detached />}
+          </Suspense>
+        </ErrorBoundary>}
       </div>
     </div>
   );

@@ -1,0 +1,14 @@
+{
+  "detect_cycle": {
+    "cases": 560,
+    "original_failures": 16,
+    "proposal_failures": 32,
+    "reference_failures": 0
+  },
+  "is_valid_parenthesization": {
+    "cases": 2047,
+    "original_failures": 461,
+    "proposal_failures": 0,
+    "reference_failures": 0
+  }
+}

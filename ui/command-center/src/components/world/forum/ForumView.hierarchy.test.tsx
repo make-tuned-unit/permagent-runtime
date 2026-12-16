@@ -103,6 +103,19 @@ it('arrives at eye level with the desk closed and exposes exactly one explicit o
   click('Overview'); expect(button('Overview').getAttribute('aria-pressed')).toBe('true');
   expect(sceneChildren(gpu.props!).find((c: any) => c?.type === HabitatNavigation).props.overview).toBe(true);
 });
+it('walks from the bank facing the cascade and can return directly to Water garden', async () => {
+  await render();
+  click('Water garden'); click('Walk the world');
+  const walk = sceneChildren(gpu.props!).find((c: any) => c?.type === ForumWalk).props;
+  expect(walk.start).toEqual([1.25, 0, -3.9]);
+  expect(walk.heading).toBeCloseTo(Math.atan2(-4.2, 3.25));
+  expect(button('Water garden').getAttribute('aria-pressed')).toBe('false');
+  click('Water garden');
+  const nav = sceneChildren(gpu.props!).find((c: any) => c?.type === HabitatNavigation).props;
+  expect(nav).toMatchObject({ waterGarden: true, follow: null, focusAgent: null, overview: false });
+  click('Enter Agora');
+  expect(button('Water garden')).toBeUndefined();
+});
 it('preserves the chosen place, desk and explicit overview across workspace leave and return', async () => {
   await render(); click('Agent desk');
   const archive = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Garden archive'))!;
@@ -171,3 +184,65 @@ for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['
     expect(host).toMatchSnapshot();
   });
 }
+
+it('clears World controls temporarily without losing camera or desk preferences', async () => {
+  await render();
+  click('Overview');
+  const world = host.querySelector('.forum-world')!;
+  const dock = host.querySelector('.habitat-agent-dock');
+  click('Hide controls');
+  expect(world.getAttribute('data-unobstructed')).toBe('true');
+  expect(button('Show controls').getAttribute('aria-pressed')).toBe('true');
+  const external = document.createElement('input');
+  document.body.appendChild(external);
+  act(() => { external.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  external.remove();
+  expect(world.getAttribute('data-unobstructed')).toBe('true');
+  act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+  expect(world.hasAttribute('data-unobstructed')).toBe(false);
+  expect(host.querySelector('.habitat-agent-dock')).toBe(dock);
+  expect(button('Overview').getAttribute('aria-pressed')).toBe('true');
+  expect(localStorage.getItem('permagent.forum.desk')).toBeNull();
+  click('Hide controls');
+  click('Show controls');
+  expect(world.hasAttribute('data-unobstructed')).toBe(false);
+});
+
+it('stops following without resetting the camera the user just framed', async () => {
+  await render();
+  const navigation = () => sceneChildren(gpu.props!).find((c: any) => c?.type === HabitatNavigation).props;
+  click('Movement +');
+  click('Follow');
+  const subject = navigation().focusAgent;
+  expect(navigation().follow).toBe(subject.id);
+  click('Stop following');
+  expect(navigation().follow).toBeNull();
+  expect(navigation().focusAgent).toBe(subject);
+});
+
+it('scopes destination picking to the visible movement controls and lets Escape cancel it', async () => {
+  await render();
+  click('Movement +');
+  click('Move agent');
+  const escape = (target: EventTarget) => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => { target.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  const external = document.createElement('input');
+  document.body.appendChild(external);
+  expect(escape(external)).toBe(false);
+  external.remove();
+  expect(button('Cancel destination')).toBeDefined();
+  expect(escape(button('Cancel destination'))).toBe(true);
+  expect(button('Cancel destination')).toBeUndefined();
+  click('Move agent');
+  click('Agent desk');
+  click('Agent desk');
+  expect(button('Cancel destination')).toBeUndefined();
+  click('Movement +');
+  click('Move agent');
+  act(() => root.render(<ForumView visible={false} />));
+  act(() => root.render(<ForumView />));
+  expect(button('Cancel destination')).toBeUndefined();
+});

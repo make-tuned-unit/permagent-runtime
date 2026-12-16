@@ -20,6 +20,16 @@ use axum::{routing::get, routing::post, Json, Router};
 use std::sync::Arc;
 
 use crate::state::AppState;
+use permagent::agents::platform_extensions::desktop::{desktop_readiness, DesktopReadiness};
+
+/// Local, explicit check of prerequisites only. UI presence is independent of
+/// native control and neither proves a particular chat has the extension.
+async fn control_readiness() -> Result<Json<DesktopReadiness>, axum::http::StatusCode> {
+    desktop_readiness()
+        .await
+        .map(Json)
+        .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)
+}
 
 /// Is a desktop UI attached to the event bus right now?
 fn ui_attached() -> bool {
@@ -39,7 +49,7 @@ async fn desktop_status() -> Json<serde_json::Value> {
         ],
         "needs_ui": ["in_app_browser", "terminal"],
         "summary": if attached {
-            "The desktop app is open — everything is available."
+            "A desktop listener is connected for browser and terminal requests."
         } else {
             "The desktop app is closed. Chat, voice, notes, projects and automations all \
              work; the in-app browser and terminal need the app open."
@@ -117,6 +127,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
     // reaches this through the authenticated agent tool, not directly.
     Router::new()
         .route("/api/desktop/status", get(desktop_status))
+        .route("/api/desktop/readiness", get(control_readiness))
         .route("/api/desktop/launch", post(desktop_launch))
         .layer(axum::middleware::from_fn_with_state(
             crate::middleware::loopback::BridgeAuth::from_app(&state),

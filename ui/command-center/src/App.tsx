@@ -1,29 +1,25 @@
 import { installCursorLight } from './components/common/cursorLight';
 import { VoicePresence } from './components/voice/VoicePresence';
 import { installDetailsFallback } from './lib/detailsFallback';
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import { useCommandCenter, navigateToTool } from './lib/store';
 import { useTheme } from './styles/useTheme';
 import { space, textSize } from './styles/tokens';
 import { Sidebar } from './components/sidebar/Sidebar';
 import { FiMenu } from 'react-icons/fi';
 import './components/sidebar/browserNavigation.css';
-import { SettingsView } from './components/settings/SettingsView';
-import { MeetingsView } from './components/meetings/MeetingsView';
-import { HistoryView, isHistoryTab, type HistoryTabKey } from './components/history/HistoryView';
-import { SkillsPanel } from './components/skills/SkillsPanel';
+import { isHistoryTab, type HistoryTabKey } from './components/history/historyTabs';
+import { lazyPanel, PanelLoading } from './components/common/lazyPanel';
 import { WorkspaceRenderer } from './components/workspaces/WorkspaceRenderer';
 import { WorkspaceSaveErrorChip } from './components/workspaces/WorkspaceSaveErrorChip';
+import { DetailModal } from './components/common/DetailModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { WizardShell } from './components/wizard/WizardShell';
 import { BootScreen } from './components/splash/BootScreen';
 import { ChatLauncher } from './components/chat/ChatLauncher';
 import { ChatDock } from './components/chat/ChatDock';
 import { VoiceHost } from './components/voice/VoiceHost';
 import { FloatHenryHost } from './components/voice/FloatHenryHost';
 import { VoiceConfirmCard } from './components/voice/VoiceConfirmCard';
-import { GoalDetailModalHost } from './components/goals/GoalDetailModal';
-import { PersonDetailModalHost } from './components/projects/PersonDetailModal';
 import { NotificationHost } from './components/notifications/NotificationHost';
 import { VersionSkewBanner } from './components/version/VersionSkewBanner';
 import { StateBlock } from './components/common/StateBlock';
@@ -37,6 +33,38 @@ import { clearPageBackgroundForVibrancy, NATIVE_WINDOW_IS_OPAQUE, TITLEBAR_HEIGH
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
 import { initWindowFocusBridge } from './styles/windowFocus';
 import { useTextSizeShortcuts } from './hooks/useTextSizeShortcuts';
+
+const WizardShell = lazyPanel(async () => ({ default: (await import('./components/wizard/WizardShell')).WizardShell }));
+const GoalDetailModalHost = lazyPanel(async () => ({ default: (await import('./components/goals/GoalDetailModal')).GoalDetailModalHost }));
+const PersonDetailModalHost = lazyPanel(async () => ({ default: (await import('./components/projects/PersonDetailModal')).PersonDetailModalHost }));
+
+// A pending or failed editor must not take up space in the main layout.
+function RecordEditor({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) {
+  const dialog = (body: React.ReactNode) => <DetailModal title={title} onClose={close}>{body}</DetailModal>;
+  return <ErrorBoundary surface={title} wrapError={dialog}>
+    <Suspense fallback={dialog(<PanelLoading name={title} />)}>{children}</Suspense>
+  </ErrorBoundary>;
+}
+
+// Do not import either editor on a normal launch. People owns its own
+// detail view when there is no associated project.
+function RecordDetails() {
+  const goal = useCommandCenter(s => !!s.goalDetail);
+  const person = useCommandCenter(s => s.personDetail?.projectId != null);
+  return <>
+    {goal && <RecordEditor title="Goal details" close={useCommandCenter.getState().closeGoalDetail}>
+      <GoalDetailModalHost />
+    </RecordEditor>}
+    {person && <RecordEditor title="Contact details" close={useCommandCenter.getState().closePersonDetail}>
+      <PersonDetailModalHost />
+    </RecordEditor>}
+  </>;
+}
+
+const SettingsView = lazyPanel(async () => ({ default: (await import('./components/settings/SettingsView')).SettingsView }));
+const MeetingsView = lazyPanel(async () => ({ default: (await import('./components/meetings/MeetingsView')).MeetingsView }));
+const HistoryView = lazyPanel(async () => ({ default: (await import('./components/history/HistoryView')).HistoryView }));
+const SkillsPanel = lazyPanel(async () => ({ default: (await import('./components/skills/SkillsPanel')).SkillsPanel }));
 
 // Re-exported: the startup classifier lives with the connect loop's helpers.
 export { classifyStartupConfig } from './lib/startupConfig';
@@ -126,28 +154,16 @@ export function MainContent() {
 
   return (
     <div className="h-full w-full relative">
-      {showSettings && (
+      {(showSettings || showSkills || showHistory || showMeetings) && (
         <div className="absolute inset-0 z-10">
-          <SettingsView />
-        </div>
-      )}
-      {showSkills && (
-        <div className="absolute inset-0 z-10">
-          <SkillsPanel onClose={() => setActivePanel('chat')} />
-        </div>
-      )}
-      {(showHistory || showMeetings) && (
-        <div className="absolute inset-0 z-10">
-          {showHistory && (
-            <ErrorBoundary surface="History">
-              <HistoryView initialTab={isHistoryTab(pendingSection) ? pendingSection : historyTab} />
-            </ErrorBoundary>
-          )}
-          {showMeetings && (
-            <ErrorBoundary surface="Meetings">
-              <MeetingsView />
-            </ErrorBoundary>
-          )}
+          <ErrorBoundary key={activePanel} surface={activePanel}>
+            <Suspense fallback={<PanelLoading name={activePanel} />}>
+              {showSettings && <SettingsView />}
+              {showSkills && <SkillsPanel onClose={() => setActivePanel('chat')} />}
+              {showHistory && <HistoryView initialTab={isHistoryTab(pendingSection) ? pendingSection : historyTab} />}
+              {showMeetings && <MeetingsView />}
+            </Suspense>
+          </ErrorBoundary>
         </div>
       )}
       {workspaces.map(ws => (
@@ -332,7 +348,8 @@ function App() {
   // Cmd+, opens settings (macOS convention)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      if ((e.metaKey || e.ctrlKey) && e.key === ',' && !e.defaultPrevented && !e.isComposing
+          && !document.querySelector('[aria-modal="true"]')) {
         e.preventDefault();
         setActivePanel(activePanel === 'settings' ? 'chat' : 'settings');
       }
@@ -359,7 +376,11 @@ function App() {
   }
 
   if (phase === 'wizard') {
-    return <WizardShell onComplete={() => setPhase('app')} />;
+    return <ErrorBoundary surface="setup">
+      <Suspense fallback={<PanelLoading name="setup" />}>
+        <WizardShell onComplete={() => setPhase('app')} />
+      </Suspense>
+    </ErrorBoundary>;
   }
 
   return (
@@ -414,9 +435,8 @@ function App() {
         </div>
         </div>
       </div>
-      <GoalDetailModalHost />
+      <RecordDetails />
       <NotificationHost />
-      <PersonDetailModalHost />
       <WorkspaceSaveErrorChip />
       {/* Per-window voice engine — survives dock close/detach/view switches. */}
       <VoiceHost />

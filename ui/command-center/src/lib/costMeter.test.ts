@@ -99,6 +99,9 @@ describe('formatters', () => {
 
   it('formats USD as cents, with sub-cent precision', () => {
     expect(fmtUsd(0)).toBe('$0.00');
+    expect(fmtUsd(-1)).toBe('unavailable');
+    expect(fmtUsd(NaN)).toBe('unavailable');
+    expect(fmtUsd(0.000001)).toBe('<$0.0001');
     expect(fmtUsd(0.42)).toBe('$0.42');
     expect(fmtUsd(0.004)).toBe('$0.0040');
     expect(fmtUsd(12.5)).toBe('$12.50');
@@ -205,7 +208,7 @@ describe('budget-projection.v1 validation and rendering', () => {
     expect(detail).not.toContain('unpriced');
     expect(detail).toContain('budget left about $47.91 (unconfirmed)');
     expect(detail).toContain('limits: warn $40.00 / pause $45.00 / stop $50.00');
-    expect(detail).toContain('billing paid_api / fixture / fixture-model');
+    expect(detail).toContain('billing paid_api / fixture / fixture-model · cost ledger · 2026-09-05T12:00:00Z');
     expect(detail).toContain('Task spent $2.09');
   });
 
@@ -353,6 +356,13 @@ describe('formatCostMeter with a coding-harness spend (the Build tab PTY session
     expect(m.cost).toBe('~$0.12');
     expect(m.segments).toContain('estimated — no published price');
     expect(m.ariaLabel.toLowerCase()).toContain('estimate');
+  });
+
+  it('does not turn an unavailable estimate into a zero-price claim', () => {
+    const meter = formatCostMeter(null, codingSpend({ estimated: true, sessionUsd: null, turnUsd: null }));
+    expect(meter.cost).toBe('unavailable');
+    expect(meter.segments).toContain('turn cost unavailable');
+    expect(meter.segments).toContain('estimated — no published price');
   });
 
   it('adds a "session ended" segment when finalTurn is true', () => {

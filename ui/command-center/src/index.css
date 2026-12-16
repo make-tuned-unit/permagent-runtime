@@ -1380,3 +1380,9 @@ a[href]:active,
 .pa-no-transitions *::after {
   transition: none !important;
 }
+
+/* Keyboard hints live beside the composer and disappear on touch screens. */
+.pa-empty-chat kbd { font: inherit; font-weight: 600; }
+@media (hover: none) and (pointer: coarse) {
+  .pa-empty-chat { visibility: hidden; }
+}

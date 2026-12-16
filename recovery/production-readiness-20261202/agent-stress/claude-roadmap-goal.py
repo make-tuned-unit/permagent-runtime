@@ -143,11 +143,13 @@ def main():
     base = f"http://127.0.0.1:{port}"
     safe_path = f"{binaries}:/usr/bin:/bin:/usr/sbin:/sbin"
     (profile / "config.yaml").write_text(f"strix_enabled: false\nGOOSE_SEARCH_PATHS: ['{binaries}']\n")
+    # Keep Homebrew coding CLIs out of the ranking for this Claude-only fixture.
     policy = root / "loopback.sb"
     policy.write_text(f'''(version 1)
 (deny default)
 (allow file-read*)
 (deny file-read* (subpath "{Path.home()}"))
+(deny file-read* (subpath "/opt/homebrew/bin") (subpath "/usr/local/bin"))
 (allow file-read* (literal "{cli}"))
 (allow file-write* (subpath "{root}") (literal "/dev/null"))
 (allow process-fork)

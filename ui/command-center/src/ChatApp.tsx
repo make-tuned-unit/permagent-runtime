@@ -30,7 +30,8 @@ import { AwarenessIndicator } from './components/awareness/AwarenessIndicator';
 import { PreTurnPreview } from './components/awareness/PreTurnPreview';
 import { trackChatGeometry } from './lib/chatWindow';
 import { VoiceOrb } from './components/voice/VoiceOrb';
-import { readLiveConversation, requestVoiceEnd } from './lib/voiceHandoff';
+import { requestVoiceEnd } from './lib/voiceHandoff';
+import { useChatVoice } from './lib/useChatVoice';
 import { ChatSetupCard } from './components/chat/ChatSetupCard';
 import { chatSetupState, modelSetupReadiness } from './components/chat/chatSetupState';
 import { CHAT_DRAFT_FINAL, CHAT_DRAFT_FINAL_ACK, CHAT_DRAFT_HANDOFF, CHAT_DRAFT_HANDOFF_ACK, decodeDraftFiles, encodeDraftFiles, type DraftHandoff } from './lib/chatDraftHandoff';
@@ -46,7 +47,8 @@ export default function ChatApp() {
   const chatSessionRouteEvidence = useCommandCenter(s => s.chatSessionRouteEvidence);
   const loadProviders = useCommandCenter(s => s.loadProviders);
   const configRev = useCommandCenter(s => s.configRev);
-  const chatMessages = useCommandCenter(s => s.chatMessages);
+  const messageCount = useCommandCenter(s => s.chatMessages?.length ?? 0);
+  const voiceActive = useChatVoice(live => live !== null);
   const chatHistoryLoaded = useCommandCenter(s => s.chatHistoryLoaded);
   const isStreaming = useCommandCenter(s => s.isStreaming);
   const attachmentStatus = useCommandCenter(s => s.attachmentStatus);
@@ -69,13 +71,13 @@ export default function ChatApp() {
   const modelReadiness = modelSetupReadiness({
     providers: providers ?? [], providerCheckKnown, providersError: !!providersError,
     chatRoute: chatResolvedRoute, sessionRouteEvidence: chatSessionRouteEvidence,
-    hasConversation: (chatMessages?.length ?? 0) > 0,
+    hasConversation: messageCount > 0,
   });
   const setupState = chatSetupState({
     modelReadiness, historyLoaded: !!chatHistoryLoaded,
-    messageCount: chatMessages?.length ?? 0, streaming: !!isStreaming,
+    messageCount, streaming: !!isStreaming,
     sessionLoadError: sessionLoadError ?? null, daemonAuthError: daemonAuthError ?? null,
-    voiceActive: !!readLiveConversation(),
+    voiceActive,
   });
 
   // Same as the main window: clear the inline page paint so the material shows.
@@ -374,22 +376,10 @@ export default function ChatApp() {
   );
 }
 
-// Mirror orb for the popped-out chat window. The conversation runs in the
-// main window's engine; this polls the live feed (state + audio level, ~150ms)
-// so the orb appears the instant the window opens and dances with the real
-// audio. Clicking it asks the owner to end the conversation.
 const noAnalyser = () => null;
 
 function ChatWindowVoiceOrb() {
-  const [live, setLive] = useState(() => readLiveConversation());
-
-  useEffect(() => {
-    // Poll — WKWebView does not reliably deliver `storage` events between
-    // separate webviews, which is what made the earlier design flaky.
-    const id = setInterval(() => setLive(readLiveConversation()), 200);
-    return () => clearInterval(id);
-  }, []);
-
+  const live = useChatVoice(value => value);
   if (!live) return null;
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 90 }}>

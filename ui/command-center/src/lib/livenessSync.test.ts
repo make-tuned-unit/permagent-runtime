@@ -212,6 +212,19 @@ describe('person_merged → people refetch + open-detail reconciliation', () => 
 });
 
 describe('session_changed → sessions list re-reads', () => {
+  it('handles live deletions individually even when the list refresh is coalesced', async () => {
+    useCommandCenter.setState({ currentChatSessionId: 'gone', pendingFollowSessionId: 'gone' });
+    const rev = useCommandCenter.getState().voiceHomeRevision;
+    route(frame('session_changed', { session_id: 'gone', change: 'deleted' }, { timestamp: STALE_TS }));
+    expect(useCommandCenter.getState().currentChatSessionId).toBe('gone');
+    route(frame('session_changed', { session_id: 'gone', change: 'deleted' }));
+    route(frame('session_changed', { session_id: 'gone', change: 'deleted' }));
+    route(frame('session_changed', { session_id: 'other', change: 'created' }));
+    expect(useCommandCenter.getState()).toMatchObject({ currentChatSessionId: null, pendingFollowSessionId: null, voiceHomeRevision: rev + 1 });
+    await flush();
+    expect(getSessions).toHaveBeenCalledOnce();
+  });
+
   it('drives loadSessions so a phone-created session lands in the desktop list', async () => {
     getSessions.mockResolvedValue([
       { id: 's-new', name: 'From phone', created_at: 'c', updated_at: 'u', message_count: 1 },

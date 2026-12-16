@@ -1,7 +1,8 @@
 import { create } from 'zustand';
+import { readWithDeadline } from './readWithDeadline';
 import { chatModelSupportsVision, prepareImageForVision, IMAGE_UNTRUSTED_NOTE } from './imageIngest';
 import { INITIAL_PRESENCE, presenceReducer, type PresenceEvent, type PresenceState } from './voicePresence';
-import { resolveCurrentChatSession, setCachedCurrentChatSession } from './voiceHomeSession';
+import { forgetVoiceSession, resolveCurrentChatSession, setCachedCurrentChatSession } from './voiceHomeSession';
 import { api, apiFetch, extractSystemNotice, extractText, extractThinking, hasToolActivity, readerIngest } from './api';
 import { getDaemonTokenError, onDaemonTokenError } from './daemonAuth';
 import { emitActivity, type ActivityEventName, type ActivitySourceSurface } from './emitActivity';
@@ -10,6 +11,7 @@ import { costFromFrame, parseBudgetProjection, type CodingSpend } from './costMe
 import { maybeSpeakReply, replyDedupeKey } from './speakReplies';
 import { readLiveConversation } from './voiceHandoff';
 import { appendTraceRecord, sessionFrameToRecord } from './traceEvents';
+import { createHiddenStream } from './hiddenStream';
 import { startEventPruning } from './eventBus';
 import { runViewTransition } from './viewTransition';
 import { mergeModelLists } from '../components/settings/modelCatalog';
@@ -17,6 +19,7 @@ import type { Person, PersonAssociation } from '../components/projects/types';
 import type { BrainMemoryTarget } from '../components/brain/brainMemoryFocus';
 
 let sessionsLoadGeneration = 0;
+let skillsLoadGeneration = 0;
 let proposalsLoadGeneration = 0;
 let _chatRouteWriteEpoch = 0;
 let _chatRouteWriteTail: Promise<boolean> = Promise.resolve(true);
@@ -387,10 +390,7 @@ interface CommandCenterStore {
   clearChatDraftForSession: (sessionId: string | null) => void;
   beginChatDraftSubmission: (sessionId: string | null, id: string, draft: { text: string; files: File[] }) => void;
   settleChatDraftSubmission: (id: string, failedDraft?: { text: string; files: File[] }) => { sessionId: string | null; draft: { text: string; files: File[] } | null } | null;
-  /** An outside write to the composer ("Ask about this"). The composer reads
-   *  `chatDraft` only when it mounts, so a dock that is already open needs to
-   *  be told: it applies `text` whenever `nonce` changes. */
-  chatDraftInsert: { text: string; nonce: number } | null;
+  /** Replace the selected composer text while retaining its files. */
   insertChatDraft: (text: string) => void;
   /** Main-window signal: open the dock once the detached window is gone. */
   chatReturnPending: boolean;
@@ -399,6 +399,8 @@ interface CommandCenterStore {
    *  follows it). `null` until first learned. Browsing History does not move
    *  it; sending a message in a non-current chat does. */
   currentChatSessionId: string | null;
+  voiceHomeRevision: number;
+  forgetDeletedVoiceSession: (id: string) => void;
   /** A current-session change the dock has not yet followed (deferred while a
    *  reply or voice turn is in flight). VoiceHost flushes it when idle. */
   pendingFollowSessionId: string | null;
@@ -666,7 +668,7 @@ interface CommandCenterStore {
     retainMessageId?: string | null;
     paceSegments?: boolean;
   }) => Promise<void>;
-  handleSessionEvent: (data: SSEEvent) => void;
+  handleSessionEvent: (data: SSEEvent, lastEventId?: string) => void;
   clearEvents: () => void;
 
   // --- Project navigation (from agent/voice) ---
@@ -1200,7 +1202,7 @@ let _chatSessionSelectionEpoch = 0;
 let _nonQuietSessionLoadInFlight = false;
 const _visibleStreamText = new Map<string, string>();
 const NEW_CHAT_DRAFT_KEY = '__new_chat__';
-const chatDraftKey = (sessionId: string | null) => sessionId ?? NEW_CHAT_DRAFT_KEY;
+export const chatDraftKey = (sessionId: string | null) => sessionId ?? NEW_CHAT_DRAFT_KEY;
 /** Record the live prefix actually painted so Finish can reconcile only text
  *  already seen, while never hiding a corrected authoritative segment. */
 export function recordStreamVisibleContent(messageId: string, content: string): void {
@@ -1625,26 +1627,25 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     });
     return settled;
   },
-  chatDraftInsert: null,
-  insertChatDraft: (text) => set(s => {
-    const key = chatDraftKey(s.chatSessionId);
-    const base = s.chatDraftSessionKey === key
-      ? s.chatDraft
-      : s.chatDraftsBySession[key] ?? { text: '', files: [] };
-    const chatDraft = { ...base, text };
-    return {
-      chatDraft,
-      chatDraftSessionKey: key,
-      chatDraftsBySession: { ...s.chatDraftsBySession, [key]: chatDraft },
-      chatDraftInsert: { text, nonce: (s.chatDraftInsert?.nonce ?? 0) + 1 },
-    };
-  }),
+  insertChatDraft: (text) => get().setChatDraft({ text }),
   chatReturnPending: false,
   chatSessionId: (() => {
     try { return localStorage.getItem('permagent-chat-session-id'); } catch { return null; }
   })(),
   chatSessionRouteEvidence: false,
   currentChatSessionId: null,
+  voiceHomeRevision: 0,
+  forgetDeletedVoiceSession: id => {
+    const homeDeleted = forgetVoiceSession(id);
+    const s = get();
+    const currentDeleted = s.currentChatSessionId === id;
+    if (!homeDeleted && !currentDeleted && s.pendingFollowSessionId !== id) return;
+    set({
+      voiceHomeRevision: s.voiceHomeRevision + (homeDeleted || currentDeleted ? 1 : 0),
+      currentChatSessionId: currentDeleted ? null : s.currentChatSessionId,
+      pendingFollowSessionId: s.pendingFollowSessionId === id ? null : s.pendingFollowSessionId,
+    });
+  },
   pendingFollowSessionId: null,
   markApprovalAnswered: (callId) => {
     set(st => ({
@@ -2316,6 +2317,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       console.error('[send] api.sendReply FAILED:', err);
       if (_chatSessionSelectionEpoch === selectionEpoch && get().chatSessionId === sessionId
         && get()._streamingMessageId === streamMsgId) {
+        streamBuffer.flush();
         set(s => ({
           isStreaming: false,
           _streamingMessageId: null,
@@ -2396,6 +2398,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         && current._streamingMessageId === attempt.streamMessageId
         && _sessionMessagesTurnEpoch === attempt.turnEpoch;
       if (stillCurrent) {
+        streamBuffer.flush();
         set(s => ({
           isStreaming: false,
           _streamingMessageId: null,
@@ -2560,9 +2563,35 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       console.error('Failed to delete session:', e);
       throw e;
     }
-    if (get().chatSessionId === sessionId) {
+    // A deleted conversation cannot own files, a late failed send or a live
+    // stream. Leave every other conversation's draft and connection intact.
+    get().forgetDeletedVoiceSession(sessionId);
+    const wasOpen = get().chatSessionId === sessionId;
+    if (wasOpen) {
       ++_chatSessionSelectionEpoch;
-      set({ chatSessionId: null, chatSessionRouteEvidence: false, chatMessages: [], attachmentStatus: null });
+      get().disconnectSession();
+    }
+    set(s => {
+      const key = chatDraftKey(sessionId);
+      const chatDraftsBySession = { ...s.chatDraftsBySession };
+      const pendingChatDraftsBySession = { ...s.pendingChatDraftsBySession };
+      const draftKey = chatDraftKey(wasOpen ? null : s.chatSessionId);
+      delete chatDraftsBySession[key];
+      delete pendingChatDraftsBySession[key];
+      return {
+        chatDraftsBySession, pendingChatDraftsBySession,
+        sessions: s.sessions.filter(session => session.id !== sessionId),
+        ...(s.chatDraftSessionKey === key ? {
+          chatDraft: chatDraftsBySession[draftKey] ?? { text: '', files: [] }, chatDraftSessionKey: draftKey,
+        } : {}),
+        ...(wasOpen ? {
+          chatSessionId: null, chatSessionRouteEvidence: false, chatMessages: [], attachmentStatus: null,
+          pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null,
+          _explicitStopAttempt: null, sessionLoadError: null,
+        } : {}),
+      };
+    });
+    if (wasOpen) {
       try { localStorage.removeItem('permagent-chat-session-id'); } catch { /* */ }
     }
     // loadSessions never throws (it latches sessionsError internally), so a
@@ -2591,15 +2620,15 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   selectedSkillId: null,
   setSelectedSkillId: (id) => set({ selectedSkillId: id }),
   loadSkills: async () => {
+    const generation = ++skillsLoadGeneration;
     set({ skillsLoading: true, skillsError: null });
     try {
       // A read that never answers must not pin the Learned list on "Loading…".
-      const skills = await Promise.race([
-        api.getSkills(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the daemon did not answer in time')), 20_000)),
-      ]);
+      const skills = await readWithDeadline(signal => api.getSkills(signal));
+      if (generation !== skillsLoadGeneration) return;
       set({ skills: skills as SkillState[], skillsLoading: false, skillsError: null });
     } catch (e) {
+      if (generation !== skillsLoadGeneration) return;
       // The old line was `set({ skills: [] })` — a failed fetch rendered as the
       // well-written "no skills yet" invitation, telling a user whose daemon
       // was down that their agent had never learned anything.
@@ -2613,7 +2642,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   deleteSkill: async (id) => {
     try {
       await api.deleteSkill(id);
+      // A list fetched before this write must never resurrect the skill.
+      ++skillsLoadGeneration;
       set(s => ({
+        skillsLoading: false,
         skills: s.skills.filter(sk => sk.id !== id),
         selectedSkillId: s.selectedSkillId === id ? null : s.selectedSkillId,
       }));
@@ -2629,7 +2661,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   updateSkill: async (id, updates) => {
     try {
       const updated = await api.updateSkill(id, updates);
+      ++skillsLoadGeneration;
       set(s => ({
+        skillsLoading: false,
         skills: s.skills.map(sk => sk.id === id ? { ...sk, ...updated } : sk),
       }));
       return true;
@@ -2959,12 +2993,19 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   },
 
   /** Handle a per-session SSE event (Message, Error, Finish from reply stream) */
-  handleSessionEvent: (data: SSEEvent) => {
-    // Every Message/Finish frame carries live token + cost state. Capture it so
-    // the Build meter reflects real spend the instant a frame lands. Uses the
-    // same extractor the meter test drives, so the SSE→meter path is proven.
+  handleSessionEvent: (data: SSEEvent, lastEventId?: string) => {
+    // Publish transport metadata together. Hidden text may be deferred, but
+    // the replay cursor, trace (including tool calls) and meter stay current.
     const ts = costFromFrame(data);
-    if (ts) set({ liveTokens: ts });
+    const rec = lastEventId !== undefined ? sessionFrameToRecord(data) : null;
+    if (ts || rec || lastEventId) {
+      set(s => ({
+        ...(lastEventId ? { _lastEventId: lastEventId } : {}),
+        ...(rec ? { events: appendTraceRecord(s.events, rec, MAX_EVENTS_BUFFER) } : {}),
+        ...(ts ? { liveTokens: ts } : {}),
+      }));
+    }
+    if (data.type !== 'Message') streamBuffer.flush();
 
     switch (data.type) {
       case 'ActiveRequests': {
@@ -3012,6 +3053,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // Either one ends the current text segment — the next delta owes the
         // reader a paragraph break (matches how the settled transcript joins
         // stored segments, so nothing snaps into shape on Finish).
+        const plainDelta = msg.role === 'assistant' && msg.content.length === 1
+          && (msg.content[0].type === 'text' || msg.content[0].type === 'thinking');
+        if (!plainDelta) streamBuffer.flush();
         const toolActivity = hasToolActivity(msg);
         if (msg.role === 'assistant') {
           const delta = extractText(msg);
@@ -3048,27 +3092,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
             });
           }
           if (streamMsgId && (delta || thinkingDelta)) {
-            const pending = get()._pendingContext;
-            const textBrk = get()._textBreakPending && !!delta;
-            const thinkBrk = get()._thinkingBreakPending && !!thinkingDelta;
-            set(s => ({
-              _pendingContext: null,
-              // Each channel consumes its own break only when it appends.
-              ...(delta ? { _textBreakPending: false } : {}),
-              ...(thinkingDelta ? { _thinkingBreakPending: false } : {}),
-              chatMessages: s.chatMessages.map(m =>
-                m.id === streamMsgId
-                  ? {
-                      ...m,
-                      content: m.content + (textBrk && m.content ? '\n\n' : '') + delta,
-                      ...(thinkingDelta
-                        ? { thinking: (m.thinking ?? '') + (thinkBrk && m.thinking ? '\n\n' : '') + thinkingDelta }
-                        : {}),
-                      ...(pending && !m.context_attached ? { context_attached: pending } : {}),
-                    }
-                  : m
-              ),
-            }));
+            if (plainDelta) streamBuffer.push(get().chatSessionId, streamMsgId, delta, thinkingDelta);
+            else appendStreamDelta(get().chatSessionId, streamMsgId, delta, thinkingDelta);
           }
         }
         if (toolActivity) set({ _textBreakPending: true, _thinkingBreakPending: true });
@@ -3132,9 +3157,6 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           }
         }
 
-        // Trace recording moved to the connectSession funnel (es.onmessage →
-        // sessionFrameToRecord): every frame type is recorded there with its
-        // real type (tool_call/Message/Error/Finish), not just Message rows.
         break;
       }
       case 'Error': {
@@ -3524,6 +3546,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   _lastEventSessionId: null,
 
   connectSession: async (sessionId: string) => {
+    streamBuffer.flush();
     const epoch = ++_sseConnectEpoch;
     const state = get();
     // Close existing connection
@@ -3567,27 +3590,21 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
 
     es.onmessage = (ev) => {
       if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
-      // Store Last-Event-ID for reconnection
-      if (ev.lastEventId) {
-        set({ _lastEventId: ev.lastEventId });
-      }
-
       try {
-        const data = JSON.parse(ev.data) as SSEEvent;
-        // Trace (C3): record the frame with its REAL type — tool-bearing
-        // Message frames become tool_call rows, Error/Finish are the turn's
-        // lifecycle signals; streaming text deltas coalesce into one row.
-        // This is the single production entry point for session frames.
-        const rec = sessionFrameToRecord(data);
-        if (rec) set(s => ({ events: appendTraceRecord(s.events, rec, MAX_EVENTS_BUFFER) }));
-        get().handleSessionEvent(data);
+        get().handleSessionEvent(JSON.parse(ev.data) as SSEEvent, ev.lastEventId ?? '');
       } catch {
-        // Ignore malformed events
+        // Skip malformed events on reconnect as well.
+        if (ev.lastEventId && epoch === _sseConnectEpoch && get().chatSessionId === sessionId) {
+          set({ _lastEventId: ev.lastEventId });
+        }
       }
     };
 
     es.onerror = () => {
       if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
+      // Ignore callbacks queued by the closed source during the backoff.
+      _sseConnectEpoch++;
+      streamBuffer.flush();
       es.close();
       set({ connectionStatus: 'disconnected', _eventSource: null });
       const attempts = get()._reconnectAttempts;
@@ -3604,6 +3621,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   },
 
   disconnectSession: () => {
+    streamBuffer.flush();
     _sseConnectEpoch++; // cancel any connect still awaiting the daemon token
     const { _eventSource, _reconnectTimer } = get();
     if (_reconnectTimer) clearTimeout(_reconnectTimer);
@@ -3614,6 +3632,39 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     });
   },
 }));
+
+// One chat stream per window. A delayed flush must never land in a replacement turn.
+const streamBuffer = createHiddenStream(appendStreamDelta);
+
+function appendStreamDelta(sessionId: string | null, streamMsgId: string, delta: string, thinkingDelta: string) {
+  const state = useCommandCenter.getState();
+  if (state.chatSessionId !== sessionId || state._streamingMessageId !== streamMsgId) return;
+  const pending = state._pendingContext;
+  const textBrk = state._textBreakPending && !!delta;
+  const thinkBrk = state._thinkingBreakPending && !!thinkingDelta;
+  // The live row usually ends the list. A later notice can follow it.
+  // Copy the array once without invoking a callback for every prior turn.
+  let index = state.chatMessages.length - 1;
+  while (index >= 0 && state.chatMessages[index].id !== streamMsgId) index--;
+  if (index < 0) return;
+  const m = state.chatMessages[index];
+  const chatMessages = state.chatMessages.slice();
+  chatMessages[index] = {
+    ...m,
+    content: m.content + (textBrk && m.content ? '\n\n' : '') + delta,
+    ...(thinkingDelta
+      ? { thinking: (m.thinking ?? '') + (thinkBrk && m.thinking ? '\n\n' : '') + thinkingDelta }
+      : {}),
+    ...(pending && !m.context_attached ? { context_attached: pending } : {}),
+  };
+  useCommandCenter.setState({
+    _pendingContext: null,
+    // Each channel consumes its own break only when it appends.
+    ...(delta ? { _textBreakPending: false } : {}),
+    ...(thinkingDelta ? { _thinkingBreakPending: false } : {}),
+    chatMessages,
+  });
+}
 
 // Mirror the api layer's auth state into the store so the UI can show it. The
 // token load starts at api-module import, which is before this store exists,

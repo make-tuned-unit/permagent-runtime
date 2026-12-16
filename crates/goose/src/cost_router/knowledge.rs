@@ -953,6 +953,13 @@ pub fn lookup_with_confidence(
     // Family-prefix fallback: an Ollama-style `:tag` stripped, matched on the
     // untagged base id. Provider-scoped; only fires when there WAS a tag, so an
     // unrelated untagged id still misses.
+    // A cloud tag changes where inference runs and who bills for it. The
+    // local family's zero-dollar estimate cannot price that deployment.
+    if provider.eq_ignore_ascii_case("ollama")
+        && crate::providers::ollama::is_cloud_model_name(model)
+    {
+        return None;
+    }
     let base = strip_ollama_tag(model);
     if base != model && !base.is_empty() {
         if let Some(m) = KNOWN_MODELS.iter().find(|m| {

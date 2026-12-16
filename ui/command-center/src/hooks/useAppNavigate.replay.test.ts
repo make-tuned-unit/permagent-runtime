@@ -52,7 +52,7 @@ function handlers() {
 beforeEach(() => {
   _resetTraceDedupe();
   useCommandCenter.setState({ events: [], goalDetail: null, chatDockOpen: false, workspaces: [], activePanel: 'chat', activeWorkspaceId: null, pendingProjectNavigation: null, pendingPersonNavigation: null });
-  useAppNavigationRequests.setState({ projectLens: null, projectNotes: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null });
+  useAppNavigationRequests.setState({ projectLens: null, projectNotes: null, worldPlace: null, recordOpen: null, homeFocus: null, automateArea: null, financeArea: null });
 });
 
 describe('shouldActOnFrame — per-connection replay gate', () => {
@@ -173,6 +173,25 @@ describe('routeGlobalFrame — replayed frames are recorded, never acted on', ()
       navigate: vi.fn(() => true), acknowledgeNavigation: ack, launch: vi.fn(), theme: 'dark',
     });
     expect(ack).not.toHaveBeenCalledWith('nav-replay', true);
+  });
+
+  it('only acknowledges navigation to existing automation views and the meeting library', () => {
+    useCommandCenter.setState({
+      workspaces: [{ id: 'jobs', layoutJson: { type: 'panel', tool: 'automate' } }] as never,
+      switchWorkspace: id => useCommandCenter.setState({ activeWorkspaceId: id }),
+    });
+    for (const area of ['automations', 'create', 'activity', 'skills']) {
+      expect(dispatchNavigate({ tool_type: 'automate', section: area })).toBe(true);
+      expect(useAppNavigationRequests.getState().automateArea).toEqual({ area });
+    }
+    expect(dispatchNavigate({ tool_type: 'automate', section: 'run' })).toBe(false);
+    expect(useAppNavigationRequests.getState().automateArea).toEqual({ area: 'skills' });
+    useCommandCenter.getState().openMeeting('prior');
+    expect(dispatchNavigate({ panel_type: 'overlay', tool_type: 'meetings', section: 'record' })).toBe(false);
+    expect(dispatchNavigate({ panel_type: 'overlay', tool_type: 'meetings' })).toBe(true);
+    expect(useCommandCenter.getState().activePanel).toBe('meetings');
+    expect(useCommandCenter.getState().activeMeeting).toBeNull();
+    expect(useAppNavigationRequests.getState().recordOpen).toBeNull();
   });
 
   it('acknowledges only after the exact Finance target is accepted into hosted UI state', () => {

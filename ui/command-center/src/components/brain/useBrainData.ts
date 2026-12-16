@@ -50,12 +50,16 @@ export function useBrainData(searchQuery = '') {
   // Monotonic request sequence — a response only lands if no newer request has
   // started since, so a slow stale reply can never clobber a fresher graph.
   const seqRef = useRef(0);
+  const activeRead = useRef<AbortController | null>(null);
 
   // Resolves `true` only when this call actually landed a graph, so the
   // "Try again" button that awaits it cannot flash a success tick over an
   // error message that is still on screen.
   const fetchGraph = useCallback(async () => {
     const seq = ++seqRef.current;
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
     setLoading(true);
     let ok = false;
     try {
@@ -63,7 +67,7 @@ export function useBrainData(searchQuery = '') {
       const endpoint = q
         ? `/api/brain/graph?q=${encodeURIComponent(q)}`
         : '/api/brain/graph';
-      const result = await readWithDeadline(signal => apiFetch<BrainGraph>(endpoint, { signal }));
+      const result = await readWithDeadline(signal => apiFetch<BrainGraph>(endpoint, { signal }), 20_000, controller.signal);
       if (seq !== seqRef.current) return false;
       if (!result || !Array.isArray(result.entities) || !Array.isArray(result.memories)) {
         throw new Error('Invalid Brain graph response');
@@ -88,7 +92,7 @@ export function useBrainData(searchQuery = '') {
     if (!workspaceVisible) return;
     fetchGraph();
     const interval = setInterval(fetchGraph, 60_000);
-    return () => { clearInterval(interval); ++seqRef.current; };
+    return () => { clearInterval(interval); ++seqRef.current; activeRead.current?.abort(); };
   }, [searchQuery, fetchGraph, workspaceVisible]);
 
   // Live growth (#24): a new memory or entity link lands → refetch soon, so

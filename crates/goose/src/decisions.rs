@@ -510,14 +510,19 @@ pub struct CheckApprovalPayload {
     /// Present iff `skill_id` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs_hash: Option<String>,
+    /// Binds an approval to the skill manifest (including its verification
+    /// commands), execution directory, project, inputs and calling session.
+    /// Older, unbound skill approvals cannot authorize a new execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_action_digest: Option<String>,
     /// The session that minted this card, when it was filed by `skill_run`.
-    /// Only [`auto_approve_skill_run`] reads it, and only to refuse consuming
-    /// a card some other session opened — the same binding
-    /// [`RoadmapApprovalPayload::minting_session_id`] uses for the same
-    /// reason. A human answering through the ordinary Decision Inbox ignores
-    /// this field entirely.
+    /// Neither a human grant nor an auto-launch may cross sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minting_session_id: Option<String>,
+}
+
+pub(crate) fn valid_skill_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The exact roadmap content a human is being asked to approve. The hash is
@@ -2380,7 +2385,7 @@ pub async fn find_open_decision_for_goal(
 }
 
 /// Find an open [`PROPOSAL_CHECK_APPROVAL`] decision filed by `skill_run` for
-/// the exact (skill, inputs) pair, to avoid filing a duplicate card every time
+/// the exact action, to avoid filing a duplicate card every time
 /// a caller retries a still-parked skill. Skill-run decisions carry no
 /// `goal_id` (unlike a goal's completion-check gate), so the dedupe key lives
 /// in the payload instead of the `goal_id` column [`find_open_decision_for_goal`]
@@ -2389,6 +2394,7 @@ pub async fn find_open_decision_for_skill(
     pool: &Pool<Sqlite>,
     skill_id: &str,
     inputs_hash: &str,
+    action_digest: &str,
 ) -> Result<Option<Decision>, String> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM decisions \
@@ -2396,12 +2402,14 @@ pub async fn find_open_decision_for_skill(
            AND json_extract(payload_json, '$.proposal') = ? \
            AND json_extract(payload_json, '$.check_approval.skill_id') = ? \
            AND json_extract(payload_json, '$.check_approval.inputs_hash') = ? \
+           AND json_extract(payload_json, '$.check_approval.skill_action_digest') = ? \
          ORDER BY created_at DESC LIMIT 1",
         DECISION_COLUMNS
     )))
     .bind(PROPOSAL_CHECK_APPROVAL)
     .bind(skill_id)
     .bind(inputs_hash)
+    .bind(action_digest)
     .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -4244,7 +4252,10 @@ pub async fn auto_approve_skill_run(
         ACTOR_AUTO_LAUNCH,
         decision.tier,
         "choice",
-        None,
+        subject
+            .skill_action_digest
+            .as_deref()
+            .filter(|d| valid_skill_digest(d)),
         None,
     )
     .await
@@ -4573,10 +4584,21 @@ async fn answer_decision_inner(
         acted_by,
         decision.tier,
         &answer.answer,
-        decision
-            .payload
-            .get("evidence_digest")
-            .and_then(|v| v.as_str()),
+        if decision.kind == "choice"
+            && decision.payload["proposal"] == PROPOSAL_CHECK_APPROVAL
+            && answer.answer == "choice"
+            && answer.choice_id.as_deref() == Some(CHECK_APPROVAL_ONCE)
+            && decision.payload["check_approval"]["skill_id"].is_string()
+        {
+            decision.payload["check_approval"]["skill_action_digest"]
+                .as_str()
+                .filter(|d| valid_skill_digest(d))
+        } else {
+            decision
+                .payload
+                .get("evidence_digest")
+                .and_then(|v| v.as_str())
+        },
         principal,
     )
     .await
