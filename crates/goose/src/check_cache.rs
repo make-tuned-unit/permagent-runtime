@@ -24,8 +24,9 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Read;
-use std::path::{Component, Path};
-use std::sync::{Mutex, OnceLock};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use sha2::{Digest, Sha256};
 
@@ -53,6 +54,38 @@ type Cache = Mutex<HashMap<CacheKey, CachedCheckResult>>;
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Serialize only identical requests. Acquire the gate *before* running Git:
+/// racing `stash create` calls can contend on the index and disable reuse.
+/// A dropped future releases the async lock without publishing a verdict.
+#[derive(Default)]
+struct InFlight {
+    arrivals: AtomicUsize,
+    // A cache lookup may cover a batch of queued requests. Executing a
+    // command clears this state, even if the command returns successfully.
+    lookup: tokio::sync::Mutex<Option<(usize, String)>>,
+}
+
+fn in_flight(goal_id: &str, command: &str, working_dir: &Path) -> Arc<InFlight> {
+    type Flights = Mutex<HashMap<(String, String, PathBuf), Weak<InFlight>>>;
+    static FLIGHTS: OnceLock<Flights> = OnceLock::new();
+    let mut flights = FLIGHTS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    flights.retain(|_, flight| flight.strong_count() != 0);
+    let key = (
+        goal_id.to_owned(),
+        command.to_owned(),
+        working_dir.to_owned(),
+    );
+    if let Some(flight) = flights.get(&key).and_then(Weak::upgrade) {
+        return flight;
+    }
+    let flight = Arc::new(InFlight::default());
+    flights.insert(key, Arc::downgrade(&flight));
+    flight
 }
 
 /// I1 (harness loop, 2026-09-10): per-goal count of [`get_or_run`] cache
@@ -95,26 +128,36 @@ async fn run_git(working_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     Some(output.stdout)
 }
 
-async fn tracked_identity(working_dir: &Path, stash: &[u8]) -> Option<Vec<u8>> {
+async fn tracked_identity(working_dir: &Path, stash: &[u8]) -> Option<(usize, Vec<u8>)> {
     let id = std::str::from_utf8(stash).ok()?.trim_end();
-    if id.is_empty() {
-        return run_git(working_dir, &["rev-parse", "HEAD"]).await;
-    }
     if !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    // A stash's first parent is the base commit. Its second parent records
-    // the index, which can change without changing any working-tree bytes.
-    run_git(
-        working_dir,
-        &[
-            "rev-parse",
-            &format!("{id}^1"),
-            &format!("{id}^2^{{tree}}"),
-            &format!("{id}^{{tree}}"),
-        ],
-    )
-    .await
+    let output = if id.is_empty() {
+        run_git(working_dir, &["rev-parse", "--show-cdup", "HEAD"]).await?
+    } else {
+        // A stash's first parent is the base commit. Its second parent records
+        // the index, which can change without changing any working-tree bytes.
+        run_git(
+            working_dir,
+            &[
+                "rev-parse",
+                "--show-cdup",
+                &format!("{id}^1"),
+                &format!("{id}^2^{{tree}}"),
+                &format!("{id}^{{tree}}"),
+            ],
+        )
+        .await?
+    };
+    // --show-cdup is empty at the root or one "../" per directory. Counting
+    // levels avoids parsing a Git-quoted or non-UTF-8 worktree path.
+    let mut lines = output.splitn(2, |&b| b == b'\n');
+    let up = lines.next()?;
+    if !up.chunks(3).all(|part| part == b"../") {
+        return None;
+    }
+    Some((up.len() / 3, lines.next()?.to_vec()))
 }
 
 /// Refuse links anywhere below the workspace. Nonblocking opens also let us
@@ -161,14 +204,21 @@ fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
     std::fs::File::open(path).ok()
 }
 
-fn hash_snapshot(root: &Path, tracked: &[u8], untracked: &[u8]) -> Option<String> {
+fn hash_snapshot(
+    working_dir: &Path,
+    depth: usize,
+    tracked: &[u8],
+    untracked: &[u8],
+) -> Option<String> {
     let mut hasher = Sha256::new();
     // Two packages in one clean repository have the same Git snapshot, but
     // the same command in those directories can exercise different code.
-    let cwd = root.canonicalize().ok()?;
+    let cwd = working_dir.canonicalize().ok()?;
+    let root = cwd.ancestors().nth(depth)?;
     let cwd_bytes = cwd.as_os_str().as_encoded_bytes();
     hasher.update((cwd_bytes.len() as u64).to_be_bytes());
     hasher.update(cwd_bytes);
+    hasher.update((depth as u64).to_be_bytes());
     hasher.update((tracked.len() as u64).to_be_bytes());
     hasher.update(tracked);
     // Length-prefix every variable field. A binary file can itself contain
@@ -211,21 +261,27 @@ fn hash_snapshot(root: &Path, tracked: &[u8], untracked: &[u8]) -> Option<String
 /// this call. The caller must run the check instead of caching a partial key.
 pub async fn content_fingerprint(working_dir: &Path) -> Option<String> {
     let stash = run_git(working_dir, &["stash", "create"]).await?;
-    let tracked = tracked_identity(working_dir, &stash).await?;
-    let untracked = run_git(
-        working_dir,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--exclude-standard",
-            "--",
-            ":/",
-        ],
-    )
-    .await?;
-    let root = working_dir.to_owned();
-    tokio::task::spawn_blocking(move || hash_snapshot(&root, &tracked, &untracked))
+    // Keep untracked names relative to the worktree root. From a nested
+    // package, Git otherwise emits "../" paths that must never be opened.
+    let (tracked, untracked) = tokio::join!(
+        tracked_identity(working_dir, &stash),
+        run_git(
+            working_dir,
+            &[
+                "ls-files",
+                "--full-name",
+                "-z",
+                "--others",
+                "--exclude-standard",
+                "--",
+                ":/"
+            ],
+        )
+    );
+    let (depth, tracked) = tracked?;
+    let untracked = untracked?;
+    let cwd = working_dir.to_owned();
+    tokio::task::spawn_blocking(move || hash_snapshot(&cwd, depth, &tracked, &untracked))
         .await
         .ok()?
 }
@@ -241,6 +297,19 @@ pub fn lookup(goal_id: &str, command: &str, tree_hash: &str) -> Option<CachedChe
         tree_hash: tree_hash.to_string(),
     };
     cache().lock().ok()?.get(&key).cloned()
+}
+
+fn cached_verdict(goal_id: &str, command: &str, hash: &str) -> Option<CachedCheckResult> {
+    let cached = lookup(goal_id, command, hash)?;
+    if let Ok(mut counts) = hit_counts().lock() {
+        *counts.entry(goal_id.to_string()).or_insert(0) += 1;
+    }
+    tracing::info!(
+        target: "permagentd::brain",
+        goal_id = %goal_id,
+        "check cache hit: {command} ({hash})"
+    );
+    Some(cached)
 }
 
 /// Store a fresh result for (`goal_id`, `command`, `tree_hash`). Overwrites
@@ -300,36 +369,43 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = CachedCheckResult>,
 {
-    match content_fingerprint(working_dir).await {
-        Some(hash) => {
-            if let Some(cached) = lookup(goal_id, command, &hash) {
-                if let Ok(mut counts) = hit_counts().lock() {
-                    *counts.entry(goal_id.to_string()).or_insert(0) += 1;
-                }
-                tracing::info!(
-                    target: "permagentd::brain",
-                    goal_id = %goal_id,
-                    "check cache hit: {command} ({hash})"
-                );
-                return (cached, true);
-            }
-            let result = check().await;
-            // A formatter, generator or parallel worker can change inputs
-            // during a check. Do not attach its verdict to either snapshot.
-            if content_fingerprint(working_dir).await.as_ref() == Some(&hash) {
-                store(goal_id, command, &hash, result.clone());
-            }
-            (result, false)
-        }
-        None => (check().await, false),
+    let flight = in_flight(goal_id, command, working_dir);
+    let ticket = flight.arrivals.fetch_add(1, Ordering::Relaxed);
+    let mut snapshot = flight.lookup.lock().await;
+    // The first waiter after an execution takes a fresh fingerprint. Only
+    // callers queued before that lookup began can share its result.
+    if let Some(cached) = snapshot
+        .as_ref()
+        .filter(|(limit, _)| ticket < *limit)
+        .and_then(|(_, hash)| cached_verdict(goal_id, command, hash))
+    {
+        return (cached, true);
     }
+    *snapshot = None;
+    let through = flight.arrivals.load(Ordering::Relaxed);
+    let Some(hash) = content_fingerprint(working_dir).await else {
+        drop(snapshot);
+        return (check().await, false);
+    };
+    if let Some(cached) = cached_verdict(goal_id, command, &hash) {
+        *snapshot = Some((through, hash));
+        return (cached, true);
+    }
+    let result = check().await;
+    // A formatter, generator or parallel worker can change inputs during a
+    // check. Do not attach its verdict to either snapshot.
+    if content_fingerprint(working_dir).await.as_ref() == Some(&hash) {
+        store(goal_id, command, &hash, result.clone());
+    }
+    (result, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
 
     fn scratch_git_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -393,10 +469,16 @@ mod tests {
         let first = snapshot("2026-01-01T00:00:00Z");
         let second = snapshot("2026-01-02T00:00:00Z");
         assert_ne!(first, second);
-        let tracked = tracked_identity(root, &first).await.unwrap();
-        assert_eq!(tracked, tracked_identity(root, &second).await.unwrap());
+        let (depth, tracked) = tracked_identity(root, &first).await.unwrap();
+        assert_eq!(
+            (depth, tracked.clone()),
+            tracked_identity(root, &second).await.unwrap()
+        );
         let dirty = content_fingerprint(root).await.unwrap();
-        assert_eq!(Some(dirty.clone()), hash_snapshot(root, &tracked, b""));
+        assert_eq!(
+            Some(dirty.clone()),
+            hash_snapshot(root, depth, &tracked, b"")
+        );
 
         run_git(root, &["add", "lib.rs"]).await.unwrap();
         let staged = content_fingerprint(root).await.unwrap();
@@ -414,9 +496,9 @@ mod tests {
         std::fs::write(root.join("a"), b"one").unwrap();
         std::fs::write(root.join("b"), b"two").unwrap();
         assert_ne!(single, content_fingerprint(root).await.unwrap());
-        assert!(hash_snapshot(root, b"HEAD", b"missing\0").is_none());
-        assert!(hash_snapshot(root, b"HEAD", b"truncated").is_none());
-        assert!(hash_snapshot(root, b"HEAD", b"../outside\0").is_none());
+        assert!(hash_snapshot(root, 0, b"HEAD", b"missing\0").is_none());
+        assert!(hash_snapshot(root, 0, b"HEAD", b"truncated").is_none());
+        assert!(hash_snapshot(root, 0, b"HEAD", b"../outside\0").is_none());
     }
 
     #[cfg(unix)]
@@ -440,7 +522,7 @@ mod tests {
             assert_ne!(first, content_fingerprint(root).await.unwrap());
         }
         // Never alias a path that cannot be opened to a lossy replacement.
-        assert!(hash_snapshot(root, b"HEAD", b"missing-\xff\0").is_none());
+        assert!(hash_snapshot(root, 0, b"HEAD", b"missing-\xff\0").is_none());
     }
 
     #[cfg(unix)]
@@ -452,7 +534,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("file"), b"data").unwrap();
         symlink(outside.path(), root.join("linked")).unwrap();
-        assert!(hash_snapshot(root, b"HEAD", b"linked/file\0").is_none());
+        assert!(hash_snapshot(root, 0, b"HEAD", b"linked/file\0").is_none());
         assert!(content_fingerprint(root).await.is_none());
         std::fs::remove_file(root.join("linked")).unwrap();
         symlink(outside.path().join("file"), root.join("linked")).unwrap();
@@ -554,6 +636,130 @@ mod tests {
     }
 
     // ── get_or_run: the brief's three pinning tests ─────────────────────
+
+    #[tokio::test]
+    async fn nested_package_tracks_untracked_inputs_across_the_whole_repository() {
+        let repo = scratch_git_repo();
+        let root = repo.path();
+        let package = root.join("src/nested");
+        std::fs::create_dir_all(&package).unwrap();
+        let shared = root.join("fixture");
+        let local = package.join("fixture");
+        std::fs::write(&shared, "one").unwrap();
+        std::fs::write(&local, "two").unwrap();
+        let goal = "nested-package-inputs";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let check = || get_or_run(goal, "test", &package, counting_check(&calls, true));
+        assert!(!check().await.1);
+        assert!(check().await.1);
+        std::fs::write(&shared, "new").unwrap();
+        assert!(!check().await.1);
+        std::fs::write(root.join("lib.rs"), "tracked change").unwrap();
+        assert!(!check().await.1);
+        assert!(check().await.1);
+        std::fs::write(&local, "new").unwrap();
+        assert!(!check().await.1);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        clear_goal(goal);
+    }
+
+    #[tokio::test]
+    async fn concurrent_checks_share_one_execution_but_later_edits_are_observed() {
+        let repo = scratch_git_repo();
+        let goal = "concurrent-cache";
+        // Keep the gate alive to simulate another caller still returning.
+        let _flight = in_flight(goal, "test", repo.path());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let check = || get_or_run(goal, "test", repo.path(), counting_check(&calls, false));
+        let (a, b, c, d) = tokio::join!(check(), check(), check(), check());
+        assert!([a, b, c, d].iter().all(|(result, _)| !result.passed));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hit_count(goal), 3);
+        std::fs::write(repo.path().join("lib.rs"), "new content").unwrap();
+        assert!(!check().await.1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        clear_goal(goal);
+    }
+
+    /// Pause a real cache miss between its two snapshots, without a timer.
+    async fn paused_check(
+        goal: &'static str,
+        dir: &Path,
+    ) -> (
+        tokio::task::JoinHandle<(CachedCheckResult, bool)>,
+        oneshot::Sender<()>,
+    ) {
+        let (started, ready) = oneshot::channel();
+        let (release, wait) = oneshot::channel();
+        let path = dir.to_owned();
+        let task = tokio::spawn(async move {
+            get_or_run(goal, "test", &path, || async {
+                started.send(()).unwrap();
+                wait.await.unwrap();
+                CachedCheckResult { passed: true }
+            })
+            .await
+        });
+        ready.await.unwrap();
+        (task, release)
+    }
+
+    #[tokio::test]
+    async fn a_waiter_rechecks_edits_during_or_just_after_the_first_execution() {
+        for edit_during in [true, false] {
+            let repo = scratch_git_repo();
+            let goal = "concurrent-edit";
+            let (leader, release) = paused_check(goal, repo.path()).await;
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut waiter = Box::pin(get_or_run(
+                goal,
+                "test",
+                repo.path(),
+                counting_check(&calls, false),
+            ));
+            // Poll once so the waiter joins before the edit.
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(waiter.as_mut().poll(&mut cx).is_pending());
+            let edit = || std::fs::write(repo.path().join("lib.rs"), "edit").unwrap();
+            if edit_during {
+                edit();
+            }
+            release.send(()).unwrap();
+            assert_eq!(
+                leader.await.unwrap(),
+                (CachedCheckResult { passed: true }, false)
+            );
+            if !edit_during {
+                edit();
+            }
+            let verdict = timeout(Duration::from_secs(10), waiter).await.unwrap();
+            assert_eq!(verdict, (CachedCheckResult { passed: false }, false));
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            clear_goal(goal);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_check_unblocks_waiters_and_other_commands_run_independently() {
+        let repo = scratch_git_repo();
+        let goal = "concurrent-cancel";
+        let (leader, _release) = paused_check(goal, repo.path()).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let check = |cmd| get_or_run(goal, cmd, repo.path(), counting_check(&calls, false));
+        let mut waiter = Box::pin(check("test"));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(waiter.as_mut().poll(&mut cx).is_pending());
+        let independent = timeout(Duration::from_secs(10), check("lint"))
+            .await
+            .unwrap();
+        assert!(!independent.1);
+        leader.abort();
+        assert!(leader.await.unwrap_err().is_cancelled());
+        let verdict = timeout(Duration::from_secs(10), waiter).await.unwrap();
+        assert_eq!(verdict, (CachedCheckResult { passed: false }, false));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        clear_goal(goal);
+    }
 
     #[tokio::test]
     async fn same_command_in_sibling_packages_cannot_share_a_verdict() {
