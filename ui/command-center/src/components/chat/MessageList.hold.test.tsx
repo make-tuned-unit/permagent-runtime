@@ -81,13 +81,15 @@ describe('while the turn runs', () => {
     expect(container.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(0);
   });
 
-  it('shows an approval request at once', async () => {
+  it('shows an approval request at once, with the note that explains it above the card', async () => {
     const rows = toolTurn();
-    rows[1] = { ...rows[1], tool_calls: [{ id: 't1', name: 'shell', arguments: {}, live: true, awaitingApproval: true, approvalPrompt: 'Run it?' }] as ChatMessage['tool_calls'] };
+    rows[1] = { ...rows[1], liveNoteStart: 0, tool_calls: [{ id: 't1', name: 'shell', arguments: {}, live: true, awaitingApproval: true, approvalPrompt: 'Run it?' }] as ChatMessage['tool_calls'] };
     await mount(rows);
     expect(container.querySelector('[data-message-role="assistant"]')).not.toBeNull();
     expect(text()).not.toContain('first scan');
-    expect(text()).not.toContain(NOTE);
+    const bubble = container.querySelector('[data-message-role="assistant"]')!.textContent ?? '';
+    expect(bubble).toContain(NOTE);
+    expect(container.querySelector('[data-testid="assistant-work-group"]')).toBeNull();
   });
 
   it('shows a notice at once', async () => {

@@ -141,6 +141,9 @@ export interface ChatMessage {
   /** UTF-16 offset of the final answer in a live aggregate, after its most
    *  recent tool request and the paragraph break before the next segment. */
   liveAnswerStart?: number;
+  /** UTF-16 offset where the text written just before the latest tool request
+   *  begins (the previous request's `liveAnswerStart`). */
+  liveNoteStart?: number;
   /** Display-only, set by lib/chatHold.ts while a turn runs and never stored:
    *  the note written before a tool call, which only the expanded steps strip
    *  shows. The row's own `content` is emptied in that projection. */
@@ -3108,7 +3111,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
                 }
                 if (calls === m.tool_calls) return m;
                 if (addedRequest) {
-                  return { ...m, tool_calls: calls, liveAnswerStart: m.content ? m.content.length + 2 : 0 };
+                  return { ...m, tool_calls: calls, liveNoteStart: m.liveAnswerStart ?? 0, liveAnswerStart: m.content ? m.content.length + 2 : 0 };
                 }
                 return { ...m, tool_calls: calls };
               }),

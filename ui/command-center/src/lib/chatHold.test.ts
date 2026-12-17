@@ -52,7 +52,7 @@ describe('holdLiveTurn', () => {
     expect(rows[1].thinking).toBe('let me think');
   });
 
-  it('an approval in the middle of a turn shows at once, without prose', () => {
+  it('an approval shows at once, with the note written just before the call as its reason', () => {
     const live = assistant('live', 'I will delete the folder\n\nthen report', {
       tool_calls: [call('t1', { live: true, awaitingApproval: true, approvalPrompt: 'Delete?' })],
       liveAnswerStart: 'I will delete the folder'.length + 2,
@@ -60,8 +60,41 @@ describe('holdLiveTurn', () => {
     expect(ownerMustSee(live)).toBe(true);
     const { messages } = holdLiveTurn([user('u'), live], true);
     expect(messages[1].tool_calls?.[0]).toMatchObject({ awaitingApproval: true, approvalPrompt: 'Delete?' });
-    expect(messages[1].content).toBe('');
+    expect(messages[1].content).toBe('I will delete the folder');
     expect(messages[1].holdNote).toBeUndefined();
+    expect(JSON.stringify(messages)).not.toContain('then report');
+  });
+
+  it('an approval with no note shows the card as before', () => {
+    const live = assistant('live', '', { tool_calls: [call('t1', { live: true, awaitingApproval: true })], liveAnswerStart: 0 });
+    expect(holdLiveTurn([user('u'), live], true).messages[1]).toBe(live);
+  });
+
+  it('only the note of the latest call is its reason; an earlier call\'s note stays out', () => {
+    const live = assistant('live', 'first note\n\nreason for this one', {
+      tool_calls: [call('t1', { result: 'ok' }), call('t2', { live: true, awaitingApproval: true })],
+      liveNoteStart: 'first note'.length + 2, liveAnswerStart: 'first note\n\nreason for this one'.length + 2,
+    });
+    const row = holdLiveTurn([user('u'), live], true).messages[1];
+    expect(row.content).toBe('reason for this one');
+  });
+
+  it('once the approval is answered the note goes back to the strip', () => {
+    const live = assistant('live', 'I will delete the folder', {
+      tool_calls: [call('t1', { live: true, awaitingApproval: false })], liveNoteStart: 0, liveAnswerStart: 'I will delete the folder'.length + 2,
+    });
+    const row = holdLiveTurn([user('u'), live], true).messages[1];
+    expect(row).toMatchObject({ content: '', holdNote: 'I will delete the folder' });
+  });
+
+  it('an ordinary tool call keeps its note in the strip, not on screen', () => {
+    const live = assistant('live', 'checking', { tool_calls: [call('t1', { live: true })], liveNoteStart: 0, liveAnswerStart: 10 });
+    expect(holdLiveTurn([user('u'), live], true).messages[1]).toMatchObject({ content: '', holdNote: 'checking' });
+  });
+
+  it('the finished turn is laid out exactly as before (identity)', () => {
+    const rows = [user('u'), assistant('live', 'note\n\nanswer', { tool_calls: [call('t1', { result: 'ok' })], liveAnswerStart: 6 })];
+    expect(holdLiveTurn(rows, false).messages).toBe(rows);
   });
 
   it('a notice in the middle of a turn shows at once (out of credit)', () => {

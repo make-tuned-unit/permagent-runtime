@@ -77,6 +77,7 @@ export function holdLiveTurn(messages: ChatMessage[], mode: boolean | HoldMode):
     const hasCalls = (m.tool_calls?.length ?? 0) > 0;
     const visible = ownerMustSee(m);
     let note = '';
+    let lastNote = '';
     let withheld = false;
     if (hasCalls && i <= lastTool) {
       // Text up to the tool request is the note that introduced it. In a live
@@ -85,6 +86,9 @@ export function holdLiveTurn(messages: ChatMessage[], mode: boolean | HoldMode):
       const noteEnd = i === lastTool && m.liveAnswerStart !== undefined
         ? Math.max(0, m.liveAnswerStart - 2) : m.content.length;
       note = m.content.slice(0, noteEnd);
+      // The note that introduced the LATEST request is the text since the
+      // request before it; earlier notes belong to earlier calls.
+      lastNote = i === lastTool && m.liveNoteStart !== undefined ? m.content.slice(m.liveNoteStart, noteEnd) : note;
       withheld = !!m.content.slice(noteEnd).trim() || !!m.thinking?.trim();
     } else if (i < lastTool) {
       // A text-only row before a later tool call is that call's note too.
@@ -97,18 +101,26 @@ export function holdLiveTurn(messages: ChatMessage[], mode: boolean | HoldMode):
 
     const keeps = hasCalls || (m.images?.length ?? 0) > 0 || !!m.notice;
     const holdNote = hasCalls && !visible ? joinNotes(pendingNote, note) : '';
+    // A call parked for the owner's approval: the note written just before it
+    // is the reason for the request, so it shows with the card.
+    const approvalNote = hasCalls && (m.tool_calls ?? []).some(tc => tc.awaitingApproval === true)
+      ? joinNotes(pendingNote, lastNote) : '';
     if (hasCalls) pendingNote = '';
     if (!keeps) {
       // Text-only prose has nothing the owner may see: the row is not drawn.
       changed = true;
       continue;
     }
-    if (!m.content && !m.thinking && !m.context_attached && !m.holdNote && !holdNote.trim()) {
+    if (approvalNote.trim() && approvalNote === m.content && !m.thinking && !m.context_attached && !m.holdNote) {
+      out.push(m);
+      continue;
+    }
+    if (!approvalNote.trim() && !m.content && !m.thinking && !m.context_attached && !m.holdNote && !holdNote.trim()) {
       out.push(m);
       continue;
     }
     changed = true;
-    const row: ChatMessage = { ...m, content: '', thinking: undefined, context_attached: undefined };
+    const row: ChatMessage = { ...m, content: approvalNote.trim() ? approvalNote : '', thinking: undefined, context_attached: undefined };
     if (holdNote.trim()) row.holdNote = holdNote; else delete row.holdNote;
     out.push(row);
   }

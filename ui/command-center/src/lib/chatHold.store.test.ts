@@ -108,7 +108,7 @@ it('a notice in the middle of a turn shows at once', async () => {
   expect(drawn()).toEqual([]);
 });
 
-it('an approval in the middle of a turn shows at once, without the prose', async () => {
+it('an approval shows at once with its reason; text after it is held again, and the note returns to the strip once answered', async () => {
   const s = await connect();
   s.emit(text('I will remove the folder'));
   s.emit(frame({ type: 'toolConfirmationRequest', id: 't9', prompt: 'Remove it?' }));
@@ -116,7 +116,22 @@ it('an approval in the middle of a turn shows at once, without the prose', async
   s.emit(frame({ type: 'toolConfirmationRequest', id: 't9', prompt: 'Remove it?' }));
   const row = view().find(m => m.id === 'live')!;
   expect(row.tool_calls?.[0]).toMatchObject({ id: 't9', awaitingApproval: true });
+  expect(row.content).toBe('I will remove the folder');
+  s.emit(text('while you decide'));
+  expect(JSON.stringify(view())).not.toContain('while you decide');
+  s.emit(toolResponse('t9'));
+  const after = view().find(m => m.id === 'live')!;
+  expect(after.content).toBe('');
+  expect(after.holdNote).toBe('I will remove the folder');
+});
+
+it('a note before an ordinary tool call never shows on screen', async () => {
+  const s = await connect();
+  s.emit(text('checking the scanner'));
+  s.emit(toolRequest('t1'));
+  const row = view().find(m => m.id === 'live')!;
   expect(row.content).toBe('');
+  expect(row.holdNote).toBe('checking the scanner');
 });
 
 it('a Finish replayed from an EARLIER request does not release the running turn', async () => {
