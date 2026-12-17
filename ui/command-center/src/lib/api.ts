@@ -2143,6 +2143,11 @@ export const api = {
   getSession: (id: string, signal?: AbortSignal) =>
     apiFetch<Session>(`/api/sessions/${encodeURIComponent(id)}`, { signal }),
 
+  /** Whether a turn is running in the session: GET /api/sessions/{id}/active.
+   *  Light (no conversation), for polling. */
+  getSessionActivity: (id: string) =>
+    apiFetch<{ active_request_ids: string[] }>(`/api/sessions/${encodeURIComponent(id)}/active`),
+
   /** Parent + child cost rollup — GET /api/sessions/{id}/cost */
   getSessionCost: (id: string) =>
     apiFetch<SessionCostRollup>(`/api/sessions/${encodeURIComponent(id)}/cost`),

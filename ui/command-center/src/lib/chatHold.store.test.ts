@@ -263,7 +263,7 @@ describe('opening a chat while a turn runs on another device', () => {
   function open(conversation: object[], extra: object = {}) {
     store.setState({
       chatSessionId: 'session', isStreaming: false, _streamingMessageId: null, _activeRequestId: null, chatMessages: [],
-      chatActiveKnown: false, _holdAttachPending: false, _holdShown: {}, chatHistoryLoaded: false, _holdOutageReleased: false,
+      chatActiveKnown: false, _holdAttachPending: false, _holdShown: {}, chatHistoryLoaded: false, _holdOutageReleased: false, _lastEventSessionId: 'session',
       loadSkills: vi.fn(), loadProposals: vi.fn(), loadSessionMessages: realLoad,
     });
     vi.spyOn(api, 'getSession').mockResolvedValue({ id: 'session', updated_at: fresh, conversation, ...extra } as never);
@@ -317,27 +317,6 @@ describe('opening a chat while a turn runs on another device', () => {
     expect(drawn()).toEqual(['Already shown']);
   });
 
-  it('a frame with an unknown request id after the replay is a running turn, until its Finish', async () => {
-    open([U, ANSWER], { active_request_ids: [] });
-    await store.getState().loadSessionMessages('session');
-    vi.stubGlobal('EventSource', Stream);
-    vi.spyOn(api, 'sessionEventsUrl').mockResolvedValue('http://test/');
-    await store.getState().connectSession('session');
-    const s = current();
-    s.emit({ type: 'ActiveRequests', request_ids: [] });
-    s.emit({ ...text('replayed old words'), request_id: 'req-old' }); // replay: before the first heartbeat
-    expect(store.getState().isStreaming).toBe(false);
-    s.emit({ type: 'Ping' });
-    s.emit({ ...text('words from the phone'), request_id: 'req-phone' });
-    expect(store.getState().isStreaming).toBe(true);
-    expect(drawn()).toEqual(['It is running now.']); // already shown, stays; the phone's words are held
-    s.emit({ ...finish('req-phone'), request_id: 'req-phone' });
-    expect(store.getState().isStreaming).toBe(false);
-    // A late frame of the finished request is not a new turn.
-    s.emit({ ...text('late'), request_id: 'req-phone' });
-    expect(store.getState().isStreaming).toBe(false);
-  });
-
   it('a request that just finished is not adopted again from ActiveRequests or a session read', async () => {
     const s = await connect();
     s.emit(finish('req-1'));
@@ -354,7 +333,7 @@ it('a held turn whose stream went silent is ended when the daemon says it is ove
   const s = await connect();
   s.emit(text('the whole answer'));
   expect(drawn()).toEqual([]);
-  const getSession = vi.spyOn(api, 'getSession').mockResolvedValue({ id: 'session', active_request_ids: [], conversation: [] } as never);
+  const getSession = vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: [] });
   await vi.advanceTimersByTimeAsync(14_000);
   expect(getSession).not.toHaveBeenCalled(); // frames were recent enough
   store.setState({ connectionStatus: 'connected' });
@@ -362,6 +341,26 @@ it('a held turn whose stream went silent is ended when the daemon says it is ove
   expect(getSession).toHaveBeenCalled();
   expect(store.getState().isStreaming).toBe(false);
   expect(drawn()).toEqual(['the whole answer']);
+});
+
+it('the backstop never ends our own turn while its reply POST is still in flight', async () => {
+  vi.useFakeTimers();
+  const s = await connect();
+  s.emit(text('words'));
+  store.setState({ _activeRequestId: null }); // request id not returned yet
+  const activity = vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: [] });
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(activity).not.toHaveBeenCalled();
+  expect(store.getState().isStreaming).toBe(true);
+});
+
+it('an Error with no request id does not mark any request finished', async () => {
+  const s = await connect();
+  store.setState({ _activeRequestId: 'req-err-x' });
+  s.emit({ type: 'Error', error: 'Client too far behind' });
+  expect(store.getState().isStreaming).toBe(false);
+  s.emit({ type: 'ActiveRequests', request_ids: ['req-err-x'] });
+  expect(store.getState().isStreaming).toBe(true);
 });
 
 it('an Error ends the hold and shows the text so far beside the error', async () => {

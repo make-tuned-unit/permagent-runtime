@@ -1250,8 +1250,6 @@ function recentlyFinished(id: string): boolean {
 /** When the last frame (a heartbeat included) arrived on the open stream. */
 let _lastFrameAt = Date.now();
 export function lastSessionFrameAt(): number { return _lastFrameAt; }
-/** The stream has delivered its replay: the daemon's first heartbeat follows it. */
-let _replayDone = false;
 
 /** Adopt a turn running in this session that this window did not start: hold it
  *  from this very update. Text already on screen is never taken back. */
@@ -2891,20 +2889,14 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     }
   },
 
-  /** Load messages from a session's conversation history.
-   *
-   *  Failure honesty (C8): only a 404 — the session genuinely no longer
-   *  exists — disowns the stored session id. Every other failure (daemon
-   *  hiccup, network) is transient: the id is KEPT and the error surfaces
-   *  inline via sessionLoadError (MessageList renders it with a Retry —
-   *  the #568 lesson), instead of silently discarding a working session and
-   *  leaving connectSession running against a disowned id. */
   checkTurnStillRunning: async () => {
     const st = get();
     const sid = st.chatSessionId;
-    if (!sid || !st.isStreaming) return;
+    // While our own reply POST is still in flight the request may not be
+    // registered yet (the ActiveRequests handler makes the same exception).
+    if (!sid || !st.isStreaming || !st._activeRequestId) return;
     let ids: string[] | undefined;
-    try { ids = (await api.getSession(sid)).active_request_ids; } catch { return; }
+    try { ids = (await api.getSessionActivity(sid)).active_request_ids; } catch { return; }
     const now = get();
     if (!Array.isArray(ids) || now.chatSessionId !== sid || !now.isStreaming) return;
     const running = ids.filter(id => !recentlyFinished(id));
@@ -2918,6 +2910,14 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     void get().loadSessionMessages(sid, { retainMessageId: finishedMessageId });
   },
 
+  /** Load messages from a session's conversation history.
+   *
+   *  Failure honesty (C8): only a 404 — the session genuinely no longer
+   *  exists — disowns the stored session id. Every other failure (daemon
+   *  hiccup, network) is transient: the id is KEPT and the error surfaces
+   *  inline via sessionLoadError (MessageList renders it with a Retry —
+   *  the #568 lesson), instead of silently discarding a working session and
+   *  leaving connectSession running against a disowned id. */
   loadSessionMessages: async (sessionId: string, opts?: { quiet?: boolean; retainMessageId?: string | null }) => {
     // quiet = the live-sync poll (liveSessionSync.ts): a background re-read of
     // the open session that must not flash the loading state, surface a
@@ -3053,16 +3053,6 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     }
     if (data.type !== 'Message') streamBuffer.flush();
     _lastFrameAt = Date.now();
-    if (data.type === 'Ping') _replayDone = true; // the heartbeat starts after the replay
-    {
-      // A turn started elsewhere (phone, watch) on this session: its frames carry
-      // a request id this window never heard of. Treat it as running until its
-      // Finish or Error, so its notes are held rather than drawn and folded.
-      const rid = (data as { request_id?: unknown }).request_id;
-      if (_replayDone && typeof rid === 'string' && rid && !get().isStreaming
-        && data.type !== 'Finish' && data.type !== 'Error' && data.type !== 'ActiveRequests' && data.type !== 'Ping'
-        && !recentlyFinished(rid)) set(adoptRunningTurn(get(), rid));
-    }
 
     switch (data.type) {
       case 'ActiveRequests': {
@@ -3219,7 +3209,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       }
       case 'Error': {
         if (isStaleTerminalFrame(data, get())) break;
-        noteRequestFinished((data as { request_id?: unknown }).request_id ?? get()._activeRequestId);
+        noteRequestFinished((data as { request_id?: unknown }).request_id); // an Error without one names no request
         const errMsg = (data as { type: string; error: string }).error;
         set(s => ({
           isStreaming: false,
@@ -3607,7 +3597,6 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
 
   connectSession: async (sessionId: string) => {
     streamBuffer.flush();
-    _replayDone = false;
     _lastFrameAt = Date.now();
     const epoch = ++_sseConnectEpoch;
     const state = get();
@@ -3623,7 +3612,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // reset it when this connection targets a different session than the one
     // the cursor was recorded against.
     if (state._lastEventSessionId !== sessionId) {
-      set({ _lastEventId: null, _lastEventSessionId: sessionId, chatActiveKnown: false, _holdAttachPending: false });
+      set({ _lastEventId: null, _lastEventSessionId: sessionId, chatActiveKnown: false });
     }
 
     set({ connectionStatus: 'connecting' });

@@ -91,8 +91,16 @@ export function holdLiveTurn(messages: ChatMessage[], mode: boolean | HoldMode, 
     const n = shown[m.id];
     if (n !== undefined) {
       const rest = m.content.slice(n);
-      if (rest.trim()) held.add(m.id);
-      if (rest) { changed = true; out.push({ ...m, content: m.content.slice(0, n) }); } else out.push(m);
+      if (rest.trim() || m.thinking?.trim()) held.add(m.id);
+      // Shown text must not fold into the strip when the next tool call comes
+      // (`holdVisible`); reasoning is not part of what was shown.
+      const keepOnScreen = (m.tool_calls?.length ?? 0) > 0 && n > 0 && !!m.content.slice(0, n).trim();
+      if (rest || m.thinking || (keepOnScreen && !m.holdVisible)) {
+        changed = true;
+        const row: ChatMessage = { ...m, content: m.content.slice(0, n), thinking: undefined };
+        if (keepOnScreen) row.holdVisible = true;
+        out.push(row);
+      } else out.push(m);
       continue;
     }
     const hasCalls = (m.tool_calls?.length ?? 0) > 0;

@@ -27,6 +27,10 @@ export async function syncOpenSessionOnce(): Promise<void> {
   // another device) is read here, and the read says whether it is still running.
   if (!sid || s._streamingMessageId || !s.chatHistoryLoaded) return;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  // A turn only adopted from elsewhere: ask the light endpoint whether it is
+  // still running (this ends it and reloads the rows when it is over). Full
+  // reads are for rows.
+  if (s.isStreaming) { await s.checkTurnStillRunning(); return; }
   await s.loadSessionMessages(sid, { quiet: true });
 }
 

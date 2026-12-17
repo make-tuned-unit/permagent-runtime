@@ -195,6 +195,21 @@ describe('streaming does not re-parse the whole transcript', () => {
     expect(row.textContent).toContain('Ada');
   });
 
+  it('on the normal held path a delta draws nothing, parses nothing and writes no scroll position', async () => {
+    hoisted.store.setState({ _holdShown: {} });
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    const writes = s.writes.length;
+    markdownParses.length = 0;
+    await streamDelta('lo');
+    await streamDelta(' there');
+    flushFrames();
+    expect(markdownParses).toEqual([]);
+    expect(s.writes.length).toBe(writes);
+    expect(container.textContent).not.toContain('Hello there');
+  });
+
   it('a delta re-renders only the message that changed', async () => {
     await mountWithStream();
     const assistantBubbles = SETTLED.filter(m => m.role === 'assistant').length + 1;
@@ -338,14 +353,14 @@ describe('autoscroll re-engages on the reader\'s own acts', () => {
     expect(container.textContent).not.toContain('Jump to latest');
   });
 
-  it('reader scrolled up, then a new turn starts streaming: pinned again', async () => {
+  it('reader scrolled up, then this window starts a new turn: pinned again', async () => {
     await mountWithStream();
     const s = instrumentScroller();
     flushFrames();
     await act(async () => { hoisted.store.setState({ isStreaming: false }); });
     await scrollReaderUp(s);
 
-    await act(async () => { hoisted.store.setState({ isStreaming: true }); });
+    await act(async () => { hoisted.store.setState({ isStreaming: true, _streamingMessageId: 'live' }); });
     flushFrames();
     expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
     expect(container.textContent).not.toContain('Jump to latest');

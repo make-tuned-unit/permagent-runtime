@@ -23,20 +23,23 @@ export { isRenderableChatMessage, turnSlotKeys, toolSnapshot } from './chatTimel
  *  line or two off the bottom is following the stream, not browsing history. */
 const BOTTOM_SLACK_PX = 60;
 
-/** Exported pure for the autoscroll regression test: jsdom reports every box as
- *  0x0, so the decision has to be testable apart from a real scroll container. */
-/** What a screen reader should hear for markdown: the words, not the marks. */
+/** What a screen reader should hear for markdown: the words, not the marks.
+ *  Emphasis marks go; an underscore or asterisk inside a word (`snake_case`) stays. */
 export function plainText(markdown: string): string {
   return markdown
     .replace(/```[^\n]*\n?/g, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
-    .replace(/(\*\*|__|\*|_|`|~~)/g, '')
+    .replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+    .replace(/(?<![A-Za-z0-9])([*_])(?=\S)(.+?)(?<=\S)\1(?![A-Za-z0-9])/g, '$2')
+    .replace(/`/g, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
+/** Exported pure for the autoscroll regression test: jsdom reports every box as
+ *  0x0, so the decision has to be testable apart from a real scroll container. */
 export function isAtBottom(box: { scrollHeight: number; scrollTop: number; clientHeight: number }): boolean {
   return box.scrollHeight - box.scrollTop - box.clientHeight < BOTTOM_SLACK_PX;
 }
@@ -138,7 +141,6 @@ export function MessageList() {
   const selfScrollTop = useRef<number | null>(null);
   const pinFrame = useRef<number | null>(null);
   // The session whose reader was placed at the start of a long answer.
-  const anchoredFor = useRef<string | null>(null);
   const engagedFor = useRef<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
@@ -249,19 +251,22 @@ export function MessageList() {
   // starting (isStreaming false -> true), and the list mounting with history.
   // Before this, only scrolling back to the bottom or the pill re-armed the pin,
   // so one stray scroll event left every later reply below the fold.
-  useEffect(() => { anchoredFor.current = null; engage(); }, [chatSendNonce, engage]);
+  useEffect(() => { engage(); }, [chatSendNonce, engage]);
   // Said once: the live region is emptied after it has had time to be read.
   useEffect(() => {
     if (!announcement) return;
     const timer = setTimeout(() => setAnnouncement(''), 15_000);
     return () => clearTimeout(timer);
   }, [announcement]);
+  const ownTurn = useRef(false);
+  ownTurn.current = !!useCommandCenter(s => s._streamingMessageId);
   const wasStreaming = useRef(isStreaming);
   useEffect(() => {
     if (isStreaming && !wasStreaming.current) {
-      anchoredFor.current = null;
       setAnnouncement('');
-      engage();
+      // Follow the end for this window's own turn only: a turn adopted from the
+      // 10 s poll (started elsewhere) must not pull a reader who scrolled up.
+      if (ownTurn.current) engage();
     }
     wasStreaming.current = isStreaming;
   }, [isStreaming, engage]);
@@ -311,7 +316,6 @@ export function MessageList() {
     el.scrollTop = top;
     selfScrollTop.current = el.scrollTop;
     pinnedSize.current = null;
-    anchoredFor.current = chatSessionId;
     autoScrollRef.current = false;
     setAutoScroll(false);
     setShowJump(true);

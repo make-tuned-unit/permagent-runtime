@@ -12,7 +12,7 @@ vi.mock('../../lib/useVoices', () => ({ useVoicePreview: () => ({ preview: vi.fn
 vi.mock('./DeferredMarkdown', () => ({ DeferredMarkdown: ({ content }: { content: string }) => <span>{content}</span> }));
 
 import { useCommandCenter as store, type ChatMessage } from '../../lib/store';
-import { MessageList, answerRevealTop } from './MessageList';
+import { MessageList, answerRevealTop, plainText } from './MessageList';
 import { space } from '../../styles/tokens';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -223,6 +223,21 @@ describe('scrolling when the answer arrives', () => {
     } finally { restore(); }
   });
 
+  it('a turn adopted from the poll (started elsewhere) does not pull a reader who scrolled up', async () => {
+    await mount([toolTurn()[0]], false);
+    const { el, sc, restore } = layout(200);
+    try {
+      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      sc.top = 100;
+      await act(async () => { el.dispatchEvent(new Event('scroll')); });
+      sc.writes.length = 0;
+      await act(async () => { store.setState({ isStreaming: true, _streamingMessageId: null, _activeRequestId: 'req-elsewhere' }); });
+      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      expect(sc.writes).toEqual([]);
+      expect(sc.top).toBe(100);
+    } finally { restore(); }
+  });
+
   it('a short answer is left to the ordinary pin to the bottom', async () => {
     await mount(toolTurn());
     const { sc, restore } = layout(120);
@@ -248,6 +263,12 @@ describe('scrolling when the answer arrives', () => {
       expect(sc.writes).toEqual([]);
       expect(sc.top).toBe(100);
     } finally { restore(); }
+  });
+});
+
+describe('plainText', () => {
+  it('drops emphasis marks but keeps underscores and asterisks inside words', () => {
+    expect(plainText('**bold** and _soft_ and snake_case_name and 2*3')).toBe('bold and soft and snake_case_name and 2*3');
   });
 });
 

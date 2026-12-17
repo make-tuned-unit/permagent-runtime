@@ -14,13 +14,14 @@ vi.stubGlobal('localStorage', {
   clear: () => {},
 });
 
-const { getSession, sessionEventsUrl } = vi.hoisted(() => ({
+const { getSession, getSessionActivity, sessionEventsUrl } = vi.hoisted(() => ({
   getSession: vi.fn(),
+  getSessionActivity: vi.fn(),
   sessionEventsUrl: vi.fn(() => Promise.resolve('http://x/events')),
 }));
 
 vi.mock('./api', () => ({
-  api: { getSession, sessionEventsUrl, getSessions: vi.fn(() => Promise.resolve([])) },
+  api: { getSession, getSessionActivity, sessionEventsUrl, getSessions: vi.fn(() => Promise.resolve([])) },
   apiFetch: vi.fn(),
   extractText: (m: { content: { type: string; text?: string }[] }) =>
     m.content.filter(c => c.type === 'text').map(c => c.text).join(''),
@@ -82,16 +83,22 @@ describe('live session sync', () => {
     expect(getSession).not.toHaveBeenCalled();
   });
 
-  it('reads a turn this window only adopted (started elsewhere), and ends it when the daemon says it is over', async () => {
+  it('asks the light endpoint about a turn this window only adopted, and ends it when it is over', async () => {
     getSession.mockResolvedValue(session([msg('a', 'user', 'hi')]));
     await useCommandCenter.getState().switchToSession('s1');
     useCommandCenter.setState({ isStreaming: true, _streamingMessageId: null, _activeRequestId: 'req-elsewhere' });
     getSession.mockClear();
+    getSessionActivity.mockResolvedValue({ active_request_ids: ['req-elsewhere'] });
+    await syncOpenSessionOnce();
+    expect(getSessionActivity).toHaveBeenCalledTimes(1);
+    expect(getSession).not.toHaveBeenCalled(); // no conversation pulled while it runs
+    expect(useCommandCenter.getState().isStreaming).toBe(true);
+
+    getSessionActivity.mockResolvedValue({ active_request_ids: [] });
     getSession.mockResolvedValue({ ...session([msg('a', 'user', 'hi'), msg('b', 'assistant', 'done')]), active_request_ids: [] });
     await syncOpenSessionOnce();
-    expect(getSession).toHaveBeenCalled();
+    await vi.waitFor(() => expect(useCommandCenter.getState().chatMessages.map(m => m.content)).toEqual(['hi', 'done']));
     expect(useCommandCenter.getState().isStreaming).toBe(false);
-    expect(useCommandCenter.getState().chatMessages.map(m => m.content)).toEqual(['hi', 'done']);
   });
 
   it('reopening a session reloads it from the hub (server-side truncation shows)', async () => {

@@ -100,6 +100,15 @@ describe('holdLiveTurn', () => {
     expect(holdLiveTurn(rows, false).messages).toBe(rows);
   });
 
+  it('shown text on a tool row never folds into the strip, and its reasoning stays hidden', () => {
+    const live = assistant('live', 'shown note\n\nnew words', {
+      thinking: 'new reasoning', tool_calls: [call('t1', { live: true })], liveNoteStart: 0, liveAnswerStart: 'shown note'.length + 2,
+    });
+    const row = holdLiveTurn([user('u'), live], true, { live: 'shown note'.length }).messages[1];
+    expect(row).toMatchObject({ content: 'shown note', holdVisible: true });
+    expect(row.thinking).toBeUndefined();
+  });
+
   it('a notice in the middle of a turn shows at once (out of credit)', () => {
     const live = assistant('live', 'partial words', { notice: { kind: 'out_of_credit', text: 'Out of credit' } as never });
     const { messages } = holdLiveTurn([user('u'), live], true);
