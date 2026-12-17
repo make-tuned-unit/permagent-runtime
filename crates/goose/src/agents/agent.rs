@@ -3765,24 +3765,15 @@ impl Agent {
     /// close it for good), and a session with no budget task yet is simply
     /// "not now", not an error. A snapshot that cannot be read denies it.
     pub async fn prewarm_gate_open(&self, session_id: &str) -> Result<bool> {
-        use crate::agents::platform_extensions::orchestrator::{
-            spend_snapshot, SpendSnapshotError,
-        };
         let pool = self.config.session_manager.pool_clone().await?;
-        let snapshot = match spend_snapshot(&pool, session_id).await {
-            Ok(snapshot) => snapshot,
-            Err(SpendSnapshotError::MissingTaskIdentity(_)) => return Ok(false),
-            Err(error) => return Err(error.into()),
-        };
-        let verdict = crate::cost_router::budget::budget_verdict(
-            snapshot.task_spent_usd,
-            snapshot.session_spent_usd,
-            &crate::cost_router::budget::load_budget_config(),
-        );
-        Ok(crate::cost_router::budget::prewarm_allowed(&verdict))
+        crate::agents::reply_parts::prewarm_budget_gate(&pool, session_id).await
     }
 
-    pub async fn prewarm_prompt_cache(&self, session_id: &str) -> Result<Option<Usage>> {
+    pub async fn prewarm_prompt_cache(
+        &self,
+        session_id: &str,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<Usage>> {
         let provider = self.provider().await?;
         if !self.prewarm_gate_open(session_id).await? {
             return Ok(None);
@@ -3830,6 +3821,7 @@ impl Agent {
             &context.system_prompt,
             &masked,
             &context.tools,
+            cancel,
         )
         .await?;
         Ok(usage.map(|u| u.usage))
@@ -11841,7 +11833,7 @@ mod prewarm_wiring_tests {
     /// The prewarm must go through the spend gate: losing the call would turn an
     /// optional, budgeted request into an unconditional one.
     #[test]
-    fn the_prewarm_gate_checks_the_budget_band_and_the_prewarm_checks_the_gate() {
+    fn the_prewarm_checks_the_budget_gate_and_the_gate_reads_the_session_pool() {
         let source = include_str!("agent.rs");
         let end = source
             .find(concat!("#[cfg(test)]", "\nmod prewarm_wiring_tests"))
@@ -11849,13 +11841,13 @@ mod prewarm_wiring_tests {
         let production = &source[..end];
         assert_eq!(
             production
-                .matches(concat!("prewarm_", "allowed(&verdict)"))
+                .matches(concat!("self.prewarm_gate_", "open(session_id)"))
                 .count(),
             1
         );
         assert_eq!(
             production
-                .matches(concat!("self.prewarm_gate_", "open(session_id)"))
+                .matches(concat!("prewarm_budget_", "gate(&pool, session_id)"))
                 .count(),
             1
         );

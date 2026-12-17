@@ -56,22 +56,59 @@ pub fn is_haiku_5_5(model_name: &str) -> bool {
     matches!(bare, "claude-haiku-5-5" | "claude-haiku-5.5")
 }
 
-/// Models that return a 400 for a configured temperature, top_p or top_k:
-/// Sonnet 5.5, Haiku 5.5, Opus 5.5 and the Fable 5.x line.
-pub fn rejects_sampling_params(model_name: &str) -> bool {
+/// A model id reduced to its bare name: lower case, no routing path, no
+/// `us.`/`eu.`/`apac.`/`global.` or `anthropic.` prefix, no `-v1:0` or `@version`
+/// suffix and no `-YYYYMMDD` date.
+fn bare_claude_name(model_name: &str) -> String {
     let lower = model_name.to_ascii_lowercase();
-    let bare = lower.rsplit('/').next().unwrap_or(&lower);
-    let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
-    matches!(
-        bare,
-        "claude-sonnet-5-5"
-            | "claude-sonnet-5.5"
-            | "claude-haiku-5-5"
-            | "claude-haiku-5.5"
-            | "claude-opus-5-5"
-            | "claude-opus-5.5"
-    ) || bare.starts_with("claude-fable-5")
-        || bare.starts_with("fable-5")
+    let mut name = lower.rsplit('/').next().unwrap_or(&lower).to_string();
+    for prefix in ["us.", "eu.", "apac.", "global."] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            name = rest.to_string();
+            break;
+        }
+    }
+    if let Some(rest) = name.strip_prefix("anthropic.") {
+        name = rest.to_string();
+    }
+    if let Some((head, _)) = name.split_once('@') {
+        name = head.to_string();
+    }
+    if let Some(head) = name.strip_suffix("-v1:0") {
+        name = head.to_string();
+    }
+    if let Some((head, tail)) = name.rsplit_once('-') {
+        if tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_digit()) {
+            name = head.to_string();
+        }
+    }
+    name
+}
+
+/// Models that return a 400 for a configured temperature, top_p or top_k:
+/// Fable 5.x, Mythos 5.x, Opus 5 and 5.5, Opus 4.7 and 4.8, Sonnet 5 and 5.5,
+/// Haiku 5.5. Opus 4.6, Sonnet 4.6, Haiku 4.5 and older accept them.
+pub fn rejects_sampling_params(model_name: &str) -> bool {
+    let name = bare_claude_name(model_name);
+    let is = |family: &str| {
+        name == family
+            || name
+                .strip_prefix(family)
+                .is_some_and(|rest| rest.starts_with(['-', '.']))
+    };
+    [
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-opus-4-7",
+        "claude-opus-4.7",
+        "claude-opus-4-8",
+        "claude-opus-4.8",
+    ]
+    .iter()
+    .any(|family| is(family))
 }
 
 fn note_sampling_dropped(model_name: &str) {
@@ -142,12 +179,13 @@ pub fn without_voice_latency(config: &ModelConfig) -> ModelConfig {
     out
 }
 
-/// True when a failed request's error text says the endpoint refused the
-/// thinking field, so the turn can be retried once without `between_tools`.
+/// True when a failed request's error text names the thinking-off field
+/// itself (`between_tools`, `thinking.type`), so the turn can be retried once
+/// without it. Other 400s, including a bad thinking block in the history, do
+/// not match.
 pub fn is_between_tools_rejection(error_text: &str) -> bool {
     let lower = error_text.to_ascii_lowercase();
-    (lower.contains("between_tools") || lower.contains("thinking"))
-        && (lower.contains("400") || lower.contains("invalid") || lower.contains("bad request"))
+    lower.contains("between_tools") || lower.contains("thinking.type")
 }
 
 /// Exact Claude Sonnet 5.5 identity, with the vendor prefixes the other
@@ -3670,6 +3708,10 @@ mod tests {
         assert!(is_between_tools_rejection(
             "status: 400 invalid_request_error between_tools is not supported"
         ));
+        // A 400 about something else is not this.
+        assert!(!is_between_tools_rejection(
+            "400 invalid_request_error: messages.3.content.0: thinking block signature invalid"
+        ));
         assert!(!is_between_tools_rejection("rate limited (429)"));
         assert!(!is_between_tools_rejection("500 internal error"));
     }
@@ -3697,5 +3739,44 @@ mod tests {
         let payload = create_request(&older, "system", &[Message::user().with_text("hi")], &[])?;
         assert!(payload.get("temperature").is_some());
         Ok(())
+    }
+
+    #[test]
+    fn sampling_rejection_follows_the_model_in_every_id_form() {
+        let rejecting = [
+            "claude-fable-5-1",
+            "claude-mythos-5",
+            "claude-opus-5",
+            "claude-opus-5-5",
+            "claude-opus-4-7",
+            "claude-opus-4.8",
+            "claude-sonnet-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            // Prefixes, dates and suffixes are normalized away.
+            "anthropic.claude-sonnet-5-5",
+            "us.anthropic.claude-opus-5-5-v1:0",
+            "global.anthropic.claude-haiku-5-5",
+            "eu.anthropic.claude-fable-5-1-v1:0",
+            "claude-opus-5-5-20261201",
+            "claude-sonnet-5@20261201",
+            "vertex/claude-opus-4-8",
+        ];
+        for model in rejecting {
+            assert!(rejects_sampling_params(model), "{model}");
+        }
+        let accepting = [
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-haiku-4-5",
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-4-5",
+            "claude-3-5-sonnet-20241022",
+            "us.anthropic.claude-sonnet-4-6-v1:0",
+            "gpt-5",
+        ];
+        for model in accepting {
+            assert!(!rejects_sampling_params(model), "{model}");
+        }
     }
 }

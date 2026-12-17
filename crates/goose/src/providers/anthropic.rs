@@ -69,23 +69,80 @@ pub struct AnthropicProvider {
     name: String,
     custom_models: Option<Vec<String>>,
     skip_canonical_filtering: bool,
-    /// Set when this endpoint refused `thinking: between_tools`; later voice
-    /// turns on this provider then go without it instead of failing.
-    #[serde(skip)]
-    between_tools_rejected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Anthropic's own API host. A host match only; the caller resolved the URL.
+pub(crate) fn is_first_party_anthropic_host(host: Option<&str>) -> bool {
+    host.is_some_and(|h| h.eq_ignore_ascii_case("api.anthropic.com"))
+}
+
+/// How long an endpoint that refused `between_tools` is left alone before it
+/// is tried again (a gateway gets upgraded; do not remember it forever).
+const BETWEEN_TOOLS_REMEMBER_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+type RejectedMap =
+    std::sync::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>;
+
+fn between_tools_rejections() -> &'static RejectedMap {
+    static MAP: std::sync::OnceLock<RejectedMap> = std::sync::OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+/// Whether this (endpoint, model) is currently remembered as refusing
+/// `between_tools`.
+pub(crate) fn between_tools_remembered(
+    host: Option<&str>,
+    model: &str,
+    now: std::time::Instant,
+) -> bool {
+    let mut map = between_tools_rejections()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = (host.unwrap_or_default().to_string(), model.to_string());
+    match map.get(&key) {
+        Some(at) if now.saturating_duration_since(*at) < BETWEEN_TOOLS_REMEMBER_FOR => true,
+        Some(_) => {
+            map.remove(&key);
+            false
+        }
+        None => false,
+    }
+}
+
+/// Remember that this (endpoint, model) refused `between_tools`. Called only
+/// once the same request WITHOUT it has succeeded, so a bad request that merely
+/// mentions thinking cannot switch the feature off. Logs once, when first set.
+pub(crate) fn remember_between_tools_rejected(
+    host: Option<&str>,
+    model: &str,
+    now: std::time::Instant,
+) {
+    let mut map = between_tools_rejections()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = (host.unwrap_or_default().to_string(), model.to_string());
+    if map.insert(key, now).is_none() {
+        tracing::warn!(
+            host = host.unwrap_or("unknown"),
+            model,
+            "endpoint refused thinking between_tools; voice turns go without it for 10 minutes"
+        );
+    }
 }
 
 impl AnthropicProvider {
     /// The request config for this call: a spoken turn on Sonnet 5.5 gets
     /// thinking off, applied here per request and never stored in the session's
-    /// config, so typed turns are unchanged.
+    /// config, so typed turns are unchanged. An endpoint that is remembered as
+    /// refusing it (see [`remember_between_tools_rejected`]) gets the plain one.
     fn request_config(&self, model_config: &ModelConfig, session_id: &str) -> ModelConfig {
         let voice = crate::events::voice_origin::is_voice_turn(session_id);
         let config = voice_latency_config(model_config, voice);
-        if self
-            .between_tools_rejected
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if between_tools_remembered(
+            self.api_client.endpoint_host().as_deref(),
+            &model_config.model_name,
+            std::time::Instant::now(),
+        ) {
             return without_voice_latency(&config);
         }
         config
@@ -99,11 +156,44 @@ impl AnthropicProvider {
             == Some(&serde_json::json!("between_tools"))
     }
 
-    /// True only for Anthropic's own API (the built-in provider, not a custom
-    /// endpoint or gateway that reuses this engine).
+    /// True only for Anthropic's own API: decided by the resolved base URL's
+    /// host, so a custom provider pointed at `api.anthropic.com` qualifies and
+    /// any gateway does not, whatever the provider is called.
     fn is_first_party_endpoint(&self) -> bool {
-        self.name == ANTHROPIC_PROVIDER_NAME
-            && self.api_client.endpoint_host().as_deref() == Some("api.anthropic.com")
+        is_first_party_anthropic_host(self.api_client.endpoint_host().as_deref())
+    }
+
+    /// The streaming request body for this call.
+    fn stream_payload(
+        &self,
+        model_config: &ModelConfig,
+        session_id: &str,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<(ModelConfig, Value), ProviderError> {
+        let sent = self.request_config(model_config, session_id);
+        let ttl = cache_ttl(&sent);
+        let mut payload = create_request_split(&sent, system, messages, tools, &[], ttl)?;
+        payload
+            .as_object_mut()
+            .unwrap()
+            .insert("stream".to_string(), Value::Bool(true));
+        Ok((sent, payload))
+    }
+
+    /// The zero-output prewarm body for this call.
+    fn prewarm_payload(
+        &self,
+        model_config: &ModelConfig,
+        session_id: &str,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<(ModelConfig, Value), ProviderError> {
+        let sent = self.request_config(model_config, session_id);
+        let payload = create_prewarm_request(&sent, system, messages, tools, cache_ttl(&sent))?;
+        Ok((sent, payload))
     }
 
     pub async fn from_env(model: ModelConfig) -> Result<Self> {
@@ -130,7 +220,6 @@ impl AnthropicProvider {
             name: ANTHROPIC_PROVIDER_NAME.to_string(),
             custom_models: None,
             skip_canonical_filtering: false,
-            between_tools_rejected: Default::default(),
         })
     }
 
@@ -189,7 +278,6 @@ impl AnthropicProvider {
             name: config.name.clone(),
             custom_models,
             skip_canonical_filtering: config.skip_canonical_filtering,
-            between_tools_rejected: Default::default(),
         })
     }
 
@@ -377,6 +465,14 @@ impl Provider for AnthropicProvider {
         .await
     }
 
+    fn prewarm_supported(&self) -> bool {
+        self.is_first_party_endpoint()
+    }
+
+    fn request_model_config(&self, model_config: &ModelConfig, session_id: &str) -> ModelConfig {
+        self.request_config(model_config, session_id)
+    }
+
     async fn prewarm_prefix(
         &self,
         model_config: &ModelConfig,
@@ -388,17 +484,11 @@ impl Provider for AnthropicProvider {
         // `max_tokens: 0` is documented for Anthropic's own API only. A custom
         // endpoint or a gateway built on this engine may bill or fail it
         // differently, so it gets no prewarm.
-        if !self.is_first_party_endpoint() {
+        if !self.prewarm_supported() {
             return Ok(None);
         }
-        let model_config = self.request_config(model_config, session_id);
-        let payload = create_prewarm_request(
-            &model_config,
-            system,
-            messages,
-            tools,
-            cache_ttl(&model_config),
-        )?;
+        let (model_config, payload) =
+            self.prewarm_payload(model_config, session_id, system, messages, tools)?;
         let conditional_headers = self.get_conditional_headers();
         let mut log = RequestLog::start_with_provenance(
             &model_config,
@@ -449,14 +539,10 @@ impl Provider for AnthropicProvider {
         // cache guards are complete (`create_request_cached` + #727 guards), but
         // the producer that decides WHICH files a session pins is a separate
         // follow-up, so the slice is empty and behavior is unchanged until then.
-        let sent_config = self.request_config(model_config, session_id);
+        let (sent_config, mut payload) =
+            self.stream_payload(model_config, session_id, system, messages, tools)?;
         let model_config = &sent_config;
         let ttl = cache_ttl(model_config);
-        let mut payload = create_request_split(model_config, system, messages, tools, &[], ttl)?;
-        payload
-            .as_object_mut()
-            .unwrap()
-            .insert("stream".to_string(), Value::Bool(true));
 
         let conditional_headers = self.get_conditional_headers();
         let mut log = RequestLog::start_with_provenance(
@@ -480,30 +566,35 @@ impl Provider for AnthropicProvider {
                 if self.sent_between_tools(model_config)
                     && is_between_tools_rejection(&e.to_string()) =>
             {
-                // This endpoint does not know the thinking-off switch (a
-                // gateway, say). Remember that and send the turn once without
-                // it, rather than failing every voice turn.
-                self.between_tools_rejected
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                tracing::warn!(error = %e, "endpoint rejected thinking between_tools; retrying without it");
+                // This endpoint may not know the thinking-off switch (a
+                // gateway, say). Send the turn once without it; only if THAT
+                // succeeds is the endpoint remembered as refusing it, so a
+                // different 400 never turns the feature off.
                 let plain = without_voice_latency(model_config);
                 payload = create_request_split(&plain, system, messages, tools, &[], ttl)?;
                 payload
                     .as_object_mut()
                     .unwrap()
                     .insert("stream".to_string(), Value::Bool(true));
-                self.with_retry(|| async {
-                    let mut request = self.api_client.request(Some(session_id), "v1/messages");
-                    for (key, value) in &conditional_headers {
-                        request = request.header(key, value)?;
-                    }
-                    let resp = request.response_post(&payload).await?;
-                    handle_status_openai_compat(resp).await
-                })
-                .await
-                .inspect_err(|e| {
-                    let _ = log.error(e);
-                })?
+                let retried = self
+                    .with_retry(|| async {
+                        let mut request = self.api_client.request(Some(session_id), "v1/messages");
+                        for (key, value) in &conditional_headers {
+                            request = request.header(key, value)?;
+                        }
+                        let resp = request.response_post(&payload).await?;
+                        handle_status_openai_compat(resp).await
+                    })
+                    .await
+                    .inspect_err(|e| {
+                        let _ = log.error(e);
+                    })?;
+                remember_between_tools_rejected(
+                    self.api_client.endpoint_host().as_deref(),
+                    &model_config.model_name,
+                    std::time::Instant::now(),
+                );
+                retried
             }
             other => other.inspect_err(|e| {
                 let _ = log.error(e);
@@ -604,5 +695,156 @@ mod haiku_55_tests {
             super::super::model_family::ModelFamily::resolve("anthropic", "claude-haiku-5-5"),
             super::super::model_family::ModelFamily::Anthropic
         );
+    }
+}
+
+#[cfg(test)]
+mod voice_request_tests {
+    use super::*;
+    use crate::events::voice_origin::{self, VoiceClient, VoiceOrigin};
+
+    fn provider(host: &str, name: &str) -> AnthropicProvider {
+        let api_client = ApiClient::new(
+            host.to_string(),
+            AuthMethod::ApiKey {
+                header_name: "x-api-key".to_string(),
+                key: "test".to_string(),
+            },
+        )
+        .unwrap();
+        AnthropicProvider {
+            api_client,
+            model: ModelConfig::new("claude-sonnet-5-5").unwrap(),
+            supports_streaming: true,
+            name: name.to_string(),
+            custom_models: None,
+            skip_canonical_filtering: false,
+        }
+    }
+
+    fn parts() -> SystemPromptParts {
+        SystemPromptParts::all_stable("system".to_string())
+    }
+
+    fn history() -> Vec<Message> {
+        vec![
+            Message::user().with_text("first"),
+            Message::assistant().with_text("reply"),
+            Message::user().with_text("next"),
+        ]
+    }
+
+    /// The outgoing body of a voice turn carries thinking-off, and a typed turn
+    /// in the same chat does not: the main latency fix, pinned at both the
+    /// streaming and the prewarm request.
+    #[test]
+    fn a_voice_turn_request_body_carries_thinking_off_and_a_typed_turn_does_not() {
+        let _env = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let p = provider("https://api.anthropic.com", "anthropic");
+        let config = p.get_model_config();
+        let voice_sid = "voice-request-body-session";
+        let typed_sid = "typed-request-body-session";
+        voice_origin::begin(
+            voice_sid,
+            VoiceOrigin {
+                client: VoiceClient::Desktop,
+                device_name: None,
+                voice_only: false,
+            },
+        );
+        let (_, voice_stream) = p
+            .stream_payload(&config, voice_sid, &parts(), &history(), &[])
+            .unwrap();
+        let (_, voice_warm) = p
+            .prewarm_payload(&config, voice_sid, &parts(), &history()[..2], &[])
+            .unwrap();
+        let (_, typed_stream) = p
+            .stream_payload(&config, typed_sid, &parts(), &history(), &[])
+            .unwrap();
+        let (_, typed_warm) = p
+            .prewarm_payload(&config, typed_sid, &parts(), &history()[..2], &[])
+            .unwrap();
+        voice_origin::end(voice_sid);
+
+        for body in [&voice_stream, &voice_warm] {
+            assert_eq!(
+                body["thinking"],
+                serde_json::json!({"type": "between_tools"})
+            );
+            assert!(body["output_config"]["effort"].is_string());
+        }
+        for body in [&typed_stream, &typed_warm] {
+            assert!(body.get("thinking").is_none(), "a typed turn is unchanged");
+        }
+        assert_eq!(voice_stream["stream"], true);
+        assert_eq!(voice_warm["max_tokens"], 0);
+        assert!(voice_warm.get("stream").is_none());
+        // The saved config was never touched.
+        assert!(config.request_params.is_none());
+    }
+
+    #[test]
+    fn a_remembered_rejection_removes_thinking_off_until_it_expires() {
+        let _env = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let p = provider("https://gateway-remember.example", "custom_gateway");
+        let config = p.get_model_config();
+        let sid = "voice-remember-session";
+        voice_origin::begin(
+            sid,
+            VoiceOrigin {
+                client: VoiceClient::Desktop,
+                device_name: None,
+                voice_only: false,
+            },
+        );
+        let host = Some("gateway-remember.example");
+        let t0 = std::time::Instant::now();
+        let (_, before) = p
+            .stream_payload(&config, sid, &parts(), &history(), &[])
+            .unwrap();
+        assert_eq!(before["thinking"]["type"], "between_tools");
+        assert!(!between_tools_remembered(host, &config.model_name, t0));
+
+        remember_between_tools_rejected(host, &config.model_name, t0);
+        assert!(between_tools_remembered(host, &config.model_name, t0));
+        // Keyed by endpoint and model.
+        assert!(!between_tools_remembered(
+            Some("other.example"),
+            &config.model_name,
+            t0
+        ));
+        assert!(!between_tools_remembered(host, "claude-opus-5-5", t0));
+        let (_, after) = p
+            .stream_payload(&config, sid, &parts(), &history(), &[])
+            .unwrap();
+        assert!(after.get("thinking").is_none());
+        voice_origin::end(sid);
+
+        // It expires.
+        let later = t0 + BETWEEN_TOOLS_REMEMBER_FOR + std::time::Duration::from_secs(1);
+        assert!(!between_tools_remembered(host, &config.model_name, later));
+    }
+
+    #[test]
+    fn the_prewarm_is_for_the_first_party_host_only_whatever_the_provider_is_called() {
+        // A custom provider pointed at Anthropic's own host qualifies.
+        assert!(provider("https://api.anthropic.com", "custom_anthropic_main").prewarm_supported());
+        assert!(provider("https://api.anthropic.com/v1", "anthropic").prewarm_supported());
+        // Gateways and look-alikes do not, even when named "anthropic".
+        assert!(!provider("https://gateway.example.com", "anthropic").prewarm_supported());
+        assert!(!provider("https://api.anthropic.com.evil.test", "anthropic").prewarm_supported());
+        assert!(
+            !provider("https://api.minimax.io/anthropic", "custom_minimax").prewarm_supported()
+        );
+        assert!(is_first_party_anthropic_host(Some("API.ANTHROPIC.COM")));
+        assert!(!is_first_party_anthropic_host(None));
     }
 }

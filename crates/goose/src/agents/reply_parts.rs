@@ -3077,6 +3077,43 @@ pub(crate) enum FastModelPolicy {
     KeepRequestedModel,
 }
 
+/// A prewarm asks for zero output tokens. The reservation refuses zero, so the
+/// hold covers one.
+pub(crate) fn prewarm_hold_config(config: &crate::model::ModelConfig) -> crate::model::ModelConfig {
+    let mut hold = config.clone();
+    hold.max_tokens = Some(1);
+    hold
+}
+
+/// A prewarm is one attempt, never retried.
+pub(crate) const PREWARM_ATTEMPTS: u32 = 1;
+
+/// How long a prewarm request may take once it is on the wire.
+pub(crate) const PREWARM_REQUEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether the budget lets an optional prewarm spend money now. It looks at the
+/// dollar band only (unpriced calls are already billed at their worst case
+/// inside those dollars, so one estimated row in history does not close it for
+/// good), and a session with no budget task yet is "not now", not an error. A
+/// snapshot that cannot be read denies it.
+pub(crate) async fn prewarm_budget_gate(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    session_id: &str,
+) -> Result<bool> {
+    use crate::agents::platform_extensions::orchestrator::{spend_snapshot, SpendSnapshotError};
+    let snapshot = match spend_snapshot(pool, session_id).await {
+        Ok(snapshot) => snapshot,
+        Err(SpendSnapshotError::MissingTaskIdentity(_)) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let verdict = crate::cost_router::budget::budget_verdict(
+        snapshot.task_spent_usd,
+        snapshot.session_spent_usd,
+        &crate::cost_router::budget::load_budget_config(),
+    );
+    Ok(crate::cost_router::budget::prewarm_allowed(&verdict))
+}
+
 /// One reserved `complete_fast` attempt. It owns an immutable provider and
 /// session snapshot so background context work cannot accidentally inherit a
 /// model switch or a new task on the next turn.
@@ -3917,6 +3954,7 @@ impl AccountedFastCompletion {
         system: &SystemPromptParts,
         messages: &[Message],
         tools: &[Tool],
+        cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<Option<ProviderUsage>> {
         let model_config = provider.get_model_config();
         let completion = Self {
@@ -3927,7 +3965,7 @@ impl AccountedFastCompletion {
             provenance: CallProvenance::with_purpose(CallPurpose::PromptPrewarm),
         };
         completion
-            .prewarm_one(model_config, system, messages, tools)
+            .prewarm_one(model_config, system, messages, tools, cancel)
             .await
     }
 
@@ -3937,6 +3975,7 @@ impl AccountedFastCompletion {
         system: &SystemPromptParts,
         messages: &[Message],
         tools: &[Tool],
+        cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<Option<ProviderUsage>> {
         let rendered = system.render();
         let counted = counted_prompt_tokens(&[rendered.as_str()], messages, tools).await;
@@ -3948,12 +3987,8 @@ impl AccountedFastCompletion {
             // A prewarm asks for zero output tokens, so the hold covers one
             // (the reservation refuses zero) and a single attempt: it is never
             // retried.
-            {
-                let mut hold = model_config.clone();
-                hold.max_tokens = Some(1);
-                hold
-            },
-            1,
+            prewarm_hold_config(&model_config),
+            PREWARM_ATTEMPTS,
             uuid::Uuid::new_v4().to_string(),
             counted,
             self.provenance.clone(),
@@ -3967,6 +4002,15 @@ impl AccountedFastCompletion {
         );
         let mut native_route_unsent_guard =
             NativeRouteUnsentGuard::new(Arc::clone(&self.manager), &invocation);
+        // A reply that started while this was still being set up cancels it
+        // here, before anything is sent: the hold is released cleanly. After
+        // the request is on the wire it is left to finish (bounded below), so
+        // the cache write it makes is read by the reply and recorded.
+        if cancel.is_cancelled() {
+            unknown_guard.release_not_sent().await?;
+            native_route_unsent_guard.disarm();
+            return Ok(None);
+        }
         match mark_provider_dispatch_possible(&self.manager, &invocation).await? {
             DispatchMark::Marked => native_route_unsent_guard.disarm(),
             DispatchMark::ReservationInactive => {
@@ -3985,9 +4029,28 @@ impl AccountedFastCompletion {
                 Arc::clone(&self.manager),
                 invocation.invocation_id.clone(),
                 invocation.attempts_reserved,
-                self.provider
-                    // permagent-dispatch: seam=voice_prompt_prewarm_v1 class=wrapped contract=reservation_settlement
-                    .prewarm_prefix(&model_config, &self.session.id, system, messages, tools),
+                async {
+                    // At most PREWARM_REQUEST_BUDGET once sent: a reply that
+                    // arrives meanwhile waits for this, and no longer.
+                    tokio::time::timeout(
+                        PREWARM_REQUEST_BUDGET,
+                        self.provider
+                            // permagent-dispatch: seam=voice_prompt_prewarm_v1 class=wrapped contract=reservation_settlement
+                            .prewarm_prefix(
+                                &model_config,
+                                &self.session.id,
+                                system,
+                                messages,
+                                tools,
+                            ),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(crate::providers::errors::ProviderError::NetworkError(
+                            "prompt prewarm took too long".to_string(),
+                        ))
+                    })
+                },
             )
             .await;
         let usage = match result {
@@ -6074,6 +6137,7 @@ mod tests {
             &SystemPromptParts::all_stable("system".to_string()),
             &[Message::user().with_text("warmup")],
             &[],
+            &tokio_util::sync::CancellationToken::new(),
         )
         .await
         .unwrap()
@@ -6098,6 +6162,84 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(settled, 1);
+    }
+
+    /// A reply that arrives before the request is sent cancels the prewarm: the
+    /// hold is released as not sent and nothing reaches the provider or ledger.
+    #[tokio::test]
+    async fn a_prewarm_cancelled_before_it_is_sent_releases_its_hold_cleanly() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage {
+            input_tokens: Some(20),
+            output_tokens: Some(0),
+            total_tokens: Some(20),
+            ..Usage::default()
+        }));
+        let calls = Arc::clone(&fixture.calls);
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+
+        let outcome = AccountedFastCompletion::prewarm_accounted(
+            Arc::clone(&manager),
+            session.clone(),
+            fixture,
+            &SystemPromptParts::all_stable("system".to_string()),
+            &[Message::user().with_text("warmup")],
+            &[],
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing was sent");
+        let pool = manager.storage().pool().await.unwrap();
+        let unknown: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cost_reservations WHERE session_id = ? AND state = 'unknown'",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(unknown, 0, "a clean release is not an unknown hold");
+        let ledger: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?")
+                .bind(&session.id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(ledger, 0);
+    }
+
+    #[test]
+    fn a_prewarm_holds_one_output_token_for_one_attempt() {
+        let config = ModelConfig::new("claude-sonnet-5-5").unwrap();
+        assert_eq!(prewarm_hold_config(&config).max_tokens, Some(1));
+        assert_eq!(PREWARM_ATTEMPTS, 1);
+        assert!(PREWARM_REQUEST_BUDGET <= std::time::Duration::from_secs(3));
+    }
+
+    /// The budget gate reads the dollar band only, and a session that has no
+    /// budget task yet is not an error: it is "not now".
+    #[tokio::test]
+    async fn the_prewarm_budget_gate_needs_a_task_and_ignores_estimated_history() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), false).await;
+        let pool = manager.pool_clone().await.unwrap();
+        assert!(!prewarm_budget_gate(&pool, &session.id).await.unwrap());
+
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture, true).await;
+        let pool = manager.pool_clone().await.unwrap();
+        assert!(prewarm_budget_gate(&pool, &session.id).await.unwrap());
+        // An estimated row in the ledger does not close it.
+        sqlx::query("UPDATE cost_ledger SET is_estimated = 1 WHERE session_id = ?")
+            .bind(&session.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(prewarm_budget_gate(&pool, &session.id).await.unwrap());
     }
 
     #[tokio::test]
