@@ -139,6 +139,9 @@ export function MessageList() {
   // Where our own last scroll write landed, so the scroll event it provokes is
   // not mistaken for the reader scrolling away. Null ⇒ the next event is theirs.
   const selfScrollTop = useRef<number | null>(null);
+  // Where our own last pin left the scroller. A browser delivers the reader's
+  // scroll event a frame late, so a reveal must also read the live position.
+  const lastPinTop = useRef<number | null>(null);
   const pinFrame = useRef<number | null>(null);
   // The session whose reader was placed at the start of a long answer.
   const engagedFor = useRef<string | null>(null);
@@ -156,6 +159,7 @@ export function MessageList() {
     if (!el) return;
     el.scrollTop = el.scrollHeight - el.clientHeight;
     selfScrollTop.current = el.scrollTop; // read back: the assignment clamps
+    lastPinTop.current = el.scrollTop;
     pinnedSize.current = { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
   }, []);
 
@@ -303,6 +307,16 @@ export function MessageList() {
     const el = scrollRef.current;
     const content = contentRef.current;
     if (!el || !content || !autoScrollRef.current) return;
+    // The reader may have scrolled up and the Finish landed before their scroll
+    // event did (browsers deliver it a frame late). Read the live position: above
+    // our last pin and away from the bottom is the reader, so leave them be.
+    const pinned = lastPinTop.current;
+    if (pinned !== null && el.scrollTop < pinned - 1 && !isAtBottom(el)) {
+      autoScrollRef.current = false;
+      setAutoScroll(false);
+      setShowJump(true);
+      return;
+    }
     const target = [...content.querySelectorAll<HTMLElement>('[data-message-id]')]
       .find(node => fresh.includes(node.dataset.messageId ?? ''));
     if (!target) return;
@@ -315,6 +329,7 @@ export function MessageList() {
     if (pinFrame.current !== null) { cancelAnimationFrame(pinFrame.current); pinFrame.current = null; }
     el.scrollTop = top;
     selfScrollTop.current = el.scrollTop;
+    lastPinTop.current = el.scrollTop;
     pinnedSize.current = null;
     autoScrollRef.current = false;
     setAutoScroll(false);
