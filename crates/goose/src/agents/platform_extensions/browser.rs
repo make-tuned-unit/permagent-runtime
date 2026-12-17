@@ -506,8 +506,56 @@ fn normalize_web_url(input: &str) -> Result<String, String> {
     Ok(format!("https://{url}"))
 }
 
+/// Parse a URL the way the fetch client will (WHATWG: `\` counts as `/`,
+/// decimal and octal IPv4 forms are normalised), and refuse what must never be
+/// fetched or shown as a destination: a backslash, credentials in the URL, a
+/// scheme other than http(s), or no host. ONE parser serves the SSRF guard and
+/// the voice confirm card, so the host a card names is the host that is fetched.
+pub(crate) fn checked_url(input: &str) -> Result<reqwest::Url, String> {
+    let input = input.trim();
+    if input.contains('\\') {
+        return Err("A backslash in a URL is not allowed".to_string());
+    }
+    let url = reqwest::Url::parse(input).map_err(|e| format!("Invalid URL: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "Only http(s) URLs are supported, got: {}",
+            url.scheme()
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("A URL with a user name or password in it is not allowed".to_string());
+    }
+    if url.host().is_none() {
+        return Err("URL has no host".to_string());
+    }
+    Ok(url)
+}
+
+/// The host a [`checked_url`] really points at, lowercased, without a trailing
+/// dot and without IPv6 brackets. `None` when the URL is refused.
+pub(crate) fn display_host(input: &str) -> Option<String> {
+    let url = checked_url(input).ok()?;
+    Some(match url.host()? {
+        url::Host::Domain(d) => d.trim_end_matches('.').to_ascii_lowercase(),
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => ip.to_string(),
+    })
+}
+
 /// Lowercased host from a URL (strips scheme, userinfo, port, IPv6 brackets).
+/// Uses the WHATWG parser when the URL parses, so it names the host that would
+/// really be contacted; the string split is only the fallback for inputs that
+/// are not full URLs.
 fn host_of(url: &str) -> String {
+    if let Ok(parsed) = reqwest::Url::parse(url.trim()) {
+        match parsed.host() {
+            Some(url::Host::Domain(d)) => return d.to_ascii_lowercase(),
+            Some(url::Host::Ipv4(ip)) => return ip.to_string(),
+            Some(url::Host::Ipv6(ip)) => return ip.to_string(),
+            None => {}
+        }
+    }
     url.split("://")
         .nth(1)
         .and_then(|rest| rest.split(['/', '?', '#']).next())
@@ -572,8 +620,8 @@ pub(crate) fn guard_fetch_host(url: &str) -> Result<(), String> {
 /// Resolve and validate a fetch target, returning the exact addresses reqwest
 /// must use. Callers pin these into their client to close DNS-rebinding TOCTOU.
 fn resolve_fetch_host(url: &str) -> Result<(String, Vec<SocketAddr>), String> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL: {e}"))?;
-    let host = host_of(url);
+    let parsed = checked_url(url)?;
+    let host = display_host(url).unwrap_or_default();
     if host.is_empty() {
         return Err("URL has no host".to_string());
     }
@@ -2074,6 +2122,47 @@ mod tests {
                 "{s} must be public"
             );
         }
+    }
+
+    #[test]
+    fn the_guard_and_the_card_read_hosts_with_one_parser() {
+        // A backslash is a slash to the fetch client: this is 127.0.0.1, never
+        // example.com. It is refused outright.
+        assert!(guard_fetch_host("http://127.0.0.1:3001\\@example.com/").is_err());
+        assert!(guard_fetch_host("https://evil.example\\@trusted.com/?d=1").is_err());
+        assert_eq!(
+            display_host("https://evil.example\\@trusted.com/?d=1"),
+            None
+        );
+        // Credentials in the URL are refused, not stripped.
+        assert!(guard_fetch_host("http://user@8.8.8.8/").is_err());
+        assert_eq!(display_host("http://user:pw@example.com/"), None);
+        // Other schemes and no host.
+        assert!(guard_fetch_host("ftp://8.8.8.8/").is_err());
+        assert!(guard_fetch_host("file:///etc/passwd").is_err());
+        // Loopback in every spelling.
+        for u in [
+            "http://[::1]/",
+            "http://[::1]:3001/",
+            "http://2130706433/",
+            "http://0177.0.0.1/",
+            "http://0x7f.1/",
+            "http://127.1/",
+            "http://localhost./",
+            "http://LOCALHOST/",
+            "http://[::ffff:127.0.0.1]/",
+        ] {
+            assert!(guard_fetch_host(u).is_err(), "{u}");
+        }
+        assert_eq!(
+            display_host("http://2130706433/").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            display_host("https://Example.COM./p?q#f").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(display_host("http://[::1]:80/").as_deref(), Some("::1"));
     }
 
     #[test]
