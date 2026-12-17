@@ -301,18 +301,10 @@ async fn apply_voice_model(
 
 async fn install_voice_provider(
     agent: &Arc<permagent::agents::Agent>,
-    hold: &VoiceSnapshotSlot,
+    _hold: &VoiceSnapshotSlot,
     provider: Arc<dyn permagent::providers::base::Provider>,
 ) {
-    agent.switch_provider_in_memory(Arc::clone(&provider)).await;
-    if let Some(snapshot) = hold
-        .snapshot
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-    {
-        snapshot.installed = Some(provider);
-    }
+    agent.switch_provider_in_memory(provider).await;
 }
 
 /// What a voice turn (or a prewarm) changed on the shared agent, so it can be
@@ -323,7 +315,6 @@ struct VoiceSessionSnapshot {
     agent: Arc<permagent::agents::Agent>,
     session_id: String,
     provider: Option<Arc<dyn permagent::providers::base::Provider>>,
-    installed: Option<Arc<dyn permagent::providers::base::Provider>>,
 }
 
 /// What a voice turn is holding: the snapshot to restore and the session's
@@ -341,16 +332,19 @@ async fn take_voice_snapshot(
     agent: &Arc<permagent::agents::Agent>,
     session_id: &str,
     slot: &VoiceSnapshotSlot,
+    end_pending_fallback: bool,
 ) {
     // A transient fallback still pending on the chat is ended first, as a new
     // reply would, so the snapshot is the chat's own model and the restore can
     // never make a stand-in permanent.
-    agent.end_transient_failover_now(session_id).await;
+    if end_pending_fallback {
+        agent.end_transient_failover_now(session_id).await;
+    }
+    agent.begin_voice_borrow();
     let snapshot = VoiceSessionSnapshot {
         agent: Arc::clone(agent),
         session_id: session_id.to_string(),
         provider: agent.provider().await.ok(),
-        installed: None,
     };
     *slot.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
 }
@@ -363,15 +357,11 @@ impl VoiceSessionSnapshot {
         self.agent
             .remove_system_prompt_extension("voice_origin")
             .await;
-        // Switch back only if the live provider is still the exact voice
-        // provider THIS turn installed. If the owner picked another model
-        // meanwhile, that choice stands.
-        let (Some(original), Some(installed)) = (self.provider, self.installed) else {
-            return;
-        };
-        // Also covers a transient failover taken FROM the voice model mid-turn:
-        // its stand-in is ours too, and its record is cleared.
-        self.agent.end_voice_borrow(&installed, original).await;
+        // The chat model goes back live whatever stand-in is live now, unless
+        // the owner SAVED a different model during the turn.
+        self.agent
+            .end_voice_borrow(&self.session_id, self.provider)
+            .await;
     }
 }
 
@@ -2474,8 +2464,11 @@ async fn run_prompt_cache_prewarm(
     // That is a change to a shared agent, so it is snapshotted first and put
     // back by the caller whatever happens; the session voice lock (held by the
     // caller) keeps any voice reply out meanwhile.
+    if agent.has_transient_failover().await {
+        return Ok(PrewarmOutcome::Skipped("fallback_pending"));
+    }
     ensure_voice_session_extensions(state, &agent, &sid).await;
-    take_voice_snapshot(&agent, &sid, hold).await;
+    take_voice_snapshot(&agent, &sid, hold, false).await;
     install_voice_provider(&agent, hold, provider).await;
     agent
         .extend_system_prompt(
@@ -5868,7 +5861,7 @@ async fn stream_reply_with_tts_inner(
         }
     };
     ensure_voice_session_extensions(state, &agent, &sid).await;
-    take_voice_snapshot(&agent, &sid, snapshot_slot).await;
+    take_voice_snapshot(&agent, &sid, snapshot_slot, true).await;
 
     // Voice turns may answer on a different model than chat — the whole point of
     // the knob. Unconfigured or unreachable falls through to the session model.
@@ -8681,7 +8674,7 @@ mod tests {
         // The prewarm path and the voice-turn path both do this.
         for _round in 0..2 {
             let hold: VoiceSnapshotSlot = Arc::default();
-            take_voice_snapshot(&agent, "restore-test", &hold).await;
+            take_voice_snapshot(&agent, "restore-test", &hold, true).await;
             install_voice_provider(&agent, &hold, Arc::clone(&voice)).await;
             agent
                 .extend_system_prompt("voice_reply_style".to_string(), "voice style".to_string())
@@ -8704,23 +8697,6 @@ mod tests {
             // Restoring twice is harmless.
             restore_voice_snapshot(&hold).await;
         }
-    }
-
-    /// A model the owner picks while a voice turn runs is theirs, not ours to
-    /// undo.
-    #[tokio::test]
-    async fn a_model_the_owner_picks_mid_turn_is_kept() {
-        let chat = named("anthropic", "claude-opus-5-5");
-        let voice = named("anthropic", "claude-sonnet-5-5");
-        let picked = named("anthropic", "claude-haiku-5-5");
-        let agent = Arc::new(permagent::agents::Agent::new());
-        agent.switch_provider_in_memory(Arc::clone(&chat)).await;
-        let hold: VoiceSnapshotSlot = Arc::default();
-        take_voice_snapshot(&agent, "pick-test", &hold).await;
-        install_voice_provider(&agent, &hold, voice).await;
-        agent.switch_provider_in_memory(Arc::clone(&picked)).await;
-        restore_voice_snapshot(&hold).await;
-        assert!(Arc::ptr_eq(&agent.provider().await.unwrap(), &picked));
     }
 
     /// The voice model is borrowed in memory and never written to the session,
@@ -8760,7 +8736,7 @@ mod tests {
                 try_enter_voice_prewarm(sid).expect("idle")
             };
             *hold.lock.lock().unwrap() = Some(guard);
-            take_voice_snapshot(&agent, sid, &hold).await;
+            take_voice_snapshot(&agent, sid, &hold, true).await;
             install_voice_provider(&agent, &hold, voice).await;
             agent
                 .extend_system_prompt("voice_reply_style".to_string(), "voice style".to_string())
@@ -10645,6 +10621,36 @@ mod wiring_tests {
             1
         );
         assert_eq!(count_squashed(concat!("= Some(held)", ";")), 1);
+        // A reply ends a pending fallback; a prewarm skips instead of ending it
+        // (and saving the notice).
+        assert_eq!(
+            count_squashed(concat!(
+                "take_voice_snapshot(&agent, &sid, snapshot_slot, ",
+                "true)"
+            )),
+            1
+        );
+        assert_eq!(
+            count_squashed(concat!(
+                "take_voice_snapshot(&agent, &sid, hold, ",
+                "false)"
+            )),
+            1
+        );
+        assert_eq!(
+            count_squashed(concat!(
+                "if end_pending_fallback { agent.end_transient_failover_",
+                "now(session_id).await; }"
+            )),
+            1
+        );
+        assert_eq!(
+            count_squashed(concat!(
+                "if agent.has_transient_failover().await { return Ok(PrewarmOutcome::Skipped(",
+                "\"fallback_pending\")); }"
+            )),
+            1
+        );
         assert_eq!(count(concat!("with_voice_latency", "_params")), 0);
         // A reply cancels a prewarm and waits a bounded time for the lock.
         assert_eq!(count(concat!("token.", "cancel()")), 1);
