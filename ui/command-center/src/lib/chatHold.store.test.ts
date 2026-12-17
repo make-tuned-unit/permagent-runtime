@@ -5,11 +5,11 @@
  * he was making tool calls. I don't want any streamed writing until he is
  * fully ready to respond to me."
  */
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from './api';
 import { stopEventPruning } from './eventBus';
 import { useCommandCenter as store, type ChatMessage } from './store';
-import { selectDisplayChat } from './chatHold';
+import { selectDisplayChat, stopChatHoldClock, ensureChatHoldClock } from './chatHold';
 
 class Stream {
   onmessage!: (event: { data: string; lastEventId: string }) => void;
@@ -40,7 +40,7 @@ async function connect(opts: { own?: boolean } = {}) {
   const own = opts.own !== false;
   store.setState({
     chatSessionId: 'session', isStreaming: true, _streamingMessageId: own ? 'live' : null,
-    _activeRequestId: 'req-1', _lastEventId: null, events: [], liveTokens: null, connectionStatus: 'connected',
+    _activeRequestId: 'req-1', _lastEventId: null, events: [], liveTokens: null, connectionStatus: 'connected', chatActiveKnown: true, _holdOutageReleased: false, _holdAttachExpired: false, chatSessionUpdatedAt: null,
     _thinkingBreakPending: false, _textBreakPending: false, _pendingContext: null,
     chatMessages: own ? [
       { id: 'u', role: 'user', content: 'start it', timestamp: '2026-01-01T00:00:00.000Z' },
@@ -51,7 +51,7 @@ async function connect(opts: { own?: boolean } = {}) {
   await store.getState().connectSession('session');
   const stream = store.getState()._eventSource as unknown as Stream;
   stream.onopen?.();
-  store.setState({ connectionStatus: 'connected' });
+  store.setState({ connectionStatus: 'connected', chatActiveKnown: true });
   return stream;
 }
 
@@ -60,6 +60,8 @@ afterEach(() => {
   stopEventPruning();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+  store.setState({ _holdOutageReleased: false, _holdAttachExpired: false, chatSessionUpdatedAt: null, _reconnectTimer: null });
 });
 
 it('note, then tool call, then answer: nothing is drawn until the turn ends', async () => {
@@ -151,18 +153,123 @@ it('reload in the middle of a turn: stored rows of the running turn are held', a
   expect(notes()).toEqual(['Checking first']);
 });
 
-it('Stop (and a lost connection) shows the text written so far, in one piece', async () => {
+const current = () => store.getState()._eventSource as unknown as Stream;
+
+it('a 3 second blip shows nothing, and a later reconnect does not start a release', async () => {
+  vi.useFakeTimers();
   const s = await connect();
   s.emit(text('half an answer'));
+  s.onerror();
+  await vi.advanceTimersByTimeAsync(3000);
   expect(drawn()).toEqual([]);
-  store.setState({ connectionStatus: 'disconnected' });
+  current().onopen();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(drawn()).toEqual([]);
+  expect(store.getState()._holdOutageReleased).toBe(false);
+});
+
+it('a 20 second outage shows the text once, and it stays after the connection returns', async () => {
+  vi.useFakeTimers();
+  const s = await connect();
+  s.emit(text('half an answer'));
+  s.onerror();
+  // Reconnect attempts flap the status through "connecting"; that is still an outage.
+  await vi.advanceTimersByTimeAsync(19_000);
+  expect(drawn()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1_500);
   expect(drawn()).toEqual(['half an answer']);
+  current().onopen();
   store.setState({ connectionStatus: 'connected' });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(drawn()).toEqual(['half an answer']); // never hidden again
+  // The turn really ending clears the latch for the next turn.
+  current().emit(finish('req-1'));
+  expect(store.getState()._holdOutageReleased).toBe(false);
+  store.setState({ isStreaming: true });
+  expect(drawn()).toEqual([]);
+});
+
+it('switching session or tearing the clock down mid-outage cancels the release', async () => {
+  vi.useFakeTimers();
+  const s = await connect();
+  s.emit(text('half an answer'));
+  s.onerror();
+  await vi.advanceTimersByTimeAsync(5000);
+  store.setState({ chatSessionId: 'other', isStreaming: false, _streamingMessageId: null });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(store.getState()._holdOutageReleased).toBe(false);
+
+  const s2 = await connect();
+  s2.onerror();
+  stopChatHoldClock();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(store.getState()._holdOutageReleased).toBe(false);
+  ensureChatHoldClock();
+});
+
+it('Stop during an outage releases at once and leaves no timer behind', async () => {
+  vi.useFakeTimers();
+  const s = await connect();
+  s.emit(text('half an answer'));
+  s.onerror();
+  await vi.advanceTimersByTimeAsync(5000);
   expect(drawn()).toEqual([]);
   vi.spyOn(api, 'cancelReply').mockResolvedValue({ cancelled: false });
   await store.getState().stopStreaming();
   expect(store.getState().isStreaming).toBe(false);
   expect(drawn()).toEqual(['half an answer']);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(store.getState()._holdOutageReleased).toBe(false);
+});
+
+it('Stop shows the text written so far, in one piece', async () => {
+  const s = await connect();
+  s.emit(text('half an answer'));
+  expect(drawn()).toEqual([]);
+  vi.spyOn(api, 'cancelReply').mockResolvedValue({ cancelled: false });
+  await store.getState().stopStreaming();
+  expect(drawn()).toEqual(['half an answer']);
+});
+
+describe('attaching to a chat that changed moments ago', () => {
+  const rows: ChatMessage[] = [
+    { id: 'u', role: 'user', content: 'q', timestamp: '2026-01-01T00:00:00.000Z' },
+    { id: 'a', role: 'assistant', content: 'Trailing text', timestamp: '2026-01-01T00:00:01.000Z' },
+  ];
+  async function attach() {
+    vi.useFakeTimers();
+    await connect({ own: false });
+    store.setState({ isStreaming: false, _activeRequestId: null, chatActiveKnown: false, _holdAttachExpired: false,
+      chatMessages: rows, chatSessionUpdatedAt: Date.now() });
+  }
+
+  it('holds the trailing text until the daemon says nothing is running, then shows it', async () => {
+    await attach();
+    expect(drawn()).toEqual([]);
+    current().emit({ type: 'ActiveRequests', request_ids: [] });
+    expect(drawn()).toEqual(['Trailing text']);
+  });
+
+  it('keeps holding when the daemon says a turn is running', async () => {
+    await attach();
+    current().emit({ type: 'ActiveRequests', request_ids: ['req-live'] });
+    expect(store.getState().isStreaming).toBe(true);
+    expect(drawn()).toEqual([]);
+  });
+
+  it('gives up waiting after about 2 seconds, so an idle chat is never held back', async () => {
+    await attach();
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(drawn()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(drawn()).toEqual(['Trailing text']);
+  });
+
+  it('never holds an old finished chat: its last answer cannot blink', async () => {
+    await attach();
+    store.setState({ chatSessionUpdatedAt: Date.now() - 60_000 });
+    expect(drawn()).toEqual(['Trailing text']);
+  });
 });
 
 it('an Error ends the hold and shows the text so far beside the error', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from './store';
-import { holdLiveTurn, selectDisplayChat, selectHeldIds, ownerMustSee } from './chatHold';
+import { holdLiveTurn, selectDisplayChat, selectHeldIds, ownerMustSee, FRESH_CHAT_MS } from './chatHold';
 
 const at = (n: number) => new Date(2026, 0, 1, 0, n).toISOString();
 const user = (id: string, content = 'do it'): ChatMessage => ({ id, role: 'user', content, timestamp: at(1) });
@@ -119,10 +119,11 @@ describe('holdLiveTurn', () => {
 });
 
 describe('selectDisplayChat', () => {
-  const base = (chatMessages: ChatMessage[], over: Partial<{ isStreaming: boolean; connectionStatus: string }> = {}) =>
-    ({ chatMessages, isStreaming: true, connectionStatus: 'connected', ...over });
+  type In = Parameters<typeof selectDisplayChat>[0];
+  const base = (chatMessages: ChatMessage[], over: Partial<In> = {}): In =>
+    ({ chatMessages, isStreaming: true, chatSessionId: 's', chatActiveKnown: true, ...over });
 
-  it('holds while streaming on a live connection', () => {
+  it('holds while a turn runs', () => {
     expect(prose(selectDisplayChat(base([user('u'), assistant('a', 'words')])))).toEqual([]);
   });
 
@@ -131,10 +132,9 @@ describe('selectDisplayChat', () => {
     expect(selectDisplayChat(base(rows, { isStreaming: false }))).toBe(rows);
   });
 
-  it('releases the text written so far when the stream is lost', () => {
+  it('releases the text once the outage limit has let it out, and keeps showing it', () => {
     const rows = [user('u'), assistant('a', 'partial')];
-    expect(selectDisplayChat(base(rows, { connectionStatus: 'disconnected' }))).toBe(rows);
-    expect(selectDisplayChat(base(rows, { connectionStatus: 'error' }))).toBe(rows);
+    expect(selectDisplayChat(base(rows, { _holdOutageReleased: true }))).toBe(rows);
   });
 
   it('keeps the same references while only withheld text changes (no re-render per delta)', () => {
@@ -142,8 +142,7 @@ describe('selectDisplayChat', () => {
     const a = [user('u'), assistant('live', 'note', { tool_calls: tool, liveAnswerStart: 6 })];
     const first = selectDisplayChat(base(a));
     const b = [a[0], { ...a[1], content: 'note\n\nan', } as ChatMessage];
-    const second = selectDisplayChat(base(b));
-    expect(second).toBe(first);
+    expect(selectDisplayChat(base(b))).toBe(first);
     const c = [a[0], { ...b[1], content: 'note\n\nan answer' } as ChatMessage];
     expect(selectDisplayChat(base(c))).toBe(first);
     expect(selectHeldIds(base(c))).toEqual(new Set(['live']));
@@ -154,5 +153,33 @@ describe('selectDisplayChat', () => {
     const first = selectDisplayChat(base(a));
     const b = [a[0], { ...a[1], tool_calls: [call('t1', { result: 'ok' })] } as ChatMessage];
     expect(selectDisplayChat(base(b))).not.toBe(first);
+  });
+
+  describe('just attached, before the daemon says what is running', () => {
+    const rows = [
+      user('u'),
+      assistant('s1', 'Checking', { tool_calls: [call('t1', { result: 'ok' })] }),
+      assistant('s2', 'Trailing text'),
+    ];
+    const attached = (over: Partial<In> = {}) => base(rows, { isStreaming: false, chatActiveKnown: false, chatSessionUpdatedAt: Date.now(), ...over });
+
+    it('holds only the text after the latest tool call, of a chat that changed moments ago', () => {
+      const out = selectDisplayChat(attached());
+      expect(out.map(m => m.id)).toEqual(['u', 's1']);
+      expect(out[1]).toBe(rows[1]); // everything up to the tool call is untouched
+    });
+
+    it('does nothing once the daemon has said what is running', () => {
+      expect(selectDisplayChat(attached({ chatActiveKnown: true }))).toBe(rows);
+    });
+
+    it('does nothing once the short wait has run out', () => {
+      expect(selectDisplayChat(attached({ _holdAttachExpired: true }))).toBe(rows);
+    });
+
+    it('never touches a finished chat that is old: opening it cannot blink', () => {
+      expect(selectDisplayChat(attached({ chatSessionUpdatedAt: Date.now() - FRESH_CHAT_MS - 1000 }))).toBe(rows);
+      expect(selectDisplayChat(attached({ chatSessionUpdatedAt: null }))).toBe(rows);
+    });
   });
 });

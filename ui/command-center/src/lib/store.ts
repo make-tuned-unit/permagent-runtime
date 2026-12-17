@@ -906,6 +906,16 @@ interface CommandCenterStore {
   /** Which session `_lastEventId` belongs to — sequence numbers are per-session,
    *  so a cursor must never leak across a session switch. */
   _lastEventSessionId: string | null;
+  /** lib/chatHold.ts inputs. `chatActiveKnown`: this session's first
+   *  `ActiveRequests` frame (the daemon's "what is running") has arrived.
+   *  `_holdOutageReleased`: the stream stayed down long enough that the held
+   *  text was let out; kept until the turn ends. `_holdAttachExpired`: the short
+   *  wait for `ActiveRequests` ran out. `chatSessionUpdatedAt`: when the loaded
+   *  session last changed (ms), to tell a just-finished chat from an old one. */
+  chatActiveKnown: boolean;
+  _holdOutageReleased: boolean;
+  _holdAttachExpired: boolean;
+  chatSessionUpdatedAt: number | null;
   /** Async: awaits the daemon token before opening the SSE (C1/C2 auth). */
   connectSession: (sessionId: string) => Promise<void>;
   disconnectSession: () => void;
@@ -2861,6 +2871,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       if (quiet && get().isStreaming) return;
       if (get().chatSessionId === sessionId) {
         set({ chatSessionRouteEvidence: !!session.provider_name?.trim() && !!session.model_config?.model_name?.trim() });
+        const updated = Date.parse(String((session as { updated_at?: string }).updated_at ?? ''));
+        set({ chatSessionUpdatedAt: Number.isFinite(updated) ? updated : null });
       }
       if (session.conversation && session.conversation.length > 0) {
         const responses = indexToolResponses(session.conversation);
@@ -2978,6 +2990,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // may simply not have registered the request yet — don't let a
         // racing reconnect kill a turn that is being born.
         const ids = (data as { type: string; request_ids?: string[] }).request_ids;
+        set({ chatActiveKnown: true });
         if (ids && ids.length > 0) {
           const currentStop = get()._explicitStopAttempt;
           set({
@@ -3485,6 +3498,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   _reconnectAttempts: 0,
   _lastEventId: null,
   _lastEventSessionId: null,
+  chatActiveKnown: false,
+  _holdOutageReleased: false,
+  _holdAttachExpired: false,
+  chatSessionUpdatedAt: null,
 
   connectSession: async (sessionId: string) => {
     streamBuffer.flush();
@@ -3502,7 +3519,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // reset it when this connection targets a different session than the one
     // the cursor was recorded against.
     if (state._lastEventSessionId !== sessionId) {
-      set({ _lastEventId: null, _lastEventSessionId: sessionId });
+      set({ _lastEventId: null, _lastEventSessionId: sessionId, chatActiveKnown: false, _holdAttachExpired: false });
     }
 
     set({ connectionStatus: 'connecting' });

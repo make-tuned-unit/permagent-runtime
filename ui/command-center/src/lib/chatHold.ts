@@ -46,10 +46,17 @@ export interface HeldChat {
   held: ReadonlySet<string>;
 }
 
-/** Project the running turn. `active` is "a turn is running and its stream is
- *  alive"; when false the input is returned untouched. Pure. */
-export function holdLiveTurn(messages: ChatMessage[], active: boolean): HeldChat {
-  if (!active) return { messages, held: NONE };
+/** `turn`: a turn is running; hold everything after the last user message.
+ *  `trailing`: not yet known whether one is running (just attached); hold only
+ *  what follows the latest tool call, so a finished chat barely changes.
+ *  `off`: show everything. */
+export type HoldMode = 'off' | 'turn' | 'trailing';
+
+/** Project the running turn. `true` means `turn`, `false` means `off` (the
+ *  input is returned untouched). Pure. */
+export function holdLiveTurn(messages: ChatMessage[], mode: boolean | HoldMode): HeldChat {
+  const hold: HoldMode = mode === true ? 'turn' : mode === false ? 'off' : mode;
+  if (hold === 'off') return { messages, held: NONE };
   let lastUser = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'user') { lastUser = i; break; }
@@ -66,7 +73,7 @@ export function holdLiveTurn(messages: ChatMessage[], active: boolean): HeldChat
   let pendingNote = '';
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (i < start || m.role !== 'assistant') { out.push(m); continue; }
+    if (i < start || m.role !== 'assistant' || (hold === 'trailing' && i <= lastTool)) { out.push(m); continue; }
     const hasCalls = (m.tool_calls?.length ?? 0) > 0;
     const visible = ownerMustSee(m);
     let note = '';
@@ -123,19 +130,37 @@ function sameHeld(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true;
 }
 
-interface DisplayInput {
+export interface DisplayInput {
   chatMessages: ChatMessage[];
   isStreaming: boolean;
-  connectionStatus: string;
+  chatSessionId?: string | null;
+  chatActiveKnown?: boolean;
+  chatSessionUpdatedAt?: number | null;
+  _holdOutageReleased?: boolean;
+  _holdAttachExpired?: boolean;
 }
 
-let cache: { input: ChatMessage[]; active: boolean; result: HeldChat } | null = null;
+/** A chat that changed this recently might still be mid-turn. */
+export const FRESH_CHAT_MS = 15_000;
+
+function holdMode(s: DisplayInput): HoldMode {
+  // A running turn is held until it ends, unless its stream stayed down so long
+  // that the text so far was let out (chatHoldClock below); after that it stays.
+  if (s.isStreaming) return s._holdOutageReleased ? 'off' : 'turn';
+  // Just attached: whether a turn is running is not known until the daemon's
+  // first ActiveRequests frame. Only a chat that changed moments ago can be
+  // mid-turn, so an old finished chat is never touched (no flicker).
+  if (s.chatSessionId && !s.chatActiveKnown && !s._holdAttachExpired
+    && typeof s.chatSessionUpdatedAt === 'number' && Date.now() - s.chatSessionUpdatedAt <= FRESH_CHAT_MS) return 'trailing';
+  return 'off';
+}
+
+let cache: { input: ChatMessage[]; mode: HoldMode; result: HeldChat } | null = null;
 
 function project(s: DisplayInput): HeldChat {
-  // A dropped stream ends the hold: the text so far is shown, as for Stop.
-  const active = s.isStreaming && s.connectionStatus !== 'disconnected' && s.connectionStatus !== 'error';
-  if (cache && cache.input === s.chatMessages && cache.active === active) return cache.result;
-  const next = holdLiveTurn(s.chatMessages, active);
+  const mode = holdMode(s);
+  if (cache && cache.input === s.chatMessages && cache.mode === mode) return cache.result;
+  const next = holdLiveTurn(s.chatMessages, mode);
   let result = next;
   const prev = cache?.result;
   if (prev && next.messages !== s.chatMessages && prev.messages !== cache?.input) {
@@ -146,7 +171,7 @@ function project(s: DisplayInput): HeldChat {
       held: sameHeld(prev.held, next.held) ? prev.held : next.held,
     };
   }
-  cache = { input: s.chatMessages, active, result };
+  cache = { input: s.chatMessages, mode, result };
   return result;
 }
 
@@ -168,3 +193,67 @@ export function useDisplayChat(): ChatMessage[] {
 export function useHeldChatIds(): ReadonlySet<string> {
   return useCommandCenter(selectHeldIds);
 }
+
+// ── The clock: the only timers behind the hold ──────────────────────────────
+//
+//  - Outage: while a turn runs and its stream is down, keep holding. If it has
+//    stayed down for OUTAGE_RELEASE_MS without a break, the turn's trailing text
+//    is let out, once, and stays for the rest of the turn.
+//  - Attach: a window that has just opened a session waits at most
+//    ATTACH_WAIT_MS for the daemon's ActiveRequests frame before it stops
+//    treating the chat as possibly mid-turn.
+//  Both clear on reconnect, session switch and when the turn ends; `stopChatHoldClock`
+//  clears everything (unmount, tests).
+
+export const OUTAGE_RELEASE_MS = 20_000;
+export const ATTACH_WAIT_MS = 2_000;
+
+type ClockState = DisplayInput & { connectionStatus: string; _reconnectTimer: unknown };
+type ClockStore = typeof useCommandCenter;
+
+export function startChatHoldClock(store: ClockStore = useCommandCenter): () => void {
+  let outage: { timer: ReturnType<typeof setTimeout>; session: string | null } | null = null;
+  let releasedSession: string | null = null;
+  let attach: { timer: ReturnType<typeof setTimeout>; session: string } | null = null;
+  const clearOutage = () => { if (outage) clearTimeout(outage.timer); outage = null; };
+  const clearAttach = () => { if (attach) clearTimeout(attach.timer); attach = null; };
+
+  const evaluate = () => {
+    const s = store.getState() as unknown as ClockState;
+    // Outage ---------------------------------------------------------------
+    const lost = s.isStreaming && s.connectionStatus !== 'connected'
+      && !(s.connectionStatus === 'disconnected' && s._reconnectTimer === null); // an intentional disconnect is not an outage
+    if (outage && (!lost || outage.session !== (s.chatSessionId ?? null))) clearOutage();
+    if (s._holdOutageReleased && (!s.isStreaming || (releasedSession !== null && releasedSession !== (s.chatSessionId ?? null)))) { releasedSession = null; store.setState({ _holdOutageReleased: false }); }
+    if (lost && !outage && !s._holdOutageReleased) {
+      const session = s.chatSessionId ?? null;
+      outage = { session, timer: setTimeout(() => {
+        outage = null;
+        const now = store.getState() as unknown as ClockState;
+        if (now.isStreaming && (now.chatSessionId ?? null) === session && now.connectionStatus !== 'connected') {
+          releasedSession = session;
+          store.setState({ _holdOutageReleased: true });
+        }
+      }, OUTAGE_RELEASE_MS) };
+    }
+    // Attach ---------------------------------------------------------------
+    const waiting = !!s.chatSessionId && !s.chatActiveKnown && !s._holdAttachExpired;
+    if (attach && (!waiting || attach.session !== s.chatSessionId)) clearAttach();
+    if (waiting && !attach) {
+      const session = s.chatSessionId!;
+      attach = { session, timer: setTimeout(() => {
+        attach = null;
+        const now = store.getState() as unknown as ClockState;
+        if (now.chatSessionId === session && !now.chatActiveKnown) store.setState({ _holdAttachExpired: true });
+      }, ATTACH_WAIT_MS) };
+    }
+  };
+  const unsubscribe = store.subscribe(evaluate);
+  evaluate();
+  return () => { unsubscribe(); clearOutage(); clearAttach(); };
+}
+
+let stopClock: (() => void) | null = null;
+export function stopChatHoldClock() { stopClock?.(); stopClock = null; }
+export function ensureChatHoldClock() { if (!stopClock) stopClock = startChatHoldClock(); }
+ensureChatHoldClock();
