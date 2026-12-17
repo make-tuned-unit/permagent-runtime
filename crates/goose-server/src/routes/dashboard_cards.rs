@@ -740,10 +740,39 @@ fn clock_from_rfc3339(s: &str) -> Option<String> {
     Some(fmt_clock(local.hour(), local.minute()))
 }
 
+/// Minutes since midnight for a label made by `fmt_clock` (`h:mm AM|PM`).
+/// Anything else is `None`.
+fn clock_minutes(label: &str) -> Option<u32> {
+    let (time, ampm) = label.split_once(' ')?;
+    let (h, m) = time.split_once(':')?;
+    if m.len() != 2 || h.is_empty() || h.len() > 2 {
+        return None;
+    }
+    if !h.bytes().all(|b| b.is_ascii_digit()) || !m.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    if !(1..=12).contains(&h) || m > 59 {
+        return None;
+    }
+    let base = match ampm {
+        "AM" => h % 12,
+        "PM" => h % 12 + 12,
+        _ => return None,
+    };
+    Some(base * 60 + m)
+}
+
+/// Stable sort by real time of day. Cells with no readable time keep their
+/// relative order and come last.
+fn sort_cells_by_clock(cells: &mut [CardCell]) {
+    cells.sort_by_key(|c| c.sub.as_deref().and_then(clock_minutes).unwrap_or(u32::MAX));
+}
+
 /// Parse the AppleScript output into event cells, chronological by clock time.
 fn parse_calendar_output(out: &str) -> Vec<CardCell> {
     let mut cells: Vec<CardCell> = out.lines().filter_map(parse_calendar_line).collect();
-    cells.sort_by_key(|c| c.sub.clone());
+    sort_cells_by_clock(&mut cells);
     cells
 }
 
@@ -1076,6 +1105,8 @@ async fn get_calendar(State(state): State<Arc<AppState>>) -> Json<CardData> {
             }
         }
     }
+
+    sort_cells_by_clock(&mut cells);
 
     if cells.is_empty() {
         // `apple_note` is "No events today" only after a successful read for
@@ -2532,14 +2563,42 @@ mod tests {
 
     #[test]
     fn parse_calendar_output_sorts_and_skips_blanks() {
-        let out = "Lunch|12|0\n\nStandup|9|30\n";
+        let out = "Lunch|12|0\n\nStandup|9|30\nCall|11|0\nLate|13|5\nEarly|0|15\n";
         let cells = parse_calendar_output(out);
-        assert_eq!(cells.len(), 2);
-        // Sorted by clock label: "12:00 PM" < "9:30 AM" lexicographically → but
-        // both share AM/PM ordering only within the string; assert both present.
-        let labels: Vec<_> = cells.iter().map(|c| c.label.clone()).collect();
-        assert!(labels.contains(&"Standup".to_string()));
-        assert!(labels.contains(&"Lunch".to_string()));
+        let labels: Vec<_> = cells.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Early", "Standup", "Call", "Lunch", "Late"]);
+    }
+
+    #[test]
+    fn clock_minutes_parses_fmt_clock_labels() {
+        assert_eq!(clock_minutes("12:00 AM"), Some(0));
+        assert_eq!(clock_minutes("12:30 PM"), Some(750));
+        assert_eq!(clock_minutes("1:05 PM"), Some(785));
+        assert_eq!(clock_minutes("11:59 PM"), Some(1439));
+        assert_eq!(clock_minutes("garbage"), None);
+        assert_eq!(clock_minutes(""), None);
+        assert_eq!(clock_minutes("13:00 PM"), None);
+    }
+
+    #[test]
+    fn sort_cells_by_clock_is_chronological_with_untimed_last() {
+        let cell = |label: &str, sub: Option<&str>| CardCell {
+            label: label.into(),
+            sub: sub.map(str::to_string),
+            ..Default::default()
+        };
+        let mut cells = vec![
+            cell("Cal late", Some("1:00 PM")),
+            cell("Untimed", None),
+            cell("Cal morning", Some("11:00 AM")),
+            cell("Meeting early", Some("9:45 AM")),
+        ];
+        sort_cells_by_clock(&mut cells);
+        let labels: Vec<_> = cells.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Meeting early", "Cal morning", "Cal late", "Untimed"]
+        );
     }
 
     // ── weather parsers ─────────────────────────────────────────────────────
