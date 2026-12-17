@@ -586,7 +586,7 @@ final class ChatTurnModelTests: XCTestCase {
         let notice = texts(m)[1]
         m.apply(tool, now: t0)
         XCTAssertEqual(texts(m)[1], notice, "the marker must not write over the notice")
-        m.apply(.approvalAnswered, now: t0)
+        m.apply(.approvalAnswered(decisionId: nil), now: t0)
         m.apply(text("Cleared 4 files.", brk: true), now: t0)
         XCTAssertEqual(texts(m).count, 2, "the notice stays, the new text is held")
         XCTAssertFalse(texts(m)[1].contains("approve or deny"), "it stops asking once answered")
@@ -890,7 +890,7 @@ final class ChatTurnModelTests: XCTestCase {
         XCTAssertEqual(texts(m), ["hi", "I'll clear the old logs.\n\nI asked to use shell — approve or deny below."])
     }
 
-    func testARefusedSendKeepsTheRunningTurnsNoticesAndReleasedTail() {
+    func testBusyNoticeLeavesTheWatchedTurnsNoticesAndReleasedTailAlone() {
         var m = sent()
         m.apply(text("Clearing logs.", brk: true), now: t0)
         m.apply(approval(), now: t0)
@@ -899,19 +899,31 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(.connectionLost, now: t0)
         m.apply(.tick, now: at(25))
         let before = texts(m)
-        XCTAssertTrue(before.contains("Partial"))
-        m.apply(.sent("again"), now: at(26))
-        m.apply(.refused("Still working on your last message."), now: at(26))
-        let after = texts(m)
-        XCTAssertTrue(after.contains("Partial"), "the released tail survives")
-        XCTAssertTrue(after.contains { $0.contains("I asked to use shell") }, "the approval notice survives")
-        XCTAssertEqual(after.last, "⚠️ Still working on your last message.")
-        XCTAssertFalse(after.contains("again"))
+        m.apply(.busyNotice("Still working on your last message."), now: at(26))
+        XCTAssertEqual(Array(texts(m).dropLast()), before, "nothing of the running turn changes")
+        XCTAssertEqual(texts(m).last, "⚠️ Still working on your last message.")
+        XCTAssertTrue(m.isRunning)
+    }
+
+    func testNotSentTakesTheMessageBackAndStartsNothing() {
+        var m = sent()
+        let fx = m.apply(.notSent("Not sent: you're offline."), now: t0)
+        XCTAssertFalse(m.isRunning)
+        XCTAssertEqual(texts(m), ["Not sent: you're offline."])
+        XCTAssertEqual(fx, [.stopWatch], "no watch is started")
+    }
+
+    func testOnlyAMessageThatNeverLeftThePhoneCountsAsNotSent() {
+        XCTAssertTrue(ChatConnection.neverLeftPhone(URLError(.notConnectedToInternet)))
+        XCTAssertTrue(ChatConnection.neverLeftPhone(URLError(.dataNotAllowed)))
+        XCTAssertTrue(ChatConnection.neverLeftPhone(URLError(.callIsActive)))
+        XCTAssertFalse(ChatConnection.neverLeftPhone(URLError(.networkConnectionLost)))
+        XCTAssertFalse(ChatConnection.neverLeftPhone(URLError(.timedOut)))
     }
 
     func testBusyNoticeGoesWhenTheRunningTurnEnds() {
         var m = sent()
-        m.apply(.refused("Still working on your last message."), now: t0)
+        m.apply(.busyNotice("Still working on your last message."), now: t0)
         let fx = m.apply(.hubStatus(running: false), now: t0)
         m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "ok")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "ok"])
@@ -988,6 +1000,105 @@ final class ChatTurnModelTests: XCTestCase {
         XCTAssertEqual(idle.apply(.recheckRequested, now: t0), [])
     }
 
+    // Review round 3
+
+    private func stopped(tail: String = "Half an answer") -> ChatTurnModel {
+        var m = sent()
+        m.apply(text("Note."), now: t0)
+        m.apply(tool, now: t0)
+        m.apply(text(tail, brk: true), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: t0)
+        return m
+    }
+
+    func testTextKeptAfterAStopSurvivesAnIdleReload() {
+        var m = stopped()
+        XCTAssertEqual(texts(m), ["hi", "Note.", "Half an answer"])
+        let fx = m.apply(.refreshRequested, now: at(5))
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: at(5))
+        XCTAssertEqual(texts(m), ["hi", "Note.", "Half an answer"], "the hub never stored it; the phone puts it back")
+    }
+
+    func testTextKeptAfterAStopSurvivesTheNextTurnStarting() {
+        var m = stopped()
+        m.apply(.sent("next"), now: at(10))
+        m.apply(text("second answer"), now: at(10))
+        let stop = m.apply(.finished, now: at(11))
+        m.apply(.transcriptLoaded(token: token(stop)!, rows: [
+            row("user", "hi"), row("assistant", "Note."), row("user", "next"), row("assistant", "second answer"),
+        ], hubRunning: false), now: at(11))
+        XCTAssertEqual(texts(m), ["hi", "Note.", "Half an answer", "next", "second answer"])
+        // …and while a later turn merely runs on the hub, a reload cuts only that turn.
+        var r = stopped()
+        let fx = r.apply(.refreshRequested, now: at(5))
+        r.apply(.transcriptLoaded(token: token(fx)!, rows: [
+            row("user", "hi"), row("assistant", "Note."), row("user", "next"), row("assistant", "running note"),
+        ], hubRunning: true), now: at(5))
+        XCTAssertEqual(texts(r), ["hi", "Note.", "Half an answer", "next"])
+    }
+
+    func testKeptTextIsDroppedOnceTheHubStoresIt() {
+        var m = stopped()
+        let fx = m.apply(.refreshRequested, now: at(5))
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Note."), row("assistant", "Half an  answer")], hubRunning: false), now: at(5))
+        XCTAssertEqual(texts(m), ["hi", "Note.", "Half an  answer"], "whitespace differences do not duplicate it")
+    }
+
+    func testKeptTextGoesWithTheChat() {
+        var m = stopped()
+        m.apply(.opened(session: "s2", rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: at(5))
+        XCTAssertEqual(texts(m), ["hi", "Note."])
+    }
+
+    func testAnAnswerStoredAsSeparateMessagesIsNotShownTwice() {
+        var m = sent()
+        m.apply(text("Parking this because"), now: t0)
+        m.apply(text(" it is blocked."), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Parking this"), row("assistant", "because it is blocked.")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Parking this", "because it is blocked."])
+    }
+
+    func testKeptRowReusesTheReleasedRowsIdentity() {
+        var m = sent()
+        m.apply(text("Partial", brk: true), now: t0)
+        m.apply(.connectionLost, now: t0)
+        m.apply(.tick, now: at(25))
+        let releasedId = m.rows().last!.id
+        let fx = m.apply(.failed("boom"), now: at(26))
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi")], hubRunning: false), now: at(26))
+        XCTAssertEqual(m.rows()[1].text, "Partial")
+        XCTAssertEqual(m.rows()[1].id, releasedId, "no second entrance animation")
+    }
+
+    func testAnsweringOneApprovalRewritesOnlyThatOne() {
+        var m = sent()
+        m.apply(text("First."), now: t0)
+        m.apply(approval("shell", id: "a1"), now: t0)
+        m.apply(text("Second.", brk: true), now: t0)
+        m.apply(approval("write", id: "a2"), now: t0)
+        m.apply(.approvalAnswered(decisionId: "a1"), now: t0)
+        let t = texts(m)
+        XCTAssertTrue(t[1].contains("you answered"))
+        XCTAssertTrue(t[2].contains("approve or deny below"), "the other approval still asks")
+    }
+
+    func testTheHubsStoredErrorNoteReplacesThePhonesDuplicate() {
+        var m = sent()
+        m.apply(text("Working."), now: t0)
+        let fx = m.apply(.failed("Rate limit reached"), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Working."), row("assistant", "Error: Rate limit reached")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Working.", "Error: Rate limit reached"], "one error notice, not two")
+    }
+
+    func testAdoptIdentitiesNeverHandsOutTheSameIdTwice() {
+        let old = [row("user", "a"), row("assistant", "b")]
+        let new = [row("assistant", "b"), row("user", "a"), row("assistant", "b")]
+        let ids = ChatTranscript.adoptIdentities(new, from: old).map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count)
+    }
+
     // Deadline
 
     func testDeadlineGivesUpOnASlowOperation() async {
@@ -1000,43 +1111,87 @@ final class ChatTurnModelTests: XCTestCase {
 
 // ── The wiring, with fake hub calls ──────────────────────────────────────────
 
+/// Holds async callers until opened.
+final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
+    func wait() async {
+        await withCheckedContinuation { c in
+            let resume = lock.withLock { () -> Bool in
+                if isOpen { return true }
+                waiters.append(c)
+                return false
+            }
+            if resume { c.resume() }
+        }
+    }
+    func open() {
+        let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            isOpen = true
+            let w = waiters
+            waiters = []
+            return w
+        }
+        pending.forEach { $0.resume() }
+    }
+}
+
 /// Counts calls and scripts answers for ChatTurnServices.
 final class FakeHub: @unchecked Sendable {
     private let lock = NSLock()
     private var _probes = 0, _reads = 0, _streams = 0, _active = 0
-    var readScript: [[ChatBubble]] = []
-    var readDelay: UInt64 = 0
-    var running = false
-    /// Each entry is the script of one `events` call.
-    var eventScripts: [[Result<HubWatchEvent, Error>]] = []
+    private var _readScript: [[ChatBubble]] = []
+    private var _running = false
+    private var _snapshotRunning: Bool?
+    private var _eventScripts: [[Result<HubWatchEvent, Error>]] = []
+    var readGate: Gate?
     var holdOpen = true
 
-    var probes: Int { lock.lock(); defer { lock.unlock() }; return _probes }
-    var reads: Int { lock.lock(); defer { lock.unlock() }; return _reads }
-    var streams: Int { lock.lock(); defer { lock.unlock() }; return _streams }
-    var active: Int { lock.lock(); defer { lock.unlock() }; return _active }
+    var readScript: [[ChatBubble]] {
+        get { lock.withLock { _readScript } }
+        set { lock.withLock { _readScript = newValue } }
+    }
+    var running: Bool {
+        get { lock.withLock { _running } }
+        set { lock.withLock { _running = newValue } }
+    }
+    /// What the chat snapshot reports as `active_request_ids` (nil = old hub).
+    var snapshotRunning: Bool? {
+        get { lock.withLock { _snapshotRunning } }
+        set { lock.withLock { _snapshotRunning = newValue } }
+    }
+    /// Each entry is the script of one `events` call.
+    var eventScripts: [[Result<HubWatchEvent, Error>]] {
+        get { lock.withLock { _eventScripts } }
+        set { lock.withLock { _eventScripts = newValue } }
+    }
+
+    var probes: Int { lock.withLock { _probes } }
+    var reads: Int { lock.withLock { _reads } }
+    var streams: Int { lock.withLock { _streams } }
+    var active: Int { lock.withLock { _active } }
 
     func services() -> ChatTurnServices {
         ChatTurnServices(
             readChat: { [self] _ in
-                if readDelay > 0 { try? await Task.sleep(nanoseconds: readDelay) }
-                lock.lock()
-                _reads += 1
-                let rows = readScript.isEmpty ? [] : (readScript.count > 1 ? readScript.removeFirst() : readScript[0])
-                lock.unlock()
-                return (rows: rows, isPrivate: false)
+                if let gate = readGate { await gate.wait() }
+                return lock.withLock {
+                    _reads += 1
+                    let rows = _readScript.isEmpty ? [] : (_readScript.count > 1 ? _readScript.removeFirst() : _readScript[0])
+                    return (rows: rows, isPrivate: false, running: _snapshotRunning)
+                }
             },
             isRunning: { [self] _ in
-                lock.lock(); _probes += 1; let r = running; lock.unlock()
-                return r
+                lock.withLock { _probes += 1; return _running }
             },
             events: { [self] _ in
-                lock.lock()
-                _streams += 1
-                _active += 1
-                let script = eventScripts.isEmpty ? [] : eventScripts.removeFirst()
-                let keepOpen = holdOpen
-                lock.unlock()
+                let (script, keepOpen) = lock.withLock { () -> ([Result<HubWatchEvent, Error>], Bool) in
+                    _streams += 1
+                    _active += 1
+                    let script = _eventScripts.isEmpty ? [] : _eventScripts.removeFirst()
+                    return (script, holdOpen)
+                }
                 return AsyncThrowingStream { continuation in
                     for item in script {
                         switch item {
@@ -1045,7 +1200,7 @@ final class FakeHub: @unchecked Sendable {
                         }
                     }
                     if !keepOpen { continuation.finish() }
-                    continuation.onTermination = { [self] _ in lock.lock(); _active -= 1; lock.unlock() }
+                    continuation.onTermination = { [self] _ in lock.withLock { _active -= 1 } }
                 }
             },
             sleep: { _ in await Task.yield() }
@@ -1056,6 +1211,17 @@ final class FakeHub: @unchecked Sendable {
 @MainActor
 final class ChatTurnRunnerTests: XCTestCase {
     private func row(_ role: String, _ t: String) -> ChatBubble { ChatBubble(role: role, text: t) }
+
+    private var runners: [ChatTurnRunner] = []
+    private func make(_ hub: FakeHub) -> ChatTurnRunner {
+        let r = ChatTurnRunner(services: hub.services())
+        runners.append(r)
+        return r
+    }
+    override func tearDown() async throws {
+        for r in runners { r.shutdown() }
+        runners = []
+    }
 
     private func eventually(_ what: String = "", _ cond: @MainActor () -> Bool) async {
         for _ in 0..<200 {
@@ -1068,7 +1234,7 @@ final class ChatTurnRunnerTests: XCTestCase {
     func testARefreshAlwaysAsksWhetherATurnIsRunning() async {
         let hub = FakeHub()
         hub.readScript = [[row("user", "q"), row("assistant", "a")]]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         runner.dispatch(.opened(session: "s1", rows: [row("user", "q"), row("assistant", "a")], hubRunning: false))
         runner.refresh()
         await runner.settle()
@@ -1080,7 +1246,7 @@ final class ChatTurnRunnerTests: XCTestCase {
         let hub = FakeHub()
         hub.running = true
         hub.readScript = [[row("user", "q"), row("assistant", "running note")]]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         runner.dispatch(.opened(session: "s1", rows: [], hubRunning: false))
         runner.refresh()
         await runner.settle()
@@ -1090,13 +1256,15 @@ final class ChatTurnRunnerTests: XCTestCase {
 
     func testColdLaunchRestoreNeverWipesAQuickFirstSend() async {
         let hub = FakeHub()
-        hub.readDelay = 80_000_000
+        let gate = Gate()
+        hub.readGate = gate
         hub.readScript = [[row("user", "old"), row("assistant", "older")]]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         let restore = Task { await runner.restoreOnLaunch("s1") }
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        await Task.yield()
         runner.dispatch(.sent("fast message"))
         runner.dispatch(.sessionResolved("s1"))
+        gate.open()
         let applied = await restore.value
         XCTAssertNil(applied)
         XCTAssertEqual(runner.model.rows().map(\.text), ["fast message"])
@@ -1106,7 +1274,7 @@ final class ChatTurnRunnerTests: XCTestCase {
     func testColdLaunchRestoreAppliesWhenNothingHappenedMeanwhile() async {
         let hub = FakeHub()
         hub.readScript = [[row("user", "q"), row("assistant", "a")]]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         await runner.restoreOnLaunch("s1")
         XCTAssertEqual(runner.model.rows().map(\.text), ["q", "a"])
         XCTAssertEqual(hub.probes, 1)
@@ -1124,12 +1292,11 @@ final class ChatTurnRunnerTests: XCTestCase {
     func testOnlyOneWatchRunsAtATime() async {
         let hub = FakeHub()
         hub.eventScripts = [[.success(.running(true))], [.success(.running(true))], [.success(.running(true))]]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         runner.dispatch(.opened(session: "s1", rows: [row("user", "q")], hubRunning: true))
         runner.dispatch(.foreground)
         runner.dispatch(.refreshRequested)
-        await eventually("watches started") { runner.watchStarts == 3 }
-        await eventually("older watches ended") { hub.active == 1 }
+        await eventually("three watches started, two ended") { hub.streams == 3 && hub.active == 1 }
         XCTAssertEqual(hub.active, 1)
     }
 
@@ -1139,9 +1306,9 @@ final class ChatTurnRunnerTests: XCTestCase {
             [.failure(URLError(.networkConnectionLost))],
             [.success(.running(true))],
         ]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         runner.dispatch(.opened(session: "s1", rows: [row("user", "q")], hubRunning: true))
-        await eventually("retry") { runner.watchStarts >= 2 }
+        await eventually("retry") { hub.streams >= 2 }
         XCTAssertGreaterThanOrEqual(hub.streams, 2)
         XCTAssertTrue(runner.model.isRunning)
     }
@@ -1150,7 +1317,7 @@ final class ChatTurnRunnerTests: XCTestCase {
         let hub = FakeHub()
         hub.eventScripts = [[.success(.running(true)), .success(.finished)]]
         hub.readScript = [[row("user", "q"), row("assistant", "The answer")]]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         var settled = 0
         runner.onSettled = { settled += 1 }
         runner.dispatch(.opened(session: "s1", rows: [row("user", "q")], hubRunning: true))
@@ -1162,7 +1329,7 @@ final class ChatTurnRunnerTests: XCTestCase {
         let hub = FakeHub()
         hub.eventScripts = [[.success(.running(true)), .success(.errored("The model failed."))]]
         hub.readScript = [[row("user", "q")]]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         runner.dispatch(.opened(session: "s1", rows: [row("user", "q")], hubRunning: true))
         await eventually("error shown") { runner.model.rows().map(\.text) == ["q", "⚠️ The model failed."] }
     }
@@ -1174,7 +1341,7 @@ final class ChatTurnRunnerTests: XCTestCase {
             [row("user", "q1"), row("assistant", "a1")],
             [row("user", "q1"), row("assistant", "a1"), row("user", "q2"), row("assistant", "running note")],
         ]
-        let runner = ChatTurnRunner(services: hub.services())
+        let runner = make(hub)
         let stored = try? await runner.readStored("s1", assumeRunning: false, probe: true)
         runner.applyOpened("s1", stored!)
         XCTAssertEqual(runner.model.rows().map(\.text), ["q1"], "the running turn's possible note is not drawn")
@@ -1183,7 +1350,7 @@ final class ChatTurnRunnerTests: XCTestCase {
 
     func testAProbeThatTimesOutCountsAsNotRunning() async {
         let slow = ChatTurnServices(
-            readChat: { _ in (rows: [ChatBubble(role: "user", text: "q"), ChatBubble(role: "assistant", text: "a")], isPrivate: false) },
+            readChat: { _ in (rows: [ChatBubble(role: "user", text: "q"), ChatBubble(role: "assistant", text: "a")], isPrivate: false, running: nil) },
             isRunning: { _ in try? await Task.sleep(nanoseconds: 10_000_000_000); return true },
             events: { _ in AsyncThrowingStream { $0.finish() } },
             sleep: { _ in }
@@ -1193,5 +1360,50 @@ final class ChatTurnRunnerTests: XCTestCase {
         let stored = try? await runner.readStored("s1", assumeRunning: false, probe: true)
         XCTAssertEqual(stored?.running, false)
         XCTAssertLessThan(Date().timeIntervalSince(started), 4)
+    }
+
+    func testSendingWhileTheHubStillRunsTheTurnPostsNothingAndShowsTheBusyNotice() async {
+        let hub = FakeHub()
+        hub.running = true
+        let runner = make(hub)
+        runner.dispatch(.opened(session: "s1", rows: [row("user", "q")], hubRunning: true))
+        let ok = await runner.clearToSend()
+        XCTAssertFalse(ok)
+        XCTAssertTrue(runner.model.isRunning, "the watched turn is untouched")
+        XCTAssertEqual(runner.model.rows().map(\.text).last, "⚠️ " + ChatConnection.busyMessage)
+    }
+
+    func testSendingAfterTheHubTurnEndedLandsItsAnswerThenSends() async {
+        let hub = FakeHub()
+        hub.running = false
+        hub.readScript = [[row("user", "q"), row("assistant", "The answer")]]
+        let runner = make(hub)
+        runner.dispatch(.opened(session: "s1", rows: [row("user", "q")], hubRunning: true))
+        let ok = await runner.clearToSend()
+        XCTAssertTrue(ok)
+        XCTAssertFalse(runner.model.isRunning)
+        XCTAssertEqual(runner.model.rows().map(\.text), ["q", "The answer"])
+    }
+
+    func testAHubThatReportsRunningWithTheChatNeedsNoProbe() async {
+        let hub = FakeHub()
+        hub.snapshotRunning = false
+        hub.readScript = [[row("user", "q"), row("assistant", "a")]]
+        let runner = make(hub)
+        let first = try? await runner.readStored("s1", assumeRunning: false, probe: true)
+        XCTAssertEqual(first?.running, false)
+        XCTAssertEqual(hub.probes, 1, "the first read has to learn that the hub reports it")
+        let second = try? await runner.readStored("s1", assumeRunning: false, probe: true)
+        XCTAssertEqual(second?.running, false)
+        XCTAssertEqual(hub.probes, 1, "from then on rows and running state come from one snapshot")
+    }
+
+    func testAnOlderHubKeepsTheProbe() async {
+        let hub = FakeHub()
+        hub.readScript = [[row("user", "q")]]
+        let runner = make(hub)
+        _ = try? await runner.readStored("s1", assumeRunning: false, probe: true)
+        _ = try? await runner.readStored("s1", assumeRunning: false, probe: true)
+        XCTAssertEqual(hub.probes, 2)
     }
 }

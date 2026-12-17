@@ -519,7 +519,7 @@ struct InboxView: View {
 struct ChatDecisionStrip: View {
     var tick: Int = 0
     /// The owner answered a decision (the chat stops showing "approve or deny").
-    var onAnswered: () -> Void = {}
+    var onAnswered: (String) -> Void = { _ in }
     @State private var items: [OpenDecision] = []
     @State private var busy: Set<String> = []
 
@@ -595,7 +595,7 @@ struct ChatDecisionStrip: View {
             struct Body: Encodable { let answer: String }
             struct Resp: Decodable { let effect: String? }
             let answered = (try? await APIClient.shared.post("/api/decisions/\(id)/answer", body: Body(answer: verb), as: Resp.self)) != nil
-            if answered { onAnswered() }
+            if answered { onAnswered(id) }
             await load()
             busy.remove(id)
         }
@@ -896,11 +896,14 @@ struct ChatView: View {
         showHistory = false
         // The chat that is already open, mid-send, is not reopened over itself.
         guard id != sessionId || !turnRunning else { return }
+        let sentBefore = sentCount
         do {
             // Read and probe BEFORE anything on screen changes: a chat that is
             // mid-reply must never flash its running text, and a tapped alert
             // must never leave the current chat for nothing.
             let loaded = try await runner.readStored(id, assumeRunning: false, probe: true)
+            // A message sent while this was loading must not be wiped by it.
+            guard sentCount == sentBefore, id != sessionId || !turnRunning else { return }
             if fromAlert {
                 // A tapped alert is an explicit choice: it may leave a chat
                 // that is only being caught up, but never a local send.
@@ -1045,7 +1048,7 @@ struct ChatView: View {
                             }
                         }
                     }
-                    ChatDecisionStrip(tick: decisionTick, onAnswered: { dispatch(.approvalAnswered) })
+                    ChatDecisionStrip(tick: decisionTick, onAnswered: { id in dispatch(.approvalAnswered(decisionId: id)) })
                     if let sessionError {
                         Text(sessionError).font(.brandCaption).foregroundStyle(ChatSurface.muted)
                             .padding(.horizontal)
@@ -1452,6 +1455,12 @@ struct ChatView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
+        if hubTurnLive {
+            // The phone only watches a turn the hub is running, and the hub
+            // refuses a second message. Ask first; the draft stays put.
+            Task { if await runner.clearToSend() { send() } }
+            return
+        }
         draft = ""
         sentCount += 1
         // A send starts a fresh turn: nothing running, lost or released before
@@ -1463,6 +1472,7 @@ struct ChatView: View {
         beginBackgroundGrace()
         Task {
             var sid: String?
+            var received = false
             do {
                 let resolved = try await resolveSession()
                 sid = resolved
@@ -1474,6 +1484,7 @@ struct ChatView: View {
                     if await MobileSession.makeCurrent(resolved) { currentChat.noteShown(resolved) }
                 }
                 for try await delta in APIClient.shared.replyStream(text, sessionId: resolved, privateMedia: isPrivateMedia) {
+                    received = true
                     dispatch(.delta(delta), session: resolved)
                     if delta.awaitingApproval != nil { decisionTick += 1 }
                 }
@@ -1482,7 +1493,12 @@ struct ChatView: View {
                 dispatch(.finished, session: resolved)
                 // (the background grace ends when the stored copy lands)
             } catch {
-                if ChatConnection.isLoss(error) {
+                if !received && ChatConnection.neverLeftPhone(error) {
+                    // Offline before anything was sent: take the message back.
+                    if draft.isEmpty { draft = text }
+                    dispatch(.notSent("Not sent: you're offline."), session: sid)
+                    endBackgroundGrace()
+                } else if ChatConnection.isLoss(error) {
                     // A severed connection is NOT a failed reply: the hub keeps
                     // running the turn. The model keeps holding, watches the hub
                     // and releases the tail only after 20 s without a connection.
@@ -1534,7 +1550,7 @@ extension ChatTurnServices {
     static let live = ChatTurnServices(
         readChat: { sid in
             let chat = try await APIClient.shared.readChat(sid)
-            return (rows: chat.bubbles, isPrivate: chat.isPrivate)
+            return (rows: chat.bubbles, isPrivate: chat.isPrivate, running: chat.running)
         },
         isRunning: { sid in
             do {

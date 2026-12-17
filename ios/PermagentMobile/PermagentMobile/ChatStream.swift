@@ -323,7 +323,7 @@ enum ChatTranscript {
         for i in out.indices {
             // The same position first; otherwise any unused row that reads the
             // same (one mismatch must not make everything after it redraw).
-            if i < previous.count, same(previous[i], out[i]) {
+            if i < previous.count, !used.contains(i), same(previous[i], out[i]) {
                 out[i].id = previous[i].id; used.insert(i)
             } else if let j = previous.indices.first(where: { !used.contains($0) && same(previous[$0], out[i]) }) {
                 out[i].id = previous[j].id; used.insert(j)
@@ -392,6 +392,18 @@ enum ChatConnection {
         case .networkConnectionLost, .notConnectedToInternet, .timedOut, .cancelled,
              .backgroundSessionWasDisconnected, .dataNotAllowed, .internationalRoamingOff,
              .callIsActive:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Failures that mean the message never left the phone (no network at
+    /// all), as opposed to a connection that dropped while a reply streamed.
+    static func neverLeftPhone(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .dataNotAllowed, .callIsActive, .internationalRoamingOff:
             return true
         default:
             return false
@@ -560,11 +572,18 @@ enum TurnEvent {
     case opened(session: String, rows: [ChatBubble], hubRunning: Bool)
     case sent(String)
     case delta(ReplyDelta)
-    case approvalAnswered
+    /// The owner answered a decision. `decisionId` picks the approval; nil (or
+    /// no match) means the latest one still asking.
+    case approvalAnswered(decisionId: String?)
     case finished
     case failed(String)
     /// The hub refused the message because a turn is already running.
     case refused(String)
+    /// The owner sent while the hub runs a turn the phone only watches and
+    /// the hub says it is still running: nothing is posted; a notice shows.
+    case busyNotice(String)
+    /// The message never left the phone (offline): taken back, nothing runs.
+    case notSent(String)
     case connectionLost
     case connectionRestored
     /// The session event stream's opening frame.
@@ -616,6 +635,7 @@ struct ChatTurnModel {
         var acc = AssistantAccumulator()
         var approvals: [ChatBubble] = []
         var approvalIds = Set<String>()
+        var approvalKeys: [String] = []
         var lost = false
         var outageStart: Date?
         var outageAccrued: TimeInterval = 0
@@ -632,9 +652,10 @@ struct ChatTurnModel {
     /// next send or session switch.
     private var trailing: [ChatBubble] = []
     private var turn: Turn?
-    /// A running turn kept aside while a send is in flight, for when the hub
-    /// refuses that send (a turn is already running).
-    private var aside: Turn?
+    /// Text that Stop or an error cut off and the hub never stored, kept with
+    /// the owner row it follows, so reloads put it back in place.
+    private struct Kept { let ownerId: UUID; let row: ChatBubble }
+    private var kept: [Kept] = []
     private var busyNoticeId: UUID?
     private var foreground = true
     /// Bumped whenever a load is requested; only the newest answer applies.
@@ -705,8 +726,6 @@ struct ChatTurnModel {
             fetchSeq += 1
             trailing = []
             busyNoticeId = nil
-            // A running turn survives a send the hub may refuse.
-            if let t = turn, !isEnding(t) { aside = t } else { aside = nil }
             stored.append(ChatBubble(role: "user", text: text))
             turn = Turn(phase: .streaming)
             outageEpoch += 1
@@ -728,17 +747,24 @@ struct ChatTurnModel {
                     t.pendingNote = ""
                     let ask = "I asked to use \(approval.toolName) — approve or deny below."
                     t.approvals.append(.notice(note.isEmpty ? ask : note + "\n\n" + ask))
+                    t.approvalKeys.append(key)
                 }
             }
             turn = t
             return []
 
-        case .approvalAnswered:
-            // The notice stays until the turn ends, but stops asking.
+        case .approvalAnswered(let decisionId):
+            // The notice stays until the turn ends, but stops asking. Only the
+            // matching approval changes; with no match, the latest still asking.
             guard var t = turn else { return [] }
-            for i in t.approvals.indices {
+            let asking = "approve or deny below."
+            var target = decisionId.flatMap { id in t.approvalKeys.firstIndex(of: id) }
+            if target == nil || !t.approvals[target!].text.contains(asking) {
+                target = t.approvals.lastIndex { $0.text.contains(asking) }
+            }
+            if let i = target {
                 t.approvals[i].text = t.approvals[i].text
-                    .replacingOccurrences(of: "approve or deny below.", with: "you answered — continuing.")
+                    .replacingOccurrences(of: asking, with: "you answered — continuing.")
             }
             turn = t
             return []
@@ -753,15 +779,28 @@ struct ChatTurnModel {
             return end(failed: true)
 
         case .refused(let message):
+            // A race: the hub refused the message. A turn is running that this
+            // phone has not seen; watch it.
             if turn?.phase == .streaming, stored.last?.role == "user" { stored.removeLast() }
             let busy = ChatBubble.notice("⚠️ " + message)
             trailing = [busy]
             busyNoticeId = busy.id
-            // The turn that is really running comes back, with its notices
-            // and anything released.
-            turn = aside ?? Turn(phase: .watching)
-            aside = nil
+            turn = Turn(phase: .watching)
             return [.watch]
+
+        case .busyNotice(let message):
+            let busy = ChatBubble.notice("⚠️ " + message)
+            trailing = [busy]
+            busyNoticeId = busy.id
+            return []
+
+        case .notSent(let message):
+            if turn?.phase == .streaming, stored.last?.role == "user" { stored.removeLast() }
+            turn = nil
+            trailing = [.notice(message)]
+            busyNoticeId = nil
+            outageEpoch += 1
+            return [.stopWatch]
 
         case .connectionLost:
             guard var t = turn, !isEnding(t) else { return [] }
@@ -816,19 +855,31 @@ struct ChatTurnModel {
                 return hubRunning ? [.watch] : [.stopWatch]
             case .ending(let failed):
                 var next = ChatTranscript.adoptIdentities(rows, from: stored)
+                restoreKept(into: &next)
+                let ownerId = next.last { $0.role == "user" }?.id
                 // The hub never stores text that was still being written when a
                 // turn was stopped or failed. What came after the last tool
-                // call, and is not in the stored rows, is kept as text only.
+                // call, and is not in the stored rows, is kept as text only —
+                // and remembered, so later reloads put it back.
                 let tail = t.acc.tail.trimmingCharacters(in: .whitespacesAndNewlines)
                 var addedTail = false
                 if !tail.isEmpty, !Self.answerContains(next, tail) {
-                    next.append(ChatBubble(role: "assistant", text: tail))
+                    var row = ChatBubble(role: "assistant", text: tail)
+                    if let inc = t.incomplete, Self.squash(inc.text) == Self.squash(tail) { row.id = inc.id }
+                    next.append(row)
                     addedTail = true
+                    if let ownerId { kept.append(Kept(ownerId: ownerId, row: row)) }
+                }
+                // The hub also stores its own error note; one notice is enough.
+                for notice in trailing where notice.text.hasPrefix("⚠️ ") {
+                    let message = Self.squash(String(notice.text.dropFirst(3)))
+                    if !message.isEmpty, Self.answerContains(next, message, squashed: true) {
+                        trailing.removeAll { $0.id == notice.id }
+                    }
                 }
                 if !failed, !addedTail, next.last?.role == "user" { next.append(.notice("Done — check your desktop.")) }
                 stored = next
                 turn = nil
-                aside = nil
                 outageEpoch += 1
                 return [.stopWatch]
             }
@@ -896,6 +947,7 @@ struct ChatTurnModel {
         sessionId = id
         stored = []
         trailing = []
+        kept = []
         turn = nil
         fetchSeq += 1
         outageEpoch += 1
@@ -930,7 +982,6 @@ struct ChatTurnModel {
     private mutating func end(failed: Bool) -> [TurnEffect] {
         guard var t = turn else { return [] }
         if let busy = busyNoticeId { trailing.removeAll { $0.id == busy }; busyNoticeId = nil }
-        aside = nil
         if sessionId == nil {
             // No chat to reload from: show what was received and stop.
             let text = (failed ? t.acc.tail : t.acc.text).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -959,21 +1010,40 @@ struct ChatTurnModel {
         return out
     }
 
-    /// Whether the last turn's stored assistant rows already hold `text`.
-    static func answerContains(_ rows: [ChatBubble], _ text: String) -> Bool {
+    /// Text with all whitespace removed, for comparing what was streamed with
+    /// what the hub stored (it splits and joins messages differently).
+    static func squash(_ text: String) -> String { String(text.filter { !$0.isWhitespace }) }
+
+    /// Whether the last turn's stored assistant rows already hold `text`
+    /// (compared with whitespace removed, the rows joined with no separator).
+    static func answerContains(_ rows: [ChatBubble], _ text: String, squashed: Bool = false) -> Bool {
         let start = (rows.lastIndex { $0.role == "user" } ?? -1) + 1
-        let after = rows[start...].filter { $0.role == "assistant" }.map(\.text)
-        return after.contains { $0.contains(text) } || after.joined(separator: "\n\n").contains(text)
+        let needle = squashed ? text : squash(text)
+        let after = rows[start...].filter { $0.role == "assistant" }.map { squash($0.text) }
+        return after.contains { $0.contains(needle) } || after.joined().contains(needle)
+    }
+
+    /// Put kept text back right after its owner turn's stored rows, unless the
+    /// stored rows already hold it.
+    private func restoreKept(into rows: inout [ChatBubble]) {
+        for k in kept {
+            guard let owner = rows.firstIndex(where: { $0.id == k.ownerId }) else { continue }
+            var pos = owner + 1
+            while pos < rows.count, rows[pos].role != "user" { pos += 1 }
+            let turnRows = Array(rows[(owner + 1)..<pos])
+            if Self.answerContains([rows[owner]] + turnRows, k.row.text) { continue }
+            rows.insert(k.row, at: pos)
+        }
     }
 
     private mutating func load(_ rows: [ChatBubble], hubRunning: Bool) {
-        let adopted = ChatTranscript.adoptIdentities(rows, from: stored)
+        var adopted = ChatTranscript.adoptIdentities(rows, from: stored)
+        restoreKept(into: &adopted)
         if hubRunning {
             if turn == nil { turn = Turn(phase: .watching) }
             stored = ChatTurnModel.cut(adopted, keeping: stored)
         } else {
             turn = nil
-            aside = nil
             if let busy = busyNoticeId { trailing.removeAll { $0.id == busy }; busyNoticeId = nil }
             stored = adopted
             outageEpoch += 1
@@ -1001,7 +1071,9 @@ struct StoredChat {
 /// The hub calls the runner makes. The app passes the real `APIClient`; tests
 /// pass fakes.
 struct ChatTurnServices: Sendable {
-    var readChat: @Sendable (String) async throws -> (rows: [ChatBubble], isPrivate: Bool)
+    /// `running` is the hub's own answer when the chat snapshot carries it
+    /// (`active_request_ids`); nil on older hubs.
+    var readChat: @Sendable (String) async throws -> (rows: [ChatBubble], isPrivate: Bool, running: Bool?)
     /// Whether the hub runs a turn in the chat (the caller caps this at 2 s).
     var isRunning: @Sendable (String) async -> Bool
     var events: @Sendable (String) -> AsyncThrowingStream<HubWatchEvent, Error>
@@ -1027,6 +1099,7 @@ final class ChatTurnRunner: ObservableObject {
     var onSettled: () -> Void = {}
 
     private(set) var watchStarts = 0
+    private var hubReportsRunning = false
     private let services: ChatTurnServices
     private var watchTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -1069,6 +1142,31 @@ final class ChatTurnRunner: ObservableObject {
                 }
             }
         }
+    }
+
+    /// A send is allowed. While the phone only watches a hub turn, the hub
+    /// would refuse a second message and the screen would hide that turn's
+    /// text; so ask first. Over: let it land, then send. Still running (or not
+    /// answered in time): nothing is posted and a notice shows.
+    func clearToSend() async -> Bool {
+        guard model.isRunning, !model.isStreamingHere, let sid = model.sessionId else { return true }
+        let svc = services
+        let running = await Deadline.run(Self.probeTimeout) { await svc.isRunning(sid) } ?? true
+        guard model.sessionId == sid else { return false }
+        if running {
+            dispatch(.busyNotice(ChatConnection.busyMessage), session: sid)
+            return false
+        }
+        dispatch(.hubStatus(running: false), session: sid)
+        await settle()
+        return !model.isRunning
+    }
+
+    /// Stop everything this runner started (tests, teardown).
+    func shutdown() {
+        perform([.stopWatch])
+        for t in fetchTasks { t.cancel() }
+        fetchTasks = []
     }
 
     /// Wait for loads started so far (tests).
@@ -1116,14 +1214,20 @@ final class ChatTurnRunner: ObservableObject {
     func readStored(_ sid: String, assumeRunning: Bool, probe: Bool) async throws -> StoredChat {
         let svc = services
         var running = assumeRunning
-        if !running && probe {
+        // A hub that reports the running state with the chat gives rows and
+        // state from one snapshot; older hubs get the event-stream probe.
+        if !running && probe && !hubReportsRunning {
             running = await Deadline.run(Self.probeTimeout) { await svc.isRunning(sid) } ?? false
         }
-        let outcome: Result<(rows: [ChatBubble], isPrivate: Bool), Error>? = await Deadline.run(Self.fetchTimeout) {
+        let outcome: Result<(rows: [ChatBubble], isPrivate: Bool, running: Bool?), Error>? = await Deadline.run(Self.fetchTimeout) {
             do { return .success(try await svc.readChat(sid)) } catch { return .failure(error) }
         }
         guard let outcome else { throw URLError(.timedOut) }
         let loaded = try outcome.get()
+        if let snapshot = loaded.running {
+            hubReportsRunning = true
+            running = snapshot
+        }
         return StoredChat(rows: loaded.rows, isPrivate: loaded.isPrivate, running: running)
     }
 

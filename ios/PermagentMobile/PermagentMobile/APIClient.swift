@@ -202,12 +202,18 @@ actor APIClient {
         return (data, isPrivate)
     }
 
-    func readChat(_ id: String) async throws -> (bubbles: [ChatBubble], isPrivate: Bool) {
-        struct Session: Decodable { let conversation: [StoredMessage]? }
+    /// `running` comes from the hub's `active_request_ids` when the snapshot
+    /// carries it (newer hubs); nil otherwise.
+    func readChat(_ id: String) async throws -> (bubbles: [ChatBubble], isPrivate: Bool, running: Bool?) {
+        struct Session: Decodable {
+            let conversation: [StoredMessage]?
+            let active_request_ids: [String]?
+        }
         guard let config = currentConfig() else { throw APIError.notPaired }
         let (data, isPrivate) = try await inspectChat(id, config: config)
         let session = try JSONDecoder().decode(Session.self, from: data)
-        return (ChatTranscript.bubbles(from: session.conversation ?? []), isPrivate)
+        return (ChatTranscript.bubbles(from: session.conversation ?? []), isPrivate,
+                session.active_request_ids.map { !$0.isEmpty })
     }
 
     private func privateReply(_ id: String, config: HubConfig, explicit: Bool) async throws -> Bool {
