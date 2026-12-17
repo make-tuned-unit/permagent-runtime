@@ -3230,8 +3230,8 @@ fn session_activity_since_query(type_count: usize, with_message_counts: bool) ->
         r#"
         SELECT s.id, s.name, s.description, s.session_type, s.created_at, s.updated_at,
                {count} AS message_count
-        FROM sessions s INDEXED BY idx_sessions_updated
-        WHERE s.updated_at >= ? AND s.session_type IN ({placeholders})
+        FROM sessions s
+        WHERE s.updated_at >= ? AND +s.session_type IN ({placeholders})
         ORDER BY s.updated_at DESC
         "#
     )
@@ -8780,12 +8780,45 @@ mod tests {
             .join(" | ");
         eprintln!("EXPLAIN activity-since: {details}");
         assert!(
-            details.contains("USING INDEX idx_sessions_updated") && details.contains("SEARCH"),
+            details.contains("SEARCH") && details.contains("USING INDEX idx_sessions_updated"),
             "expected an idx_sessions_updated search: {details}"
         );
         assert!(
             !details.contains("SCAN s") && !details.contains("SCAN sessions"),
             "must not scan sessions: {details}"
+        );
+        assert!(
+            !details.contains("TEMP B-TREE"),
+            "newest-first must come from the index, no sort: {details}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_activity_since_still_works_without_the_updated_index() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let old = activity_test_session(&sm, SessionType::User, "2026-12-17 09:00:00", 1).await;
+        let new =
+            activity_test_session(&sm, SessionType::Scheduled, "2026-12-17 10:00:00", 1).await;
+        let pool = sm.storage.pool().await.unwrap();
+        sqlx::query("DROP INDEX idx_sessions_updated")
+            .execute(pool)
+            .await
+            .unwrap();
+        let got = sm
+            .list_session_activity_since(parse_stored("2026-12-17 09:30:00"), true)
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, new);
+        assert_eq!(got[0].message_count, 1);
+        let all = sm
+            .list_session_activity_since(parse_stored("2026-12-17 00:00:00"), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec![new.as_str(), old.as_str()]
         );
     }
 
