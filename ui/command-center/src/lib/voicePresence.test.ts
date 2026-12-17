@@ -27,13 +27,19 @@ describe('voice presence state machine', () => {
     expect(departureDirection('build')).toBe('right');
     expect(departureDirection('chat')).toBe('left');
   });
-  it('orb shows only while away and nothing else shows voice', () => {
-    const base = { voiceLive: true, phase: 'away' as const, worldConversation: false, chatOrbVisible: false };
-    expect(showPresenceOrb(base)).toBe(true);
-    expect(showPresenceOrb({ ...base, chatOrbVisible: true })).toBe(false);
-    expect(showPresenceOrb({ ...base, voiceLive: false })).toBe(false);
-    expect(showPresenceOrb({ ...base, floatShown: true })).toBe(false); // the float widget stands in
-    expect(showPresenceOrb({ ...base, phase: 'world_seated' })).toBe(false);
+  it('orb shows exactly when voice is live and no other surface shows a voice control', () => {
+    const live = { voiceLive: true, phase: 'away' as const, worldConversation: false, chatOrbVisible: false };
+    expect(showPresenceOrb(live)).toBe(true);
+    expect(showPresenceOrb({ ...live, phase: 'world_seated' })).toBe(true); // World open but not seated, dock closed
+    expect(showPresenceOrb({ ...live, voiceLive: false })).toBe(false);
+    // 'returning' is cleared by a timer that can be cancelled on unmount; it must never hide the only control.
+    expect(showPresenceOrb({ ...live, phase: 'returning' })).toBe(true);
+    expect(showPresenceOrb({ ...live, phase: 'returning', worldConversation: true })).toBe(false); // seated return is covered
+    expect(showPresenceOrb({ ...live, chatOrbVisible: true })).toBe(false); // dock orb
+    expect(showPresenceOrb({ ...live, worldConversation: true })).toBe(false); // seated at the table
+    expect(showPresenceOrb({ ...live, floatShown: true })).toBe(false); // the widget has the mic button
+    expect(showPresenceOrb({ ...live, chatWindowOpen: true })).toBe(false); // popped-out chat has its own
+    expect(showPresenceOrb({ ...live, surfaceShown: true })).toBe(false); // dock composer / chat panel
   });
 });
 

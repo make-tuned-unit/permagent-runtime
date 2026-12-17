@@ -3,15 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   consumeVoiceEnd,
   consumeVoiceStart,
-  consumeFloatPin,
-  consumeFloatUnpin,
+  consumeFloatClose,
   consumeFloatReady,
   handleVoiceEndCommand,
   publishLiveConversation,
   readLiveConversation,
   requestVoiceEnd,
-  requestFloatPin,
-  requestFloatUnpin,
+  requestFloatClose,
   requestFloatReady,
   shouldHonorVoiceEnd,
   voiceFeedIsActive,
@@ -33,14 +31,14 @@ describe('voice handoff for floating controls', () => {
     expect(voiceFeedIsActive('voice-session', 'error', true)).toBe(true);
   });
 
-  it('signals pin and unpin independently of starting voice', () => {
-    requestFloatPin();
-    expect(consumeFloatPin()).toBe(true);
-    expect(consumeFloatPin()).toBe(false);
+  it('signals close independently of voice, once, and ignores a stale request', () => {
+    requestFloatClose();
+    expect(consumeFloatClose()).toBe(true);
+    expect(consumeFloatClose()).toBe(false);
     expect(consumeVoiceEnd()).toBe(false);
-    requestFloatUnpin();
-    expect(consumeFloatUnpin()).toBe(true);
     expect(consumeVoiceStart()).toBe(false);
+    localStorage.setItem('permagent-float-close', String(Date.now() - 60_000));
+    expect(consumeFloatClose()).toBe(false);
   });
 
   it('accepts only a current native-widget readiness token once', () => {

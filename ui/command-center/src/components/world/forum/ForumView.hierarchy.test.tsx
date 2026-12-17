@@ -23,7 +23,8 @@ import { HABITAT_ARRIVAL } from './habitatLayout';
 import { ForumWalk } from './ForumWalk';
 import { setTheme } from '../../../styles/tokens';
 import { useCommandCenter } from '../../../lib/store';
-import { getFloatMode } from '../../../lib/floatHenry';
+import { getFloatOpen } from '../../../lib/floatHenry';
+import { isWorldPanelOpen, isWorldSurfaceVisible } from '../../../lib/floatHenryState';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
 let shellWidth = 1024;
@@ -84,9 +85,9 @@ it('enters the Agora directly from the garden and returns on the garden side of 
   expect(walk.props.start).toEqual(gardenGateApproach());
   expect(walk.props.gardenGate).toBe(true);
 });
-it('exposes the desktop pet pin in the default World header without starting voice', async () => {
+it('exposes the desktop avatar toggle in the default World header without starting voice', async () => {
   await render();
-  const pin = host.querySelector<HTMLButtonElement>('[aria-label="Pin avatar on the desktop"]')!;
+  const pin = host.querySelector<HTMLButtonElement>('[aria-label="Float Agent outside World"]')!;
   expect(pin).toBeTruthy();
   expect(pin.tagName).toBe('BUTTON');
   expect(pin.getAttribute('aria-pressed')).toBe('false');
@@ -97,11 +98,26 @@ it('exposes the desktop pet pin in the default World header without starting voi
     // Native button activation synthesizes this click for Enter/Space.
     pin.click();
   });
-  expect(getFloatMode()).toBe('pinned');
-  const unpin = host.querySelector<HTMLButtonElement>('[aria-label="Unpin avatar from the desktop"]')!;
+  expect(getFloatOpen()).toBe(true);
+  const unpin = host.querySelector<HTMLButtonElement>('[aria-label="Float Agent outside World"]')!;
   expect(unpin.getAttribute('aria-pressed')).toBe('true');
   expect(localStorage.getItem('permagent-voice-start')).toBeNull();
   expect(useCommandCenter.getState().voiceEngine).toBeNull();
+});
+it('reports the World panel to the float without page visibility, but still pauses its own render on hide', async () => {
+  await render();
+  expect(isWorldPanelOpen()).toBe(true);
+  expect(isWorldSurfaceVisible()).toBe(true);
+  // Minimise, Cmd-H or another Space: the page is hidden, the panel is still open.
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(isWorldPanelOpen()).toBe(true);
+  expect(isWorldSurfaceVisible()).toBe(false);
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  // Leaving World for another panel releases it.
+  act(() => root.render(<ForumView visible={false} />));
+  expect(isWorldPanelOpen()).toBe(false);
 });
 it('arrives at eye level with the desk closed and exposes exactly one explicit overview action while walking', async () => {
   await render(); expect(gpu.props!.camera.position).toEqual(HABITAT_ARRIVAL.position);
