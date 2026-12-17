@@ -326,6 +326,18 @@ pub fn budget_verdict_with_unpriced(
     verdict
 }
 
+/// The one sentence that says what an estimated-price call does to a spend
+/// total. Estimated rows are billed at an upper-bound rate, so they can
+/// over-state spend but never under-state it: the total is a ceiling, not a
+/// floor. (`unpriced_calls` counts ledger rows with `is_estimated = 1`;
+/// exactly-settled calls never count.)
+pub fn estimated_price_note(estimated_calls: u32) -> String {
+    format!(
+        "{estimated_calls} call(s) used an estimated upper-bound price, so this total is a \
+         ceiling (real spend is at most this), not a floor."
+    )
+}
+
 // ── The Decision-Inbox gate (near-pure: builds the request; thin async writer) ─
 
 /// Option ids on the spend-gate `choice` — stable identifiers the answer path
@@ -390,8 +402,8 @@ pub fn gate_decision_request(
     );
     if verdict.unpriced_calls > 0 {
         detail.push_str(&format!(
-            " This figure is a floor because {} call(s) ran on a model with no published price.",
-            verdict.unpriced_calls
+            " {}",
+            estimated_price_note(verdict.unpriced_calls)
         ));
     }
     NewDecision {
@@ -912,7 +924,7 @@ mod tests {
         let req = gate_decision_request(priced, 10.0, None, None);
         let detail = req.detail.as_deref().unwrap();
         assert!(
-            !detail.contains("floor") && !detail.contains("no published price"),
+            !detail.contains("floor") && !detail.contains("estimated"),
             "priced gate detail must not mention unpriced calls, got: {detail}"
         );
 
@@ -920,8 +932,8 @@ mod tests {
         let req = gate_decision_request(unpriced, 10.0, None, None);
         let detail = req.detail.as_deref().unwrap();
         assert!(
-            detail.contains("floor") && detail.contains("2 call(s)"),
-            "unpriced gate detail must name the floor and call count, got: {detail}"
+            detail.contains("ceiling, not a floor") && detail.contains("2 call(s)"),
+            "estimated gate detail must say ceiling-not-floor and the call count, got: {detail}"
         );
         // Headline stays short (Decision Inbox 80-char cap).
         assert!(req.headline.as_deref().unwrap().chars().count() <= 80);
