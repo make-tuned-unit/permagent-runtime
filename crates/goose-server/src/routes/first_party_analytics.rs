@@ -1854,11 +1854,6 @@ struct Slot<V, E> {
 /// background refresh is tried.
 const REFRESH_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How long an idle slot's cached value is kept when slots are pruned. A
-/// fixed figure, not the calling request's windows: a `fresh=1` call passes
-/// zero and would otherwise evict every other project's cache.
-const SLOT_KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-
 /// Slots kept before idle ones (nothing running, cache expired) are pruned.
 const SLOT_PRUNE_ABOVE: usize = 64;
 
@@ -1976,13 +1971,17 @@ where
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             if slots.len() > SLOT_PRUNE_ABOVE {
+                // The cache's own windows (the same under every caller), so a
+                // `fresh=1` request passing zero cannot evict other projects'
+                // values, and a value past max-stale is not kept for nothing.
+                let keep = stats_cache_ttl().max(stats_max_stale());
                 slots.retain(|_, slot| {
                     let st = slot.lock().unwrap_or_else(|e| e.into_inner());
                     st.running.is_some()
                         || st
                             .cached
                             .as_ref()
-                            .is_some_and(|(at, _, _)| at.elapsed() < SLOT_KEEP)
+                            .is_some_and(|(at, _, _)| at.elapsed() < keep)
                 });
             }
             slots
