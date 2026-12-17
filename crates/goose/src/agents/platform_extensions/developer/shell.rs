@@ -528,6 +528,13 @@ impl ShellTool {
                  command with `cd <dir> && ...` or use absolute paths.]"
             ));
         }
+        // A read of a file stored only in iCloud fails with "Resource deadlock
+        // avoided". Say what it means once, so the model does not conclude a
+        // lock and start deleting things. The command's own output is untouched.
+        if let Some(note) = crate::icloud::shell_note_for(&rendered) {
+            rendered.push_str("\n\n");
+            rendered.push_str(note);
+        }
         if let Some(error) = &execution.output_collection_error {
             rendered.push_str(&format!(
                 "\n\nOutput collection error occurred; output may be incomplete: {error}"
@@ -1605,6 +1612,39 @@ mod tests {
             .await;
         assert_eq!(result.is_error, Some(false));
         assert!(!extract_text(&result).contains("directory changes do not persist"));
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn shell_explains_resource_deadlock_once_and_keeps_the_exit_status() {
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell(ShellParams {
+                command: "echo 'cat: x: Resource deadlock avoided' >&2; exit 1".to_string(),
+                timeout_secs: None,
+                owner_instruction: None,
+            })
+            .await;
+
+        let text = extract_text(&result);
+        assert_eq!(result.is_error, Some(true));
+        assert!(text.contains("cat: x: Resource deadlock avoided"), "{text}");
+        assert!(text.contains("Command exited with code 1"), "{text}");
+        assert_eq!(text.matches("stored only in iCloud").count(), 1, "{text}");
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn shell_adds_no_icloud_note_to_ordinary_output() {
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell(ShellParams {
+                command: "echo plain".to_string(),
+                timeout_secs: None,
+                owner_instruction: None,
+            })
+            .await;
+        assert!(!extract_text(&result).contains("iCloud"));
     }
 
     #[cfg(not(windows))]

@@ -2274,8 +2274,10 @@ pub fn compute_baseline_offline(
     let seed = seed_commit.to_string();
     let hint = scope_hint.to_vec();
     let joined = std::thread::spawn(move || {
+        crate::icloud::thread_start_hook();
         match tokio::runtime::Builder::new_current_thread()
             .enable_all()
+            .on_thread_start(crate::icloud::thread_start_hook)
             .build()
         {
             Ok(runtime) => runtime.block_on(compute_baseline_at_commit(&worktree, &seed, &hint)),

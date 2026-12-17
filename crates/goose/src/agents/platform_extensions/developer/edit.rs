@@ -162,8 +162,11 @@ impl EditTools {
             .with_priority(0.0)]);
         }
 
+        // Download before taking the file's lock: the lock is a shared shard
+        // mutex and a download can take a minute.
+        crate::icloud::download_before_lock(&path);
         let mut access = FileAccess::lock(&path, self.session.as_deref());
-        let bytes = match fs::read(&path) {
+        let bytes = match crate::icloud::read_with_download(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 if error.kind() == std::io::ErrorKind::NotFound {
@@ -239,14 +242,43 @@ impl EditTools {
             }
         }
 
+        crate::icloud::download_before_lock(&path);
         let mut access = FileAccess::lock(&path, self.session.as_deref());
-        let is_new = !path.exists();
+        // Only a path that is really absent is new. Any other failure to look
+        // at it (a deadlock error, a permission error) must not be mistaken for
+        // "new file", which would skip the staleness check and overwrite it.
+        let is_new = match fs::symlink_metadata(&path) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => {
+                let why = if crate::icloud::is_deadlock_error(&error) {
+                    // The folder itself is not on this Mac, so nothing is
+                    // downloading it.
+                    let folder = path
+                        .parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                        .replace('\'', "'\\''");
+                    format!(
+                        "it is in a folder stored only in iCloud that is not on this Mac; run \
+                         `brctl download '{folder}'`"
+                    )
+                } else {
+                    error.to_string()
+                };
+                return CallToolResult::error(vec![Content::text(format!(
+                    "Cannot look at {}: {}. Nothing was written.",
+                    params.path, why
+                ))
+                .with_priority(0.0)]);
+            }
+        };
         let previous_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
 
         // The file already holds exactly these bytes: writing them again
         // changes nothing, so say so instead of reporting a write.
         let existing = if path.is_file() {
-            match fs::read(&path) {
+            match crate::icloud::read_with_download(&path) {
                 Ok(bytes) => Some(bytes),
                 Err(error) => {
                     return CallToolResult::error(vec![Content::text(format!(
@@ -351,8 +383,9 @@ impl EditTools {
     ) -> CallToolResult {
         let path = resolve_path(&params.path, working_dir);
 
+        crate::icloud::download_before_lock(&path);
         let mut access = FileAccess::lock(&path, self.session.as_deref());
-        let content = match fs::read_to_string(&path) {
+        let content = match crate::icloud::read_to_string_with_download(&path) {
             Ok(c) => c,
             Err(error) => {
                 return CallToolResult::error(vec![Content::text(format!(

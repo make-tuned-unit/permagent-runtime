@@ -36,6 +36,7 @@ use crate::config::permission::PermissionManager;
 use crate::config::search_path::SearchPaths;
 use crate::config::{ExtensionConfig, GooseMode};
 use crate::conversation::message::{Message, MessageContent};
+use crate::icloud::is_cloud_synced_path;
 use crate::providers;
 use crate::providers::base::Provider;
 use crate::recipe::Recipe;
@@ -3091,21 +3092,6 @@ async fn read_work_head(worktree: &Path) -> Option<String> {
         Ok(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         _ => None,
     }
-}
-
-/// Detect macOS iCloud Drive / CloudStorage paths where creating git worktrees
-/// triggers FileProvider `ECANCELED` / `mmap canceled` errors and 100s+ stalls.
-fn is_cloud_synced_path(path: &Path) -> bool {
-    let check = |p: &Path| {
-        let s = p.to_string_lossy();
-        s.contains("/Library/Mobile Documents/")
-            || s.contains("/Library/CloudStorage/")
-            || s.contains("/Documents - ")
-    };
-    if check(path) {
-        return true;
-    }
-    path.canonicalize().ok().is_some_and(|c| check(&c))
 }
 
 /// Detect git stderr messages caused by macOS iCloud Drive / FileProvider

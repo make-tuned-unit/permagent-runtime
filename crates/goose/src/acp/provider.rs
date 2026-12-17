@@ -170,8 +170,10 @@ impl std::fmt::Debug for AcpProvider {
 
 fn spawn_client_loop(fut: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || {
+        crate::icloud::thread_start_hook();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
+            .on_thread_start(crate::icloud::thread_start_hook)
             .build()
             .expect("failed to build ACP client runtime");
         rt.block_on(fut)

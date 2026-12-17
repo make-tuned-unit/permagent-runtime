@@ -20,6 +20,7 @@
 //! rendered as today's pick is worse than an empty surface — it is a
 //! recommendation about a market that has since moved.
 
+use crate::icloud;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -169,6 +170,11 @@ pub struct PickerStatus {
 }
 
 pub async fn status() -> PickerStatus {
+    status_within(PROBE_TIMEOUT).await
+}
+
+/// [`status`] with its own time limit.
+async fn status_within(timeout: Duration) -> PickerStatus {
     let Some(base) = configured_base() else {
         return PickerStatus {
             detail: Some(NOT_CONFIGURED_MSG.to_string()),
@@ -179,7 +185,7 @@ pub async fn status() -> PickerStatus {
         base_url: base.clone(),
         ..Default::default()
     };
-    let Ok(c) = client(PROBE_TIMEOUT) else {
+    let Ok(c) = client(timeout) else {
         out.detail = Some("could not build an HTTP client".into());
         return out;
     };
@@ -748,6 +754,54 @@ pub async fn ensure_running() -> Result<String, String> {
          or start the scanner yourself."
             .to_string()
     })?;
+    // A scanner that is running but slow to answer must not be restarted blindly:
+    // that would kill a scan in progress. Decide before anything is changed, and
+    // before the prefetch, whose time would otherwise count as the scanner's age.
+    let uid = run("id", &["-u"]).await?;
+    let printed = run_owned(
+        "launchctl",
+        &["print".to_string(), format!("gui/{uid}/{SCANNER_LABEL}")],
+    )
+    .await
+    .ok();
+    let mut restarted_hung = false;
+    if let JobState::Running(pid) = job_state(printed.as_deref()) {
+        let age = run("ps", &["-o", "etime=", "-p", &pid.to_string()])
+            .await
+            .ok()
+            .and_then(|out| parse_etime(&out));
+        if age.is_some_and(|a| a < HUNG_AFTER) {
+            if let Some(code) = printed.as_deref().and_then(failed_exit_code) {
+                let logs = scanner_logs_dir(&root, icloud::may_be_cloud_only(&root));
+                return Err(format!(
+                    "The scanner is still starting up; its previous run exited with code {code}. \
+                     If it does not come up within a minute, see {}/launchd.err.log. \
+                     Nothing was changed.",
+                    logs.display()
+                ));
+            }
+            return Err(
+                "The scanner is still starting up. Check its status in a minute; \
+                        nothing was changed."
+                    .into(),
+            );
+        }
+        // Old, or its age cannot be read. One more, longer look before killing
+        // a scanner that may only be busy.
+        if status_within(CALL_TIMEOUT).await.reachable {
+            return Ok(format!(
+                "scanner is up at {} (it was slow to answer, so it was left running)",
+                base_url()
+            ));
+        }
+        restarted_hung = true;
+    }
+    // Files stored only in iCloud fail to read for the scanner's Python. Bring
+    // them down first, a few at a time. This runs before any check of the
+    // checkout's own files: a folder that is still iCloud-only may not even
+    // answer `is_file()`. If time runs out, start anyway (the job is allowed
+    // to download) and say so.
+    let still_downloading = prefetch_checkout(&root).await?;
     let script = root.join("csv_web_server.py");
     if !script.is_file() {
         return Err(format!(
@@ -764,44 +818,71 @@ pub async fn ensure_running() -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     let plist_dst = agents.join("com.picker.stockscanner.plist");
     let plist_src = root.join("com.picker.stockscanner.plist");
-    // A checkout may not ship a plist. Write one that points at
-    // the Flask entrypoint so launchd can Keep the process across daemon
-    // restarts — the original reason this is not a child of permagentd.
-    if plist_src.is_file() {
-        tokio::fs::copy(&plist_src, &plist_dst)
-            .await
-            .map_err(|e| format!("could not install the launch agent: {e}"))?;
+    // Logs stay out of a cloud-synced checkout: a log file that iCloud evicts
+    // or locks would stop the scanner from starting.
+    let logs = scanner_logs_dir(&root, icloud::may_be_cloud_only(&root));
+    tokio::fs::create_dir_all(&logs)
+        .await
+        .map_err(|e| e.to_string())?;
+    // A checkout may ship a plist; it points at the checkout's own `.venv`, so
+    // it is rewritten to the Python chosen above (keeping its other keys). With
+    // none, write one that points at the Flask entrypoint so launchd can Keep
+    // the process across daemon restarts — the original reason this is not a
+    // child of permagentd.
+    let shipped = if plist_src.is_file() {
+        read_shipped_plist(&plist_src).await
     } else {
-        let logs = root.join("logs");
-        tokio::fs::create_dir_all(&logs)
-            .await
-            .map_err(|e| e.to_string())?;
-        let body = launch_plist_body(&python, &script, &root, &logs);
-        tokio::fs::write(&plist_dst, body)
-            .await
-            .map_err(|e| format!("could not write the launch agent: {e}"))?;
+        None
+    };
+    let body = match shipped.and_then(|v| adjust_shipped_plist(v, &python, &root, &logs)) {
+        Some(value) => render_plist(&value),
+        None => launch_plist_body(&python, &script, &root, &logs),
+    };
+    // Prove the new definition before anything is unloaded: write it beside the
+    // real one, lint it, then rename it into place.
+    let plist_new = agents.join("com.picker.stockscanner.plist.new");
+    tokio::fs::write(&plist_new, body)
+        .await
+        .map_err(|e| format!("could not write the launch agent: {e}"))?;
+    if let Err(e) = run("plutil", &["-lint", &plist_new.to_string_lossy()]).await {
+        let _ = tokio::fs::remove_file(&plist_new).await;
+        return Err(plain_failure(
+            "The scanner's new launch agent is not valid, so the existing one was left alone",
+            &e,
+        ));
     }
+    tokio::fs::rename(&plist_new, &plist_dst)
+        .await
+        .map_err(|e| format!("could not install the launch agent: {e}"))?;
 
-    // `id -u` rather than a libc call: this path is macOS-only and shelling
-    // out keeps the module free of a platform-gated dependency for one number.
-    let uid = run("id", &["-u"]).await?;
-    let target = format!("gui/{uid}");
-    // Bootstrap, then kickstart: bootstrap fails if it is already loaded, and
-    // "already loaded but not running" is a state we still want to fix.
-    let _ = run(
-        "launchctl",
-        &["bootstrap", &target, &plist_dst.to_string_lossy()],
-    )
-    .await;
-    run(
-        "launchctl",
-        &[
-            "kickstart",
-            "-k",
-            &format!("{target}/com.picker.stockscanner"),
-        ],
-    )
-    .await?;
+    let cmds = launchctl_commands(&uid, &plist_dst);
+    // A job loaded from an older plist keeps that definition: `bootstrap` fails
+    // on it and `kickstart` would start the old one. Unload first so the plist
+    // just written is the one that runs. Not loaded is fine, so this may fail.
+    let _ = run_owned("launchctl", &cmds.bootout).await;
+    let mut boot = run_owned("launchctl", &cmds.bootstrap).await;
+    for _ in 0..3 {
+        if boot.is_ok() {
+            break;
+        }
+        // bootout can still be settling; give launchd a moment and retry.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        boot = run_owned("launchctl", &cmds.bootstrap).await;
+    }
+    boot.map_err(|e| {
+        format!(
+            "The scanner's launch agent is not loaded: any older one was unloaded to replace \
+             it and the new one failed to load ({}). Load it with `launchctl bootstrap gui/{uid} \
+             {}`.",
+            plain_failure("launchctl said", &e),
+            plist_dst.display()
+        )
+    })?;
+    // Not `-k`: after `bootout` the job is fresh, and a kill would stop the
+    // process `RunAtLoad` just started. Without RunAtLoad this starts it.
+    run_owned("launchctl", &cmds.kickstart)
+        .await
+        .map_err(|e| plain_failure("Could not start the scanner", &e))?;
 
     // Bind is not instant. Wait long enough that a successful start is
     // visible on the next poll, and a failed start returns the real reason.
@@ -809,58 +890,334 @@ pub async fn ensure_running() -> Result<String, String> {
         tokio::time::sleep(Duration::from_millis(400)).await;
         if status().await.reachable {
             return Ok(format!(
-                "scanner is up at {} (launchd {})",
+                "scanner is up at {} (launchd {}){}{}",
                 base_url(),
-                plist_dst.display()
+                plist_dst.display(),
+                if restarted_hung {
+                    HUNG_RESTART_NOTE
+                } else {
+                    ""
+                },
+                still_downloading.as_deref().unwrap_or("")
             ));
         }
     }
     Ok(format!(
         "asked launchd to start the scanner ({}). It takes a few seconds to bind {}. \
-         If it stays down, Flask may have failed — see {}/logs/launchd.err.log",
+         If it stays down, Flask may have failed — see {}/launchd.err.log{}{}",
         plist_dst.display(),
         base_url(),
-        root.display()
+        logs.display(),
+        if restarted_hung {
+            HUNG_RESTART_NOTE
+        } else {
+            ""
+        },
+        still_downloading.as_deref().unwrap_or("")
     ))
 }
 
+/// How long the picker waits for iCloud-only checkout files before telling the
+/// model they are still downloading.
+const PREFETCH_BUDGET: Duration = Duration::from_secs(90);
+/// Files downloaded at the same time.
+const PREFETCH_CONCURRENCY: usize = 4;
+
+/// Download the checkout's iCloud-only files (see `CHECKOUT_SKIP_DIRS`) with a
+/// time limit. `Ok(Some(note))` when time ran out: the plain "N of M ready"
+/// sentence, for the model, appended to the start result. Never a traceback.
+async fn prefetch_checkout(root: &std::path::Path) -> Result<Option<String>, String> {
+    if !icloud::may_be_cloud_only(root) {
+        return Ok(None);
+    }
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        match icloud::prefetch_tree(
+            &root,
+            icloud::CHECKOUT_SKIP_DIRS,
+            PREFETCH_CONCURRENCY,
+            PREFETCH_BUDGET,
+        ) {
+            Ok(()) => None,
+            Err(p) => Some(partial_download_note(p.ready, p.total)),
+        }
+    })
+    .await
+    .map_err(|e| format!("checking the scanner's files failed: {e}"))
+}
+
+/// What the model is told when the scanner was started with some checkout
+/// files still downloading: the agreed sentence, then what happens next.
+fn partial_download_note(ready: usize, total: usize) -> String {
+    format!(
+        " Note: Some of the scanner's files are still downloading from iCloud ({ready} of \
+         {total} ready). It was started anyway and downloads the rest as it needs them; check \
+         its status in a minute rather than starting it again."
+    )
+}
+
+const SCANNER_LABEL: &str = "com.picker.stockscanner";
+
+/// A running scanner that does not answer is left alone while younger than this.
+const HUNG_AFTER: Duration = Duration::from_secs(120);
+
+const HUNG_RESTART_NOTE: &str = " Note: a scanner that had stopped answering was restarted.";
+
+/// What `launchctl print` says about the scanner's job.
+#[derive(Debug, PartialEq, Eq)]
+enum JobState {
+    NotLoaded,
+    LoadedNotRunning,
+    Running(u32),
+}
+
+/// Pure: the code of the job's last exit from `launchctl print` output, when it
+/// was a failure (anything but 0 or "(never exited)"). It can be stale, so it is
+/// only reported as a fact about the previous run.
+fn failed_exit_code(printed: &str) -> Option<String> {
+    printed.lines().find_map(|line| {
+        let v = line.trim().strip_prefix("last exit code = ")?.trim();
+        let code = v.split(|c: char| !c.is_ascii_digit()).next()?;
+        (!code.is_empty() && code != "0").then(|| code.to_string())
+    })
+}
+
+/// Pure: the age from `ps -o etime=` output, `[[dd-]hh:]mm:ss`. `None` for
+/// anything else.
+fn parse_etime(raw: &str) -> Option<Duration> {
+    let s = raw.trim();
+    let (days, rest) = match s.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, s),
+    };
+    let parts: Vec<u64> = rest
+        .split(':')
+        .map(|p| p.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    let secs = match parts.as_slice() {
+        [m, s] => m.checked_mul(60)?.checked_add(*s)?,
+        [h, m, s] => h
+            .checked_mul(3600)?
+            .checked_add(m.checked_mul(60)?)?
+            .checked_add(*s)?,
+        _ => return None,
+    };
+    Some(Duration::from_secs(
+        days.checked_mul(86_400)?.checked_add(secs)?,
+    ))
+}
+
+/// Pure: the job's state from `launchctl print` output. `None` means the
+/// command failed, which is what it does for a job that is not loaded.
+fn job_state(printed: Option<&str>) -> JobState {
+    let Some(text) = printed else {
+        return JobState::NotLoaded;
+    };
+    let pid = text.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("pid = ")
+            .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|rest| rest.parse::<u32>().ok())
+    });
+    match pid {
+        Some(pid) => JobState::Running(pid),
+        None => JobState::LoadedNotRunning,
+    }
+}
+
+/// Where the scanner's logs go: next to the checkout normally, in Permagent's
+/// own data folder when the checkout is in a cloud-synced folder.
+fn scanner_logs_dir(root: &std::path::Path, cloud_synced: bool) -> std::path::PathBuf {
+    if cloud_synced {
+        crate::config::paths::Paths::in_data_dir("picker-logs")
+    } else {
+        root.join("logs")
+    }
+}
+
+/// Where Permagent keeps the scanner's virtual environment when the checkout is
+/// cloud-synced: under `data_dir/python-envs`, one folder per checkout path.
+fn managed_venv_dir(root: &std::path::Path, data_dir: &std::path::Path) -> std::path::PathBuf {
+    // FNV-1a: stable across runs and builds, unlike `DefaultHasher`.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in root.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    data_dir
+        .join("python-envs")
+        .join(format!("picker-{hash:016x}"))
+}
+
+/// The launchctl arguments, in the order they run.
+struct LaunchctlCommands {
+    bootout: Vec<String>,
+    bootstrap: Vec<String>,
+    kickstart: Vec<String>,
+}
+
+fn launchctl_commands(uid: &str, plist: &std::path::Path) -> LaunchctlCommands {
+    let domain = format!("gui/{uid}");
+    let service = format!("{domain}/com.picker.stockscanner");
+    LaunchctlCommands {
+        bootout: vec!["bootout".into(), service.clone()],
+        bootstrap: vec![
+            "bootstrap".into(),
+            domain,
+            plist.to_string_lossy().into_owned(),
+        ],
+        kickstart: vec!["kickstart".into(), service],
+    }
+}
+
+/// One or two plain sentences for the model from a failed step's raw error.
+/// A Python traceback ends with its cause, so that last line is kept; any other
+/// output keeps its first line (launchctl's last line suggests `sudo`). An
+/// iCloud read failure is named as that, not as a lock.
+fn plain_failure(what: &str, raw: &str) -> String {
+    if raw.contains(icloud::DEADLOCK_PHRASE) || raw.contains("[Errno 11]") {
+        return format!(
+            "{what}: a file it needs is stored only in iCloud and has not finished downloading. \
+             Nothing is locked or broken; try again in a minute."
+        );
+    }
+    let mut lines = raw.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = if raw.contains("Traceback (most recent call last)") {
+        lines.next_back()
+    } else {
+        lines.next()
+    }
+    .unwrap_or("no details were given");
+    let line: String = line.chars().take(240).collect();
+    format!("{what}: {line}")
+}
+
+/// The shipped plist as a JSON value, via `plutil` (handles XML and binary
+/// plists). `None` when it cannot be read or holds types JSON cannot carry.
+async fn read_shipped_plist(path: &std::path::Path) -> Option<serde_json::Value> {
+    let text = run(
+        "plutil",
+        &["-convert", "json", "-o", "-", &path.to_string_lossy()],
+    )
+    .await
+    .ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Point a shipped plist at the chosen Python, move its logs, and ask launchd to
+/// download iCloud-only files for the job; every other key is kept. `None` when
+/// its first program argument is not a Python interpreter, so the caller writes
+/// a fresh plist instead.
+fn adjust_shipped_plist(
+    mut plist: serde_json::Value,
+    python: &std::path::Path,
+    workdir: &std::path::Path,
+    logs: &std::path::Path,
+) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    let dict = plist.as_object_mut()?;
+    {
+        let first = dict
+            .get_mut("ProgramArguments")?
+            .as_array_mut()?
+            .first_mut()?;
+        let is_python = std::path::Path::new(first.as_str()?)
+            .file_name()?
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with("python");
+        if !is_python {
+            return None;
+        }
+        *first = Value::String(python.to_string_lossy().into_owned());
+    }
+    // `Program`, when present, wins over `ProgramArguments[0]` and would keep
+    // running the old Python.
+    dict.remove("Program");
+    dict.insert("Label".into(), "com.picker.stockscanner".into());
+    dict.insert("MaterializeDatalessFiles".into(), Value::Bool(true));
+    dict.insert(
+        "StandardOutPath".into(),
+        logs.join("launchd.out.log").to_string_lossy().into(),
+    );
+    dict.insert(
+        "StandardErrorPath".into(),
+        logs.join("launchd.err.log").to_string_lossy().into(),
+    );
+    dict.entry("WorkingDirectory")
+        .or_insert_with(|| workdir.to_string_lossy().into());
+    Some(plist)
+}
+
+/// A property list as XML. Handles what JSON can carry: dict, array, string,
+/// bool and numbers.
+fn render_plist(value: &serde_json::Value) -> String {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n",
+    );
+    write_plist_value(value, 0, &mut out);
+    out.push_str("</plist>\n");
+    out
+}
+
+fn write_plist_value(value: &serde_json::Value, depth: usize, out: &mut String) {
+    use serde_json::Value;
+    let pad = "  ".repeat(depth);
+    match value {
+        Value::Object(map) => {
+            out.push_str(&format!("{pad}<dict>\n"));
+            for (key, inner) in map {
+                out.push_str(&format!("{pad}  <key>{}</key>\n", xml_escape(key)));
+                write_plist_value(inner, depth + 1, out);
+            }
+            out.push_str(&format!("{pad}</dict>\n"));
+        }
+        Value::Array(items) => {
+            out.push_str(&format!("{pad}<array>\n"));
+            for item in items {
+                write_plist_value(item, depth + 1, out);
+            }
+            out.push_str(&format!("{pad}</array>\n"));
+        }
+        Value::String(text) => {
+            out.push_str(&format!("{pad}<string>{}</string>\n", xml_escape(text)))
+        }
+        Value::Bool(true) => out.push_str(&format!("{pad}<true/>\n")),
+        Value::Bool(false) => out.push_str(&format!("{pad}<false/>\n")),
+        Value::Number(n) if n.is_f64() => out.push_str(&format!("{pad}<real>{n}</real>\n")),
+        Value::Number(n) => out.push_str(&format!("{pad}<integer>{n}</integer>\n")),
+        // A property list has no null; the key is simply absent.
+        Value::Null => {}
+    }
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// A fresh plist for the scanner: the chosen Python on the Flask entrypoint,
+/// iCloud downloads allowed for the job, logs in `logs`.
 fn launch_plist_body(
     python: &std::path::Path,
     script: &std::path::Path,
     workdir: &std::path::Path,
     logs: &std::path::Path,
 ) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.picker.stockscanner</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{}</string>
-    <string>{}</string>
-  </array>
-  <key>WorkingDirectory</key>
-  <string>{}</string>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <false/>
-  <key>StandardOutPath</key>
-  <string>{}</string>
-  <key>StandardErrorPath</key>
-  <string>{}</string>
-</dict>
-</plist>
-"#,
-        python.display(),
-        script.display(),
-        workdir.display(),
-        logs.join("launchd.out.log").display(),
-        logs.join("launchd.err.log").display(),
-    )
+    render_plist(&serde_json::json!({
+        "Label": "com.picker.stockscanner",
+        "ProgramArguments": [python.to_string_lossy(), script.to_string_lossy()],
+        "WorkingDirectory": workdir.to_string_lossy(),
+        "RunAtLoad": true,
+        "KeepAlive": false,
+        "MaterializeDatalessFiles": true,
+        "StandardOutPath": logs.join("launchd.out.log").to_string_lossy(),
+        "StandardErrorPath": logs.join("launchd.err.log").to_string_lossy(),
+    }))
 }
 
 /// Packages the scanner process actually imports. The checkout's
@@ -880,40 +1237,76 @@ const PICKER_RUNTIME_PACKAGES: &[&str] = &[
     "python-dotenv",
 ];
 
+/// The Python the scanner runs under. In a cloud-synced checkout the virtual
+/// environment lives in Permagent's data folder, never in the checkout, and the
+/// owner's existing `.venv` is only used (never changed) when all its files are
+/// on this Mac and it imports Flask.
 async fn ensure_python_with_flask(root: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    if let Some(py) = python_with_flask(root).await {
-        return Ok(py);
+    let synced = icloud::may_be_cloud_only(root);
+    let managed = synced.then(|| managed_venv_dir(root, &crate::config::paths::Paths::data_dir()));
+    if let Some(venv) = &managed {
+        let py = venv.join("bin/python");
+        if py.is_file() && python_imports_flask(&py).await {
+            return Ok(py);
+        }
     }
-    let venv = root.join(".venv");
-    crate::python_runtime::ensure_venv(&venv).await?;
-    crate::python_runtime::pip_install(&venv, PICKER_RUNTIME_PACKAGES).await?;
-    python_with_flask(root).await.ok_or_else(|| {
-        format!(
-            "installed Picker deps into {} but Flask still does not import",
-            venv.display()
-        )
-    })
-}
-
-async fn python_with_flask(root: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut candidates = vec![
-        root.join(".venv/bin/python"),
-        root.join(".venv/bin/python3"),
-        root.join("venv/bin/python"),
-        root.join("venv/bin/python3"),
-    ];
-    if let Ok(p) = which_python().await {
-        candidates.push(p);
-    }
-    for py in candidates {
+    for rel in [
+        ".venv/bin/python",
+        ".venv/bin/python3",
+        "venv/bin/python",
+        "venv/bin/python3",
+    ] {
+        let py = root.join(rel);
         if !py.is_file() {
             continue;
         }
+        if synced && venv_has_cloud_only_files(&py).await {
+            continue;
+        }
         if python_imports_flask(&py).await {
-            return Some(py);
+            return Ok(py);
         }
     }
-    None
+    if let Ok(py) = which_python().await {
+        if python_imports_flask(&py).await {
+            return Ok(py);
+        }
+    }
+    let venv = managed.unwrap_or_else(|| root.join(".venv"));
+    if let Some(parent) = venv.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+    }
+    let what = "Setting up the scanner's Python environment failed";
+    crate::python_runtime::ensure_venv(&venv)
+        .await
+        .map_err(|e| plain_failure(what, &e))?;
+    crate::python_runtime::pip_install(&venv, PICKER_RUNTIME_PACKAGES)
+        .await
+        .map_err(|e| plain_failure(what, &e))?;
+    let py = venv.join("bin/python");
+    if python_imports_flask(&py).await {
+        Ok(py)
+    } else {
+        Err(format!(
+            "Installed the scanner's packages into {} but Flask still does not import.",
+            venv.display()
+        ))
+    }
+}
+
+/// Whether the virtual environment holding `python` (`<venv>/bin/python`) has
+/// any file stored only in iCloud. Checks the folder, never reads a file.
+async fn venv_has_cloud_only_files(python: &std::path::Path) -> bool {
+    let Some(venv) = python.parent().and_then(|bin| bin.parent()) else {
+        return true;
+    };
+    let venv = venv.to_path_buf();
+    tokio::task::spawn_blocking(move || !icloud::find_dataless(&venv, &[], 1).is_empty())
+        .await
+        // If the check itself could not run, do not trust the environment.
+        .unwrap_or(true)
 }
 
 async fn which_python() -> Result<std::path::PathBuf, String> {
@@ -927,14 +1320,22 @@ async fn which_python() -> Result<std::path::PathBuf, String> {
 }
 
 async fn python_imports_flask(python: &std::path::Path) -> bool {
-    tokio::process::Command::new(python)
-        .args(["-c", "import flask"])
+    // Bounded: a Python started from an iCloud folder may be waiting on a download.
+    let mut command = tokio::process::Command::new(python);
+    command
+        .args(["-B", "-c", "import flask"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(30), command.status()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => false,
+    }
+}
+
+async fn run_owned(bin: &str, args: &[String]) -> Result<String, String> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(bin, &refs).await
 }
 
 async fn run(bin: &str, args: &[&str]) -> Result<String, String> {
@@ -1138,6 +1539,280 @@ mod tests {
         assert!(body.contains("csv_web_server.py"));
         assert!(body.contains("/opt/homebrew/bin/python3"));
         assert!(body.contains("WorkingDirectory"));
+    }
+
+    #[test]
+    fn generated_plist_lets_launchd_download_icloud_files_and_logs_elsewhere() {
+        let body = launch_plist_body(
+            std::path::Path::new("/data/python-envs/picker-1/bin/python"),
+            std::path::Path::new("/Users/t/Documents/dev/picker/csv_web_server.py"),
+            std::path::Path::new("/Users/t/Documents/dev/picker"),
+            std::path::Path::new("/data/picker-logs"),
+        );
+        assert!(body.contains("<key>MaterializeDatalessFiles</key>\n  <true/>"));
+        assert!(body.contains("/data/python-envs/picker-1/bin/python"));
+        assert!(body.contains("/data/picker-logs/launchd.err.log"));
+        assert!(!body.contains("/Documents/dev/picker/logs"));
+        assert!(body.contains("<key>KeepAlive</key>\n  <false/>"));
+    }
+
+    fn shipped_plist() -> serde_json::Value {
+        serde_json::json!({
+            "Label": "com.picker.stockscanner",
+            "ProgramArguments": [
+                "/Users/t/Documents/dev/picker/.venv/bin/python",
+                "/Users/t/Documents/dev/picker/csv_web_server.py"
+            ],
+            "WorkingDirectory": "/Users/t/Documents/dev/picker",
+            "KeepAlive": true,
+            "ThrottleInterval": 30,
+            "EnvironmentVariables": {"FLASK_ENV": "production"},
+            "StandardOutPath": "/Users/t/Documents/dev/picker/logs/out.log",
+            "StandardErrorPath": "/Users/t/Documents/dev/picker/logs/err.log"
+        })
+    }
+
+    #[test]
+    fn a_shipped_plist_is_repointed_and_keeps_its_other_keys() {
+        let adjusted = adjust_shipped_plist(
+            shipped_plist(),
+            std::path::Path::new("/data/python-envs/picker-1/bin/python"),
+            std::path::Path::new("/Users/t/Documents/dev/picker"),
+            std::path::Path::new("/data/picker-logs"),
+        )
+        .expect("python plist is adjusted");
+        assert_eq!(
+            adjusted["ProgramArguments"][0],
+            "/data/python-envs/picker-1/bin/python"
+        );
+        assert_eq!(
+            adjusted["ProgramArguments"][1],
+            "/Users/t/Documents/dev/picker/csv_web_server.py"
+        );
+        assert_eq!(adjusted["MaterializeDatalessFiles"], true);
+        assert_eq!(adjusted["KeepAlive"], true);
+        assert_eq!(adjusted["ThrottleInterval"], 30);
+        assert_eq!(adjusted["EnvironmentVariables"]["FLASK_ENV"], "production");
+        assert_eq!(
+            adjusted["WorkingDirectory"],
+            "/Users/t/Documents/dev/picker"
+        );
+        assert_eq!(
+            adjusted["StandardOutPath"],
+            "/data/picker-logs/launchd.out.log"
+        );
+        assert_eq!(
+            adjusted["StandardErrorPath"],
+            "/data/picker-logs/launchd.err.log"
+        );
+    }
+
+    #[test]
+    fn a_shipped_plist_that_does_not_run_python_is_replaced_not_edited() {
+        let mut plist = shipped_plist();
+        plist["ProgramArguments"][0] = "/bin/sh".into();
+        assert!(adjust_shipped_plist(
+            plist,
+            std::path::Path::new("/p/bin/python"),
+            std::path::Path::new("/w"),
+            std::path::Path::new("/l"),
+        )
+        .is_none());
+        assert!(adjust_shipped_plist(
+            serde_json::json!({"Label": "x"}),
+            std::path::Path::new("/p/bin/python"),
+            std::path::Path::new("/w"),
+            std::path::Path::new("/l"),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn rendered_plists_are_escaped_xml_with_typed_values() {
+        let xml = render_plist(&serde_json::json!({
+            "A": "x & <y>",
+            "B": [1, 2.5, true, false],
+            "C": {"D": "e"}
+        }));
+        assert!(xml.starts_with("<?xml"));
+        assert!(xml.contains("<string>x &amp; &lt;y&gt;</string>"));
+        assert!(xml.contains("<integer>1</integer>"));
+        assert!(xml.contains("<real>2.5</real>"));
+        assert!(xml.contains("<true/>"));
+        assert!(xml.contains("<false/>"));
+        assert!(xml.contains("<key>D</key>"));
+        assert!(xml.trim_end().ends_with("</plist>"));
+    }
+
+    #[test]
+    fn launchctl_unloads_the_old_job_before_loading_and_starting_the_new_one() {
+        let c = launchctl_commands(
+            "501",
+            std::path::Path::new("/L/com.picker.stockscanner.plist"),
+        );
+        assert_eq!(c.bootout, ["bootout", "gui/501/com.picker.stockscanner"]);
+        assert_eq!(
+            c.bootstrap,
+            ["bootstrap", "gui/501", "/L/com.picker.stockscanner.plist"]
+        );
+        assert_eq!(
+            c.kickstart,
+            ["kickstart", "gui/501/com.picker.stockscanner"]
+        );
+    }
+
+    #[test]
+    fn the_managed_venv_is_outside_the_checkout_and_stable_per_checkout() {
+        let data = std::path::Path::new("/data");
+        let a = managed_venv_dir(std::path::Path::new("/Users/t/Documents/dev/picker"), data);
+        let b = managed_venv_dir(std::path::Path::new("/Users/t/Documents/dev/picker"), data);
+        let c = managed_venv_dir(std::path::Path::new("/Users/t/Documents/dev/other"), data);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(a.starts_with("/data/python-envs"));
+        assert!(!a.starts_with("/Users/t/Documents"));
+    }
+
+    #[test]
+    fn logs_leave_a_cloud_synced_checkout_only() {
+        let root = std::path::Path::new("/Users/t/Documents/dev/picker");
+        assert_eq!(
+            scanner_logs_dir(std::path::Path::new("/Users/t/Developer/picker"), false),
+            std::path::Path::new("/Users/t/Developer/picker/logs")
+        );
+        assert!(!scanner_logs_dir(root, true).starts_with(root));
+    }
+
+    #[test]
+    fn failures_reach_the_model_as_one_plain_line_not_a_traceback() {
+        let trace = "Traceback (most recent call last):\n  File \"x.py\", line 1\n\
+                     ModuleNotFoundError: No module named 'flask'\n";
+        let msg = plain_failure("Could not start the scanner", trace);
+        assert_eq!(
+            msg,
+            "Could not start the scanner: ModuleNotFoundError: No module named 'flask'"
+        );
+        assert!(!msg.contains("Traceback"));
+        assert!(!msg.contains('\n'));
+    }
+
+    #[test]
+    fn a_launchctl_failure_keeps_its_first_line_not_the_sudo_advice() {
+        let raw = "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n";
+        let msg = plain_failure("Could not load", raw);
+        assert_eq!(
+            msg,
+            "Could not load: Bootstrap failed: 5: Input/output error"
+        );
+        assert!(!msg.contains("root"));
+    }
+
+    #[test]
+    fn errno_110_and_111_are_not_mistaken_for_icloud() {
+        let msg = plain_failure("x", "OSError: [Errno 111] Connection refused");
+        assert!(!msg.contains("iCloud"), "{msg}");
+    }
+
+    #[test]
+    fn a_shipped_programs_key_is_removed_so_the_new_python_runs() {
+        let mut plist = shipped_plist();
+        plist["Program"] = "/old/.venv/bin/python".into();
+        let adjusted = adjust_shipped_plist(
+            plist,
+            std::path::Path::new("/p/bin/python"),
+            std::path::Path::new("/w"),
+            std::path::Path::new("/l"),
+        )
+        .unwrap();
+        assert!(adjusted.get("Program").is_none());
+    }
+
+    #[test]
+    fn launchctl_print_output_is_read_as_running_idle_or_not_loaded() {
+        let running = "gui/501/com.picker.stockscanner = {\n\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n}";
+        let idle =
+            "gui/501/com.picker.stockscanner = {\n\tstate = not running\n\tlast exit code = 1\n}";
+        assert_eq!(job_state(Some(running)), JobState::Running(4242));
+        assert_eq!(job_state(Some(idle)), JobState::LoadedNotRunning);
+        assert_eq!(job_state(None), JobState::NotLoaded);
+        // A key that merely ends in "pid" is not a process id.
+        assert_eq!(
+            job_state(Some("\tspawn pid = abc\n\tppid = 1\n")),
+            JobState::LoadedNotRunning
+        );
+    }
+
+    #[test]
+    fn a_failed_last_exit_is_reported_as_a_fact_about_the_previous_run() {
+        assert_eq!(
+            failed_exit_code("\tlast exit code = 1\n").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            failed_exit_code("\tlast exit code = 78: EX_CONFIG\n").as_deref(),
+            Some("78")
+        );
+        assert_eq!(
+            failed_exit_code("\tlast exit code = (never exited)\n"),
+            None
+        );
+        assert_eq!(failed_exit_code("\tlast exit code = 0\n"), None);
+        assert_eq!(failed_exit_code("\tstate = running\n"), None);
+    }
+
+    #[test]
+    fn huge_ages_do_not_overflow() {
+        assert_eq!(parse_etime("99999999999999999999-01:02:03"), None);
+        assert!(parse_etime("18446744073709551615-01:02:03").is_none());
+    }
+
+    #[test]
+    fn process_age_is_read_from_ps_etime() {
+        assert_eq!(parse_etime("05:07"), Some(Duration::from_secs(307)));
+        assert_eq!(parse_etime("  01:02:03\n"), Some(Duration::from_secs(3723)));
+        assert_eq!(
+            parse_etime("2-03:04:05"),
+            Some(Duration::from_secs(2 * 86_400 + 3 * 3600 + 4 * 60 + 5))
+        );
+        for bad in ["", "abc", "1:2:3:4", "5", "x-01:02", "01:xx"] {
+            assert_eq!(parse_etime(bad), None, "{bad}");
+        }
+        assert!(parse_etime("01:59").unwrap() < HUNG_AFTER);
+        assert!(parse_etime("02:00").unwrap() >= HUNG_AFTER);
+    }
+
+    #[test]
+    fn a_partial_download_note_keeps_the_agreed_sentence_and_says_it_started() {
+        let note = partial_download_note(3, 9);
+        assert!(note.contains("(3 of 9 ready). It was started anyway"));
+        assert!(note.contains("rather than starting it again"));
+    }
+
+    #[test]
+    fn an_icloud_failure_is_named_as_icloud_and_not_as_a_lock() {
+        for raw in [
+            "OSError: [Errno 11] Resource deadlock avoided",
+            "cat: .venv/pyvenv.cfg: Resource deadlock avoided",
+        ] {
+            let msg = plain_failure("Could not start the scanner", raw);
+            assert!(msg.contains("stored only in iCloud"), "{msg}");
+            assert!(msg.contains("Nothing is locked"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_failure_line_is_shortened() {
+        let msg = plain_failure("x", &"a".repeat(1000));
+        assert!(msg.chars().count() < 260);
+    }
+
+    #[test]
+    fn the_downloading_message_has_the_agreed_wording() {
+        assert_eq!(
+            icloud::checkout_downloading_message(40, 120),
+            "The scanner's files are still downloading from iCloud (40 of 120 ready). \
+             Try again in a minute."
+        );
     }
 
     #[test]
