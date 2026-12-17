@@ -3469,6 +3469,7 @@ async fn handle_voice_socket(
                             )
                         });
                         telemetry.set_client_stop(stop.clone());
+                        telemetry.timing.set_speech_end(pipeline_start);
                         let capture_truncated_now = std::mem::take(&mut capture_truncated);
                         telemetry.set_stop_reason(if capture_truncated_now {
                             "capture_limit_truncated"
@@ -3839,6 +3840,9 @@ async fn handle_voice_socket(
                         };
                         let stt_ms = stt_start.elapsed().as_millis();
                         telemetry.stt_ms = Some(stt_ms);
+                        telemetry
+                            .timing
+                            .mark(crate::voice::turn_timing::Stage::SttDone);
                         telemetry.log_stage("stt", stt_start);
 
                         let transcript = match transcript {
@@ -5178,6 +5182,9 @@ struct VoiceTurnTelemetry {
     client_audio_revision: Option<u64>,
     client_stop: Option<VoiceClientStop>,
     outcome_logged: bool,
+    /// Every stage from end of speech to first audio, logged once per turn as
+    /// `voice_turn_timing`.
+    timing: crate::voice::turn_timing::TurnTiming,
 }
 
 impl VoiceTurnTelemetry {
@@ -5209,6 +5216,7 @@ impl VoiceTurnTelemetry {
             client_audio_revision: None,
             client_stop: None,
             outcome_logged: false,
+            timing: crate::voice::turn_timing::TurnTiming::new(std::time::Instant::now()),
         }
     }
 
@@ -5357,6 +5365,12 @@ impl VoiceTurnTelemetry {
         }
         self.outcome_logged = true;
         let total_ms = self.elapsed_ms();
+        self.timing.log(
+            self.turn_id,
+            self.socket_epoch,
+            self.session_id.as_deref().unwrap_or("voice-anon"),
+            outcome,
+        );
         let classification =
             classify_voice_latency(self.stt_ms, self.ttft_ms, self.first_audio_ms, total_ms);
         tracing::info!(
@@ -5768,6 +5782,14 @@ async fn stream_reply_with_tts(
     // Voice proposes; a tap commits. A transcript is not the owner's own typed
     // instruction (any voice in earshot, or a recording, can produce one), so it
     // is never marked as a human submission.
+    ctx.telemetry
+        .timing
+        .mark(crate::voice::turn_timing::Stage::LlmCallStarted);
+    if let Ok(provider) = agent.provider().await {
+        let (thinking, effort) = thinking_and_effort(&provider.get_model_config());
+        ctx.telemetry.timing.thinking = Some(thinking);
+        ctx.telemetry.timing.effort = Some(effort);
+    }
     // The request that follows keeps the provider's prompt cache warm.
     crate::voice::prewarm::note_request(&sid, std::time::Instant::now());
     let stream_result = agent
@@ -5880,6 +5902,13 @@ async fn stream_reply_with_tts(
                 }
                 ctx.telemetry
                     .log_stage("tts_enqueue", tts_enqueue_started_at);
+                if !chunk.bridge && ctx.telemetry.timing.first_chunk_words.is_none() {
+                    ctx.telemetry.timing.first_chunk_words =
+                        Some(chunk.speech.split_whitespace().count() as u32);
+                }
+                ctx.telemetry
+                    .timing
+                    .mark(crate::voice::turn_timing::Stage::FirstSentenceReady);
                 // No unknown-word stop here any more (D5, V-09): the TTS
                 // layer substitutes a best-guess reading and the reply
                 // keeps going.
@@ -5918,6 +5947,9 @@ async fn stream_reply_with_tts(
                 total_tts_ms += chunk_tts_ms;
                 ctx.telemetry.tts_total_ms = ctx.telemetry.tts_total_ms.saturating_add(chunk_tts_ms);
                 ctx.telemetry.log_stage("tts_synthesis", started);
+                ctx.telemetry
+                    .timing
+                    .mark(crate::voice::turn_timing::Stage::FirstTtsChunk);
                 match drain_client_messages(socket, ctx) {
                     DrainOutcome::Continue => {}
                     DrainOutcome::Interrupted(interrupt) => {
@@ -5999,6 +6031,9 @@ async fn stream_reply_with_tts(
                             // playback receipt, which is not yet on the wire.
                             ctx.telemetry.first_audio_ms =
                                 Some(pipeline_start.elapsed().as_millis());
+                            ctx.telemetry
+                                .timing
+                                .mark(crate::voice::turn_timing::Stage::FirstAudioSent);
                             first_audio_sent = true;
                         }
                         ctx.telemetry.playback_estimate_ms = ctx
@@ -6155,6 +6190,9 @@ async fn stream_reply_with_tts(
                                 if !first_token_logged {
                                     let ttft_ms = stream_start.elapsed().as_millis();
                                     ctx.telemetry.ttft_ms = Some(ttft_ms);
+                                    ctx.telemetry
+                                        .timing
+                                        .mark(crate::voice::turn_timing::Stage::FirstToken);
                                     tracing::info!(
                                         target: "permagentd::voice",
                                         event = "voice_latency_stage",

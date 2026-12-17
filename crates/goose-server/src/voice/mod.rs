@@ -25,6 +25,7 @@ pub mod speech_normalize;
 pub mod spoken_verdict;
 pub mod tool_syntax;
 pub mod tts_warm;
+pub mod turn_timing;
 pub mod user_lexicon;
 
 // The streaming types are referenced through `voice::provider::*` at every use
