@@ -10141,4 +10141,25 @@ mod tests {
         .await
         .is_err());
     }
+
+    /// `prewarm_one` must use the one-token hold, one attempt and the three
+    /// second budget, and must check for a cancel before it dispatches.
+    #[test]
+    fn prewarm_one_uses_the_hold_the_attempt_count_and_the_cancel_check() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let source = squash(include_str!("reply_parts.rs"));
+        let from = source.find("asyncfnprewarm_one(").unwrap();
+        let body =
+            &source[from..from + source[from..].find("asyncfncomplete_fast_inner(").unwrap()];
+        assert!(body.contains("prewarm_hold_config(&model_config)"));
+        assert!(body.contains("PREWARM_ATTEMPTS"));
+        assert!(body.contains("PREWARM_REQUEST_BUDGET"));
+        let cancel = body.find("cancel.is_cancelled()").unwrap();
+        let dispatch = body.find("mark_provider_dispatch_possible(").unwrap();
+        assert!(
+            cancel < dispatch,
+            "a cancel must be checked before anything is sent"
+        );
+        assert!(body.contains("release_not_sent()"));
+    }
 }

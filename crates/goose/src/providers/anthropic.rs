@@ -847,4 +847,61 @@ mod voice_request_tests {
         assert!(is_first_party_anthropic_host(Some("API.ANTHROPIC.COM")));
         assert!(!is_first_party_anthropic_host(None));
     }
+
+    /// Slice of this file's production source from the first `start` to the
+    /// next `end`, whitespace-squashed (rustfmt wraps lines).
+    fn region(start: &str, end: &str) -> String {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let source = include_str!("anthropic.rs");
+        let cut = source
+            .find(concat!("#[cfg(test)]", "\nmod voice_request_tests"))
+            .unwrap();
+        let production = squash(&source[..cut]);
+        let start = squash(start);
+        let from = production.find(&start).unwrap_or_else(|| panic!("{start}"));
+        let rest = &production[from..];
+        let to = rest[start.len()..]
+            .find(&squash(end))
+            .map(|i| i + start.len())
+            .unwrap_or(rest.len());
+        rest[..to].to_string()
+    }
+
+    /// The real call sites, not just the helpers, are what the owner's turns
+    /// go through. Each assertion fails if its wiring is reverted.
+    #[test]
+    fn the_request_paths_use_the_per_request_payloads_and_a_single_logged_attempt() {
+        let stream = region("async fn stream_split(", "async fn complete_split(");
+        assert!(stream.contains(
+            &"self.stream_payload("
+                .split_whitespace()
+                .collect::<String>()
+        ));
+        // Order: the request without between_tools must succeed BEFORE the
+        // endpoint is remembered as refusing it.
+        let retried = stream.find("letretried=").expect("retry result");
+        let remember = stream
+            .find("remember_between_tools_rejected(")
+            .expect("remember");
+        assert!(retried < remember);
+        let send = stream[retried..]
+            .find("response_post(")
+            .expect("retry sends");
+        assert!(send < remember - retried);
+        assert_eq!(
+            stream.matches("remember_between_tools_rejected(").count(),
+            1
+        );
+
+        let prewarm = region("async fn prewarm_prefix(", "async fn stream_split(");
+        assert!(prewarm.contains("self.prewarm_payload("));
+        assert!(prewarm.contains("self.prewarm_supported()"));
+        // One HTTP attempt, through the attempt audit, with a request-log row.
+        assert!(prewarm.contains("RetryConfig::new(0,1,2.0,1)"));
+        assert!(!prewarm.contains(".with_retry("));
+        assert_eq!(prewarm.matches("response_post(").count(), 1);
+        assert!(prewarm.contains("RequestLog::start_with_provenance("));
+        assert!(prewarm.contains("log.write(&body"));
+        assert!(prewarm.contains("log.error(e)"));
+    }
 }
