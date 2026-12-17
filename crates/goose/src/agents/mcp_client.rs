@@ -561,12 +561,16 @@ impl McpClient {
 
 /// Shortest time an MCP server is given to answer `initialize`, whatever the
 /// per-request timeout says. Starting a server can mean downloading it.
-const MIN_INITIALIZE_DEADLINE: Duration = Duration::from_secs(300);
+const MIN_INITIALIZE_DEADLINE: Duration = super::bounded_http_client::DEFAULT_INITIALIZE_DEADLINE;
 
 /// A server that never completes the handshake must not hold its connection
 /// (and the buffers behind it) for ever. Tool-call streams get no such total
 /// deadline: a tool call may legitimately run for minutes.
-fn initialize_deadline(timeout: Duration) -> Duration {
+///
+/// This releases the caller. rmcp's HTTP worker is a detached task that waits
+/// on the `initialize` POST itself, so Streamable HTTP transports also get the
+/// same deadline on that request (`BoundedHttpClient::with_initialize_deadline`).
+pub(super) fn initialize_deadline(timeout: Duration) -> Duration {
     timeout.max(MIN_INITIALIZE_DEADLINE)
 }
 

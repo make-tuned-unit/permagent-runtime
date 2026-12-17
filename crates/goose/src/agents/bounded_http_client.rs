@@ -108,7 +108,16 @@ pub struct BoundedHttpClient {
     /// Paces successful reconnects of the notification stream.
     reconnects: Arc<std::sync::Mutex<ReconnectState>>,
     reconnect_policy: ReconnectPolicy,
+    /// How long the `initialize` POST may take, reply included. rmcp runs the
+    /// handshake in a detached task that waits on this POST with no timeout
+    /// of its own, so dropping the caller's future does not stop it; this
+    /// does, and closes the connection.
+    initialize_deadline: Duration,
 }
+
+/// Default for [`BoundedHttpClient::with_initialize_deadline`]. Starting a
+/// server can mean downloading it, so this is generous.
+pub const DEFAULT_INITIALIZE_DEADLINE: Duration = Duration::from_secs(300);
 
 /// rmcp reconnects the notification stream at once after a stream error, and
 /// after a clean close with `retry: 0`; its own backoff only delays attempts
@@ -121,7 +130,9 @@ pub(crate) struct ReconnectPolicy {
     pub base: Duration,
     /// The gap never grows past this.
     pub cap: Duration,
-    /// A stream that lived this long was healthy: the count starts over.
+    /// A stream that lived this long was healthy: the count starts over. Short
+    /// enough that a stream cut by an idle timeout (a proxy that drops quiet
+    /// connections after 30 to 60 s) is not paced as if it were failing.
     pub healthy_after: Duration,
 }
 
@@ -130,7 +141,7 @@ impl Default for ReconnectPolicy {
         Self {
             base: Duration::from_secs(1),
             cap: Duration::from_secs(60),
-            healthy_after: Duration::from_secs(60),
+            healthy_after: Duration::from_secs(10),
         }
     }
 }
@@ -256,6 +267,7 @@ impl BoundedHttpClient {
             replies: Arc::default(),
             reconnects: Arc::default(),
             reconnect_policy: ReconnectPolicy::default(),
+            initialize_deadline: DEFAULT_INITIALIZE_DEADLINE,
         }
     }
 
@@ -263,6 +275,12 @@ impl BoundedHttpClient {
     /// its server breaks the event limit.
     pub fn with_extension_name(mut self, name: &str) -> Self {
         self.tripwire = Arc::new(Tripwire::new(name));
+        self
+    }
+
+    /// Bound the `initialize` POST (and its reply) to this long.
+    pub fn with_initialize_deadline(mut self, deadline: Duration) -> Self {
+        self.initialize_deadline = deadline;
         self
     }
 
@@ -275,6 +293,7 @@ impl BoundedHttpClient {
             replies: Arc::default(),
             reconnects: Arc::default(),
             reconnect_policy: ReconnectPolicy::default(),
+            initialize_deadline: DEFAULT_INITIALIZE_DEADLINE,
         }
     }
 }
@@ -293,9 +312,6 @@ enum LineState {
     Content,
 }
 
-/// Chunks are merged until a line ends or this many bytes are waiting.
-const MERGE_BYTES: usize = 64 * 1024;
-
 /// Fail a byte stream once one server-sent event grows past `limit` bytes.
 ///
 /// `sse-stream` 0.2.1 splits lines on `\n` only (a trailing `\r` is dropped)
@@ -307,9 +323,12 @@ const MERGE_BYTES: usize = 64 * 1024;
 /// `sse-stream` copies the whole unfinished line again for every chunk it
 /// is given, and hyper hands over one chunk per HTTP chunk, so a long line
 /// sent a few bytes at a time would cost the square of its length. Chunks are
-/// therefore merged here until one holds a `\n` or `MERGE_BYTES` are waiting;
-/// the parser sees a handful of large chunks instead. A partial line is held
-/// back only until its end arrives, and is passed on when the stream ends.
+/// therefore merged here until one holds a `\n`; the parser sees one chunk per
+/// line instead. (Merging every 64 KiB instead cost 2.06 s of CPU for a 32 MiB
+/// line, against 23 ms when merged to the newline.) What waits is bounded by
+/// the event limit, which is checked before anything is held. A partial line
+/// is held back only until its end arrives, and is passed on when the stream
+/// ends.
 ///
 /// On a violation (or a transport error) the underlying stream is dropped at
 /// once, which closes the connection and frees its buffers even if the caller
@@ -390,7 +409,7 @@ where
                         }
                     }
                     state.pending.extend_from_slice(chunk.as_ref());
-                    if line_ended || state.pending.len() >= MERGE_BYTES {
+                    if line_ended {
                         let ready = std::mem::take(&mut state.pending);
                         return Some((Ok(bytes::Bytes::from(ready)), state));
                     }
@@ -638,6 +657,13 @@ impl StreamableHttpClient for BoundedHttpClient {
             _ => None,
         };
         let reply_key = request_id.as_ref().map(|id| id.to_string());
+        if matches!(
+            &message,
+            JsonRpcMessage::Request(request)
+                if matches!(request.request, rmcp::model::ClientRequest::InitializeRequest(_))
+        ) {
+            request = request.timeout(self.initialize_deadline);
+        }
         let response = request.json(&message).send().await?;
         let status = response.status();
 
@@ -1488,27 +1514,29 @@ mod tests {
         let uri = serve_short_streams().await;
         let mut client = BoundedHttpClient::new(reqwest::Client::new());
         client.reconnect_policy = ReconnectPolicy {
-            base: Duration::from_millis(100),
-            cap: Duration::from_millis(400),
+            base: Duration::from_millis(300),
+            cap: Duration::from_millis(1200),
             healthy_after: Duration::from_secs(3600),
         };
+        // Lower bounds are exact (a sleep never ends early); upper bounds
+        // leave a loaded build machine 200 ms of slack.
         let first = open_and_drain(&client, &uri).await;
         assert!(
-            first < Duration::from_millis(90),
+            first < Duration::from_millis(250),
             "first is immediate: {first:?}"
         );
         let second = open_and_drain(&client, &uri).await;
-        assert!(second >= Duration::from_millis(85), "gap 1: {second:?}");
+        assert!(second >= Duration::from_millis(270), "gap 1: {second:?}");
         let third = open_and_drain(&client, &uri).await;
         assert!(
-            third >= Duration::from_millis(175),
+            third >= Duration::from_millis(550),
             "gap 2 doubles: {third:?}"
         );
         let fourth = open_and_drain(&client, &uri).await;
         let fifth = open_and_drain(&client, &uri).await;
-        assert!(fourth >= Duration::from_millis(370), "gap 3: {fourth:?}");
-        assert!(fifth >= Duration::from_millis(370), "capped: {fifth:?}");
-        assert!(fifth < Duration::from_millis(2000), "capped: {fifth:?}");
+        assert!(fourth >= Duration::from_millis(1100), "gap 3: {fourth:?}");
+        assert!(fifth >= Duration::from_millis(1100), "capped: {fifth:?}");
+        assert!(fifth < Duration::from_millis(3000), "capped: {fifth:?}");
     }
 
     #[tokio::test]
@@ -1516,8 +1544,8 @@ mod tests {
         let uri = serve_short_streams().await;
         let mut client = BoundedHttpClient::new(reqwest::Client::new());
         client.reconnect_policy = ReconnectPolicy {
-            base: Duration::from_millis(100),
-            cap: Duration::from_millis(400),
+            base: Duration::from_millis(300),
+            cap: Duration::from_millis(1200),
             healthy_after: Duration::from_millis(150),
         };
         open_and_drain(&client, &uri).await;
@@ -1531,6 +1559,169 @@ mod tests {
         while next_event(&mut events).await.is_some() {}
         drop(events);
         let after = open_and_drain(&client, &uri).await;
-        assert!(after < Duration::from_millis(90), "reset: {after:?}");
+        assert!(after < Duration::from_millis(250), "reset: {after:?}");
+    }
+
+    #[test]
+    fn a_stream_cut_by_an_idle_timeout_is_not_paced_as_failing() {
+        // Behind a proxy that drops quiet connections after 55 s the stream
+        // always dies before a minute. With the default policy that is still
+        // a healthy stream, so the next one opens at once.
+        let policy = ReconnectPolicy::default();
+        let now = tokio::time::Instant::now();
+        let Some(opened) = now.checked_sub(Duration::from_secs(55)) else {
+            return; // the clock started less than a minute ago
+        };
+        let state = ReconnectState {
+            streak: 6,
+            generation: 1,
+            opened: Some(opened),
+            ended: Some(now),
+        };
+        assert_eq!(state.plan(&policy, now), (Duration::ZERO, 0));
+        // A stream that dies in a second is still paced, and the gap grows.
+        let quick = ReconnectState {
+            streak: 2,
+            generation: 1,
+            opened: Some(now),
+            ended: Some(now),
+        };
+        let (wait, streak) = quick.plan(&policy, now);
+        assert_eq!(wait, Duration::from_secs(4));
+        assert_eq!(streak, 3);
+        assert!(policy.healthy_after <= Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn chunks_are_merged_to_the_newline_not_every_64_kib() {
+        // Chunks are merged to the newline only; a held partial line never
+        // outlives its stream.
+        let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+            (0..4).map(|_| Ok(vec![b'a'; 64 * 1024])).collect();
+        let merged: Vec<_> = bound_event_size(futures::stream::iter(chunks), 1 << 20, None)
+            .collect()
+            .await;
+        // Four 64 KiB chunks without a newline are passed on as one piece
+        // when the stream ends, not as four.
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].as_ref().unwrap().len(), 256 * 1024);
+    }
+
+    fn initialize_message() -> ClientJsonRpcMessage {
+        serde_json::from_value(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"}
+            }
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_initialize_that_is_never_answered_is_cut_off_at_the_http_level() {
+        // A real socket that accepts the request and then says nothing.
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+        let uri = serve_once(|mut stream| async move {
+            // The client hanging up is what this waits for.
+            let mut buf = [0u8; 64];
+            while let Ok(n) = stream.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+            }
+            let _ = closed_tx.send(());
+        })
+        .await;
+        let client = BoundedHttpClient::new(reqwest::Client::new())
+            .with_initialize_deadline(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let result = client
+            .post_message(uri.into(), initialize_message(), None, None, HashMap::new())
+            .await;
+        let error = result.err().expect("an unanswered initialize must fail");
+        assert!(
+            matches!(&error, StreamableHttpError::Client(e) if e.is_timeout()),
+            "{error:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // ... and the connection is closed, so the server end sees it.
+        tokio::time::timeout(Duration::from_secs(10), closed_rx)
+            .await
+            .expect("the connection must be closed after the deadline")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_initialize_reply_that_trickles_is_cut_off_at_the_http_level() {
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel::<usize>();
+        let uri = serve_once(|mut stream| async move {
+            stream.write_all(SSE_HEAD).await.unwrap();
+            // One tiny comment every 50 ms, for ever.
+            let mut sent = 0;
+            for _ in 0..2000 {
+                let ok = stream.write_all(b"4\r\n:\n\n\n\r\n").await.is_ok();
+                if !ok {
+                    break;
+                }
+                sent += 1;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let _ = sent_tx.send(sent);
+        })
+        .await;
+        let client = BoundedHttpClient::new(reqwest::Client::new())
+            .with_initialize_deadline(Duration::from_millis(500));
+        let response = client
+            .post_message(uri.into(), initialize_message(), None, None, HashMap::new())
+            .await
+            .unwrap();
+        let mut events = into_events(response);
+        let finished = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(item) = next_event(&mut events).await {
+                if item.is_err() {
+                    return true;
+                }
+            }
+            true
+        })
+        .await;
+        assert!(
+            finished.is_ok(),
+            "the reply stream must end at the deadline"
+        );
+        drop(events);
+        let sent = tokio::time::timeout(Duration::from_secs(10), sent_rx)
+            .await
+            .expect("the server must see the client hang up")
+            .unwrap();
+        assert!(sent < 1000, "client kept reading: {sent}");
+    }
+
+    #[tokio::test]
+    async fn the_initialize_deadline_does_not_apply_to_other_requests() {
+        let uri = serve_once(|mut stream| async move {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let body = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+            let _ = stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await;
+        })
+        .await;
+        let client = BoundedHttpClient::new(reqwest::Client::new())
+            .with_initialize_deadline(Duration::from_millis(200));
+        client
+            .post_message(uri.into(), ping(), None, None, HashMap::new())
+            .await
+            .expect("a slow tool call is not an initialize");
     }
 }

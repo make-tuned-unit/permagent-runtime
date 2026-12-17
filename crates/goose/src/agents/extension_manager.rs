@@ -570,9 +570,13 @@ async fn create_streamable_http_client(
         .build()
         .map_err(|_| ExtensionError::ConfigError("could not construct http client".to_string()))?;
 
-    let transport = bounded_streamable_http_transport(name, http_client, uri.into());
-
     let timeout_duration = Duration::from_secs(resolve_timeout(timeout));
+    let transport = bounded_streamable_http_transport(
+        name,
+        http_client,
+        uri.into(),
+        super::mcp_client::initialize_deadline(timeout_duration),
+    );
 
     let client_res = McpClient::connect_with_sampling(
         transport,
@@ -596,8 +600,13 @@ async fn create_streamable_http_client(
                     .map_err(|_| {
                         ExtensionError::ConfigError("could not construct http client".to_string())
                     })?;
-                let transport =
-                    bounded_authorized_transport(name, auth_http_client, auth_manager, uri.into());
+                let transport = bounded_authorized_transport(
+                    name,
+                    auth_http_client,
+                    auth_manager,
+                    uri.into(),
+                    super::mcp_client::initialize_deadline(timeout_duration),
+                );
                 Ok(Box::new(
                     McpClient::connect_with_sampling(
                         transport,
@@ -652,9 +661,12 @@ fn bounded_streamable_http_transport(
     name: &str,
     http_client: reqwest::Client,
     uri: Arc<str>,
+    initialize_deadline: Duration,
 ) -> StreamableHttpClientTransport<BoundedHttpClient> {
     StreamableHttpClientTransport::with_client(
-        BoundedHttpClient::new(http_client).with_extension_name(name),
+        BoundedHttpClient::new(http_client)
+            .with_extension_name(name)
+            .with_initialize_deadline(initialize_deadline),
         bounded_transport_config(uri),
     )
 }
@@ -664,19 +676,26 @@ fn bounded_streamable_http_transport(
 /// without this signature (and its caller) changing.
 ///
 /// Not covered by the bound: rmcp's own OAuth discovery, registration and
-/// token requests build their clients inside rmcp. Discovery and registration
-/// run with rmcp's 30 s total request timeout; the token exchange, which runs
-/// only after the user has approved, has no body limit. This goes away with
-/// the rmcp 3.x migration.
+/// token requests. They cannot be pointed at `BoundedHttpClient`:
+/// `AuthorizationManager::with_client` takes a plain `reqwest::Client`, which
+/// has no response size limit, and the code exchange and client-credentials
+/// requests build a fresh `reqwest::Client` inside rmcp 1.7 whatever is
+/// configured. Discovery and registration run with rmcp's 30 s total request
+/// timeout; the token exchange, which runs only after the user has approved,
+/// has neither a body limit nor a timeout. This goes away with the rmcp 3.x
+/// migration.
 fn bounded_authorized_transport(
     name: &str,
     http_client: reqwest::Client,
     auth_manager: rmcp::transport::AuthorizationManager,
     uri: Arc<str>,
+    initialize_deadline: Duration,
 ) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>> {
     StreamableHttpClientTransport::with_client(
         AuthClient::new(
-            BoundedHttpClient::new(http_client).with_extension_name(name),
+            BoundedHttpClient::new(http_client)
+                .with_extension_name(name)
+                .with_initialize_deadline(initialize_deadline),
             auth_manager,
         ),
         bounded_transport_config(uri),
@@ -4332,8 +4351,12 @@ mod tests {
             let _ = sent_tx.send(sent);
         });
 
-        let transport =
-            bounded_streamable_http_transport("test", reqwest::Client::new(), uri.as_str().into());
+        let transport = bounded_streamable_http_transport(
+            "test",
+            reqwest::Client::new(),
+            uri.as_str().into(),
+            Duration::from_secs(300),
+        );
         let started = rmcp::model::ClientInfo::default().serve(transport);
         let result = tokio::time::timeout(Duration::from_secs(120), started)
             .await
@@ -4371,6 +4394,7 @@ mod tests {
             reqwest::Client,
             rmcp::transport::AuthorizationManager,
             Arc<str>,
+            Duration,
         ) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>>;
         let _: Builder = bounded_authorized_transport;
     }
