@@ -315,8 +315,8 @@ export function MessageList() {
     // The reader may have scrolled up and the Finish landed before their scroll
     // event did (browsers deliver it a frame late). Above our last pin AND the
     // answer starting well below the visible area is the reader. A scrollTop
-    // pulled down by the browser when the range shrank leaves the answer in
-    // view, so it is not mistaken for them.
+    // pulled down by the browser when the range shrank leaves the answer starting
+    // at the bottom edge, just below the fold, so it is not mistaken for them.
     const pinned = lastPinTop.current;
     if (pinned !== null && el.scrollTop < pinned - 1 && rect.top - scrollerTop > el.clientHeight + BOTTOM_SLACK_PX) {
       autoScrollRef.current = false;

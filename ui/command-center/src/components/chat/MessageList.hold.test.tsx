@@ -334,7 +334,7 @@ describe('the reveal reads the live scroll position', () => {
   it('content that got 200px shorter pulls scrollTop down: a short answer is still pinned into view, no pill', async () => {
     const t = await scene({ answerHeight: 120, after: { scrollHeight: 2920, clientHeight: 500, scrollTop: 2300 } }); // 200px shorter, plus the 120px answer
     try {
-      t.change(500); // inside the visible area
+      t.change(100 + 500 + 8); // starts at the bottom edge plus the gap between rows: just below the fold
       await t.finish();
       await t.flush();
       expect(pill()).toBe(false);
@@ -345,10 +345,10 @@ describe('the reveal reads the live scroll position', () => {
   it('a scroller 100px taller pulls scrollTop down: a tall answer is still shown from its beginning', async () => {
     const t = await scene({ answerHeight: 1400, after: { scrollHeight: 4400, clientHeight: 600, scrollTop: 2400 } }); // taller box, plus the 1400px answer
     try {
-      t.change(500);
+      t.change(100 + 600 + 8); // just below the fold of the taller box
       await t.finish();
       expect(t.box.writes.length).toBeGreaterThan(0); // the reveal ran
-      expect(t.box.top).toBe(2400 + (500 - 100) - space.sm);
+      expect(t.box.top).toBe(2400 + (100 + 600 + 8 - 100) - space.sm);
     } finally { t.restore(); }
   });
 });
