@@ -170,6 +170,33 @@ pub async fn segment_for(
     project_id: &str,
     now: DateTime<Utc>,
 ) -> ProjectSegment {
+    // Lenient reads never fail, so there is always an answer.
+    read_segment(pool, project_id, now, true)
+        .await
+        .unwrap_or(ProjectSegment {
+            tier: TrafficTier::Low,
+            shape: SiteShape::SinglePage,
+            channel: Channel::Direct,
+        })
+}
+
+/// A query result, with an error either turned into the empty result
+/// (`lenient`, what [`segment_for`] has always done) or handed back (so the
+/// cached path can refuse to store an answer built from a failed read).
+fn settle<T: Default>(read: Result<T, sqlx::Error>, lenient: bool) -> Result<T, sqlx::Error> {
+    match read {
+        Ok(v) => Ok(v),
+        Err(_) if lenient => Ok(T::default()),
+        Err(e) => Err(e),
+    }
+}
+
+async fn read_segment(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    now: DateTime<Utc>,
+    lenient: bool,
+) -> Result<ProjectSegment, sqlx::Error> {
     let since = (now - Duration::days(SEGMENT_DAYS))
         .date_naive()
         .format("%Y-%m-%d")
@@ -187,8 +214,8 @@ pub async fn segment_for(
     .bind(project_id)
     .bind(&since)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await;
+    let paths = settle(paths, lenient)?;
 
     let total: i64 = paths.iter().map(|(_, c)| *c).sum();
     let content: i64 = paths
@@ -227,8 +254,8 @@ pub async fn segment_for(
     .bind(project_id)
     .bind(&since)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await;
+    let sources = settle(sources, lenient)?;
     for (raw, count) in sources {
         *buckets.entry(channel_of(&raw)).or_insert(0) += count;
     }
@@ -237,7 +264,7 @@ pub async fn segment_for(
     // through the named event, and those visits are the whole reason the
     // AnswerEngine bucket exists — leaving them out would report a site cited
     // by ChatGPT as "mostly direct".
-    let aeo: i64 = sqlx::query_scalar(
+    let aeo: Result<i64, sqlx::Error> = sqlx::query_scalar(
         "SELECT count(*) FROM analytics_events
           WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = ?3
             AND date(created_at) >= ?2",
@@ -246,8 +273,8 @@ pub async fn segment_for(
     .bind(&since)
     .bind(ANSWER_ENGINE_VISIT_EVENT)
     .fetch_one(pool)
-    .await
-    .unwrap_or(0);
+    .await;
+    let aeo = settle(aeo, lenient)?;
     if aeo > 0 {
         *buckets.entry(Channel::AnswerEngine).or_insert(0) += aeo;
     }
@@ -258,11 +285,11 @@ pub async fn segment_for(
         .map(|(channel, _)| channel)
         .unwrap_or(Channel::Direct);
 
-    ProjectSegment {
+    Ok(ProjectSegment {
         tier,
         shape,
         channel,
-    }
+    })
 }
 
 /// How long a project's segment is reused.
@@ -309,6 +336,17 @@ pub async fn segment_for_cached(
         // Only reachable if the shared computation panicked: read it directly.
         None => segment_for(pool, project_id, now).await,
     }
+}
+
+/// Drop the reused segment of one project (it, or its analytics, was deleted).
+pub fn forget_segment(project_id: &str) {
+    segment_cache().invalidate(|key| key == project_id);
+}
+
+/// Keep every reused segment but refresh each on its next use (the retention
+/// prune removed rows from the window they were read from).
+pub fn mark_segments_stale() {
+    segment_cache().mark_stale(|_| true);
 }
 
 /// One measured action on another project, kept so a transfer claim can name
@@ -992,6 +1030,42 @@ mod tests {
             .unwrap();
         assert!(!plain.is_empty());
         assert_eq!(plain, reused);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_not_cached_as_a_segment() {
+        let pool = pool().await;
+        let id = project(&pool, "Flaky", "active").await;
+        pageviews(&pool, &id, "/blog/a", "https://www.google.com/", 450).await;
+        let expected = segment_for(&pool, &id, now()).await;
+        sqlx::query("ALTER TABLE analytics_events RENAME TO analytics_events_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Every query fails: the caller still gets an answer (the empty one)...
+        let during = segment_for_cached(&pool, &id, now(), REUSE).await;
+        assert_ne!(during, expected);
+        sqlx::query("ALTER TABLE analytics_events_away RENAME TO analytics_events")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // ...but it was not kept: the next call reads the data.
+        assert_eq!(segment_for_cached(&pool, &id, now(), REUSE).await, expected);
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_segment_makes_the_next_call_read_again() {
+        let pool = pool().await;
+        let id = project(&pool, "Gone", "active").await;
+        pageviews(&pool, &id, "/blog/a", "https://www.google.com/", 450).await;
+        let expected = segment_for_cached(&pool, &id, now(), REUSE).await;
+        sqlx::query("DELETE FROM analytics_events")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(segment_for_cached(&pool, &id, now(), REUSE).await, expected);
+        forget_segment(&id);
+        assert_ne!(segment_for_cached(&pool, &id, now(), REUSE).await, expected);
     }
 
     // ── Benchmark on a synthetic busy project ───────────────────────────────

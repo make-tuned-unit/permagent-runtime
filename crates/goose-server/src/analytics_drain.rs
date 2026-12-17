@@ -519,6 +519,11 @@ async fn drain_one(
         &mut config,
     )
     .await;
+    // New rows: the cached aggregates are kept, but refreshed on their next
+    // view. (A partial pass that then failed still inserted what it did.)
+    if !matches!(outcome, Ok(0)) {
+        crate::routes::first_party_analytics::mark_stats_stale(&project.id);
+    }
     // Persist the cursor/status regardless of outcome: a partial catch-up
     // must keep its progress, and a failure must be visible in the UI
     // rather than looking like a quiet traffic day.
@@ -625,6 +630,7 @@ async fn prune_old_events(pool: &Pool<Sqlite>) {
     {
         Ok(r) if r.rows_affected() > 0 => {
             crate::routes::first_party_analytics::invalidate_all_stats_caches();
+            crate::routes::growth_actions::mark_figures_stale();
             tracing::info!(
                 target: "analytics_drain",
                 pruned = r.rows_affected(),

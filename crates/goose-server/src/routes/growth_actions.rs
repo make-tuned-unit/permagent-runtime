@@ -1703,6 +1703,28 @@ async fn sent_events_reused(
         .await
 }
 
+/// Drop what the board reuses for one project (it, or its analytics, was
+/// deleted).
+pub fn forget_project_figures(project_id: &str) {
+    pooled::forget_segment(project_id);
+    SENT_EVENTS.invalidate(|key| key == project_id);
+}
+
+/// Keep what the board reuses but refresh it on next use (the retention prune
+/// removed rows from the windows it was read from).
+pub fn mark_figures_stale() {
+    pooled::mark_segments_stale();
+    SENT_EVENTS.mark_stale(|_| true);
+}
+
+/// Compute a project's reused board figures ahead of its first view.
+pub async fn prewarm_board_figures(pool: &Pool<Sqlite>, project_id: &str) {
+    if let Some(reuse) = board_reuse() {
+        let _ = pooled::segment_for_cached(pool, project_id, chrono::Utc::now(), reuse).await;
+        let _ = sent_events_reused(pool, project_id, Some(reuse)).await;
+    }
+}
+
 /// The site's goal event, for a conversion plan that names none.
 async fn project_goal_event(pool: &Pool<Sqlite>, project_id: &str) -> Option<String> {
     projects::get_project_by_id_or_slug(pool, project_id)

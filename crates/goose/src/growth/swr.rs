@@ -20,8 +20,19 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 struct Cell<V> {
-    value: Option<(Instant, V)>,
-    inflight: Option<watch::Receiver<bool>>,
+    /// When the read began, the value, and `marks` as the read began.
+    value: Option<(Instant, V, u64)>,
+    inflight: Option<Inflight<V>>,
+    /// Bumped by `invalidate`: a refresh that began before it never stores.
+    generation: u64,
+    /// Bumped by `mark_stale`: a value read before it is served but refreshed.
+    marks: u64,
+    next_run: u64,
+}
+
+struct Inflight<V> {
+    run: u64,
+    rx: watch::Receiver<Option<Option<V>>>,
 }
 
 /// A keyed cache of the last computed answer. See the module documentation.
@@ -29,7 +40,7 @@ pub struct StaleCache<V> {
     cells: Mutex<HashMap<String, Cell<V>>>,
 }
 
-impl<V: Clone + Send + 'static> StaleCache<V> {
+impl<V: Clone + Send + Sync + 'static> StaleCache<V> {
     pub fn new() -> Self {
         Self {
             cells: Mutex::new(HashMap::new()),
@@ -38,9 +49,11 @@ impl<V: Clone + Send + 'static> StaleCache<V> {
 
     /// The answer for `key`.
     ///
-    /// * Younger than `fresh`: returned as is.
-    /// * Older than `fresh` but younger than `max_stale`: returned as is, and
-    ///   one background refresh is started if none is running.
+    /// * Younger than `fresh` (and not marked stale since it was read):
+    ///   returned as is.
+    /// * Otherwise, younger than `max_stale`: returned as is, and one
+    ///   background refresh is started if none is running for the current
+    ///   generation.
     /// * Absent or older than `max_stale`: computed now (joining a computation
     ///   already running for the key). `None` when that computation fails.
     ///
@@ -62,42 +75,58 @@ impl<V: Clone + Send + 'static> StaleCache<V> {
             let cell = cells.entry(key.to_string()).or_insert(Cell {
                 value: None,
                 inflight: None,
+                generation: 0,
+                marks: 0,
+                next_run: 0,
             });
-            let age_and_value = cell.value.as_ref().map(|(at, v)| (at.elapsed(), v.clone()));
-            match age_and_value {
-                Some((age, v)) if age < fresh => return Some(v),
-                Some((age, v)) if age < max_stale => {
+            let held = cell
+                .value
+                .as_ref()
+                .map(|(at, v, marks)| (at.elapsed(), v.clone(), *marks == cell.marks));
+            match held {
+                Some((age, v, current)) if age < fresh && current => return Some(v),
+                Some((age, v, _)) if age < max_stale => {
                     if cell.inflight.is_none() {
-                        cell.inflight = Some(self.spawn_refresh(key, compute));
+                        let rx = self.spawn_refresh(key, cell, compute);
+                        cell.inflight = Some(rx);
                     }
                     return Some(v);
                 }
                 _ => {}
             }
             match &cell.inflight {
-                Some(rx) => rx.clone(),
+                Some(running) => running.rx.clone(),
                 None => {
-                    let rx = self.spawn_refresh(key, compute);
-                    cell.inflight = Some(rx.clone());
+                    let running = self.spawn_refresh(key, cell, compute);
+                    let rx = running.rx.clone();
+                    cell.inflight = Some(running);
                     rx
                 }
             }
         };
-        // Resolves when the refresh ends, success or not (the sender is dropped).
-        let _ = waiting.wait_for(|done| *done).await;
-        let cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
-        cells
-            .get(key)
-            .and_then(|cell| cell.value.as_ref())
-            .map(|(_, v)| v.clone())
+        // The result of the run this caller joined, even if an invalidation
+        // arrived meanwhile: the caller asked before it.
+        let outcome = waiting
+            .wait_for(|done| done.is_some())
+            .await
+            .map(|done| done.clone().flatten());
+        outcome.unwrap_or(None)
     }
 
-    fn spawn_refresh<F, Fut>(self: &Arc<Self>, key: &str, compute: F) -> watch::Receiver<bool>
+    fn spawn_refresh<F, Fut>(
+        self: &Arc<Self>,
+        key: &str,
+        cell: &mut Cell<V>,
+        compute: F,
+    ) -> Inflight<V>
     where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Option<V>> + Send + 'static,
     {
-        let (tx, rx) = watch::channel(false);
+        let (tx, rx) = watch::channel(None);
+        let run = cell.next_run;
+        cell.next_run += 1;
+        let (generation, marks) = (cell.generation, cell.marks);
         let this = Arc::clone(self);
         let key = key.to_string();
         tokio::spawn(async move {
@@ -113,30 +142,49 @@ impl<V: Clone + Send + 'static> StaleCache<V> {
             {
                 let mut cells = this.cells.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(cell) = cells.get_mut(&key) {
-                    if let Some(v) = computed {
-                        // Aged from when the read began, not when it ended.
-                        cell.value = Some((started, v));
+                    if let Some(v) = &computed {
+                        // Aged from when the read began. Dropped when an
+                        // invalidation arrived since: it read older data.
+                        if cell.generation == generation {
+                            cell.value = Some((started, v.clone(), marks));
+                        }
                     }
-                    cell.inflight = None;
+                    if cell.inflight.as_ref().is_some_and(|i| i.run == run) {
+                        cell.inflight = None;
+                    }
                 }
             }
-            let _ = tx.send(true);
+            let _ = tx.send(Some(computed));
         });
-        rx
+        Inflight { run, rx }
     }
 
-    /// Forget everything cached for keys `matches` accepts.
+    /// Forget everything cached for keys `matches` accepts, and stop callers
+    /// joining a refresh that began before this call.
     pub fn invalidate(&self, matches: impl Fn(&str) -> bool) {
         let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
         for (key, cell) in cells.iter_mut() {
             if matches(key) {
                 cell.value = None;
+                cell.generation += 1;
+                cell.inflight = None;
+            }
+        }
+    }
+
+    /// Keep what is cached for keys `matches` accepts but treat it as out of
+    /// date: the next caller gets it at once and starts a refresh.
+    pub fn mark_stale(&self, matches: impl Fn(&str) -> bool) {
+        let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, cell) in cells.iter_mut() {
+            if matches(key) {
+                cell.marks += 1;
             }
         }
     }
 }
 
-impl<V: Clone + Send + 'static> Default for StaleCache<V> {
+impl<V: Clone + Send + Sync + 'static> Default for StaleCache<V> {
     fn default() -> Self {
         Self::new()
     }
@@ -209,5 +257,48 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let v = cache.get("k", LONG, LONG, || async { Some(9) }).await;
         assert_eq!(v, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_began_before_an_invalidation_is_not_stored() {
+        let cache = Arc::new(StaleCache::<u32>::new());
+        let slow = {
+            let cache = cache.clone();
+            tokio::spawn(async move {
+                cache
+                    .get("k", LONG, LONG, || async {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        Some(1)
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        cache.invalidate(|k| k == "k");
+        // A caller after the invalidation starts its own computation.
+        let fresh = cache.get("k", LONG, LONG, || async { Some(2) }).await;
+        assert_eq!(fresh, Some(2));
+        // The older run finishes for the caller that joined it, but cannot
+        // replace the newer value.
+        assert_eq!(slow.await.unwrap(), Some(1));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let held = cache.get("k", LONG, LONG, || async { Some(3) }).await;
+        assert_eq!(held, Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_marked_value_is_served_once_more_and_refreshed() {
+        let cache = Arc::new(StaleCache::<u32>::new());
+        cache.get("k", LONG, LONG, || async { Some(1) }).await;
+        cache.mark_stale(|k| k == "k");
+        let served = cache.get("k", LONG, LONG, || async { Some(2) }).await;
+        assert_eq!(served, Some(1), "kept, not dropped");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let after = cache.get("k", LONG, LONG, || async { Some(3) }).await;
+        assert_eq!(
+            after,
+            Some(2),
+            "the refresh replaced it, and it is fresh again"
+        );
     }
 }
