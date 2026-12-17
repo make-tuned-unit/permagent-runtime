@@ -162,6 +162,9 @@ impl EditTools {
             .with_priority(0.0)]);
         }
 
+        // Download before taking the file's lock: the lock is a shared shard
+        // mutex and a download can take a minute.
+        crate::icloud::download_before_lock(&path);
         let mut access = FileAccess::lock(&path, self.session.as_deref());
         let bytes = match crate::icloud::read_with_download(&path) {
             Ok(bytes) => bytes,
@@ -239,8 +242,22 @@ impl EditTools {
             }
         }
 
+        crate::icloud::download_before_lock(&path);
         let mut access = FileAccess::lock(&path, self.session.as_deref());
-        let is_new = !path.exists();
+        // Only a path that is really absent is new. Any other failure to look
+        // at it (a deadlock error, a permission error) must not be mistaken for
+        // "new file", which would skip the staleness check and overwrite it.
+        let is_new = match fs::symlink_metadata(&path) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => {
+                return CallToolResult::error(vec![Content::text(format!(
+                    "Cannot look at {}: {}. Nothing was written.",
+                    params.path, error
+                ))
+                .with_priority(0.0)]);
+            }
+        };
         let previous_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
 
         // The file already holds exactly these bytes: writing them again
@@ -351,6 +368,7 @@ impl EditTools {
     ) -> CallToolResult {
         let path = resolve_path(&params.path, working_dir);
 
+        crate::icloud::download_before_lock(&path);
         let mut access = FileAccess::lock(&path, self.session.as_deref());
         let content = match crate::icloud::read_to_string_with_download(&path) {
             Ok(c) => c,

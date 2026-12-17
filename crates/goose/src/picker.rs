@@ -749,6 +749,12 @@ pub async fn ensure_running() -> Result<String, String> {
          or start the scanner yourself."
             .to_string()
     })?;
+    // Files stored only in iCloud fail to read for the scanner's Python. Bring
+    // them down first, a few at a time. This runs before any check of the
+    // checkout's own files: a folder that is still iCloud-only may not even
+    // answer `is_file()`. If time runs out, start anyway (the job is allowed
+    // to download) and say so.
+    let still_downloading = prefetch_checkout(&root).await?;
     let script = root.join("csv_web_server.py");
     if !script.is_file() {
         return Err(format!(
@@ -756,9 +762,6 @@ pub async fn ensure_running() -> Result<String, String> {
             root.display()
         ));
     }
-    // Files stored only in iCloud fail to read for the scanner's Python. Bring
-    // them down first, a few at a time, and say so plainly if that takes long.
-    prefetch_checkout(&root).await?;
     let python = ensure_python_with_flask(&root).await?;
 
     let home = dirs::home_dir().ok_or("no home directory")?;
@@ -788,9 +791,22 @@ pub async fn ensure_running() -> Result<String, String> {
         Some(value) => render_plist(&value),
         None => launch_plist_body(&python, &script, &root, &logs),
     };
-    tokio::fs::write(&plist_dst, body)
+    // Prove the new definition before anything is unloaded: write it beside the
+    // real one, lint it, then rename it into place.
+    let plist_new = agents.join("com.picker.stockscanner.plist.new");
+    tokio::fs::write(&plist_new, body)
         .await
         .map_err(|e| format!("could not write the launch agent: {e}"))?;
+    if let Err(e) = run("plutil", &["-lint", &plist_new.to_string_lossy()]).await {
+        let _ = tokio::fs::remove_file(&plist_new).await;
+        return Err(plain_failure(
+            "The scanner's new launch agent is not valid, so the existing one was left alone",
+            &e,
+        ));
+    }
+    tokio::fs::rename(&plist_new, &plist_dst)
+        .await
+        .map_err(|e| format!("could not install the launch agent: {e}"))?;
 
     // `id -u` rather than a libc call: this path is macOS-only and shelling
     // out keeps the module free of a platform-gated dependency for one number.
@@ -809,7 +825,17 @@ pub async fn ensure_running() -> Result<String, String> {
         tokio::time::sleep(Duration::from_millis(500)).await;
         boot = run_owned("launchctl", &cmds.bootstrap).await;
     }
-    boot.map_err(|e| plain_failure("Could not load the scanner's launch agent", &e))?;
+    boot.map_err(|e| {
+        format!(
+            "The scanner's launch agent is not loaded: an older one was unloaded to replace \
+             it and the new one failed to load ({}). Load it with `launchctl bootstrap gui/{uid} \
+             {}`.",
+            plain_failure("launchctl said", &e),
+            plist_dst.display()
+        )
+    })?;
+    // Not `-k`: after `bootout` the job is fresh, and a kill would stop the
+    // process `RunAtLoad` just started. Without RunAtLoad this starts it.
     run_owned("launchctl", &cmds.kickstart)
         .await
         .map_err(|e| plain_failure("Could not start the scanner", &e))?;
@@ -820,18 +846,20 @@ pub async fn ensure_running() -> Result<String, String> {
         tokio::time::sleep(Duration::from_millis(400)).await;
         if status().await.reachable {
             return Ok(format!(
-                "scanner is up at {} (launchd {})",
+                "scanner is up at {} (launchd {}){}",
                 base_url(),
-                plist_dst.display()
+                plist_dst.display(),
+                still_downloading.as_deref().unwrap_or("")
             ));
         }
     }
     Ok(format!(
         "asked launchd to start the scanner ({}). It takes a few seconds to bind {}. \
-         If it stays down, Flask may have failed — see {}/launchd.err.log",
+         If it stays down, Flask may have failed — see {}/launchd.err.log{}",
         plist_dst.display(),
         base_url(),
-        logs.display()
+        logs.display(),
+        still_downloading.as_deref().unwrap_or("")
     ))
 }
 
@@ -841,25 +869,36 @@ const PREFETCH_BUDGET: Duration = Duration::from_secs(90);
 /// Files downloaded at the same time.
 const PREFETCH_CONCURRENCY: usize = 4;
 
-/// Download the checkout's iCloud-only files (not `.venv`, `venv`, `.git`,
-/// `logs`) with a time limit. `Err` carries the plain "still downloading"
-/// message; never a Python traceback.
-async fn prefetch_checkout(root: &std::path::Path) -> Result<(), String> {
+/// Download the checkout's iCloud-only files (see `CHECKOUT_SKIP_DIRS`) with a
+/// time limit. `Ok(Some(note))` when time ran out: the plain "N of M ready"
+/// sentence, for the model, appended to the start result. Never a traceback.
+async fn prefetch_checkout(root: &std::path::Path) -> Result<Option<String>, String> {
     if !icloud::may_be_cloud_only(root) {
-        return Ok(());
+        return Ok(None);
     }
     let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        icloud::prefetch_tree(
+        match icloud::prefetch_tree(
             &root,
             icloud::CHECKOUT_SKIP_DIRS,
             PREFETCH_CONCURRENCY,
             PREFETCH_BUDGET,
-        )
-        .map_err(|p| icloud::checkout_downloading_message(p.ready, p.total))
+        ) {
+            Ok(()) => None,
+            Err(p) => Some(partial_download_note(p.ready, p.total)),
+        }
     })
     .await
-    .map_err(|e| format!("checking the scanner's files failed: {e}"))?
+    .map_err(|e| format!("checking the scanner's files failed: {e}"))
+}
+
+/// What the model is told when the scanner was started with some checkout
+/// files still downloading: the agreed sentence, then what happens next.
+fn partial_download_note(ready: usize, total: usize) -> String {
+    format!(
+        " Note: {} The scanner was started anyway; it can download them as it needs them.",
+        icloud::checkout_downloading_message(ready, total)
+    )
 }
 
 /// Where the scanner's logs go: next to the checkout normally, in Permagent's
@@ -903,25 +942,28 @@ fn launchctl_commands(uid: &str, plist: &std::path::Path) -> LaunchctlCommands {
             domain,
             plist.to_string_lossy().into_owned(),
         ],
-        kickstart: vec!["kickstart".into(), "-k".into(), service],
+        kickstart: vec!["kickstart".into(), service],
     }
 }
 
-/// One or two plain sentences for the model from a failed step's raw error:
-/// the last non-empty line (where a traceback names its cause), shortened. An
+/// One or two plain sentences for the model from a failed step's raw error.
+/// A Python traceback ends with its cause, so that last line is kept; any other
+/// output keeps its first line (launchctl's last line suggests `sudo`). An
 /// iCloud read failure is named as that, not as a lock.
 fn plain_failure(what: &str, raw: &str) -> String {
-    if raw.contains(icloud::DEADLOCK_PHRASE) || raw.contains("Errno 11") {
+    if raw.contains(icloud::DEADLOCK_PHRASE) || raw.contains("[Errno 11]") {
         return format!(
             "{what}: a file it needs is stored only in iCloud and has not finished downloading. \
              Nothing is locked or broken; try again in a minute."
         );
     }
-    let line = raw
-        .lines()
-        .map(str::trim)
-        .rfind(|l| !l.is_empty())
-        .unwrap_or("no details were given");
+    let mut lines = raw.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = if raw.contains("Traceback (most recent call last)") {
+        lines.next_back()
+    } else {
+        lines.next()
+    }
+    .unwrap_or("no details were given");
     let line: String = line.chars().take(240).collect();
     format!("{what}: {line}")
 }
@@ -965,6 +1007,9 @@ fn adjust_shipped_plist(
         }
         *first = Value::String(python.to_string_lossy().into_owned());
     }
+    // `Program`, when present, wins over `ProgramArguments[0]` and would keep
+    // running the old Python.
+    dict.remove("Program");
     dict.insert("Label".into(), "com.picker.stockscanner".into());
     dict.insert("MaterializeDatalessFiles".into(), Value::Bool(true));
     dict.insert(
@@ -1154,7 +1199,7 @@ async fn python_imports_flask(python: &std::path::Path) -> bool {
     // Bounded: a Python started from an iCloud folder may be waiting on a download.
     let mut command = tokio::process::Command::new(python);
     command
-        .args(["-c", "import flask"])
+        .args(["-B", "-c", "import flask"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
@@ -1488,7 +1533,7 @@ mod tests {
         );
         assert_eq!(
             c.kickstart,
-            ["kickstart", "-k", "gui/501/com.picker.stockscanner"]
+            ["kickstart", "gui/501/com.picker.stockscanner"]
         );
     }
 
@@ -1525,6 +1570,44 @@ mod tests {
         );
         assert!(!msg.contains("Traceback"));
         assert!(!msg.contains('\n'));
+    }
+
+    #[test]
+    fn a_launchctl_failure_keeps_its_first_line_not_the_sudo_advice() {
+        let raw = "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n";
+        let msg = plain_failure("Could not load", raw);
+        assert_eq!(
+            msg,
+            "Could not load: Bootstrap failed: 5: Input/output error"
+        );
+        assert!(!msg.contains("root"));
+    }
+
+    #[test]
+    fn errno_110_and_111_are_not_mistaken_for_icloud() {
+        let msg = plain_failure("x", "OSError: [Errno 111] Connection refused");
+        assert!(!msg.contains("iCloud"), "{msg}");
+    }
+
+    #[test]
+    fn a_shipped_programs_key_is_removed_so_the_new_python_runs() {
+        let mut plist = shipped_plist();
+        plist["Program"] = "/old/.venv/bin/python".into();
+        let adjusted = adjust_shipped_plist(
+            plist,
+            std::path::Path::new("/p/bin/python"),
+            std::path::Path::new("/w"),
+            std::path::Path::new("/l"),
+        )
+        .unwrap();
+        assert!(adjusted.get("Program").is_none());
+    }
+
+    #[test]
+    fn a_partial_download_note_keeps_the_agreed_sentence_and_says_it_started() {
+        let note = partial_download_note(3, 9);
+        assert!(note.contains("(3 of 9 ready). Try again in a minute."));
+        assert!(note.contains("started anyway"));
     }
 
     #[test]

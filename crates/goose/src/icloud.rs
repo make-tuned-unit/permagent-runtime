@@ -99,8 +99,18 @@ pub fn checkout_downloading_message(ready: usize, total: usize) -> String {
     )
 }
 
-/// Directory names never scanned for dataless files in a checkout.
-pub const CHECKOUT_SKIP_DIRS: &[&str] = &[".venv", "venv", ".git", "logs"];
+/// Directory names never scanned for dataless files in a checkout (the
+/// environments, history, logs and caches the scanner does not need).
+pub const CHECKOUT_SKIP_DIRS: &[&str] = &[
+    ".venv",
+    "venv",
+    ".git",
+    "logs",
+    "__pycache__",
+    "node_modules",
+    ".pytest_cache",
+    ".mypy_cache",
+];
 
 /// Whether a directory with this name is skipped by [`find_dataless`].
 pub fn skip_dir(name: &str, skip: &[&str]) -> bool {
@@ -219,16 +229,31 @@ pub fn set_process_policy(on: bool) -> bool {
     }
 }
 
-/// Runtime `on_thread_start` hook: the daemon's own threads never download.
+/// Set only by [`init_daemon_policy`]. The command line tool shares the runtime
+/// builder but reads files in-process (`permagent run -i ~/Documents/x.md`,
+/// hints, document readers), so it must keep downloading on its own threads.
+static DAEMON_POLICY: AtomicBool = AtomicBool::new(false);
+
+/// Runtime `on_thread_start` hook: in the daemon, its own threads never
+/// download. Does nothing in any other process.
 pub fn thread_start_hook() {
-    set_thread_policy(false);
+    if DAEMON_POLICY.load(Ordering::Relaxed) {
+        set_thread_policy(false);
+    }
 }
 
-/// Called once, on the thread that builds the runtime (which also runs the
-/// root future): process policy ON for children, this thread OFF, and the
-/// global rayon pool (code analysis) OFF per worker thread.
+/// Called once by `permagentd`, before it builds its runtime, on the thread
+/// that runs the root future: process policy ON for children, this thread OFF,
+/// and every thread started through [`thread_start_hook`] OFF, including the
+/// global rayon pool (code analysis).
 pub fn init_daemon_policy() {
-    set_process_policy(true);
+    DAEMON_POLICY.store(true, Ordering::Relaxed);
+    if !set_process_policy(true) && cfg!(target_os = "macos") {
+        tracing::warn!(
+            "could not allow child processes to download iCloud-only files; \
+             reads of such files will fail with `Resource deadlock avoided`"
+        );
+    }
     set_thread_policy(false);
     #[cfg(target_os = "macos")]
     {
@@ -260,6 +285,34 @@ pub fn is_dataless(path: &Path) -> bool {
     }
 }
 
+/// Paths with a download thread running right now.
+static DOWNLOADS_IN_FLIGHT: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+/// Like [`is_dataless`], but follows a symlink to its target.
+pub fn is_dataless_following(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        std::fs::metadata(path)
+            .map(|m| flags_are_dataless(m.st_flags()))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Download `path` if it is stored only in iCloud, before the caller takes a
+/// lock. Best effort: a failure here is reported by the read that follows.
+pub fn download_before_lock(path: &Path) {
+    if is_dataless_following(path) {
+        let _ = off_async_worker(|| download_file(path, DOWNLOAD_TIMEOUT));
+    }
+}
+
 /// How one download attempt ended.
 #[derive(Debug)]
 pub enum Download {
@@ -271,16 +324,38 @@ pub enum Download {
 /// Read `path` end to end on a dedicated thread whose own policy is ON, so the
 /// system downloads it, waiting at most `timeout`. A thread that outlives the
 /// timeout finishes its read in the background and exits.
+///
+/// A path already being downloaded is not started again: a retry while the
+/// first thread is still blocked would only pile up threads, so it reports
+/// [`Download::TimedOut`] straight away.
 pub fn download_file(path: &Path, timeout: Duration) -> Download {
     let (tx, rx) = mpsc::channel();
     let owned = path.to_path_buf();
+    {
+        let mut active = DOWNLOADS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !active.insert(owned.clone()) {
+            return Download::TimedOut;
+        }
+    }
+    let for_thread = owned.clone();
     let spawned = std::thread::Builder::new()
         .name("icloud-download".into())
         .spawn(move || {
             set_thread_policy(true);
-            let _ = tx.send(drain_path(&owned));
+            let result = drain_path(&for_thread);
+            DOWNLOADS_IN_FLIGHT
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&for_thread);
+            let _ = tx.send(result);
         });
     if let Err(e) = spawned {
+        DOWNLOADS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&owned);
         return Download::Failed(e);
     }
     match rx.recv_timeout(timeout) {
@@ -341,7 +416,13 @@ fn read_with_download_for(path: &Path, timeout: Duration) -> io::Result<Vec<u8>>
     match off_async_worker(|| download_file(path, timeout)) {
         Download::TimedOut => Err(pending()),
         Download::Failed(e) if is_deadlock_error(&e) => Err(pending()),
-        Download::Failed(_) | Download::Ready => match std::fs::read(path) {
+        // A real failure (offline, server error) is reported as one, not as
+        // "still downloading".
+        Download::Failed(e) => Err(io::Error::new(
+            e.kind(),
+            format!("the file is stored only in iCloud and could not be downloaded: {e}"),
+        )),
+        Download::Ready => match std::fs::read(path) {
             Ok(bytes) => Ok(bytes),
             Err(e) if is_deadlock_error(&e) || is_dataless(path) => Err(pending()),
             Err(e) => Err(e),
@@ -639,6 +720,44 @@ mod tests {
         assert!(drain_path(dir.path()).is_ok());
         assert!(drain_path(&dir.path().join("a")).is_ok());
         assert!(drain_path(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn the_thread_hook_is_inert_outside_the_daemon() {
+        // Only init_daemon_policy arms it, and no test calls that.
+        assert!(!DAEMON_POLICY.load(Ordering::Relaxed));
+        thread_start_hook();
+    }
+
+    #[test]
+    fn a_finished_download_leaves_nothing_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a");
+        std::fs::write(&f, "x").unwrap();
+        assert!(matches!(
+            download_file(&f, Duration::from_secs(5)),
+            Download::Ready
+        ));
+        assert!(!DOWNLOADS_IN_FLIGHT.lock().unwrap().contains(&f));
+        // A second call for a path already in flight does not start a thread.
+        DOWNLOADS_IN_FLIGHT.lock().unwrap().insert(f.clone());
+        assert!(matches!(
+            download_file(&f, Duration::from_secs(1)),
+            Download::TimedOut
+        ));
+        DOWNLOADS_IN_FLIGHT.lock().unwrap().remove(&f);
+    }
+
+    #[test]
+    fn caches_and_dependency_folders_are_not_scanned() {
+        for name in [
+            "__pycache__",
+            "node_modules",
+            ".pytest_cache",
+            ".mypy_cache",
+        ] {
+            assert!(skip_dir(name, CHECKOUT_SKIP_DIRS), "{name}");
+        }
     }
 
     #[test]

@@ -1424,11 +1424,11 @@ mod tests {
     /// real desktop session also carries, so true per-turn growth is about 360 tokens
     /// in the cached prefix.
     ///
-    /// Raised 24_100 -> 24_200 (2026-12-16, iCloud files): two guidance
-    /// sentences in the Response Guidelines (act on what the user already agreed
-    /// to; find the cause before proposing a delete or rebuild), 233 bytes,
-    /// about 58 tokens in every prefix. Worst case 24,123 (`qwen-local`), taken
-    /// from the hand-updated `family_prompt_size_table` snapshot; re-measure.
+    /// Raised 24_100 -> 24_200 (2026-12-16, iCloud files): guidance in
+    /// the Response Guidelines (act on what the user already agreed to; find the
+    /// cause before proposing a delete or rebuild), 339 bytes, about 85 tokens in
+    /// every prefix. Worst case 24,150 (`qwen-local`), computed from the
+    /// committed size-table snapshot plus 339 bytes, not measured.
     const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_200;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
@@ -1462,10 +1462,10 @@ mod tests {
     /// scoped sessions too, and the new permission-mode guard plus the reworded
     /// Sovereignty guard add about 90 tokens; measured worst 3,936 (`qwen-local`).
     ///
-    /// Raised 3_950 -> 4_050 (2026-12-16, iCloud files): the same two guidance
-    /// sentences ride in the scoped prefix too, 233 bytes, about 58 tokens
-    /// (worst 4,006, `qwen-local`, from the hand-updated size-table snapshot;
-    /// re-measure).
+    /// Raised 3_950 -> 4_050 (2026-12-16, iCloud files): the same guidance
+    /// rides in the scoped prefix too, 339 bytes, about 85 tokens (worst 4,032,
+    /// `qwen-local`, computed from the committed size-table snapshot, not
+    /// measured).
     const SCOPED_PREFIX_TOKEN_CEILING: usize = 4_050;
 
     /// The extension set `crates/goose-cli/src/recipes/builtin/permagent-coding.yaml`
