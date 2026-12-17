@@ -453,9 +453,12 @@ final class ChatTurnModelTests: XCTestCase {
 
     private func texts(_ m: ChatTurnModel) -> [String] { m.rows().map(\.text) }
 
-    private func token(_ fx: [TurnEffect]) -> Int? {
+    /// The token of the fetch an event asked for; a test failure (never a
+    /// crash) when there is none.
+    private func token(_ fx: [TurnEffect], file: StaticString = #filePath, line: UInt = #line) -> Int {
         for e in fx { if case .fetch(let t, _) = e { return t } }
-        return nil
+        XCTFail("no fetch effect", file: file, line: line)
+        return -1
     }
 
     // The rule
@@ -477,7 +480,7 @@ final class ChatTurnModelTests: XCTestCase {
         XCTAssertEqual(texts(m), ["hi"])
         let fx = m.apply(.finished, now: t0)
         XCTAssertEqual(texts(m), ["hi"], "still held until the stored copy has arrived")
-        XCTAssertNotNil(token(fx))
+        XCTAssertTrue(fx.contains { if case .fetch = $0 { return true } else { return false } })
     }
 
     func testReasoningIsNeverShownWhileRunning() {
@@ -493,7 +496,7 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(text("Done.", brk: true), now: t0)
         let fx = m.apply(.finished, now: t0)
         XCTAssertEqual(fx.filter { if case .fetch = $0 { return true } else { return false } }.count, 1)
-        let tok = token(fx)!
+        let tok = token(fx)
         m.apply(.transcriptLoaded(token: tok, rows: [row("user", "hi"), row("assistant", "Starting."), row("assistant", "Done.")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Starting.", "Done."])
         XCTAssertFalse(m.isWorking)
@@ -506,7 +509,7 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(text("Half an answer", brk: true), now: t0)
         let fx = m.apply(.finished, now: t0)   // Stop arrives as Finish
         // The hub stores completed messages only: the in-flight text is missing.
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Note.", "Half an answer"])
         XCTAssertFalse(m.rows().last!.released, "text only, no unfinished caption")
         XCTAssertFalse(texts(m).contains("Done — check your desktop."))
@@ -516,7 +519,7 @@ final class ChatTurnModelTests: XCTestCase {
         var m = sent()
         m.apply(text("Half", brk: true), now: t0)
         let fx = m.apply(.failed("boom"), now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Half", "⚠️ boom"])
     }
 
@@ -528,7 +531,7 @@ final class ChatTurnModelTests: XCTestCase {
         XCTAssertEqual(texts(m), ["hi", "Partial"])
         m.apply(.connectionRestored, now: at(26))
         let fx = m.apply(.failed("boom"), now: at(27))
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi")], hubRunning: false), now: at(27))
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi")], hubRunning: false), now: at(27))
         XCTAssertEqual(texts(m), ["hi", "Partial", "⚠️ boom"])
     }
 
@@ -538,14 +541,14 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(tool, now: t0)
         m.apply(text("The answer.", brk: true), now: t0)
         let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Note."), row("assistant", "The answer.")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Note."), row("assistant", "The answer.")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Note.", "The answer."])
     }
 
     func testFinishWithNothingStoredSaysDone() {
         var m = sent()
         let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Done — check your desktop."])
     }
 
@@ -555,7 +558,7 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(tool, now: t0)
         m.apply(text("Answer.", brk: true), now: t0)
         let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptFailed(token: token(fx)!), now: t0)
+        m.apply(.transcriptFailed(token: token(fx)), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Note.\n\nAnswer."])
         XCTAssertFalse(m.isRunning)
     }
@@ -566,7 +569,7 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(tool, now: t0)
         m.apply(text("Half an answer", brk: true), now: t0)
         let fx = m.apply(.failed("boom"), now: t0)
-        m.apply(.transcriptFailed(token: token(fx)!), now: t0)
+        m.apply(.transcriptFailed(token: token(fx)), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Half an answer", "⚠️ boom"])
     }
 
@@ -599,11 +602,22 @@ final class ChatTurnModelTests: XCTestCase {
 
     func testApprovalGoesWhenTheTurnEndsAndStoredRowsTakeOver() {
         var m = sent()
+        // The hub's real order: the note, the tool request, then the approval.
         m.apply(text("Note."), now: t0)
+        m.apply(tool, now: t0)
         m.apply(approval(), now: t0)
         let fx = m.apply(.finished, now: t0)
         XCTAssertEqual(m.rows().count, 2, "still on screen until the stored copy lands")
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "All done")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Note."), row("assistant", "All done")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Note.", "All done"])
+    }
+
+    func testTextAnApprovalNoticeCarriesIsNeverKeptAsAnUnsavedTail() {
+        var m = sent()
+        m.apply(text("Note."), now: t0)
+        m.apply(approval(), now: t0)   // no marker: the note is also the tail
+        let fx = m.apply(.finished, now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "All done")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "All done"])
     }
 
@@ -620,10 +634,10 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(text("Working."), now: t0)
         let fx = m.apply(.failed("The hub errored"), now: t0)
         XCTAssertEqual(texts(m), ["hi", "⚠️ The hub errored"], "shown at once")
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Working.")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Working.")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Working.", "⚠️ The hub errored"])
         let fx2 = m.apply(.refreshRequested, now: t0)
-        m.apply(.transcriptLoaded(token: token(fx2)!, rows: [row("user", "hi"), row("assistant", "Working.")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx2), rows: [row("user", "hi"), row("assistant", "Working.")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m).last, "⚠️ The hub errored")
     }
 
@@ -718,8 +732,8 @@ final class ChatTurnModelTests: XCTestCase {
         var m = opened([row("user", "hi")], running: true)
         m.apply(.watchFailed, now: t0)
         let fx = m.apply(.hubStatus(running: false), now: at(4))
-        XCTAssertNotNil(token(fx))
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Done")], hubRunning: false), now: at(4))
+        XCTAssertTrue(fx.contains { if case .fetch = $0 { return true } else { return false } })
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Done")], hubRunning: false), now: at(4))
         XCTAssertFalse(m.isWorking)
         XCTAssertEqual(texts(m), ["hi", "Done"])
     }
@@ -800,7 +814,7 @@ final class ChatTurnModelTests: XCTestCase {
         var m = sent()
         m.apply(text("Answer."), now: t0)
         let fx = m.apply(.finished, now: t0)
-        let current = token(fx)!
+        let current = token(fx)
         m.apply(.transcriptLoaded(token: current - 1, rows: [row("user", "hi")], hubRunning: false), now: t0)
         XCTAssertTrue(m.isWorking, "an older snapshot is ignored; the hold stays")
         m.apply(.transcriptLoaded(token: current, rows: [row("user", "hi"), row("assistant", "Answer.")], hubRunning: false), now: t0)
@@ -811,7 +825,7 @@ final class ChatTurnModelTests: XCTestCase {
         let rows = [row("user", "hi"), row("assistant", "", thinking: "only reasoning"), row("assistant", "Answer")]
         var m = sent()
         let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: rows, hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: rows, hubRunning: false), now: t0)
         XCTAssertEqual(m.rows().map(\.text), ["hi", "", "Answer"])
         XCTAssertEqual(m.rows().map(\.thinking), ["", "only reasoning", ""])
     }
@@ -820,7 +834,7 @@ final class ChatTurnModelTests: XCTestCase {
         var m = opened([row("user", "q"), row("assistant", "a")])
         let ids = m.rows().map(\.id)
         let fx = m.apply(.refreshRequested, now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "q"), row("assistant", "a")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "q"), row("assistant", "a")], hubRunning: false), now: t0)
         XCTAssertEqual(m.rows().map(\.id), ids)
     }
 
@@ -921,11 +935,18 @@ final class ChatTurnModelTests: XCTestCase {
         XCTAssertFalse(ChatConnection.neverLeftPhone(URLError(.timedOut)))
     }
 
+    func testAHubThatSaysNothingRunsEndsAStreamTheHubNoLongerHas() {
+        var m = sent()
+        let fx = m.apply(.hubStatus(running: false), now: t0)
+        XCTAssertTrue(fx.contains { if case .fetch = $0 { return true } else { return false } })
+        XCTAssertTrue(m.isEnding)
+    }
+
     func testBusyNoticeGoesWhenTheRunningTurnEnds() {
         var m = sent()
         m.apply(.busyNotice("Still working on your last message."), now: t0)
         let fx = m.apply(.hubStatus(running: false), now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "ok")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "ok")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "ok"])
     }
 
@@ -971,7 +992,7 @@ final class ChatTurnModelTests: XCTestCase {
     func testHubErrorWhileWatchingIsAnErrorWithANotice() {
         var m = opened([row("user", "hi")], running: true)
         let fx = m.apply(.failed("The model errored."), now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "⚠️ The model errored."])
     }
 
@@ -980,7 +1001,7 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(thinking("private reasoning"), now: t0)
         m.apply(text("Answer."), now: t0)
         let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptFailed(token: token(fx)!), now: t0)
+        m.apply(.transcriptFailed(token: token(fx)), now: t0)
         XCTAssertEqual(m.rows().map(\.thinking), ["", ""])
     }
 
@@ -1008,7 +1029,7 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(tool, now: t0)
         m.apply(text(tail, brk: true), now: t0)
         let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: t0)
         return m
     }
 
@@ -1016,7 +1037,7 @@ final class ChatTurnModelTests: XCTestCase {
         var m = stopped()
         XCTAssertEqual(texts(m), ["hi", "Note.", "Half an answer"])
         let fx = m.apply(.refreshRequested, now: at(5))
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: at(5))
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Note.")], hubRunning: false), now: at(5))
         XCTAssertEqual(texts(m), ["hi", "Note.", "Half an answer"], "the hub never stored it; the phone puts it back")
     }
 
@@ -1025,14 +1046,14 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(.sent("next"), now: at(10))
         m.apply(text("second answer"), now: at(10))
         let stop = m.apply(.finished, now: at(11))
-        m.apply(.transcriptLoaded(token: token(stop)!, rows: [
+        m.apply(.transcriptLoaded(token: token(stop), rows: [
             row("user", "hi"), row("assistant", "Note."), row("user", "next"), row("assistant", "second answer"),
         ], hubRunning: false), now: at(11))
         XCTAssertEqual(texts(m), ["hi", "Note.", "Half an answer", "next", "second answer"])
         // …and while a later turn merely runs on the hub, a reload cuts only that turn.
         var r = stopped()
         let fx = r.apply(.refreshRequested, now: at(5))
-        r.apply(.transcriptLoaded(token: token(fx)!, rows: [
+        r.apply(.transcriptLoaded(token: token(fx), rows: [
             row("user", "hi"), row("assistant", "Note."), row("user", "next"), row("assistant", "running note"),
         ], hubRunning: true), now: at(5))
         XCTAssertEqual(texts(r), ["hi", "Note.", "Half an answer", "next"])
@@ -1041,7 +1062,7 @@ final class ChatTurnModelTests: XCTestCase {
     func testKeptTextIsDroppedOnceTheHubStoresIt() {
         var m = stopped()
         let fx = m.apply(.refreshRequested, now: at(5))
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Note."), row("assistant", "Half an  answer")], hubRunning: false), now: at(5))
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Note."), row("assistant", "Half an  answer")], hubRunning: false), now: at(5))
         XCTAssertEqual(texts(m), ["hi", "Note.", "Half an  answer"], "whitespace differences do not duplicate it")
     }
 
@@ -1056,7 +1077,7 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(text("Parking this because"), now: t0)
         m.apply(text(" it is blocked."), now: t0)
         let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Parking this"), row("assistant", "because it is blocked.")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Parking this"), row("assistant", "because it is blocked.")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Parking this", "because it is blocked."])
     }
 
@@ -1067,7 +1088,7 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(.tick, now: at(25))
         let releasedId = m.rows().last!.id
         let fx = m.apply(.failed("boom"), now: at(26))
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi")], hubRunning: false), now: at(26))
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi")], hubRunning: false), now: at(26))
         XCTAssertEqual(m.rows()[1].text, "Partial")
         XCTAssertEqual(m.rows()[1].id, releasedId, "no second entrance animation")
     }
@@ -1088,7 +1109,7 @@ final class ChatTurnModelTests: XCTestCase {
         var m = sent()
         m.apply(text("Working."), now: t0)
         let fx = m.apply(.failed("Rate limit reached"), now: t0)
-        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Working."), row("assistant", "Error: Rate limit reached")], hubRunning: false), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi"), row("assistant", "Working."), row("assistant", "Error: Rate limit reached")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "Working.", "Error: Rate limit reached"], "one error notice, not two")
     }
 

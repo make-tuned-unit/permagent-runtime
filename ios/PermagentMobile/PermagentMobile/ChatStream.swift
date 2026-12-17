@@ -832,9 +832,17 @@ struct ChatTurnModel {
                 fetchSeq += 1
                 return [.fetch(token: fetchSeq, running: true)]
             }
-            guard t.phase == .watching else { return [] }
-            apply(.connectionRestored, now: now)
-            return running ? [] : end(failed: false)
+            switch t.phase {
+            case .ending:
+                return []
+            case .streaming:
+                // The hub says nothing runs but this phone still thinks its
+                // reply stream is live: the stream is dead. End and reload.
+                return running ? [] : end(failed: false)
+            case .watching:
+                apply(.connectionRestored, now: now)
+                return running ? [] : end(failed: false)
+            }
 
         case .watchFailed:
             guard var t = turn, t.phase == .watching else { return [] }
@@ -863,7 +871,8 @@ struct ChatTurnModel {
                 // and remembered, so later reloads put it back.
                 let tail = t.acc.tail.trimmingCharacters(in: .whitespacesAndNewlines)
                 var addedTail = false
-                if !tail.isEmpty, !Self.answerContains(next, tail) {
+                let carried = t.approvals.contains { Self.squash($0.text).contains(Self.squash(tail)) }
+                if !tail.isEmpty, !carried, !Self.answerContains(next, tail) {
                     var row = ChatBubble(role: "assistant", text: tail)
                     if let inc = t.incomplete, Self.squash(inc.text) == Self.squash(tail) { row.id = inc.id }
                     next.append(row)
