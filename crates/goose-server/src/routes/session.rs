@@ -258,6 +258,9 @@ async fn get_session(
     ))
 }
 
+/// Which requests are running in this session right now, without reading the
+/// conversation. A session the daemon has never heard of answers 200 with an
+/// empty list (nothing is running there), not 404.
 #[utoipa::path(
     get,
     path = "/sessions/{session_id}/active",

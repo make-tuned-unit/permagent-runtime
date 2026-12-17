@@ -58,6 +58,9 @@ export interface HeldChat {
  *  `trailing`: not yet known whether one is running (just attached); hold only
  *  what follows the latest tool call, so a finished chat barely changes.
  *  `off`: show everything. */
+/** Key under which `_holdShown` records how much of a row's reasoning was on screen. */
+export function thinkingShownKey(id: string): string { return `${id}\u0000thinking`; }
+
 export type HoldMode = 'off' | 'turn' | 'trailing';
 
 /** Project the running turn. `true` means `turn`, `false` means `off` (the
@@ -91,13 +94,16 @@ export function holdLiveTurn(messages: ChatMessage[], mode: boolean | HoldMode, 
     const n = shown[m.id];
     if (n !== undefined) {
       const rest = m.content.slice(n);
-      if (rest.trim() || m.thinking?.trim()) held.add(m.id);
+      // Reasoning that was already on screen stays too, up to the length shown.
+      const tn = shown[thinkingShownKey(m.id)] ?? 0;
+      const thinkingShown = tn > 0 && m.thinking ? m.thinking.slice(0, tn) : undefined;
+      if (rest.trim() || m.thinking?.slice(tn).trim()) held.add(m.id);
       // Shown text must not fold into the strip when the next tool call comes
-      // (`holdVisible`); reasoning is not part of what was shown.
+      // (`holdVisible`).
       const keepOnScreen = (m.tool_calls?.length ?? 0) > 0 && n > 0 && !!m.content.slice(0, n).trim();
-      if (rest || m.thinking || (keepOnScreen && !m.holdVisible)) {
+      if (rest || m.thinking !== thinkingShown || (keepOnScreen && !m.holdVisible)) {
         changed = true;
-        const row: ChatMessage = { ...m, content: m.content.slice(0, n), thinking: undefined };
+        const row: ChatMessage = { ...m, content: m.content.slice(0, n), thinking: thinkingShown };
         if (keepOnScreen) row.holdVisible = true;
         out.push(row);
       } else out.push(m);

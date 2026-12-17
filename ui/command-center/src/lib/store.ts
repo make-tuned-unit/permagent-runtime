@@ -6,7 +6,7 @@ import { forgetVoiceSession, resolveCurrentChatSession, setCachedCurrentChatSess
 import { api, apiFetch, extractSystemNotice, extractText, extractThinking, hasToolActivity, readerIngest } from './api';
 import { getDaemonTokenError, onDaemonTokenError } from './daemonAuth';
 import { emitActivity, type ActivityEventName, type ActivitySourceSurface } from './emitActivity';
-import { selectDisplayChat } from './chatHoldCore';
+import { selectDisplayChat, thinkingShownKey } from './chatHoldCore';
 import type { SessionSummary, SendOptions, MessageOrigin, DaemonMessage, SSEEvent, AppContextPayload, TokenState, HarnessRunView, SystemNotice, ResolvedModelRoute } from './api';
 import { costFromFrame, parseBudgetProjection, type CodingSpend } from './costMeter';
 import { maybeSpeakReply, replyDedupeKey } from './speakReplies';
@@ -1256,7 +1256,11 @@ export function lastSessionFrameAt(): number { return _lastFrameAt; }
 function adoptRunningTurn(st: CommandCenterStore, requestId: string): Partial<CommandCenterStore> {
   if (st.isStreaming) return { _activeRequestId: st._activeRequestId ?? requestId, chatActiveKnown: true, _holdAttachPending: false };
   const shown: Record<string, number> = {};
-  for (const m of selectDisplayChat(st)) if (m.role === 'assistant' && m.content) shown[m.id] = m.content.length;
+  for (const m of selectDisplayChat(st)) {
+    if (m.role !== 'assistant' || (!m.content && !m.thinking)) continue;
+    shown[m.id] = m.content.length;
+    if (m.thinking) shown[thinkingShownKey(m.id)] = m.thinking.length;
+  }
   return { isStreaming: true, _activeRequestId: requestId, chatActiveKnown: true, _holdAttachPending: false, _holdShown: shown };
 }
 
@@ -1276,6 +1280,42 @@ function turnPatchFromSession(st: CommandCenterStore, ids: string[] | undefined)
     return { ...patch, isStreaming: false, _activeRequestId: null, _explicitStopAttempt: null };
   }
   return patch;
+}
+
+/** The owner stopped this turn. The hub drops the agent's stream and never
+ *  stores the words written since its last saved message, so what the hold
+ *  would now release is a fragment the owner never saw (and one read later the
+ *  stored copy replaces it: the words would appear, then vanish). Cut the live
+ *  row back to what was on screen: the shown prefix and the note written before
+ *  the latest tool call. The reload that follows shows the stored copy. If a
+ *  normal Finish merely crossed a late Stop, the answer was saved and appears
+ *  one read later. */
+function cutToWhatWasShown(rows: ChatMessage[], liveId: string, shown: Readonly<Record<string, number>>): ChatMessage[] {
+  return rows.map(m => {
+    if (m.id !== liveId || m.role !== 'assistant') return m;
+    const noteEnd = (m.tool_calls?.length ?? 0) > 0 && m.liveAnswerStart !== undefined ? Math.max(0, m.liveAnswerStart - 2) : 0;
+    const keep = Math.max(shown[m.id] ?? 0, noteEnd);
+    return { ...m, content: m.content.slice(0, keep), thinking: undefined };
+  });
+}
+
+/** End a turn this window only adopted (it has no placeholder of its own).
+ *  The rows held from adoption can be minutes old, so ending the turn first
+ *  would draw their notes as ordinary bubbles until the read lands. Read first:
+ *  `turnPatchFromSession` ends the turn in the same update as the fresh rows
+ *  (the finished id is filtered out). If the read fails or is superseded, end
+ *  it here as before. */
+function endAdoptedTurnAfterRead(
+  get: () => CommandCenterStore,
+  set: (fn: (s: CommandCenterStore) => Partial<CommandCenterStore>) => void,
+  sid: string,
+  requestId: string | null,
+) {
+  void Promise.resolve(get().loadSessionMessages(sid)).finally(() => {
+    const s = get();
+    if (s.chatSessionId !== sid || !s.isStreaming || s._streamingMessageId || s._activeRequestId !== requestId) return;
+    set(st => ({ isStreaming: false, _activeRequestId: null, _explicitStopAttempt: null, chatMessages: endLiveCalls(st.chatMessages) }));
+  });
 }
 
 function syncSignature(sessionId: string, msgs: ChatMessage[]): string {
@@ -2900,11 +2940,24 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     const now = get();
     if (!Array.isArray(ids) || now.chatSessionId !== sid || !now.isStreaming) return;
     const running = ids.filter(id => !recentlyFinished(id));
-    if (running.length > 0) return;
+    if (running.length > 0) {
+      // A different request is running than the one we follow, and the turn is
+      // not ours: follow the running one and read its rows once, quietly.
+      if (!now._streamingMessageId && now._activeRequestId && !running.includes(now._activeRequestId)) {
+        const stop = now._explicitStopAttempt;
+        set({ _activeRequestId: running[0], ...(stop && stop.requestId !== running[0] ? { _explicitStopAttempt: null } : {}) });
+        void get().loadSessionMessages(sid, { quiet: true });
+      }
+      return;
+    }
     // The daemon says the turn is over though no terminal frame reached us (a
     // silent stream, a closed dock, the Finish/cleanup race): end it here.
     const finishedMessageId = now._streamingMessageId;
     noteRequestFinished(now._activeRequestId);
+    if (!finishedMessageId) {
+      endAdoptedTurnAfterRead(get, set, sid, now._activeRequestId);
+      return;
+    }
     set(s => ({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null,
       chatMessages: endLiveCalls(s.chatMessages) }));
     void get().loadSessionMessages(sid, { retainMessageId: finishedMessageId });
@@ -3295,14 +3348,26 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
             );
           }
         }
-        set(s => ({
-          isStreaming: false,
-          _streamingMessageId: null,
-          _activeRequestId: null,
-          ...(!stopMatchesCurrentTurn || stoppedByUser ? { _explicitStopAttempt: null } : {}),
-          // No call stays live once the turn is over, even if the rehydrate below fails.
-          chatMessages: endLiveCalls(s.chatMessages),
-        }));
+        // A turn this window only adopted keeps its hold until the fresh rows
+        // arrive (see endAdoptedTurnAfterRead); an own turn ends right here.
+        const adoptedTurn = !finishedMessageId && get().isStreaming;
+        const finishedRequestId = get()._activeRequestId;
+        if (adoptedTurn) {
+          if (!stopMatchesCurrentTurn || stoppedByUser) set({ _explicitStopAttempt: null });
+        } else {
+          set(s => ({
+            isStreaming: false,
+            _streamingMessageId: null,
+            _activeRequestId: null,
+            ...(!stopMatchesCurrentTurn || stoppedByUser ? { _explicitStopAttempt: null } : {}),
+            // No call stays live once the turn is over, even if the rehydrate below fails.
+            chatMessages: endLiveCalls(
+              stopMatchesCurrentTurn && finishReasonIsStop && finishedMessageId
+                ? cutToWhatWasShown(s.chatMessages, finishedMessageId, s._holdShown)
+                : s.chatMessages,
+            ),
+          }));
+        }
         // Reload proposals + skills after each reply completes — the agent may
         // have created a skill (save_skill) or a new proposal may have fired.
         get().loadProposals();
@@ -3317,7 +3382,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // streaming message — a separate, behaviorally-verified follow-on.)
         {
           const sid = get().chatSessionId;
-          if (sid) void get().loadSessionMessages(sid, { retainMessageId: finishedMessageId });
+          if (sid && adoptedTurn) endAdoptedTurnAfterRead(get, set, sid, finishedRequestId);
+          else if (sid) void get().loadSessionMessages(sid, { retainMessageId: finishedMessageId });
         }
         break;
       }

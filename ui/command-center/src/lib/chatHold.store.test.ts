@@ -152,6 +152,9 @@ it('a Finish replayed from an EARLIER request does not release the running turn'
   s.emit({ type: 'Error', error: 'old failure', request_id: 'req-old' });
   expect(store.getState().isStreaming).toBe(true);
   s.emit(finish('req-live'));
+  // An adopted turn ends once the read that follows has answered (here a stub).
+  expect(store.getState().isStreaming).toBe(true);
+  await new Promise(r => setTimeout(r, 0));
   expect(store.getState().isStreaming).toBe(false);
   expect(drawn()).toEqual(['written so far']);
 });
@@ -333,12 +336,12 @@ it('a held turn whose stream went silent is ended when the daemon says it is ove
   const s = await connect();
   s.emit(text('the whole answer'));
   expect(drawn()).toEqual([]);
-  const getSession = vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: [] });
+  const activity = vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: [] });
   await vi.advanceTimersByTimeAsync(14_000);
-  expect(getSession).not.toHaveBeenCalled(); // frames were recent enough
+  expect(activity).not.toHaveBeenCalled(); // frames were recent enough
   store.setState({ connectionStatus: 'connected' });
   await vi.advanceTimersByTimeAsync(12_000);
-  expect(getSession).toHaveBeenCalled();
+  expect(activity).toHaveBeenCalled();
   expect(store.getState().isStreaming).toBe(false);
   expect(drawn()).toEqual(['the whole answer']);
 });
@@ -370,4 +373,104 @@ it('an Error ends the hold and shows the text so far beside the error', async ()
   expect(store.getState().isStreaming).toBe(false);
   expect(drawn()).toEqual(['before the failure']);
   expect(view()[view().length - 1].content).toContain('provider down');
+});
+
+// ---------------------------------------------------------------------------
+// Ending a turn this window only adopted, and the words Stop leaves unsaved.
+// ---------------------------------------------------------------------------
+describe('the end of an adopted turn', () => {
+  const dm = (id: string, role: string, content: object[], created: number) => ({ id, role, created, content });
+  const NOTE = "The scanner isn't running, so I'm starting it now";
+  const U = dm('u', 'user', [{ type: 'text', text: 'start the scanner' }], 1);
+  const STEP = dm('step', 'assistant', [{ type: 'text', text: NOTE },
+    { type: 'toolRequest', id: 't1', toolCall: { status: 'success', value: { name: 'shell', arguments: {} } } }], 2);
+  const ANS = dm('done', 'assistant', [{ type: 'text', text: 'It is running now.' }], 3);
+  const noteBubbles = () => view().filter(m => m.role === 'assistant' && m.content.includes(NOTE));
+
+  /** A window that adopted request `id` from a session read, with the stream open. */
+  async function adopted(id: string) {
+    const s = await connect({ own: false });
+    store.setState({ loadSessionMessages: realLoad, _activeRequestId: null, isStreaming: false, chatHistoryLoaded: true, _lastEventSessionId: 'session' });
+    const getSession = vi.spyOn(api, 'getSession').mockResolvedValue({ id: 'session', updated_at: new Date().toISOString(), conversation: [U, STEP], active_request_ids: [id] } as never);
+    await store.getState().loadSessionMessages('session', { quiet: true });
+    expect(store.getState().isStreaming).toBe(true);
+    expect(noteBubbles()).toEqual([]);
+    return { s, getSession };
+  }
+  /** The next session read answers only when `release` is called. */
+  function deferRead(getSession: ReturnType<typeof vi.spyOn>, conversation: object[]) {
+    let release!: () => void;
+    getSession.mockImplementation((() => new Promise(resolve => {
+      release = () => resolve({ id: 'session', updated_at: new Date().toISOString(), conversation, active_request_ids: [] });
+    })) as never);
+    return () => release();
+  }
+  const flush = () => new Promise(r => setTimeout(r, 0));
+
+  it('its Finish does not draw the old note before the fresh rows land', async () => {
+    const { s, getSession } = await adopted('req-end-1');
+    const release = deferRead(getSession, [U, STEP, ANS]);
+    s.emit(finish('req-end-1'));
+    await flush();
+    expect(store.getState().isStreaming).toBe(true); // still held
+    expect(noteBubbles()).toEqual([]);
+    release();
+    await flush();
+    expect(store.getState().isStreaming).toBe(false);
+    expect(store.getState()._activeRequestId).toBeNull();
+    expect(view().filter(m => m.role === 'assistant').map(m => m.content)).toEqual([NOTE, 'It is running now.']);
+  });
+
+  it('the daemon saying it is over (the poll) is read the same way', async () => {
+    const { getSession } = await adopted('req-end-2');
+    vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: [] });
+    const release = deferRead(getSession, [U, STEP, ANS]);
+    await store.getState().checkTurnStillRunning();
+    await flush();
+    expect(store.getState().isStreaming).toBe(true);
+    expect(noteBubbles()).toEqual([]);
+    release();
+    await flush();
+    expect(store.getState().isStreaming).toBe(false);
+    expect(drawn()).toContain('It is running now.');
+  });
+
+  it('a failed read still ends the turn', async () => {
+    const { s, getSession } = await adopted('req-end-3');
+    getSession.mockRejectedValue(new Error('offline'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    s.emit(finish('req-end-3'));
+    await flush();
+    await flush();
+    expect(store.getState().isStreaming).toBe(false);
+    expect(store.getState()._activeRequestId).toBeNull();
+  });
+
+  it('a different request running while we follow another: follow it and read once', async () => {
+    const { getSession } = await adopted('req-A');
+    vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: ['req-B'] });
+    getSession.mockClear();
+    await store.getState().checkTurnStillRunning();
+    await flush();
+    expect(store.getState()._activeRequestId).toBe('req-B');
+    expect(getSession).toHaveBeenCalledTimes(1);
+    expect(store.getState().isStreaming).toBe(true);
+  });
+
+  it('reasoning that was on screen when the turn was adopted stays on screen', async () => {
+    const s = await connect({ own: false });
+    store.setState({ isStreaming: false, _activeRequestId: null, chatActiveKnown: true,
+      chatMessages: [
+        { id: 'u', role: 'user', content: 'go', timestamp: '2026-01-01T00:00:00.000Z' },
+        { id: 'a', role: 'assistant', content: 'Seen words', thinking: 'seen reasoning', timestamp: '2026-01-01T00:00:01.000Z' },
+      ] });
+    // The whole chat is on screen when the frame says a turn is running.
+    s.emit({ type: 'ActiveRequests', request_ids: ['req-think'] });
+    expect(store.getState().isStreaming).toBe(true);
+    // More reasoning arrives for that row: only what was drawn stays drawn.
+    store.setState(st => ({ chatMessages: st.chatMessages.map(m => m.id === 'a' ? { ...m, thinking: 'seen reasoning and more' } : m) }));
+    const a = view().find(m => m.id === 'a')!;
+    expect(a.content).toBe('Seen words');
+    expect(a.thinking).toBe('seen reasoning');
+  });
 });

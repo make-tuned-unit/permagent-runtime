@@ -14,6 +14,8 @@ vi.mock('./DeferredMarkdown', () => ({ DeferredMarkdown: ({ content }: { content
 import { useCommandCenter as store, type ChatMessage } from '../../lib/store';
 import { MessageList, answerRevealTop, plainText } from './MessageList';
 import { space } from '../../styles/tokens';
+import { api } from '../../lib/api';
+import { syncOpenSessionOnce } from '../../lib/liveSessionSync';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,6 +52,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('while the turn runs', () => {
@@ -231,7 +234,12 @@ describe('scrolling when the answer arrives', () => {
       sc.top = 100;
       await act(async () => { el.dispatchEvent(new Event('scroll')); });
       sc.writes.length = 0;
-      await act(async () => { store.setState({ isStreaming: true, _streamingMessageId: null, _activeRequestId: 'req-elsewhere' }); });
+      // The ordinary 10 s poll finds the other device's turn running.
+      vi.spyOn(api, 'getSession').mockResolvedValue({ id: 's1', updated_at: new Date().toISOString(), active_request_ids: ['req-elsewhere'],
+        conversation: [{ id: 'su', role: 'user', created: 1, content: [{ type: 'text', text: 'go ahead' }] }] } as never);
+      vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: ['req-elsewhere'] });
+      await act(async () => { await syncOpenSessionOnce(); });
+      expect(store.getState().isStreaming).toBe(true);
       await act(async () => { await new Promise(r => setTimeout(r, 20)); });
       expect(sc.writes).toEqual([]);
       expect(sc.top).toBe(100);
@@ -282,5 +290,75 @@ describe('answerRevealTop', () => {
   });
   it('never scrolls above the top', () => {
     expect(answerRevealTop({ scrollTop: 0, clientHeight: 500, scrollerTop: 100, answerTop: 100, answerHeight: 900 })).toBe(0);
+  });
+});
+
+describe('Stop', () => {
+  class Stream {
+    onmessage!: (event: { data: string; lastEventId: string }) => void;
+    onopen!: () => void;
+    onerror!: () => void;
+    close = vi.fn();
+    emit(frame: unknown) { this.onmessage({ data: JSON.stringify(frame), lastEventId: '' }); }
+  }
+  const TAIL = 'The scanner is runn';
+  const dm = (id: string, role: string, content: object[], created: number) => ({ id, role, created, content });
+  const STEP = dm('step', 'assistant', [{ type: 'text', text: NOTE },
+    { type: 'toolRequest', id: 't1', toolCall: { status: 'success', value: { name: 'shell', arguments: {} } } }], 2);
+  const announcer = () => container.querySelector('[data-testid="reply-announcer"]')?.textContent ?? '';
+  const bubbles = () => [...container.querySelectorAll('[data-message-role="assistant"]')].map(n => n.textContent ?? '');
+
+  /** Own turn, stopped by the owner; the hub stored `stored` and the read that follows Finish answers on `release`. */
+  async function stopped(phase: 'answer' | 'tool', sid: string) {
+    const { api } = await import('../../lib/api');
+    vi.stubGlobal('EventSource', Stream);
+    vi.spyOn(api, 'sessionEventsUrl').mockResolvedValue('http://test/');
+    const live: ChatMessage = phase === 'answer'
+      ? { id: 'live', role: 'assistant', content: `${NOTE}\n\n${TAIL}`, thinking: 'deciding what to say', timestamp: at(2), liveNoteStart: 0, liveAnswerStart: NOTE.length + 2,
+          tool_calls: [{ id: 't1', name: 'shell', arguments: {}, result: 'ok', success: true, live: true }] as ChatMessage['tool_calls'] }
+      : { id: 'live', role: 'assistant', content: NOTE, timestamp: at(2), liveNoteStart: 0, liveAnswerStart: NOTE.length + 2,
+          tool_calls: [{ id: 't1', name: 'shell', arguments: {}, live: true }] as ChatMessage['tool_calls'] };
+    store.setState({
+      chatSessionId: sid, _lastEventSessionId: sid, chatActiveKnown: true, _holdAttachPending: false, isStreaming: true, _streamingMessageId: 'live',
+      _activeRequestId: 'req-stop-' + sid, chatHistoryLoaded: true, sessionLoadError: null, connectionStatus: 'connected', _explicitStopAttempt: null, _holdShown: {},
+      chatMessages: [{ id: 'u', role: 'user', content: 'start the scanner', timestamp: at(1) }, live],
+      loadSkills: vi.fn(), loadProposals: vi.fn(),
+    });
+    const stored = phase === 'answer' ? [dm('su', 'user', [{ type: 'text', text: 'start the scanner' }], 1), STEP]
+      : [dm('su', 'user', [{ type: 'text', text: 'start the scanner' }], 1)];
+    let release!: () => void;
+    vi.spyOn(api, 'getSession').mockImplementation(() => new Promise(resolve => {
+      release = () => resolve({ id: sid, updated_at: new Date().toISOString(), conversation: stored, active_request_ids: [] } as never);
+    }));
+    vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: ['req-stop-' + sid] });
+    vi.spyOn(api, 'cancelReply').mockResolvedValue({ cancelled: true } as never);
+    await act(async () => { root.render(<MessageList />); });
+    await act(async () => { await store.getState().connectSession(sid); });
+    const es = store.getState()._eventSource as unknown as Stream;
+    await act(async () => { es.onopen?.(); });
+    await act(async () => { await store.getState().stopStreaming(); });
+    await act(async () => { es.emit({ type: 'Finish', reason: 'stop', token_state: {}, request_id: 'req-stop-' + sid }); });
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    return { release: () => act(async () => { release(); await new Promise(r => setTimeout(r, 20)); }) };
+  }
+
+  it('the words the hub never stored are not released: no fragment, nothing announced, before or after the read', async () => {
+    const { release } = await stopped('answer', 'stop-answer');
+    expect(container.textContent).not.toContain(TAIL);
+    expect(container.textContent).not.toContain('deciding what to say');
+    expect(announcer()).toBe('');
+    await release();
+    expect(container.textContent).not.toContain(TAIL);
+    expect(bubbles().join('|')).toContain(NOTE); // the stored first step
+    expect(announcer()).toBe('');
+  });
+
+  it('a Stop during a tool call: nothing is invented, nothing is announced', async () => {
+    const { release } = await stopped('tool', 'stop-tool');
+    expect(store.getState().isStreaming).toBe(false);
+    expect(announcer()).toBe('');
+    await release();
+    expect(bubbles().join('|')).not.toContain(TAIL);
+    expect(announcer()).toBe('');
   });
 });
