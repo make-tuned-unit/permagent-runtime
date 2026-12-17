@@ -660,8 +660,12 @@ pub fn published_pricing_upper_bound(provider: &str, model: &str) -> Option<Pric
 /// it is used directly: more than 100,000 prompt tokens bills the whole call
 /// (input, output, reads and writes) at the long-prompt tier. The tier
 /// boundary is "over 100,000"; exactly 100,000 is the short tier. This is the
-/// reading of the 2026-11-12 pricing page cited above; it was not re-checked
-/// against the docs when this function was written.
+/// reading of the pricing page, re-checked 2026-12-17
+/// (<https://platform.claude.com/docs/en/about-claude/pricing>): "A request's
+/// prompt length counts all of its input tokens, including cache reads and
+/// cache writes", and a request over the threshold pays the higher prices even
+/// when part of its prompt is a cache hit. The raw API reports those as three
+/// separate counters; `get_usage` sums them into `Usage::input_tokens`.
 ///
 /// Cache writes are priced per TTL from `cache_write_1h_input_tokens`; the
 /// remainder of `cache_write_input_tokens` is the 5-minute share. Writes with

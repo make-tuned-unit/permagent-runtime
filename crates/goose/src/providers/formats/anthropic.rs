@@ -1744,6 +1744,35 @@ mod tests {
         assert_eq!(usage.cache_write_1h_input_tokens, Some(7500));
     }
 
+    /// The raw API's `input_tokens` excludes cache reads and writes; the tier
+    /// must see their sum. 10 fresh tokens + 100,000 cache-read tokens is a
+    /// 100,010-token prompt, so Haiku 5.5 bills the long tier.
+    #[test]
+    fn haiku_tier_sees_cache_reads_in_the_prompt_size() {
+        use crate::providers::canonical::published_prices::published_exact_settlement;
+        let usage = get_usage(&json!({"usage": {
+            "input_tokens": 10, "output_tokens": 1000,
+            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 100_000
+        }}))
+        .unwrap();
+        assert_eq!(usage.input_tokens, Some(100_010));
+        let cost = published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).unwrap();
+        assert!((cost.input_cost - 10.0 / 1e6 * 0.50).abs() < 1e-12);
+        assert!((cost.cache_read_cost - 100_000.0 / 1e6 * 0.05).abs() < 1e-12);
+        assert!((cost.output_cost - 1000.0 / 1e6 * 2.50).abs() < 1e-12);
+        // Same shape through writes, and just under the line stays short.
+        let writes = get_usage(&json!({"usage": {
+            "input_tokens": 10, "output_tokens": 0,
+            "cache_creation_input_tokens": 99_990,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 99_990, "ephemeral_1h_input_tokens": 0}
+        }}))
+        .unwrap();
+        assert_eq!(writes.input_tokens, Some(100_000));
+        let short = published_exact_settlement("anthropic", "claude-haiku-5-5", &writes).unwrap();
+        assert!((short.cache_write_cost - 99_990.0 / 1e6 * 0.125).abs() < 1e-12);
+    }
+
     #[test]
     fn test_cache_pricing_calculation() -> Result<()> {
         // Test realistic cache scenario: small fresh input, large cached content
