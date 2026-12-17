@@ -2002,7 +2002,7 @@ where
                 .clone()
         };
 
-        let (mut rx, joined_older) = {
+        let (mut rx, run_marks) = {
             let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
             let mut stale = None;
             if let Some((at, v, marks)) = &st.cached {
@@ -2025,13 +2025,10 @@ where
                     return Ok((v, true));
                 }
             }
-            let mut joined_older = false;
+            let run_marks;
             let rx = match &st.running {
                 Some(r) if r.epoch == st.epoch && (!current_only || r.marks == st.marks) => {
-                    // A run that began before the latest mark may have read
-                    // rows from before it: its result is not current, and the
-                    // caller must be told so it asks again.
-                    joined_older = r.marks != st.marks;
+                    run_marks = r.marks;
                     r.rx.clone()
                 }
                 _ => {
@@ -2040,6 +2037,7 @@ where
                     st.next_run += 1;
                     let epoch = st.epoch;
                     let marks = st.marks;
+                    run_marks = marks;
                     st.running = Some(Running {
                         run,
                         epoch,
@@ -2069,11 +2067,17 @@ where
             if let Some(v) = stale {
                 return Ok((v, true));
             }
-            (rx, joined_older)
+            (rx, run_marks)
         };
         let outcome = rx.wait_for(|o| o.is_some()).await.map(|o| o.clone());
         match outcome {
-            Ok(Some(result)) => result.map(|v| (v, joined_older)),
+            // A run that began before the latest mark may have read rows from
+            // before it (whoever started it): its result is not current, and
+            // the caller must be told so it asks again.
+            Ok(Some(result)) => {
+                let marks_now = slot.lock().unwrap_or_else(|e| e.into_inner()).marks;
+                result.map(|v| (v, run_marks != marks_now))
+            }
             _ => Err(self.on_failure.clone()),
         }
     }

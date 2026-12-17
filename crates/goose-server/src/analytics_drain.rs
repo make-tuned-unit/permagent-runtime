@@ -775,12 +775,13 @@ fn numeric_id_gt(a: &str, b: &str) -> bool {
 /// `date()`. What a relay may also send — a space for the `T`
 /// (`2026-12-17 08:00:00`, as a database prints it) or a bare `+00` offset —
 /// sorts and parses differently from every other row, so it is rewritten to
-/// `…T…Z`. Anything else is kept as it came. (Current chrono also accepts a
-/// space in RFC 3339 input, so those parse without the rewrite; the output is
-/// still the canonical `T…Z` form.)
+/// `…T…Z`. Anything else is kept as it came.
 fn normalize_event_time(raw: &str) -> String {
     let raw = raw.trim();
-    if chrono::DateTime::parse_from_rfc3339(raw).is_ok() {
+    // Kept verbatim only when it is already in the stored `T` form: current
+    // chrono also parses a space in place of the `T`, and such a row would
+    // sort differently from every other.
+    if raw.as_bytes().get(10) == Some(&b'T') && chrono::DateTime::parse_from_rfc3339(raw).is_ok() {
         return raw.to_string();
     }
     let mut text = raw.replacen(' ', "T", 1);
@@ -1841,6 +1842,10 @@ mod tests {
         }
         assert_eq!(
             normalize_event_time("2026-12-17 08:00:00"),
+            "2026-12-17T08:00:00.000Z"
+        );
+        assert_eq!(
+            normalize_event_time("2026-12-17 08:00:00+00:00"),
             "2026-12-17T08:00:00.000Z"
         );
         assert_eq!(
