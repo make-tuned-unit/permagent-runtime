@@ -236,14 +236,8 @@ impl McpClientTrait for PronunciationClient {
             "save_pronunciation" => {
                 // Only the two documented keys: the confirm card shows exactly
                 // these, so nothing else may ride along on an approved call.
-                if let Some(extra) = arguments.as_ref().and_then(|a| {
-                    a.keys()
-                        .find(|k| !matches!(k.as_str(), "word" | "sounds_like"))
-                }) {
-                    return Ok(CallToolResult::error(vec![Content::text(format!(
-                        "NOT SAVED: unknown argument '{}'. Use only word and sounds_like.",
-                        extra.chars().take(40).collect::<String>()
-                    ))]));
+                if let Some(refusal) = unknown_key_refusal(arguments.as_ref()) {
+                    return Ok(refusal);
                 }
                 match self.handle_save(&arg("word"), &arg("sounds_like")).await {
                     Ok(content) => Ok(CallToolResult::success(content)),
@@ -255,6 +249,17 @@ impl McpClientTrait for PronunciationClient {
             ))])),
         }
     }
+}
+
+/// The refusal returned for an argument other than `word` or `sounds_like`;
+/// the one check `call_tool` makes.
+fn unknown_key_refusal(arguments: Option<&JsonObject>) -> Option<CallToolResult> {
+    unknown_key(arguments).map(|extra| {
+        CallToolResult::error(vec![Content::text(format!(
+            "NOT SAVED: unknown argument '{}'. Use only word and sounds_like.",
+            extra.chars().take(40).collect::<String>()
+        ))])
+    })
 }
 
 /// The first argument key that is not `word` or `sounds_like`.
@@ -279,6 +284,10 @@ mod tests {
             Some("ipa")
         );
         assert!(unknown_key(None).is_none());
+        // The live path: the refusal is an error result naming the key.
+        let refusal = unknown_key_refusal(extra.as_object()).expect("refused");
+        assert_eq!(refusal.is_error, Some(true));
+        assert!(unknown_key_refusal(ok.as_object()).is_none());
     }
 
     /// One place a model reads pronunciation guidance from. `refers_by_name` is

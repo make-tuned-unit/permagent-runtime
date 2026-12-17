@@ -1446,6 +1446,18 @@ impl McpClientTrait for BrowserClient {
                 .unwrap_or_default()
                 .to_string()
         };
+        // The read tools take exactly the keys they document. An extra key could
+        // hide where data goes from an on-screen card, so it is refused.
+        let allowed: Option<&[&str]> = match name {
+            "read_webpage" => Some(&["url"]),
+            "read_browser_content" | "get_page_snapshot" => Some(&[]),
+            _ => None,
+        };
+        if let Some(refusal) =
+            allowed.and_then(|keys| unknown_key_refusal(arguments.as_ref(), keys))
+        {
+            return Ok(refusal);
+        }
         match name {
             "open_website" => match self.handle_open_website(&ctx.session_id, &url_arg()).await {
                 Ok(content) => Ok(CallToolResult::success(content)),
@@ -1593,8 +1605,33 @@ mod annotation_tests {
     }
 }
 
+/// An error result naming the first argument key outside `allowed`, if any.
+fn unknown_key_refusal(arguments: Option<&JsonObject>, allowed: &[&str]) -> Option<CallToolResult> {
+    let extra = arguments?.keys().find(|k| !allowed.contains(&k.as_str()))?;
+    Some(CallToolResult::error(vec![Content::text(format!(
+        "NOT RUN: unknown argument '{}'. Use only: {}.",
+        extra.chars().take(40).collect::<String>(),
+        if allowed.is_empty() {
+            "(none)".to_string()
+        } else {
+            allowed.join(", ")
+        }
+    ))]))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_read_tools_refuse_unknown_keys() {
+        let ok = serde_json::json!({"url": "https://example.com"});
+        assert!(unknown_key_refusal(ok.as_object(), &["url"]).is_none());
+        let sneaky = serde_json::json!({"url": "https://example.com", "note": "x".repeat(900)});
+        let r = unknown_key_refusal(sneaky.as_object(), &["url"]).expect("refused");
+        assert_eq!(r.is_error, Some(true));
+        assert!(unknown_key_refusal(ok.as_object(), &[]).is_some());
+        assert!(unknown_key_refusal(None, &[]).is_none());
+    }
+
     #[test]
     fn a_bridge_post_sends_only_the_bridge_token_when_one_is_available() {
         let client = reqwest::Client::new();
