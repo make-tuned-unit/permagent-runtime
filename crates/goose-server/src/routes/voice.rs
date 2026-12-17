@@ -144,7 +144,10 @@ pub const VOICE_REPLY_STYLE: &str =
      short sentence first or alongside it — 'Let me check.', 'One sec, pulling that \
      up.' — and only then call the tool. A turn that begins with a bare tool call and \
      no words is dead air in the user's ear for the whole round trip, and they cannot \
-     tell it from a crash.";
+     tell it from a crash. \
+     When you use a tool, you may say a brief sentence first. If no tool can express \
+     what the user asked for, say so instead of guessing. Do not include internal or \
+     system XML tags in your response.";
 
 // ── The voice model (#voice-latency): which model answers a spoken turn ──────
 
@@ -8387,6 +8390,26 @@ mod tests {
         assert_eq!(voice_effort_from(Some(" HIGH ")), "high");
         assert_eq!(voice_effort_from(Some("max")), "medium");
         assert_eq!(voice_effort_from(Some("fast")), "medium");
+    }
+
+    #[test]
+    fn the_voice_style_carries_the_thinking_off_guidance_and_no_reasoning_rule() {
+        assert!(VOICE_REPLY_STYLE.contains(
+            "When you use a tool, you may say a brief sentence first. If no tool can express \
+             what the user asked for, say so instead of guessing. Do not include internal or \
+             system XML tags in your response."
+        ));
+        let lower = VOICE_REPLY_STYLE.to_lowercase();
+        for banned in [
+            "don't think",
+            "do not think",
+            "don't reason",
+            "do not reason",
+            "<thinking",
+            "thinking tag",
+        ] {
+            assert!(!lower.contains(banned), "{banned}");
+        }
     }
 
     #[test]
