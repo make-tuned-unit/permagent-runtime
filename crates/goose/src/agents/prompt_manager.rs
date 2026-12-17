@@ -1423,7 +1423,13 @@ mod tests {
     /// extension's own `### Instructions` block (938 bytes, about 235 tokens) that a
     /// real desktop session also carries, so true per-turn growth is about 360 tokens
     /// in the cached prefix.
-    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_100;
+    ///
+    /// Raised 24_100 -> 24_200 (2026-12-16, iCloud files): two guidance
+    /// sentences in the Response Guidelines (act on what the user already agreed
+    /// to; find the cause before proposing a delete or rebuild), 233 bytes,
+    /// about 58 tokens in every prefix. Worst case 24,123 (`qwen-local`), taken
+    /// from the hand-updated `family_prompt_size_table` snapshot; re-measure.
+    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_200;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
     /// interactive CLI, the coding harness, in-process goal workers and Summon
@@ -1455,7 +1461,12 @@ mod tests {
     /// Raised 3_900 -> 3_950 (2026-11-24, self-knowledge audit): guards render in
     /// scoped sessions too, and the new permission-mode guard plus the reworded
     /// Sovereignty guard add about 90 tokens; measured worst 3,936 (`qwen-local`).
-    const SCOPED_PREFIX_TOKEN_CEILING: usize = 3_950;
+    ///
+    /// Raised 3_950 -> 4_050 (2026-12-16, iCloud files): the same two guidance
+    /// sentences ride in the scoped prefix too, 233 bytes, about 58 tokens
+    /// (worst 4,006, `qwen-local`, from the hand-updated size-table snapshot;
+    /// re-measure).
+    const SCOPED_PREFIX_TOKEN_CEILING: usize = 4_050;
 
     /// The extension set `crates/goose-cli/src/recipes/builtin/permagent-coding.yaml`
     /// declares. Representative of every scoped session shape.

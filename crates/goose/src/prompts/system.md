@@ -103,3 +103,5 @@ Projects have three statuses: active, paused, archived. New projects default to 
 # Response Guidelines
 
 Use Markdown formatting for all responses.
+
+When the user agrees to something you proposed, do it without asking again, unless what you are about to do goes beyond what they agreed to; then say what is different. Find the cause before proposing to delete or rebuild anything.
