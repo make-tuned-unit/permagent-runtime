@@ -2432,6 +2432,48 @@ mod tests {
         assert_eq!(intel_count, 0);
     }
 
+    /// A live tool approval sits first in the ranked inbox even among a dozen
+    /// other open items, so the default top-10 page can never hide the card a
+    /// person is waiting on.
+    #[tokio::test]
+    async fn a_live_tool_approval_ranks_first_in_a_crowded_inbox() {
+        let pool = permagent::sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        for i in 0..14 {
+            decisions::create_decision(
+                &pool,
+                decisions::NewDecision {
+                    kind: "malformed".to_string(),
+                    headline: Some(format!("older item {i}")),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let approval = decisions::create_decision(
+            &pool,
+            tool_approval_new("session-live", "call-live", "open -a Notes"),
+        )
+        .await
+        .unwrap();
+        let items = decisions::list_open_decisions(&pool).await.unwrap();
+        permagent::decision_inbox::curation::rerank_listed_decisions(&pool, &items)
+            .await
+            .unwrap();
+        let ranked = decisions::list_open_decisions(&pool).await.unwrap();
+        assert!(ranked.len() > DEFAULT_INBOX_LIMIT);
+        assert_eq!(ranked[0].decision.id, approval.id);
+        let first_page: Vec<_> = ranked.iter().take(DEFAULT_INBOX_LIMIT).collect();
+        assert!(first_page.iter().any(|i| i.decision.id == approval.id));
+    }
+
     fn tool_approval_new(
         session_id: &str,
         request_id: &str,

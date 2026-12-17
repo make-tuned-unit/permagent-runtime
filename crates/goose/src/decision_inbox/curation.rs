@@ -23,6 +23,14 @@ pub const MAX_SURFACED: usize = 10;
 pub const MALFORMED_SCORE_FLOOR: f64 = 0.30;
 const BLOCKED_CAP: f64 = 5.0;
 const AGE_CAP_HOURS: f64 = 72.0;
+/// Score of a decision a person is waiting on right now. Above the formula's
+/// maximum of 1.0, so it outranks everything else in the inbox.
+pub const AWAITING_PERSON_SCORE: f64 = 2.0;
+/// How long after it opens a tool or session approval counts as "live": the
+/// agent turn that asked is parked on it and the owner is looking at a chat
+/// card. Past this the approval ranks like any other item (it can still be
+/// found by id through `?all=1`).
+pub const LIVE_APPROVAL_WINDOW_MINUTES: i64 = 30;
 
 /// Priority of the goal/card a decision is blocking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +63,15 @@ pub struct OpenDecision {
     /// the blocked goal (see [`transitive_dependents`]).
     pub blocked_goals: usize,
     pub malformed: bool,
+    /// A live `tool_approval` / `session_gate`: a person is waiting on it.
+    pub awaiting_person: bool,
+}
+
+/// True for an open `tool_approval` or `session_gate` that opened recently
+/// enough that its session is still waiting on the answer.
+pub fn is_awaiting_person(kind: &str, created_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    matches!(kind, "tool_approval" | "session_gate")
+        && now - created_at <= chrono::Duration::minutes(LIVE_APPROVAL_WINDOW_MINUTES)
 }
 
 /// A ranked decision with its score components, so the UI can explain
@@ -78,6 +95,9 @@ pub fn score_decision(d: &OpenDecision, now: DateTime<Utc>) -> RankedDecision {
     let mut score = 0.5 * blocked_norm + 0.3 * priority_norm + 0.2 * age_norm;
     if d.malformed {
         score = score.max(MALFORMED_SCORE_FLOOR);
+    }
+    if d.awaiting_person {
+        score = AWAITING_PERSON_SCORE;
     }
 
     RankedDecision {
@@ -235,6 +255,7 @@ pub async fn rerank_listed_decisions(
                 priority,
                 blocked_goals,
                 malformed: d.kind == "malformed",
+                awaiting_person: is_awaiting_person(&d.kind, created_at, now),
             },
             now,
         );
@@ -338,7 +359,29 @@ mod tests {
             priority,
             blocked_goals,
             malformed,
+            awaiting_person: false,
         }
+    }
+
+    #[test]
+    fn a_live_approval_outranks_everything() {
+        let mut approval = decision("approval", 0, Priority::Low, 0, false);
+        approval.awaiting_person = true;
+        let busiest = decision("busy", 72, Priority::Critical, 5, false); // 1.0
+        let ranked = rank_decisions(&[busiest, approval], now());
+        assert_eq!(ranked[0].id, "approval");
+        assert_eq!(ranked[0].score, AWAITING_PERSON_SCORE);
+    }
+
+    #[test]
+    fn only_a_recent_approval_is_awaiting_a_person() {
+        let t = now();
+        let fresh = t - Duration::minutes(2);
+        let stale = t - Duration::minutes(LIVE_APPROVAL_WINDOW_MINUTES + 1);
+        assert!(is_awaiting_person("tool_approval", fresh, t));
+        assert!(is_awaiting_person("session_gate", fresh, t));
+        assert!(!is_awaiting_person("tool_approval", stale, t));
+        assert!(!is_awaiting_person("risk_gate", fresh, t));
     }
 
     #[test]
