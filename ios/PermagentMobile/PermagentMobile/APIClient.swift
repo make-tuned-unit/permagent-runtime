@@ -202,12 +202,18 @@ actor APIClient {
         return (data, isPrivate)
     }
 
-    func readChat(_ id: String) async throws -> (bubbles: [ChatBubble], isPrivate: Bool) {
-        struct Session: Decodable { let conversation: [StoredMessage]? }
+    /// `running` comes from the hub's `active_request_ids` when the snapshot
+    /// carries it (newer hubs); nil otherwise.
+    func readChat(_ id: String) async throws -> (bubbles: [ChatBubble], isPrivate: Bool, running: Bool?) {
+        struct Session: Decodable {
+            let conversation: [StoredMessage]?
+            let active_request_ids: [String]?
+        }
         guard let config = currentConfig() else { throw APIError.notPaired }
         let (data, isPrivate) = try await inspectChat(id, config: config)
         let session = try JSONDecoder().decode(Session.self, from: data)
-        return (ChatTranscript.bubbles(from: session.conversation ?? []), isPrivate)
+        return (ChatTranscript.bubbles(from: session.conversation ?? []), isPrivate,
+                session.active_request_ids.map { !$0.isEmpty })
     }
 
     private func privateReply(_ id: String, config: HubConfig, explicit: Bool) async throws -> Bool {
@@ -332,6 +338,9 @@ actor APIClient {
                         throw APIError.daemon(refusal)
                     }
                     try Self.check(resp)
+                    // The hub has the message: anything that fails from here on is
+                    // a lost connection, not an unsent message.
+                    continuation.yield(ReplyDelta(text: "", thinking: "", awaitingApproval: nil, accepted: true))
 
                     // 3. Render this turn's frames. The parsing — including the
                     //    segment-break bookkeeping that fixes "…works.Let me dig
@@ -340,15 +349,18 @@ actor APIClient {
                     var parser = ReplyStreamParser()
                     for try await line in bytes.lines {
                         guard SessionFrame.chatRequestId(of: line) == requestId else { continue }
-                        switch parser.consume(line: line) {
-                        case .none:
-                            break
-                        case .delta(let delta):
-                            continuation.yield(delta)
-                        case .finish:
-                            continuation.finish(); return
-                        case .error(let message):
-                            continuation.finish(throwing: APIError.daemon(message)); return
+                        // Frames → steps is a pure function (ChatStream.swift): a tool
+                        // frame yields its text, then a text-free marker, so a note
+                        // followed by silence is known to be a note.
+                        for step in parser.steps(for: line) {
+                            switch step {
+                            case .delta(let delta):
+                                continuation.yield(delta)
+                            case .finish:
+                                continuation.finish(); return
+                            case .error(let message):
+                                continuation.finish(throwing: APIError.daemon(message)); return
+                            }
                         }
                     }
                     // The watch ended without a terminal frame (hub restart, or
@@ -377,6 +389,8 @@ actor APIClient {
         case activeRequests([String])
         /// The turn finished (a terminal Finish frame arrived).
         case finished
+        /// The turn ended in an error the hub reported for it.
+        case errored(String)
     }
 
     /// Reattach to a session's live event stream (GET /sessions/{id}/events).
@@ -389,7 +403,7 @@ actor APIClient {
     /// content and uses this stream only for "is it done yet".
     nonisolated func sessionEvents(sessionId: String) -> AsyncThrowingStream<SessionEvent, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let work = Task {
                 do {
                     await loadSavedPairing()
                     guard let config = await self.config else {
@@ -413,6 +427,7 @@ actor APIClient {
                         let type: String
                         let request_ids: [String]?
                         let chat_request_id: String?
+                        let error: String?
                     }
                     // 2026-11-06 (F7): phone turns now run on this bus too, and
                     // a plain connect replays earlier turns' frames — an old
@@ -432,7 +447,12 @@ actor APIClient {
                             if let rid = frame.chat_request_id, !live.contains(rid) { break }
                             // Either way the turn is over; the transcript holds
                             // whatever truth there is.
-                            continuation.yield(.finished)
+                            // A tagged Error is that turn's error, not a Finish.
+                            if frame.type == "Error", frame.chat_request_id != nil {
+                                continuation.yield(.errored(frame.error ?? "The hub reported an error."))
+                            } else {
+                                continuation.yield(.finished)
+                            }
                         default:
                             break
                         }
@@ -442,6 +462,9 @@ actor APIClient {
                     continuation.finish(throwing: error)
                 }
             }
+            // A caller that stops reading (the first ActiveRequests frame is all a
+            // probe needs) must not leave the socket open for ten minutes.
+            continuation.onTermination = { _ in work.cancel() }
         }
     }
 }
