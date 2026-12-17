@@ -3945,8 +3945,15 @@ impl AccountedFastCompletion {
             &self.session,
             self.provider.get_name(),
             self.provider.cost_tier(),
-            model_config.clone(),
-            self.provider.retry_config().max_physical_attempts(),
+            // A prewarm asks for zero output tokens, so the hold covers one
+            // (the reservation refuses zero) and a single attempt: it is never
+            // retried.
+            {
+                let mut hold = model_config.clone();
+                hold.max_tokens = Some(1);
+                hold
+            },
+            1,
             uuid::Uuid::new_v4().to_string(),
             counted,
             self.provenance.clone(),
@@ -5569,6 +5576,25 @@ mod tests {
             ))
         }
 
+        async fn prewarm_prefix(
+            &self,
+            _model_config: &ModelConfig,
+            _session_id: &str,
+            _system: &SystemPromptParts,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<Option<Usage>, ProviderError> {
+            use crate::providers::{ProviderRetry, RetryConfig};
+            self.with_retry_config(
+                || async {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(self.usage))
+                },
+                RetryConfig::new(0, 1, 2.0, 1),
+            )
+            .await
+        }
+
         // Exercise the same physical-attempt audit as real adapters so an
         // authoritative successful fixture can legitimately settle its hold.
         async fn complete(
@@ -6024,6 +6050,54 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(purpose.as_deref(), Some("planning"));
+    }
+
+    /// A prewarm is a chargeable call: it reserves, settles from real usage and
+    /// lands on the ledger as `prompt_prewarm`.
+    #[tokio::test]
+    async fn a_prewarm_settles_and_lands_on_the_ledger_as_prompt_prewarm() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage {
+            input_tokens: Some(20),
+            output_tokens: Some(0),
+            total_tokens: Some(20),
+            cache_write_input_tokens: Some(18_000),
+            ..Usage::default()
+        }));
+        let calls = Arc::clone(&fixture.calls);
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+
+        let usage = AccountedFastCompletion::prewarm_accounted(
+            Arc::clone(&manager),
+            session.clone(),
+            fixture,
+            &SystemPromptParts::all_stable("system".to_string()),
+            &[Message::user().with_text("warmup")],
+            &[],
+        )
+        .await
+        .unwrap()
+        .expect("the fixture supports a prewarm");
+        assert_eq!(usage.usage.cache_write_input_tokens, Some(18_000));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let pool = manager.storage().pool().await.unwrap();
+        let (purpose, cost): (Option<String>, f64) =
+            sqlx::query_as("SELECT call_purpose, cost_usd FROM cost_ledger WHERE session_id = ?")
+                .bind(&session.id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(purpose.as_deref(), Some("prompt_prewarm"));
+        assert!(cost > 0.0, "cache writes are priced from real usage");
+        let settled: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cost_reservations WHERE session_id = ? AND state = 'settled'",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(settled, 1);
     }
 
     #[tokio::test]

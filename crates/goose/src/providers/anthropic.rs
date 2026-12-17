@@ -15,8 +15,9 @@ use super::base::{
 };
 use super::errors::ProviderError;
 use super::formats::anthropic::{
-    cache_ttl, create_prewarm_request, create_request_split, get_usage,
-    response_to_streaming_message, thinking_type, ThinkingType,
+    cache_ttl, create_prewarm_request, create_request_split, get_usage, is_between_tools_rejection,
+    response_to_streaming_message, thinking_type, voice_latency_config, without_voice_latency,
+    ThinkingType,
 };
 use super::inventory::{config_secret_value, serialize_string_map, InventoryIdentityInput};
 use super::openai_compatible::handle_status_openai_compat;
@@ -68,9 +69,43 @@ pub struct AnthropicProvider {
     name: String,
     custom_models: Option<Vec<String>>,
     skip_canonical_filtering: bool,
+    /// Set when this endpoint refused `thinking: between_tools`; later voice
+    /// turns on this provider then go without it instead of failing.
+    #[serde(skip)]
+    between_tools_rejected: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AnthropicProvider {
+    /// The request config for this call: a spoken turn on Sonnet 5.5 gets
+    /// thinking off, applied here per request and never stored in the session's
+    /// config, so typed turns are unchanged.
+    fn request_config(&self, model_config: &ModelConfig, session_id: &str) -> ModelConfig {
+        let voice = crate::events::voice_origin::is_voice_turn(session_id);
+        let config = voice_latency_config(model_config, voice);
+        if self
+            .between_tools_rejected
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return without_voice_latency(&config);
+        }
+        config
+    }
+
+    fn sent_between_tools(&self, config: &ModelConfig) -> bool {
+        config
+            .request_params
+            .as_ref()
+            .and_then(|p| p.get("thinking_type"))
+            == Some(&serde_json::json!("between_tools"))
+    }
+
+    /// True only for Anthropic's own API (the built-in provider, not a custom
+    /// endpoint or gateway that reuses this engine).
+    fn is_first_party_endpoint(&self) -> bool {
+        self.name == ANTHROPIC_PROVIDER_NAME
+            && self.api_client.endpoint_host().as_deref() == Some("api.anthropic.com")
+    }
+
     pub async fn from_env(model: ModelConfig) -> Result<Self> {
         let model = model.with_fast(ANTHROPIC_DEFAULT_FAST_MODEL, ANTHROPIC_PROVIDER_NAME)?;
 
@@ -95,6 +130,7 @@ impl AnthropicProvider {
             name: ANTHROPIC_PROVIDER_NAME.to_string(),
             custom_models: None,
             skip_canonical_filtering: false,
+            between_tools_rejected: Default::default(),
         })
     }
 
@@ -153,6 +189,7 @@ impl AnthropicProvider {
             name: config.name.clone(),
             custom_models,
             skip_canonical_filtering: config.skip_canonical_filtering,
+            between_tools_rejected: Default::default(),
         })
     }
 
@@ -348,30 +385,54 @@ impl Provider for AnthropicProvider {
         messages: &[Message],
         tools: &[Tool],
     ) -> Result<Option<crate::providers::base::Usage>, ProviderError> {
+        // `max_tokens: 0` is documented for Anthropic's own API only. A custom
+        // endpoint or a gateway built on this engine may bill or fail it
+        // differently, so it gets no prewarm.
+        if !self.is_first_party_endpoint() {
+            return Ok(None);
+        }
+        let model_config = self.request_config(model_config, session_id);
         let payload = create_prewarm_request(
-            model_config,
+            &model_config,
             system,
             messages,
             tools,
-            cache_ttl(model_config),
+            cache_ttl(&model_config),
         )?;
         let conditional_headers = self.get_conditional_headers();
+        let mut log = RequestLog::start_with_provenance(
+            &model_config,
+            &payload,
+            self.api_client.endpoint_host(),
+        )?;
+        // One attempt: a prewarm that fails is not retried, because a turn may
+        // be waiting behind it and the turn pays the cold prefill instead.
         // permagent-dispatch: seam=anthropic_cache_prewarm_v1 class=excluded reason=zero_output_prefill_cache_write authority=voice_prewarm
-        let response = self
-            .with_retry(|| async {
-                let mut request = self.api_client.request(Some(session_id), "v1/messages");
-                for (key, value) in &conditional_headers {
-                    request = request.header(key, value)?;
-                }
-                let resp = request.response_post(&payload).await?;
-                handle_status_openai_compat(resp).await
-            })
-            .await?;
-        let body: Value = response
+        let result = self
+            .with_retry_config(
+                || async {
+                    let mut request = self.api_client.request(Some(session_id), "v1/messages");
+                    for (key, value) in &conditional_headers {
+                        request = request.header(key, value)?;
+                    }
+                    let resp = request.response_post(&payload).await?;
+                    handle_status_openai_compat(resp).await
+                },
+                // No retries; the same physical-attempt audit as every
+                // other request, so the reservation settles.
+                crate::providers::RetryConfig::new(0, 1, 2.0, 1),
+            )
+            .await
+            .inspect_err(|e| {
+                let _ = log.error(e);
+            })?;
+        let body: Value = result
             .json()
             .await
             .map_err(|e| ProviderError::RequestFailed(format!("prewarm response: {e}")))?;
-        Ok(get_usage(&body).ok())
+        let usage = get_usage(&body).ok();
+        let _ = log.write(&body, usage.as_ref());
+        Ok(usage)
     }
 
     async fn stream_split(
@@ -388,6 +449,8 @@ impl Provider for AnthropicProvider {
         // cache guards are complete (`create_request_cached` + #727 guards), but
         // the producer that decides WHICH files a session pins is a separate
         // follow-up, so the slice is empty and behavior is unchanged until then.
+        let sent_config = self.request_config(model_config, session_id);
+        let model_config = &sent_config;
         let ttl = cache_ttl(model_config);
         let mut payload = create_request_split(model_config, system, messages, tools, &[], ttl)?;
         payload
@@ -402,7 +465,7 @@ impl Provider for AnthropicProvider {
             self.api_client.endpoint_host(),
         )?;
 
-        let response = self
+        let first = self
             .with_retry(|| async {
                 let mut request = self.api_client.request(Some(session_id), "v1/messages");
                 for (key, value) in &conditional_headers {
@@ -411,10 +474,41 @@ impl Provider for AnthropicProvider {
                 let resp = request.response_post(&payload).await?;
                 handle_status_openai_compat(resp).await
             })
-            .await
-            .inspect_err(|e| {
+            .await;
+        let response = match first {
+            Err(e)
+                if self.sent_between_tools(model_config)
+                    && is_between_tools_rejection(&e.to_string()) =>
+            {
+                // This endpoint does not know the thinking-off switch (a
+                // gateway, say). Remember that and send the turn once without
+                // it, rather than failing every voice turn.
+                self.between_tools_rejected
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                tracing::warn!(error = %e, "endpoint rejected thinking between_tools; retrying without it");
+                let plain = without_voice_latency(model_config);
+                payload = create_request_split(&plain, system, messages, tools, &[], ttl)?;
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("stream".to_string(), Value::Bool(true));
+                self.with_retry(|| async {
+                    let mut request = self.api_client.request(Some(session_id), "v1/messages");
+                    for (key, value) in &conditional_headers {
+                        request = request.header(key, value)?;
+                    }
+                    let resp = request.response_post(&payload).await?;
+                    handle_status_openai_compat(resp).await
+                })
+                .await
+                .inspect_err(|e| {
+                    let _ = log.error(e);
+                })?
+            }
+            other => other.inspect_err(|e| {
                 let _ = log.error(e);
-            })?;
+            })?,
+        };
 
         let stream = response.bytes_stream().map_err(io::Error::other);
 

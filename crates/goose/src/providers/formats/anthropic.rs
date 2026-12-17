@@ -56,6 +56,100 @@ pub fn is_haiku_5_5(model_name: &str) -> bool {
     matches!(bare, "claude-haiku-5-5" | "claude-haiku-5.5")
 }
 
+/// Models that return a 400 for a configured temperature, top_p or top_k:
+/// Sonnet 5.5, Haiku 5.5, Opus 5.5 and the Fable 5.x line.
+pub fn rejects_sampling_params(model_name: &str) -> bool {
+    let lower = model_name.to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
+    matches!(
+        bare,
+        "claude-sonnet-5-5"
+            | "claude-sonnet-5.5"
+            | "claude-haiku-5-5"
+            | "claude-haiku-5.5"
+            | "claude-opus-5-5"
+            | "claude-opus-5.5"
+    ) || bare.starts_with("claude-fable-5")
+        || bare.starts_with("fable-5")
+}
+
+fn note_sampling_dropped(model_name: &str) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!(
+            model = model_name,
+            "this model rejects sampling parameters; the configured temperature is not sent"
+        );
+    }
+}
+
+/// Config key for the voice turn's effort (`low`, `medium` or `high`).
+pub const VOICE_EFFORT_KEY: &str = "voice_effort";
+
+/// The effort for a voice turn: `medium` unless the owner set `low` or `high`.
+/// `max` and anything unrecognized fall back, because thinking-off
+/// (`between_tools`) is refused above `high`.
+pub fn voice_effort_from(value: Option<&str>) -> &'static str {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("low") => "low",
+        Some("high") => "high",
+        _ => "medium",
+    }
+}
+
+/// The config a REQUEST uses for a spoken turn. A spoken turn cannot wait for
+/// hidden reasoning, and Sonnet 5.5 thinks adaptively whenever `thinking` is
+/// omitted (and rejects `{"type":"disabled"}`), so on a voice turn it gets
+/// thinking-off (`between_tools`) at the configured effort. This is applied per
+/// request and never stored: the session's saved model config stays what the
+/// chat route set, so a typed turn in the same chat is unchanged. Any other
+/// model, and any typed turn, gets the config back untouched.
+pub fn voice_latency_config(config: &ModelConfig, voice_turn: bool) -> ModelConfig {
+    if !voice_turn || !is_sonnet_5_5(&config.model_name) {
+        return config.clone();
+    }
+    let effort = voice_effort_from(
+        crate::config::Config::global()
+            .get_param::<String>(VOICE_EFFORT_KEY)
+            .ok()
+            .as_deref(),
+    );
+    voice_latency_config_with_effort(config, effort)
+}
+
+/// [`voice_latency_config`] with the effort already resolved.
+pub fn voice_latency_config_with_effort(config: &ModelConfig, effort: &str) -> ModelConfig {
+    let mut out = config.clone();
+    if is_sonnet_5_5(&out.model_name) {
+        let params = out.request_params.get_or_insert_with(Default::default);
+        params.insert("thinking_type".to_string(), json!("between_tools"));
+        params.insert("effort".to_string(), json!(effort));
+    }
+    out
+}
+
+/// The same config with the thinking-off switch taken back out, for a route
+/// that rejected `between_tools` (a gateway that does not know it).
+pub fn without_voice_latency(config: &ModelConfig) -> ModelConfig {
+    let mut out = config.clone();
+    if let Some(params) = out.request_params.as_mut() {
+        if params.get("thinking_type") == Some(&json!("between_tools")) {
+            params.remove("thinking_type");
+            params.remove("effort");
+        }
+    }
+    out
+}
+
+/// True when a failed request's error text says the endpoint refused the
+/// thinking field, so the turn can be retried once without `between_tools`.
+pub fn is_between_tools_rejection(error_text: &str) -> bool {
+    let lower = error_text.to_ascii_lowercase();
+    (lower.contains("between_tools") || lower.contains("thinking"))
+        && (lower.contains("400") || lower.contains("invalid") || lower.contains("bad request"))
+}
+
 /// Exact Claude Sonnet 5.5 identity, with the vendor prefixes the other
 /// identity checks accept. Sonnet 5.5 thinks (adaptively) when the request omits
 /// `thinking`, rejects `{"type":"disabled"}` with a 400, and turns thinking off
@@ -1089,11 +1183,15 @@ pub fn create_request_split(
             .insert("tools".to_string(), json!(tool_specs));
     }
 
-    // Haiku 5.5 rejects non-default sampling values. top_p/top_k are not
-    // forwarded by this formatter; omit temperature for this model as well.
+    // The 5.x generation rejects non-default sampling values with a 400.
+    // top_p/top_k are not forwarded by this formatter; temperature is dropped
+    // for these models (and said so once) instead of failing the request.
+    if model_config.temperature.is_some() && rejects_sampling_params(&model_config.model_name) {
+        note_sampling_dropped(&model_config.model_name);
+    }
     if let Some(temp) = model_config
         .temperature
-        .filter(|_| !is_haiku_55(&model_config.model_name))
+        .filter(|_| !rejects_sampling_params(&model_config.model_name))
     {
         payload
             .as_object_mut()
@@ -3490,5 +3588,114 @@ mod tests {
             let _g = env_lock::lock_env([("CLAUDE_CACHE_TTL", Some("nonsense"))]);
             assert_eq!(cache_ttl(&config), CacheTtl::FiveMinute);
         }
+    }
+
+    #[test]
+    fn a_prewarm_with_tools_shares_the_real_request_prefix_and_breakpoints() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let config = voice_latency_config_with_effort(&cfg("claude-sonnet-5-5"), "medium");
+        let system = SystemPromptParts::all_stable("system".to_string());
+        let tools = [
+            Tool::new("alpha_read", "Read a file", object!({ "type": "object" })),
+            Tool::new("beta_list", "List files", object!({ "type": "object" })),
+        ];
+        let history = [
+            Message::user().with_text("first"),
+            Message::assistant().with_text("reply"),
+            Message::user().with_text("second"),
+            Message::assistant().with_text("another"),
+        ];
+        let mut real_messages = history.to_vec();
+        real_messages.push(Message::user().with_text("next"));
+        let real = create_request_split(
+            &config,
+            &system,
+            &real_messages,
+            &tools,
+            &[],
+            CacheTtl::FiveMinute,
+        )?;
+        let warm =
+            create_prewarm_request(&config, &system, &history, &tools, CacheTtl::FiveMinute)?;
+        // Byte-identical prefix: tools (with their breakpoint), system,
+        // thinking and effort.
+        assert_eq!(warm["tools"], real["tools"]);
+        assert_eq!(warm["system"], real["system"]);
+        assert_eq!(warm["thinking"], real["thinking"]);
+        assert_eq!(warm["output_config"], real["output_config"]);
+        assert_eq!(warm["model"], real["model"]);
+        // The shared history keeps the same breakpoints on the shared part.
+        for i in 0..2 {
+            assert_eq!(warm["messages"][i], real["messages"][i], "message {i}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_thinking_off_switch_is_applied_per_request_and_can_be_taken_back_out() {
+        let sonnet = cfg("claude-sonnet-5-5");
+        // A typed turn gets the saved config back untouched.
+        assert!(voice_latency_config(&sonnet, false)
+            .request_params
+            .is_none());
+        let voice = voice_latency_config_with_effort(&sonnet, "low");
+        assert_eq!(
+            voice.request_params.as_ref().unwrap()["thinking_type"],
+            json!("between_tools")
+        );
+        assert_eq!(
+            voice.request_params.as_ref().unwrap()["effort"],
+            json!("low")
+        );
+        // A gateway that rejects it: the retry config no longer carries it.
+        let plain = without_voice_latency(&voice);
+        assert!(plain
+            .request_params
+            .as_ref()
+            .is_none_or(|p| !p.contains_key("thinking_type") && !p.contains_key("effort")));
+        // Other models are never given it.
+        let opus = voice_latency_config_with_effort(&cfg("claude-opus-4-5"), "medium");
+        assert!(opus.request_params.is_none());
+    }
+
+    #[test]
+    fn a_gateway_refusal_of_between_tools_is_recognized() {
+        assert!(is_between_tools_rejection(
+            "Bad request (400): thinking.type: Input should be 'enabled' or 'disabled'"
+        ));
+        assert!(is_between_tools_rejection(
+            "status: 400 invalid_request_error between_tools is not supported"
+        ));
+        assert!(!is_between_tools_rejection("rate limited (429)"));
+        assert!(!is_between_tools_rejection("500 internal error"));
+    }
+
+    #[test]
+    fn models_that_reject_sampling_never_get_a_temperature() -> Result<()> {
+        for model in [
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-opus-5-5",
+            "claude-fable-5-1",
+        ] {
+            assert!(rejects_sampling_params(model), "{model}");
+            let mut config = cfg(model);
+            config.temperature = Some(0.4);
+            let payload =
+                create_request(&config, "system", &[Message::user().with_text("hi")], &[])?;
+            for field in ["temperature", "top_p", "top_k"] {
+                assert!(payload.get(field).is_none(), "{model} {field}");
+            }
+        }
+        assert!(!rejects_sampling_params("claude-sonnet-4-5"));
+        let mut older = cfg("claude-sonnet-4-5");
+        older.temperature = Some(0.4);
+        let payload = create_request(&older, "system", &[Message::user().with_text("hi")], &[])?;
+        assert!(payload.get("temperature").is_some());
+        Ok(())
     }
 }
