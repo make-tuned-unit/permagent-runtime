@@ -5815,6 +5815,7 @@ async fn stream_reply_with_tts(
     );
     let mut total_tts_ms: u128 = 0;
     let mut first_audio_sent = false;
+    let mut tool_syntax = crate::voice::tool_syntax::ToolSyntaxFilter::new();
     // The tool-call acknowledgement was queued this turn (at most one).
     let mut acked = false;
     let mut first_tts_enqueue_at: Option<std::time::Instant> = None;
@@ -6104,6 +6105,13 @@ async fn stream_reply_with_tts(
                 match event {
                     None => {
                         stream_ended = true;
+                        let before = tool_syntax.dropped();
+                        text_buf.push_str(&tool_syntax.finish());
+                        log_tool_syntax_drop(
+                            ctx.turn_id,
+                            ctx.session_id,
+                            tool_syntax.dropped() - before,
+                        );
                         enqueue_remainder(&mut text_buf, &mut queue, &mut budget);
                         if let Some(bridge) = budget.bridge_if_natural() {
                             log_budget_reached(ctx.turn_id, ctx.session_id, &budget, "reply_end");
@@ -6184,7 +6192,16 @@ async fn stream_reply_with_tts(
                                 if msg.id.is_some() {
                                     last_text_msg_id = msg.id.clone();
                                 }
-                                text_buf.push_str(&text_content.text);
+                                // Tool-call syntax or tags a thinking-off model
+                                // wrote into its text never reach the speaker;
+                                // the on-screen reply keeps the text as written.
+                                let before = tool_syntax.dropped();
+                                text_buf.push_str(&tool_syntax.push(&text_content.text));
+                                log_tool_syntax_drop(
+                                    ctx.turn_id,
+                                    ctx.session_id,
+                                    tool_syntax.dropped() - before,
+                                );
                                 full_reply.push_str(&text_content.text);
                                 if long_tag.observe(&full_reply) {
                                     let secs = max_long_spoken_seconds();
@@ -6740,6 +6757,20 @@ async fn maybe_send_feedback_playback(
     FeedbackPlaybackResult {
         cancelled: playback_cancelled,
         deferred_message,
+    }
+}
+
+/// Warn (never with the text) when tool-call syntax or a tag was kept off the speaker.
+fn log_tool_syntax_drop(turn_id: u64, session_id: Option<&str>, spans: u32) {
+    if spans > 0 {
+        tracing::warn!(
+            target: "permagentd::voice",
+            event = "voice_tool_syntax_dropped",
+            turn_id,
+            session_id = session_id.unwrap_or("voice-anon"),
+            spans,
+            "tool-call syntax or tags in the reply were dropped before speech"
+        );
     }
 }
 
