@@ -167,6 +167,20 @@ pub struct PickerStatus {
     pub results: Option<u64>,
     /// Why it is unreachable, when it is.
     pub detail: Option<String>,
+    /// Something answered on the scanner's address, but it is not the scanner.
+    #[serde(default)]
+    pub foreign_service: bool,
+    /// The HTTP status of an answer that was not a success (a 500, say).
+    #[serde(default)]
+    pub answered_status: Option<u16>,
+}
+
+impl PickerStatus {
+    /// Something is bound to the address and replied, scanner or not. Waiting
+    /// longer cannot change that; only a refused connection or a timeout can.
+    pub fn answered(&self) -> bool {
+        self.reachable || self.foreign_service || self.answered_status.is_some()
+    }
 }
 
 pub async fn status() -> PickerStatus {
@@ -209,6 +223,7 @@ async fn status_within(timeout: Duration) -> PickerStatus {
                         .or_else(|| v.get("results"))
                         .and_then(|n| n.as_u64());
                 } else {
+                    out.foreign_service = true;
                     out.detail = Some(format!(
                         "{base} answered, but it is not the finance scanner. \
                          Another service is using that address; point \
@@ -216,6 +231,7 @@ async fn status_within(timeout: Duration) -> PickerStatus {
                     ));
                 }
             } else {
+                out.foreign_service = true;
                 out.detail = Some(format!(
                     "{base} answered, but the body is not scanner JSON — \
                      something else is bound to that address"
@@ -223,6 +239,7 @@ async fn status_within(timeout: Duration) -> PickerStatus {
             }
         }
         Ok(resp) => {
+            out.answered_status = Some(resp.status().as_u16());
             out.detail = Some(format!("scanner answered {}", resp.status()));
         }
         Err(e) => {
@@ -728,17 +745,56 @@ pub async fn trades() -> Result<Vec<serde_json::Value>, String> {
 /// our own child would tie its life to ours, which is exactly wrong for a
 /// service the user runs independently.
 pub async fn ensure_running() -> Result<String, String> {
+    match ensure_running_outcome().await {
+        StartOutcome::Running(m) | StartOutcome::Started { message: m, .. } => Ok(m),
+        StartOutcome::StillStarting { message: m, .. } | StartOutcome::Failed(m) => Err(m),
+    }
+}
+
+/// What [`ensure_running_outcome`] found or did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartOutcome {
+    /// The scanner answers; nothing was changed.
+    Running(String),
+    /// launchd was asked to start it. It may not have bound yet.
+    Started {
+        message: String,
+        logs: Option<std::path::PathBuf>,
+    },
+    /// launchd already has a young scanner process; nothing was changed. It
+    /// should bind soon.
+    StillStarting {
+        message: String,
+        logs: Option<std::path::PathBuf>,
+    },
+    /// It cannot be started, or the address is taken by something else.
+    Failed(String),
+}
+
+/// One start at a time, process-wide: the close scan, the Finance route and the
+/// agent tool can all ask, and a second caller must see the first one's job
+/// (as "still starting"), not unload it.
+static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// [`ensure_running`] with a typed result, for callers that wait for the bind.
+pub async fn ensure_running_outcome() -> StartOutcome {
+    let _one_at_a_time = START_LOCK.lock().await;
+    match ensure_running_locked().await {
+        Ok(o) => o,
+        Err(e) => StartOutcome::Failed(e),
+    }
+}
+
+async fn ensure_running_locked() -> Result<StartOutcome, String> {
     // A test binary never installs a LaunchAgent, runs `launchctl` or `pip`.
     if crate::config::base::real_side_effects_forbidden() {
         return Err("real scanner control is disabled in test builds".into());
     }
     let already = status().await;
     if already.reachable {
-        return Ok("the scanner was already running".into());
+        return Ok(StartOutcome::Running("the scanner was already running".into()));
     }
-    if already.detail.as_deref().is_some_and(|d| {
-        d.contains("not the stock scanner") || d.contains("something else is bound")
-    }) {
+    if already.foreign_service {
         return Err(already.detail.unwrap_or_else(|| {
             format!(
                 "{} is occupied by something that is not the scanner",
@@ -773,26 +829,30 @@ pub async fn ensure_running() -> Result<String, String> {
         if age.is_some_and(|a| a < HUNG_AFTER) {
             if let Some(code) = printed.as_deref().and_then(failed_exit_code) {
                 let logs = scanner_logs_dir(&root, icloud::may_be_cloud_only(&root));
-                return Err(format!(
-                    "The scanner is still starting up; its previous run exited with code {code}. \
-                     If it does not come up within a minute, see {}/launchd.err.log. \
-                     Nothing was changed.",
-                    logs.display()
-                ));
+                return Ok(StartOutcome::StillStarting {
+                    message: format!(
+                        "The scanner is still starting up; its previous run exited with code \
+                         {code}. If it does not come up within a minute, see \
+                         {}/launchd.err.log. Nothing was changed.",
+                        logs.display()
+                    ),
+                    logs: Some(logs),
+                });
             }
-            return Err(
-                "The scanner is still starting up. Check its status in a minute; \
-                        nothing was changed."
+            return Ok(StartOutcome::StillStarting {
+                message: "The scanner is still starting up. Check its status in a minute; \
+                          nothing was changed."
                     .into(),
-            );
+                logs: None,
+            });
         }
         // Old, or its age cannot be read. One more, longer look before killing
         // a scanner that may only be busy.
         if status_within(CALL_TIMEOUT).await.reachable {
-            return Ok(format!(
+            return Ok(StartOutcome::Running(format!(
                 "scanner is up at {} (it was slow to answer, so it was left running)",
                 base_url()
-            ));
+            )));
         }
         restarted_hung = true;
     }
@@ -859,6 +919,15 @@ pub async fn ensure_running() -> Result<String, String> {
     // A job loaded from an older plist keeps that definition: `bootstrap` fails
     // on it and `kickstart` would start the old one. Unload first so the plist
     // just written is the one that runs. Not loaded is fine, so this may fail.
+    // The checks and the download above took time; a scanner that came up in
+    // the meantime must not be unloaded.
+    if status().await.reachable {
+        return Ok(StartOutcome::Running(format!(
+            "scanner is up at {} (it came up while the launch agent was being prepared, \
+             so it was left running)",
+            base_url()
+        )));
+    }
     let _ = run_owned("launchctl", &cmds.bootout).await;
     let mut boot = run_owned("launchctl", &cmds.bootstrap).await;
     for _ in 0..3 {
@@ -889,7 +958,7 @@ pub async fn ensure_running() -> Result<String, String> {
     for _ in 0..8 {
         tokio::time::sleep(Duration::from_millis(400)).await;
         if status().await.reachable {
-            return Ok(format!(
+            return Ok(StartOutcome::Running(format!(
                 "scanner is up at {} (launchd {}){}{}",
                 base_url(),
                 plist_dst.display(),
@@ -899,22 +968,25 @@ pub async fn ensure_running() -> Result<String, String> {
                     ""
                 },
                 still_downloading.as_deref().unwrap_or("")
-            ));
+            )));
         }
     }
-    Ok(format!(
-        "asked launchd to start the scanner ({}). It takes a few seconds to bind {}. \
-         If it stays down, Flask may have failed — see {}/launchd.err.log{}{}",
-        plist_dst.display(),
-        base_url(),
-        logs.display(),
-        if restarted_hung {
-            HUNG_RESTART_NOTE
-        } else {
-            ""
-        },
-        still_downloading.as_deref().unwrap_or("")
-    ))
+    Ok(StartOutcome::Started {
+        message: format!(
+            "asked launchd to start the scanner ({}). It takes a few seconds to bind {}. \
+             If it stays down, Flask may have failed — see {}/launchd.err.log{}{}",
+            plist_dst.display(),
+            base_url(),
+            logs.display(),
+            if restarted_hung {
+                HUNG_RESTART_NOTE
+            } else {
+                ""
+            },
+            still_downloading.as_deref().unwrap_or("")
+        ),
+        logs: Some(logs),
+    })
 }
 
 /// How long the picker waits for iCloud-only checkout files before telling the
@@ -959,7 +1031,9 @@ fn partial_download_note(ready: usize, total: usize) -> String {
 const SCANNER_LABEL: &str = "com.picker.stockscanner";
 
 /// A running scanner that does not answer is left alone while younger than this.
-const HUNG_AFTER: Duration = Duration::from_secs(120);
+/// Longer than the close scan's three-minute wait for a scanner to bind, so a
+/// manual Start during that wait cannot unload the scanner still starting.
+const HUNG_AFTER: Duration = Duration::from_secs(200);
 
 const HUNG_RESTART_NOTE: &str = " Note: a scanner that had stopped answering was restarted.";
 
@@ -1777,8 +1851,8 @@ mod tests {
         for bad in ["", "abc", "1:2:3:4", "5", "x-01:02", "01:xx"] {
             assert_eq!(parse_etime(bad), None, "{bad}");
         }
-        assert!(parse_etime("01:59").unwrap() < HUNG_AFTER);
-        assert!(parse_etime("02:00").unwrap() >= HUNG_AFTER);
+        assert!(parse_etime("03:19").unwrap() < HUNG_AFTER);
+        assert!(parse_etime("03:20").unwrap() >= HUNG_AFTER);
     }
 
     #[test]

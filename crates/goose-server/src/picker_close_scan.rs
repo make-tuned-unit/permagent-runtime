@@ -24,9 +24,10 @@ use std::time::Duration;
 const STARTUP_DELAY: Duration = Duration::from_secs(90);
 const SCAN_POLL: Duration = Duration::from_secs(20);
 const SCAN_BUDGET: Duration = Duration::from_secs(45 * 60);
-/// How long the scan waits for a scanner it just started to bind its port.
+/// How long the scan waits for a scanner that is starting to bind its port.
 /// `ensure_running` only waits a few seconds (it serves interactive calls);
-/// a loaded Mac can take longer, and the scan has a 45-minute budget.
+/// a loaded Mac can take longer. This wait comes before the 45-minute scan
+/// budget starts, not out of it.
 const SCANNER_UP_BUDGET: Duration = Duration::from_secs(3 * 60);
 const SCANNER_UP_POLL: Duration = Duration::from_secs(5);
 
@@ -139,7 +140,7 @@ async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
     let pick = match started {
         Err(e) => {
             health = scan_failure(&e.to_string());
-            financier_close::none_pick(&day, format!("{e} No pick invented."), 0)
+            financier_close::none_pick(&day, format!("{} No pick invented.", with_full_stop(&e)), 0)
         }
         Ok(()) => {
             // A read error and a market-data outage are NOT "no name cleared
@@ -148,7 +149,7 @@ async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
             match financier_close::surviving_candidates_report().await {
                 Err(e) => {
                     health = scan_failure(&e);
-                    financier_close::none_pick(&day, format!("{e} No pick invented."), 0)
+                    financier_close::none_pick(&day, format!("{} No pick invented.", with_full_stop(&e)), 0)
                 }
                 Ok((_, stats)) if stats.market_down() => {
                     health = HealthOutcome::Failed {
@@ -237,9 +238,20 @@ fn announce_judgement(state: &str) {
     ));
 }
 
-/// Poll `fetch` until the scanner is reachable, for at most `budget`.
-/// Returns the final status and how long was waited. Never sleeps when the
-/// first check already succeeds.
+/// `msg` ending in exactly one full stop (or other closing punctuation).
+fn with_full_stop(msg: &str) -> String {
+    let t = msg.trim_end();
+    if t.ends_with(['.', '!', '?']) {
+        t.to_string()
+    } else {
+        format!("{t}.")
+    }
+}
+
+/// Poll `fetch` until the scanner answers at all (reachable, or something
+/// replied that is not a usable scanner), for at most `budget`. Returns the
+/// final status and how long was waited. Never sleeps when the first check
+/// already answers.
 async fn wait_until_reachable<F, Fut>(
     mut fetch: F,
     budget: Duration,
@@ -254,23 +266,55 @@ where
     loop {
         let status = fetch().await;
         let now = tokio::time::Instant::now();
-        if status.reachable || now >= deadline {
+        if status.answered() || now >= deadline {
             return (status, now - started);
         }
         tokio::time::sleep(poll.min(deadline - now)).await;
     }
 }
 
-/// The folder named in `ensure_running`'s "see <dir>/launchd.err.log" hint.
-fn log_folder_hint(msg: &str) -> Option<&str> {
-    let rest = &msg[msg.find("see ")? + 4..];
-    rest.split_once("/launchd.err.log").map(|(dir, _)| dir)
+async fn start_and_wait() -> Result<(), String> {
+    start_and_wait_with(
+        picker::ensure_running_outcome,
+        picker::status,
+        picker::start_scan,
+        SCANNER_UP_BUDGET,
+        SCANNER_UP_POLL,
+        SCAN_BUDGET,
+        SCAN_POLL,
+    )
+    .await
 }
 
-async fn start_and_wait() -> Result<(), String> {
-    let started_msg = picker::ensure_running().await?;
-    let (status, waited) =
-        wait_until_reachable(picker::status, SCANNER_UP_BUDGET, SCANNER_UP_POLL).await;
+/// The whole start-and-wait sequence with its three scanner calls injected, so
+/// the wiring can be tested without launchd, HTTP or a real scanner.
+#[allow(clippy::too_many_arguments)]
+async fn start_and_wait_with<E, EF, S, SF, T, TF>(
+    ensure: E,
+    mut status: S,
+    start_scan: T,
+    up_budget: Duration,
+    up_poll: Duration,
+    scan_budget: Duration,
+    scan_poll: Duration,
+) -> Result<(), String>
+where
+    E: FnOnce() -> EF,
+    EF: std::future::Future<Output = picker::StartOutcome>,
+    S: FnMut() -> SF,
+    SF: std::future::Future<Output = picker::PickerStatus>,
+    T: FnOnce() -> TF,
+    TF: std::future::Future<Output = Result<String, String>>,
+{
+    use picker::StartOutcome;
+    let logs = match ensure().await {
+        StartOutcome::Failed(e) => return Err(e),
+        StartOutcome::Running(_) => None,
+        // A scanner launchd is still bringing up is the same wait as one it
+        // was just asked to start.
+        StartOutcome::Started { logs, .. } | StartOutcome::StillStarting { logs, .. } => logs,
+    };
+    let (first, waited) = wait_until_reachable(&mut status, up_budget, up_poll).await;
     if waited >= Duration::from_secs(1) {
         tracing::info!(
             target: "permagentd::finance",
@@ -278,32 +322,39 @@ async fn start_and_wait() -> Result<(), String> {
             waited.as_secs()
         );
     }
-    if !status.reachable {
-        let logs = log_folder_hint(&started_msg)
-            .map(|d| format!(" Its log folder is {d}."))
+    if !first.reachable {
+        let said = first.detail.unwrap_or_default();
+        if first.foreign_service || first.answered_status.is_some() {
+            return Err(format!(
+                "the scanner address answered but is not usable: {said}"
+            ));
+        }
+        let logs = logs
+            .map(|d| format!(" Its log folder is {}.", d.display()))
             .unwrap_or_default();
+        let last = if said.is_empty() {
+            String::new()
+        } else {
+            format!(" Last probe: {said}")
+        };
         return Err(format!(
-            "the scanner did not come up within {} minutes.{logs}{}",
-            SCANNER_UP_BUDGET.as_secs() / 60,
-            status
-                .detail
-                .map(|d| format!(" Last probe: {d}"))
-                .unwrap_or_default()
+            "the scanner did not come up within {} minutes.{logs}{last}",
+            up_budget.as_secs() / 60
         ));
     }
-    if !status.scan_in_progress {
-        picker::start_scan().await?;
+    if !first.scan_in_progress {
+        start_scan().await?;
     }
-    let deadline = tokio::time::Instant::now() + SCAN_BUDGET;
+    let deadline = tokio::time::Instant::now() + scan_budget;
     loop {
-        let s = picker::status().await;
+        let s = status().await;
         if s.reachable && !s.scan_in_progress {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
             return Err("the scanner did not finish before the close window ended.".into());
         }
-        tokio::time::sleep(SCAN_POLL).await;
+        tokio::time::sleep(scan_poll).await;
     }
 }
 
@@ -330,6 +381,151 @@ mod tests {
             reachable,
             ..Default::default()
         }
+    }
+
+    use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
+
+    const UP: Duration = Duration::from_secs(180);
+    const POLL: Duration = Duration::from_secs(5);
+    const SCAN: Duration = Duration::from_secs(45 * 60);
+
+    /// Runs the wired sequence against fakes. `answers` is consumed one probe
+    /// at a time; the last one repeats. Returns the result, how many scans
+    /// were started and how many probes were made.
+    async fn wired(
+        outcome: picker::StartOutcome,
+        answers: Vec<picker::PickerStatus>,
+    ) -> (Result<(), String>, u32, usize) {
+        let scans = Cell::new(0u32);
+        let probes = Cell::new(0usize);
+        let answers = RefCell::new(answers);
+        let r = start_and_wait_with(
+            || async { outcome },
+            || {
+                let i = probes.get();
+                probes.set(i + 1);
+                let a = answers.borrow();
+                let s = a[i.min(a.len() - 1)].clone();
+                async move { s }
+            },
+            || {
+                scans.set(scans.get() + 1);
+                async { Ok("scan started".to_string()) }
+            },
+            UP,
+            POLL,
+            SCAN,
+            Duration::from_secs(20),
+        )
+        .await;
+        (r, scans.get(), probes.get())
+    }
+
+    fn idle() -> picker::PickerStatus {
+        up(true)
+    }
+
+    fn started() -> picker::StartOutcome {
+        picker::StartOutcome::Started {
+            message: "asked launchd".into(),
+            logs: Some(PathBuf::from("/data/picker-logs")),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_scan_waits_for_a_slow_scanner_then_starts_exactly_one_scan() {
+        let mut answers = vec![up(false); 5];
+        answers.push(idle());
+        let t0 = tokio::time::Instant::now();
+        let (r, scans, _) = wired(started(), answers).await;
+        assert_eq!(r, Ok(()));
+        assert_eq!(scans, 1);
+        assert_eq!(t0.elapsed(), Duration::from_secs(25));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scanner_that_is_still_starting_is_waited_for() {
+        let still = picker::StartOutcome::StillStarting {
+            message: "still starting".into(),
+            logs: None,
+        };
+        let (r, scans, _) = wired(still, vec![up(false), up(false), idle()]).await;
+        assert_eq!(r, Ok(()));
+        assert_eq!(scans, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scanner_that_never_comes_up_gives_the_three_minute_error_and_no_scan() {
+        let t0 = tokio::time::Instant::now();
+        let (r, scans, _) = wired(started(), vec![up(false)]).await;
+        let e = r.unwrap_err();
+        assert!(
+            e.starts_with("the scanner did not come up within 3 minutes."),
+            "{e}"
+        );
+        assert!(e.contains("/data/picker-logs"), "{e}");
+        assert_eq!(scans, 0);
+        assert!(t0.elapsed() <= UP);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_start_is_reported_without_waiting() {
+        let t0 = tokio::time::Instant::now();
+        let (r, scans, probes) =
+            wired(picker::StartOutcome::Failed("no checkout".into()), vec![idle()]).await;
+        assert_eq!(r, Err("no checkout".to_string()));
+        assert_eq!((scans, probes), (0, 0));
+        assert_eq!(t0.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_answer_stops_the_wait_and_says_what_answered() {
+        let broken = picker::PickerStatus {
+            answered_status: Some(500),
+            detail: Some("scanner answered 500 Internal Server Error".into()),
+            ..Default::default()
+        };
+        let t0 = tokio::time::Instant::now();
+        let (r, scans, probes) = wired(started(), vec![up(false), broken]).await;
+        let e = r.unwrap_err();
+        assert!(e.contains("answered 500"), "{e}");
+        assert_eq!((scans, probes), (0, 2));
+        assert_eq!(t0.elapsed(), POLL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_service_on_the_address_stops_the_wait() {
+        let foreign = picker::PickerStatus {
+            foreign_service: true,
+            detail: Some("answered, but it is not the finance scanner".into()),
+            ..Default::default()
+        };
+        let (r, scans, probes) = wired(started(), vec![foreign]).await;
+        assert!(r.unwrap_err().contains("not the finance scanner"));
+        assert_eq!((scans, probes), (0, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scan_already_in_progress_is_not_started_again() {
+        let busy = picker::PickerStatus {
+            reachable: true,
+            scan_in_progress: true,
+            ..Default::default()
+        };
+        let (r, scans, _) = wired(
+            picker::StartOutcome::Running("up".into()),
+            vec![busy, idle()],
+        )
+        .await;
+        assert_eq!(r, Ok(()));
+        assert_eq!(scans, 0);
+    }
+
+    #[test]
+    fn a_stored_reason_always_ends_in_a_full_stop() {
+        assert_eq!(with_full_stop("it broke"), "it broke.");
+        assert_eq!(with_full_stop("it broke. "), "it broke.");
     }
 
     #[tokio::test(start_paused = true)]
@@ -377,13 +573,6 @@ mod tests {
         .await;
         assert!(st.reachable);
         assert_eq!(waited, Duration::ZERO);
-    }
-
-    #[test]
-    fn log_folder_is_read_from_the_launchd_hint() {
-        let msg = "asked launchd to start the scanner (x). If it stays down, Flask may have failed — see /data/picker-logs/launchd.err.log.";
-        assert_eq!(log_folder_hint(msg), Some("/data/picker-logs"));
-        assert_eq!(log_folder_hint("the scanner was already running"), None);
     }
 
     /// `unwrap_or_default()` on a read error and `continue` on every failed
