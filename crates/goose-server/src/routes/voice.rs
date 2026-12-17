@@ -1603,9 +1603,10 @@ fn spawn_resident_tts_warm(state: &AppState) {
         crate::voice::tts_warm::warm_join_current_tts_slot(
             &state.voice_tts,
             || FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed),
-            voice_id,
+            voice_id.clone(),
         )
         .await;
+        warm_ack_phrases(&state, voice_id).await;
     });
 }
 
@@ -5814,6 +5815,8 @@ async fn stream_reply_with_tts(
     );
     let mut total_tts_ms: u128 = 0;
     let mut first_audio_sent = false;
+    // The tool-call acknowledgement was queued this turn (at most one).
+    let mut acked = false;
     let mut first_tts_enqueue_at: Option<std::time::Instant> = None;
     let mut next_segment_id = 0u64;
     let mut first_token_logged = false;
@@ -5880,11 +5883,10 @@ async fn stream_reply_with_tts(
                 // layer substitutes a best-guess reading and the reply
                 // keeps going.
                 inflight = Some(InflightSynth {
-                    handle: spawn_synth(
+                    handle: spawn_chunk_synth(
+                        &chunk,
                         tts.clone(),
-                        chunk.speech.clone(),
                         voice_id.clone(),
-                        chunk.speed,
                         cancelled.clone(),
                         Some(synth_scope.clone()),
                     ),
@@ -6062,11 +6064,10 @@ async fn stream_reply_with_tts(
                                 );
                                 let retry_chunk = SpokenChunk { speech: plain, ..chunk };
                                 inflight = Some(InflightSynth {
-                                    handle: spawn_synth(
+                                    handle: spawn_chunk_synth(
+                                        &retry_chunk,
                                         tts.clone(),
-                                        retry_chunk.speech.clone(),
                                         voice_id.clone(),
-                                        retry_chunk.speed,
                                         cancelled.clone(),
                                         Some(synth_scope.clone()),
                                     ),
@@ -6113,6 +6114,35 @@ async fn stream_reply_with_tts(
                         if msg.role == rmcp::model::Role::Assistant =>
                     {
                         for content in &msg.content {
+                            if let MessageContent::ToolRequest(request) = content {
+                                // A turn that begins with a tool call is silent
+                                // until the tool returns: play the pre-made
+                                // acknowledgement now, once.
+                                ctx.telemetry
+                                    .timing
+                                    .mark(crate::voice::turn_timing::Stage::FirstToolRequest);
+                                let tool_name = request
+                                    .tool_call
+                                    .as_ref()
+                                    .map(|call| call.name.to_string())
+                                    .unwrap_or_default();
+                                let state = crate::voice::ack::TurnState {
+                                    text_seen: !full_reply.is_empty(),
+                                    speech_started: first_audio_sent
+                                        || !queue.is_empty()
+                                        || inflight.is_some(),
+                                    acked,
+                                };
+                                if crate::voice::ack::should_ack(state) {
+                                    if let Some(phrase) =
+                                        crate::voice::ack::phrase_for_tool(&tool_name)
+                                    {
+                                        acked = true;
+                                        ctx.telemetry.timing.ack_phrase = Some(phrase);
+                                        queue.push_back(SpokenChunk::ack(phrase));
+                                    }
+                                }
+                            }
                             if let MessageContent::Text(text_content) = content {
                                 if !first_token_logged {
                                     let ttft_ms = stream_start.elapsed().as_millis();
@@ -6713,6 +6743,87 @@ async fn maybe_send_feedback_playback(
     }
 }
 
+/// Synthesize one queued chunk. The tool-call acknowledgement comes from the
+/// warm-up cache (memory, no inference) when the current voice has it; every
+/// other chunk, and an acknowledgement that missed the cache, is synthesized.
+fn spawn_chunk_synth(
+    chunk: &SpokenChunk,
+    tts: Arc<dyn crate::voice::TextToSpeech>,
+    voice_id: Option<String>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    scope: Option<crate::voice::oov_log::ReplyScope>,
+) -> tokio::task::JoinHandle<anyhow::Result<AudioOutput>> {
+    if chunk.premade {
+        let key = crate::voice::tts_warm::generation_key(
+            FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed),
+            voice_id.clone(),
+        );
+        if let Some(audio) = crate::voice::ack::cached(&key, &chunk.speech) {
+            return tokio::spawn(async move { Ok((*audio).clone()) });
+        }
+    }
+    spawn_synth(
+        tts,
+        chunk.speech.clone(),
+        voice_id,
+        chunk.speed,
+        cancelled,
+        scope,
+    )
+}
+
+/// Synthesize the acknowledgement phrases for the current voice, once, after the
+/// provider warm. Never on the socket path and never retried on failure: a
+/// missing phrase only costs the normal synthesis time on its first use.
+async fn warm_ack_phrases(state: &AppState, voice_id: Option<String>) {
+    let generation = FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+    let key = crate::voice::tts_warm::generation_key(generation, voice_id.clone());
+    let missing = crate::voice::ack::missing(&key);
+    if missing.is_empty() {
+        return;
+    }
+    let Some(tts) = state.voice_tts.read().await.clone() else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let mut stored = 0u32;
+    for phrase in missing {
+        let Some((speech, speed)) = prepare_spoken(phrase) else {
+            continue;
+        };
+        let never_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        match spawn_synth(
+            tts.clone(),
+            speech,
+            voice_id.clone(),
+            speed,
+            never_cancelled,
+            None,
+        )
+        .await
+        {
+            Ok(Ok(audio)) => {
+                // The provider may have been swapped while this ran.
+                if FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+                    == generation
+                {
+                    crate::voice::ack::store(&key, phrase, audio);
+                    stored += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    tracing::info!(
+        target: "permagentd::voice",
+        event = "voice_ack_warm",
+        generation_key = key.as_str(),
+        phrases_stored = stored,
+        warm_ms = started.elapsed().as_millis() as u64,
+        "tool-call acknowledgement phrases synthesized"
+    );
+}
+
 fn spawn_synth(
     tts: Arc<dyn crate::voice::TextToSpeech>,
     text: String,
@@ -6752,6 +6863,9 @@ struct SpokenChunk {
     estimate_ms: u64,
     /// The spoken-budget bridge line, not reply content.
     bridge: bool,
+    /// Played from the warm-up cache when it holds this phrase (the tool-call
+    /// acknowledgement), synthesized like any other line when it does not.
+    premade: bool,
 }
 
 impl SpokenChunk {
@@ -6761,6 +6875,16 @@ impl SpokenChunk {
             speed: 1.0,
             estimate_ms: 0,
             bridge: true,
+            premade: false,
+        }
+    }
+
+    /// The acknowledgement before a tool call. A bridge for budget purposes
+    /// (it is not reply content and is never charged to the spoken budget).
+    fn ack(phrase: &'static str) -> Self {
+        Self {
+            premade: true,
+            ..Self::bridge(phrase)
         }
     }
 }
@@ -6885,6 +7009,7 @@ fn push_spoken(
         speed,
         estimate_ms,
         bridge: false,
+        premade: false,
     });
 }
 
