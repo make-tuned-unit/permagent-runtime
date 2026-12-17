@@ -380,6 +380,8 @@ actor APIClient {
         case activeRequests([String])
         /// The turn finished (a terminal Finish frame arrived).
         case finished
+        /// The turn ended in an error the hub reported for it.
+        case errored(String)
     }
 
     /// Reattach to a session's live event stream (GET /sessions/{id}/events).
@@ -416,6 +418,7 @@ actor APIClient {
                         let type: String
                         let request_ids: [String]?
                         let chat_request_id: String?
+                        let error: String?
                     }
                     // 2026-11-06 (F7): phone turns now run on this bus too, and
                     // a plain connect replays earlier turns' frames — an old
@@ -435,7 +438,12 @@ actor APIClient {
                             if let rid = frame.chat_request_id, !live.contains(rid) { break }
                             // Either way the turn is over; the transcript holds
                             // whatever truth there is.
-                            continuation.yield(.finished)
+                            // A tagged Error is that turn's error, not a Finish.
+                            if frame.type == "Error", frame.chat_request_id != nil {
+                                continuation.yield(.errored(frame.error ?? "The hub reported an error."))
+                            } else {
+                                continuation.yield(.finished)
+                            }
                         default:
                             break
                         }

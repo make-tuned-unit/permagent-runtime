@@ -278,14 +278,14 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             return false
         } catch {
             let hubHasIt = ChatConnection.isLoss(error)
-            var failure = WatchResponse.fail(id, op: "chatDelta",
-                                             hubHasIt
-                                             ? "Connection dropped; the hub is still working."
-                                             : "Couldn't reach the hub.")
-            // What was written after the last tool call is released with the
-            // loss, as on the phone after its outage.
-            if !acc.tail.isEmpty { failure.text = acc.tail }
-            send(failure)
+            // No text on a lost connection: a brief relay drop must not end the
+            // wrist's turn on a partial answer, and the relay has no 20 s
+            // reattach. The answer is on the phone and desktop once the hub
+            // finishes. (Phone chat holds 20 s and then shows the tail.)
+            send(WatchResponse.fail(id, op: "chatDelta",
+                                    hubHasIt
+                                    ? "Connection dropped; the hub is still working."
+                                    : "Couldn't reach the hub."))
             return hubHasIt
         }
     }
