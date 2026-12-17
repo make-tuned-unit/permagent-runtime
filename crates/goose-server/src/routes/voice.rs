@@ -765,7 +765,10 @@ fn spawn_parakeet_load() {
         crate::voice::parakeet::available_memory_bytes(),
         false,
     ) {
-        tracing::warn!(target: "permagentd::voice", "better speech model not loaded: {reason}");
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(target: "permagentd::voice", "better speech model not loaded: {reason}");
+        }
         return;
     }
     tokio::task::spawn_blocking(move || {
@@ -799,14 +802,18 @@ fn idle_unload_tick(idle: std::time::Duration) -> bool {
 fn stt_upgrade_on_turn_start() {
     if let Some(switch) = crate::voice::parakeet::global_switch() {
         switch.touch();
-        if !switch.is_loaded()
-            && !switch.is_loading()
-            && crate::voice::parakeet::parakeet_enabled()
-            && crate::voice::parakeet::ParakeetModelPaths::default_paths().models_exist()
-        {
+        if wants_reload(&switch) {
             spawn_parakeet_load();
         }
     }
+}
+
+/// Opted in, installed, and not loaded or loading right now.
+fn wants_reload(switch: &crate::voice::parakeet::SwitchableStt) -> bool {
+    !switch.is_loaded()
+        && !switch.is_loading()
+        && crate::voice::parakeet::parakeet_enabled()
+        && crate::voice::parakeet::ParakeetModelPaths::default_paths().models_exist()
 }
 
 /// Called when a voice socket becomes ready: start the idle-unload watcher
@@ -819,7 +826,10 @@ async fn stt_upgrade_on_voice_open() {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
             loop {
                 tick.tick().await;
-                idle_unload_tick(crate::voice::parakeet::IDLE_UNLOAD);
+                idle_unload_tick(
+                    crate::voice::parakeet::global_switch().as_deref(),
+                    crate::voice::parakeet::IDLE_UNLOAD,
+                );
             }
         });
     });
@@ -8029,30 +8039,28 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn voice_open_wiring_respects_the_opt_in_and_the_idle_watcher_unloads() {
-        // One test owns the process-wide switch (it can be registered once).
+    #[test]
+    fn the_idle_watcher_tick_unloads_only_after_the_idle_time() {
         let switch = crate::voice::parakeet::SwitchableStt::new(std::sync::Arc::new(NullStt));
-        crate::voice::parakeet::register_global_switch(switch.clone());
-        // Opted out (the default): opening a socket and starting a turn load
-        // and download nothing.
-        super::stt_upgrade_on_voice_open().await;
-        super::stt_upgrade_on_turn_start();
-        assert!(!switch.is_loaded() && !switch.is_loading());
-        assert!(get_download_manager()
-            .get_progress(crate::voice::parakeet::PARAKEET_DOWNLOAD_ID)
-            .is_none());
-        // The idle watcher unloads a loaded model only after the idle time.
         assert!(switch.load_blocking(
             || Ok(std::sync::Arc::new(NullStt) as std::sync::Arc<dyn crate::voice::SpeechToText>),
             || true
         ));
-        assert!(!super::idle_unload_tick(std::time::Duration::from_secs(
-            600
-        )));
+        let tick = |idle| super::idle_unload_tick(Some(&switch), idle);
+        assert!(!tick(std::time::Duration::from_secs(600)));
         assert!(switch.is_loaded());
-        assert!(super::idle_unload_tick(std::time::Duration::ZERO));
+        assert!(tick(std::time::Duration::ZERO));
         assert!(!switch.is_loaded());
+        assert!(!super::idle_unload_tick(None, std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn nothing_reloads_without_the_opt_in() {
+        let switch = crate::voice::parakeet::SwitchableStt::new(std::sync::Arc::new(NullStt));
+        assert!(!super::wants_reload(&switch));
+        assert!(get_download_manager()
+            .get_progress(crate::voice::parakeet::PARAKEET_DOWNLOAD_ID)
+            .is_none());
     }
 
     struct NullStt;

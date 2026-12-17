@@ -200,6 +200,7 @@ fn install_locked(
     Ok(())
 }
 
+const HOTCOPY_PREFIX: &str = ".hotcopy-";
 const INSTALL_LOCK_FILE: &str = ".parakeet-install.lock";
 
 fn sweep_install_temps(dest: &Path) {
@@ -403,13 +404,20 @@ pub fn filter_encodable(terms: Vec<String>, tokens_txt: &str) -> Vec<String> {
         .collect()
 }
 
+/// A temp name no other writer shares (process id plus a counter).
+fn unique_tmp(path: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    path.with_extension(format!("{}-{n}.tmp", std::process::id()))
+}
+
 #[cfg(unix)]
 fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     // Temp file then rename: a reader (or a recognizer load) never sees a
     // half-written or missing file.
-    let tmp = path.with_extension("tmp");
+    let tmp = unique_tmp(path);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -423,7 +431,7 @@ fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
 
 #[cfg(not(unix))]
 fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    let tmp = unique_tmp(path);
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, path)
 }
@@ -781,7 +789,23 @@ pub fn load_upgrade(
     // sherpa calls exit() if the hotword file vanishes during the ~2 s load,
     // so load from a private copy nobody else can touch.
     let shared = BiasFiles::in_dir(&paths.bias_dir());
-    let private = tempfile::tempdir().context("private hotword copy")?;
+    let copy_root = paths.bias_dir();
+    std::fs::create_dir_all(&copy_root).context("hotword folder")?;
+    if let Ok(entries) = std::fs::read_dir(&copy_root) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(HOTCOPY_PREFIX)
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let private = tempfile::Builder::new()
+        .prefix(HOTCOPY_PREFIX)
+        .tempdir_in(&copy_root)
+        .context("private hotword copy")?;
     let bias = if shared.exist() {
         let copy = BiasFiles::in_dir(private.path());
         let both = std::fs::copy(&shared.hotwords, &copy.hotwords).is_ok()

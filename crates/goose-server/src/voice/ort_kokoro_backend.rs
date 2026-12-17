@@ -420,7 +420,9 @@ fn phonemize(
     let mut out = String::new();
     let mut unresolved: Vec<String> = Vec::new();
     for seg in plan_segments(&sentence, lexicon) {
-        if !out.is_empty() {
+        // misaki already ends a segment with a space: join only when needed,
+        // so plain text stays byte-identical to the base output.
+        if !out.is_empty() && !out.ends_with(char::is_whitespace) {
             out.push(' ');
         }
         match seg {
@@ -435,9 +437,6 @@ fn phonemize(
             }
         }
     }
-    // misaki ends a segment with a space and segments are joined with another:
-    // collapse the runs so an override never produces a double space.
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     Ok((out, unresolved))
 }
 

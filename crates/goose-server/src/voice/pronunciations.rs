@@ -34,7 +34,7 @@ static RE_FILE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_MONEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"([$£€])(\d[\d,]*)(?:\.(\d+))?(?:\s(?i:thousand|million|billion|trillion)\b|(?i:mm|bn|k|m|b)\b)?",
+        r"([$£€])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?:\s(?i:thousand|million|billion|trillion)\b|(?i:mm|bn|k|m|b)\b)?",
     )
     .expect("money regex")
 });
@@ -176,6 +176,7 @@ pub fn speak_numbers(text: &str) -> String {
         };
         match (whole.trim_start_matches('0').is_empty(), cents) {
             (true, 0) => format!("0 {major}"),
+            (true, 1) if minor == "pence" => "1 penny".to_string(),
             (true, n) => format!("{n} {minor_word}"),
             (false, 0) => format!("{whole} {major_word}"),
             (false, n) => format!("{whole} {major_word} {n} {minor_word}"),
@@ -364,6 +365,13 @@ mod tests {
             ("raised $3 billion", "raised 3 billion dollars"),
             ("a $5k budget", "a 5 thousand dollars budget"),
             ("cost $0.99", "cost 99 cents"),
+            ("cost £0.01", "cost 1 penny"),
+            (
+                "Revenue was $5,000, up 10%.",
+                "Revenue was 5,000 dollars, up 10%.",
+            ),
+            ("$5, which", "5 dollars, which"),
+            ("a $1,234,567 deal", "a 1,234,567 dollars deal"),
             ("cost $0.01", "cost 1 cent"),
             ("raised $2.5 Million", "raised 2 point 5 million dollars"),
             ("raised $10MM", "raised 10 million dollars"),
