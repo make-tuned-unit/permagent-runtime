@@ -1714,6 +1714,7 @@ where
         }
     }
 
+    #[cfg(test)]
     async fn get_or_compute<F, Fut>(
         &self,
         key: K,

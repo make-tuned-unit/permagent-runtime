@@ -1460,6 +1460,7 @@ fn board_reuse() -> Option<pooled::SegmentReuse> {
     }
 }
 
+#[cfg(test)]
 async fn render_board(
     pool: &Pool<Sqlite>,
     project_id: &str,
