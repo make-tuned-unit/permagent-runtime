@@ -7,7 +7,7 @@
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { requestFloatClose, requestFloatReady } from '../../lib/voiceHandoff';
+import { requestFloatChat, requestFloatClose, requestFloatReady } from '../../lib/voiceHandoff';
 import { useCommandCenter } from '../../lib/store';
 import { toast } from '../../lib/notifications';
 
@@ -15,6 +15,7 @@ const calls: string[] = [];
 let windowExists = false;
 let failCreate = false;
 let readyDelay = 5;
+let lookupDelay = 0;
 const created: string[] = [];
 
 vi.mock('@tauri-apps/api/webviewWindow', () => {
@@ -31,12 +32,13 @@ vi.mock('@tauri-apps/api/webviewWindow', () => {
       // The widget announces readiness once its first frame is drawn.
       setTimeout(() => { if (token) requestFloatReady(token); }, readyDelay);
     }
-    static async getByLabel() { return windowExists ? new WebviewWindow('henry-float', {}) : null; }
+    static async getByLabel() { if (lookupDelay) await new Promise(r => setTimeout(r, lookupDelay)); return windowExists ? new WebviewWindow('henry-float', {}) : null; }
     async once(e: string, cb: (ev?: { payload: string }) => void) {
       if (e === 'tauri://created' && !failCreate) setTimeout(cb, 0);
       if (e === 'tauri://error' && failCreate) setTimeout(() => cb({ payload: 'boom' }), 0);
       return () => undefined;
     }
+    async setIgnoreCursorEvents(v: boolean) { calls.push(`ignore:${v}`); }
     async show() { calls.push('show'); }
     async hide() { calls.push('hide'); }
     async close() { calls.push('close'); windowExists = false; }
@@ -103,11 +105,11 @@ const presence = (phase: string) => act(() => { useCommandCenter.setState({ voic
 const worldToken = Symbol('world');
 
 beforeEach(() => {
-  calls.length = 0; created.length = 0; windowExists = false; failCreate = false; readyDelay = 5;
+  calls.length = 0; created.length = 0; windowExists = false; failCreate = false; readyDelay = 5; lookupDelay = 0;
   vi.mocked(toast).mockClear();
   localStorage.clear();
   setHidden(false);
-  useCommandCenter.setState({ workspacesLoaded: false, voiceEngine: null, voiceConversation: null, voicePresence: { phase: 'world_seated' }, agentName: 'Henry' } as never);
+  useCommandCenter.setState({ workspacesLoaded: false, voiceEngine: null, voiceConversation: null, chatDockOpen: false, voicePresence: { phase: 'world_seated' }, agentName: 'Henry' } as never);
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -274,6 +276,87 @@ describe('FloatHenryHost', () => {
   it('opens on launch when the owner left it open, using the migrated pinned mode', async () => {
     localStorage.setItem('permagent.floatHenry.mode', 'pinned');
     await mount();
+    expect(natives()).toEqual(['create']);
+  });
+
+  it('keeps the transparent window click-through until revealed', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    const ignore = calls.filter(c => c.startsWith('ignore:'));
+    expect(ignore).toEqual(['ignore:true', 'ignore:false']);
+    expect(calls.indexOf('ignore:true')).toBeLessThan(calls.indexOf('ignore:false'));
+    expect(calls.indexOf('ignore:false')).toBeLessThan(calls.indexOf('emit:henry-float-enter'));
+  });
+
+  it('re-reveals a widget that reloaded and announces ready again, only while wanted and visible', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    const enters = () => calls.filter(c => c === 'emit:henry-float-enter').length;
+    expect(enters()).toBe(1);
+    requestFloatReady('after-reload'); // the reloaded webview's fresh ready
+    await settle(700);
+    expect(enters()).toBe(2);
+    // Hidden by World: a stray ready must not reveal it.
+    act(() => setWorldPanelOpen(worldToken, true)); await settle(500);
+    requestFloatReady('stray');
+    await settle(700);
+    expect(enters()).toBe(2);
+  });
+
+  it('does not reveal on reopen when the owner changed their mind during the lookup', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    act(() => setFloatOpen(false)); await settle(500);
+    calls.length = 0;
+    lookupDelay = 120;
+    act(() => setFloatOpen(true));
+    await settle(30);
+    act(() => setFloatOpen(false));
+    await settle(900);
+    expect(calls).not.toContain('emit:henry-float-enter');
+    expect(natives()).not.toContain('show');
+    expect(isFloatActive()).toBe(false);
+  });
+
+  it('polls for widget commands only while the widget exists', async () => {
+    await mount();
+    requestFloatChat();
+    await settle(700);
+    expect(localStorage.getItem('permagent-float-chat')).not.toBeNull(); // no widget, nobody listening
+    act(() => setFloatOpen(true)); await settle(700);
+    expect(localStorage.getItem('permagent-float-chat')).toBeNull(); // consumed once it exists
+  });
+
+  it('drops a chat request made just before World hides it', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    requestFloatChat();
+    act(() => setWorldPanelOpen(worldToken, true));
+    await settle(700);
+    act(() => setWorldPanelOpen(worldToken, false)); await settle(700);
+    expect(localStorage.getItem('permagent-float-chat')).toBeNull();
+    expect(useCommandCenter.getState().chatDockOpen).toBe(false);
+  });
+
+  it('holds the first open until World reports when launch lands in World, even if it reports late', async () => {
+    localStorage.setItem('permagent-open-on-launch', 'world');
+    setFloatOpen(true);
+    act(() => root.render(<FloatHenryHost />));
+    loadWorkspaces();
+    await settle(1400); // past the normal settle
+    expect(natives()).toEqual([]);
+    act(() => setWorldPanelOpen(worldToken, true)); // World reports late
+    await settle(600);
+    expect(natives()).toEqual([]);
+    expect(calls).not.toContain('emit:henry-float-enter');
+  });
+
+  it('falls back after a bounded wait when World never reports', async () => {
+    localStorage.setItem('permagent-open-on-launch', 'world');
+    setFloatOpen(true);
+    act(() => root.render(<FloatHenryHost />));
+    loadWorkspaces();
+    await settle(3600);
     expect(natives()).toEqual(['create']);
   });
 });

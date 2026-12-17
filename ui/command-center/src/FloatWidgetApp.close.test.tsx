@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { consumeFloatChat, consumeFloatClose, consumeFloatReady, consumeVoiceStart } from './lib/voiceHandoff';
 
 const handlers = vi.hoisted(() => new Map<string, () => void>());
+const gate = vi.hoisted(() => ({ promise: null as Promise<void> | null }));
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: async (name: string, cb: () => void) => { handlers.set(name, cb); return () => handlers.delete(name); },
+  listen: async (name: string, cb: () => void) => { if (gate.promise) await gate.promise; handlers.set(name, cb); return () => handlers.delete(name); },
 }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => { throw new Error('not tauri'); } }));
 vi.mock('@react-three/fiber', () => ({
@@ -73,6 +74,22 @@ describe('floating widget bar', () => {
 });
 
 describe('reveal and pause', () => {
+  it('does not announce ready until it can hear the host\'s enter and exit', async () => {
+    act(() => root.unmount());
+    let release!: () => void;
+    gate.promise = new Promise<void>(r => { release = r; });
+    handlers.clear();
+    root = createRoot(container);
+    act(() => root.render(<FloatWidgetApp />));
+    await flush(3500); // first frame long since drawn
+    expect(consumeFloatReady('tok1')).toBe(false);
+    gate.promise = null; release();
+    await flush(200);
+    await flush(200);
+    expect(consumeFloatReady('tok1')).toBe(true);
+    expect(handlers.has('henry-float-enter')).toBe(true);
+  });
+
   it('announces ready after its first frame but stays invisible until the host reveals it', async () => {
     expect(rootEl().getAttribute('data-shown')).toBe('false');
     await flush(3200);

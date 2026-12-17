@@ -11,6 +11,7 @@ import { Suspense, useCallback, useEffect, useRef, useState, type CSSProperties,
 import { FiExternalLink, FiVolume2, FiVolumeX, FiX } from 'react-icons/fi';
 import { Button } from '../common/Button';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
+import { useVoiceSurface } from '../../lib/voiceSurfaces';
 import { FloatHenryToggle } from '../voice/FloatHenryToggle';
 import { LazyChatView } from './lazyChat';
 import { PanelLoading } from '../common/lazyPanel';
@@ -335,6 +336,7 @@ export function ChatDock() {
           ...(narrow ? { boxShadow: colors.elevationFloating } : null),
         }}
       >
+        <DockVoiceSurface />
         {!narrow && !compact && (
           <ResizeEdge
             width={width}
@@ -629,6 +631,9 @@ function DetachButton() {
     </Tooltip>
   );
 }
+
+/** While the dock is on screen its composer mic and orb are the voice controls. */
+function DockVoiceSurface() { useVoiceSurface(); return null; }
 
 function SpeakToggle() {
   const { colors } = useTheme();

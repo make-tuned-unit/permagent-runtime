@@ -113,6 +113,7 @@ export default function FloatWidgetApp() {
   const onModelReady = useCallback(() => setModelReady(true), []);
   // Ready to announce once the first frame is drawn, or after a grace period so a
   // failed model still shows the silhouette fallback instead of nothing.
+  const [listening, setListening] = useState(false);
   const frameReady = modelReady || fallbackReady;
   useEffect(() => {
     const id = window.setTimeout(() => setFallbackReady(true), 3000);
@@ -133,10 +134,11 @@ export default function FloatWidgetApp() {
   // sent only once the first frame (or the fallback) is on screen, so the
   // owner never sees an empty window.
   useEffect(() => {
-    if (!readyToken || !frameReady) return;
+    // Only once both host events can be heard, or a reveal could be lost.
+    if (!readyToken || !frameReady || !listening) return;
     const id = window.setTimeout(() => requestFloatReady(readyToken), 30);
     return () => window.clearTimeout(id);
-  }, [readyToken, frameReady]);
+  }, [readyToken, frameReady, listening]);
 
   useEffect(() => {
     let off: (() => void) | undefined;
@@ -149,6 +151,7 @@ export default function FloatWidgetApp() {
         setShown(false);
       });
       const offEnter = await listen('henry-float-enter', () => { setExiting(false); setShown(true); });
+      setListening(true);
       return () => { offExit(); offEnter(); };
     }).then(unlisten => { if (dead) unlisten(); else off = unlisten; }).catch(() => undefined);
     return () => { dead = true; off?.(); };
@@ -278,9 +281,9 @@ const CSS = `
 .fallback-henry__leg{top:68%;width:17%;height:28%;border-radius:10px 10px 14px 14px;background:linear-gradient(135deg,#fff7df,#b9ab8f)}
 .fallback-henry__leg--left{left:32%;transform:rotate(3deg)}.fallback-henry__leg--right{right:32%;transform:rotate(-3deg)}
 .float-stage canvas{width:100%!important;height:100%!important}
-.float-sep{width:1px;height:18px;background:rgba(255,255,255,.22)}
+.float-sep{width:1px;height:18px;background:currentColor;opacity:.28}
 .float-btn{all:unset;box-sizing:border-box;width:40px;height:34px;border-radius:999px;display:grid;place-items:center;cursor:pointer;color:inherit;position:relative;transition:transform var(--pa-dur-press,100ms) var(--pa-ease-press,ease-out),background-color var(--pa-dur-press,100ms) ease-out}
-.float-btn:hover{background:rgba(255,255,255,.14)}
+.float-btn:hover{background:rgba(255,255,255,.14);background:color-mix(in srgb,currentColor 12%,transparent)}
 .float-btn:active{transform:scale(.97)}
 .float-root[data-reduce=true] .float-btn:active,.float-root[data-reduce=true] .float-voice[data-live=true]::after{transform:none;animation:none}
 .float-btn:focus-visible{outline:2px solid #fff;outline-offset:1px}

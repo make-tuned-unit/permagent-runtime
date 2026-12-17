@@ -7,11 +7,12 @@
 // Lifecycle: the native window is created on the first open and then only
 // hidden and shown, so reopening is instant and nothing reloads the 3D avatar.
 import { useEffect, useRef, useState } from 'react';
-import { useCommandCenter } from '../../lib/store';
+import { primaryToolType, useCommandCenter } from '../../lib/store';
+import { getOpenOnLaunch } from '../../lib/openOnLaunch';
 import {
   FLOAT_LABEL, FLOAT_WINDOW, createFloatWindowController, floatWanted, loadFloatPos, placeFloatWindow, setFloatOpen, useFloatOpen,
 } from '../../lib/floatHenry';
-import { consumeFloatChat, consumeFloatClose, consumeFloatReady } from '../../lib/voiceHandoff';
+import { consumeAnyFloatReady, consumeFloatChat, consumeFloatClose, consumeFloatReady } from '../../lib/voiceHandoff';
 import { setFloatActive, useFloatActive, useWorldPanelOpen } from '../../lib/floatHenryState';
 import { toast } from '../../lib/notifications';
 
@@ -22,7 +23,17 @@ let mountedReadyToken: string | null = null;
 let cancelExit: (() => void) | null = null;
 const EXIT_MS = 190;
 const SETTLE_MS = 300;
+/** Bounded wait for World to report its panel when the owner is landing in World. */
+const WORLD_HOLD_MS = 3000;
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+/** Reveal the (already created) widget: it takes clicks again and plays its enter. */
+async function revealWidget(win?: { setIgnoreCursorEvents: (v: boolean) => Promise<void> } | null): Promise<void> {
+  const target = win ?? await (await import('@tauri-apps/api/webviewWindow')).WebviewWindow.getByLabel(FLOAT_LABEL);
+  await target?.setIgnoreCursorEvents(false).catch(() => undefined);
+  const { emit } = await import('@tauri-apps/api/event');
+  await emit('henry-float-enter').catch(() => undefined);
+}
 
 async function openWidget(stillWanted: () => boolean): Promise<void> {
   const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
@@ -31,8 +42,7 @@ async function openWidget(stillWanted: () => boolean): Promise<void> {
     if (mountedReadyToken) {
       // Created earlier in this session: bring it back, no rebuild or reload.
       if (!stillWanted()) return;
-      const { emit } = await import('@tauri-apps/api/event');
-      await emit('henry-float-enter').catch(() => undefined);
+      await revealWidget(existing);
       await existing.show();
       return;
     }
@@ -74,6 +84,9 @@ async function openWidget(stillWanted: () => boolean): Promise<void> {
     await win.close().catch(() => undefined);
     throw error;
   }
+  // Until revealed the transparent window must not swallow clicks meant for
+  // the apps beneath it.
+  await win.setIgnoreCursorEvents(true).catch(() => undefined);
   // Native creation only means a blank webview exists. The widget keeps itself
   // invisible and announces this token once its first frame is drawn (or its
   // fallback is ready), so the owner never sees an empty window.
@@ -84,10 +97,7 @@ async function openWidget(stillWanted: () => boolean): Promise<void> {
       // The widget is ready but still invisible. Reveal it only if the owner
       // still wants it now; otherwise it stays unrevealed and the controller's
       // pending close hides the native window, unseen.
-      if (stillWanted()) {
-        const { emit } = await import('@tauri-apps/api/event');
-        await emit('henry-float-enter').catch(() => undefined);
-      }
+      if (stillWanted()) await revealWidget(win);
       return;
     }
     await new Promise(resolve => window.setTimeout(resolve, 75));
@@ -105,6 +115,8 @@ async function closeWidget(): Promise<void> {
   // reopens during the exit the wait ends early and the window stays up.
   const { emit } = await import('@tauri-apps/api/event');
   await emit('henry-float-exit').catch(() => undefined);
+  // A chat request sent just before hiding must not replay on the next show.
+  consumeFloatChat();
   const interrupted = await new Promise<boolean>(resolve => {
     const timer = window.setTimeout(() => { cancelExit = null; resolve(false); }, EXIT_MS);
     cancelExit = () => { window.clearTimeout(timer); cancelExit = null; resolve(true); };
@@ -143,13 +155,24 @@ export function FloatHenryHost() {
   // owner lands in World before anything shows (and the avatar never flashes
   // in and out on launch). A short settle lets World report its panel.
   const workspacesLoaded = useCommandCenter(s => s.workspacesLoaded);
+  const landsInWorld = useCommandCenter(s => {
+    const ws = s.workspaces.find(w => w.id === s.activeWorkspaceId);
+    return getOpenOnLaunch() === 'world' || (!!ws && primaryToolType(ws.layoutJson) === 'world');
+  });
   const [settled, setSettled] = useState(false);
+  // Landing in World: treat World as open until ForumView/WorldView reports
+  // (it fades in later than the first frame), with a bounded fallback.
+  const holdForWorld = useRef(false);
   useEffect(() => {
     if (!workspacesLoaded) return;
-    const id = window.setTimeout(() => setSettled(true), SETTLE_MS);
+    holdForWorld.current = landsInWorld;
+    const id = window.setTimeout(() => setSettled(true), landsInWorld ? WORLD_HOLD_MS : SETTLE_MS);
     return () => window.clearTimeout(id);
-  }, [workspacesLoaded]);
+  }, [workspacesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (holdForWorld.current && worldPanel) setSettled(true); }, [worldPanel]);
   const wanted = settled && floatWanted(open, worldPanel);
+  const wantedNow = useRef(false);
+  wantedNow.current = wanted;
   useEffect(() => {
     if (!isTauri()) return;
     if (wanted) cancelExit?.();
@@ -165,6 +188,9 @@ export function FloatHenryHost() {
   useEffect(() => {
     if (!widgetUp) return;
     const drain = () => {
+      // A widget that reloaded (or lost its enter) announces ready again:
+      // answer while the avatar is wanted and visible.
+      if (consumeAnyFloatReady() && wantedNow.current) void revealWidget();
       if (consumeFloatClose()) setFloatOpen(false);
       if (!consumeFloatChat()) return;
       // Bring Permagent forward to text chat. A FAULTED voice orb is exited

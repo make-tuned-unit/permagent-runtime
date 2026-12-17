@@ -4,9 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { VoicePresence } from './VoicePresence';
 import { useCommandCenter } from '../../lib/store';
-import { setWorldPanelOpen } from '../../lib/floatHenryState';
 
-const worldTok = Symbol('world');
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
@@ -14,15 +12,15 @@ const controls = { setHandsFree: vi.fn(async () => {}), deactivate: vi.fn(), int
 const setEngine = (state: string) => useCommandCenter.setState({ voiceEngine: { state, handsFree: true, error: null, ...controls } as never });
 const presence = (e: Parameters<ReturnType<typeof useCommandCenter.getState>['dispatchVoicePresence']>[0]) =>
   act(() => { useCommandCenter.getState().dispatchVoicePresence(e); });
-const goAway = () => { act(() => setWorldPanelOpen(worldTok, false)); presence({ type: 'depart', direction: 'right', fadeOnly: false, now: 1 }); presence({ type: 'departed' }); };
+const goAway = () => { act(() => { useCommandCenter.setState({ worldConversationActive: false }); }); presence({ type: 'depart', direction: 'right', fadeOnly: false, now: 1 }); presence({ type: 'departed' }); };
 
 beforeEach(() => {
   Object.values(controls).forEach(fn => fn.mockClear());
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  act(() => { setWorldPanelOpen(worldTok, true); root.render(<VoicePresence />); }); // seated in World
+  act(() => { useCommandCenter.setState({ worldConversationActive: true }); root.render(<VoicePresence />); }); // seated at the World table
 });
 afterEach(() => {
-  act(() => { root.unmount(); setWorldPanelOpen(worldTok, false); }); host.remove();
+  act(() => root.unmount()); host.remove();
   useCommandCenter.setState({ voiceEngine: null, voiceConversation: null, worldConversationActive: false, chatDockOpen: false });
   useCommandCenter.getState().dispatchVoicePresence({ type: 'reset' });
 });

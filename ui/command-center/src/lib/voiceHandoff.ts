@@ -150,6 +150,18 @@ export function consumeFloatReady(token: string): boolean {
   } catch { return false; }
 }
 
+/** Consume a fresh readiness announcement from ANY open attempt (a widget that reloaded asks to be revealed again). */
+export function consumeAnyFloatReady(): string | null {
+  try {
+    const raw = localStorage.getItem(FLOAT_READY_KEY);
+    if (!raw) return null;
+    const ready = JSON.parse(raw) as { token?: string; at?: number };
+    localStorage.removeItem(FLOAT_READY_KEY);
+    if (typeof ready.token !== 'string' || typeof ready.at !== 'number' || Date.now() - ready.at > CMD_FRESH_MS) return null;
+    return ready.token;
+  } catch { return null; }
+}
+
 /** Read any active microphone fault relayed by VoiceHost (`permagent-voice-verdict`)
  *  without importing the full voice engine into the lightweight float bundle. */
 export function readFloatVoiceError(): string | null {
