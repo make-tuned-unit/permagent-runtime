@@ -266,6 +266,9 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
     "list_meetings",
     "get_meeting",
     "list_follow_ups",
+    // traffic: how it is doing and why it moved (read-only; may ask the daemon
+    // for one bounded refresh of the site's analytics)
+    "analytics_explain_change",
     // scratch list + the one web read a quick factual question needs
     "todo_write",
     "read_webpage",

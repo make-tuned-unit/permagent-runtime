@@ -536,7 +536,7 @@ fn parse_window(raw: Option<&str>, default_days: u32) -> Result<(AnalyticsWindow
     }
 }
 
-async fn resolve_project(
+pub(crate) async fn resolve_project(
     pool: &Pool<Sqlite>,
     scope: &str,
 ) -> std::result::Result<projects::Project, String> {
@@ -2212,6 +2212,38 @@ impl AppPerceptionClient {
         })
     }
 
+    /// `analytics_explain_change`: why did traffic move? See
+    /// [`crate::analytics_explain`] for the method and the freshness rules.
+    async fn handle_explain_change(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> std::result::Result<CallToolResult, String> {
+        let args: crate::analytics_explain::ExplainChangeArgs = arguments
+            .map(|obj| serde_json::from_value(Value::Object(obj)))
+            .transpose()
+            .map_err(|e| format!("Invalid arguments: {e}"))?
+            .ok_or_else(|| "Missing arguments".to_string())?;
+        if args.project.trim().is_empty() {
+            return Err("Say which project: its name, slug, or id.".to_string());
+        }
+        let pool = self
+            .context
+            .session_manager
+            .pool_clone()
+            .await
+            .map_err(|e| format!("Could not open the local app database: {e}"))?;
+        let project = resolve_project(&pool, args.project.trim()).await?;
+        let ctx = crate::analytics_explain::ExplainContext {
+            now: chrono::Utc::now(),
+            instant: std::time::Instant::now(),
+            service: crate::analytics_explain::global_drain_service(),
+            gate: crate::analytics_explain::global_gate(),
+            drain_wait: crate::analytics_explain::DRAIN_WAIT,
+        };
+        let text = crate::analytics_explain::explain_change(&pool, project, &args, &ctx).await?;
+        Ok(CallToolResult::success(vec![Content::text(text)]))
+    }
+
     async fn handle_observe(
         &self,
         arguments: Option<JsonObject>,
@@ -2273,8 +2305,40 @@ impl AppPerceptionClient {
         Ok(result)
     }
 
+    /// The tool definition for `analytics_explain_change`.
+    pub(crate) fn explain_change_tool() -> Tool {
+        let mut tool = Tool::new(
+            "analytics_explain_change".to_string(),
+            "Answer \"how is traffic on my project, and why did it change?\" in one call, \
+             from the user's own first-party analytics on this machine. Use it for any question \
+             about traffic, visitors, pageviews, signups or conversions, and for \"why did X drop\", \
+             \"why is X up\" or \"what changed\". It refreshes stale data itself (a pull is \
+             capped at once per five minutes per project), finds the day the level shifted, \
+             compares the 7 days before with the days after, and reports the daily series, the \
+             change and when it started, the biggest movers by source (search engines, direct, \
+             social, AI assistants, other sites, campaigns), site section, country and page, \
+             and whether bots moved too. Humans only; bots are reported separately. Read-only; \
+             about 1.5 KB of plain text, safe to read aloud. Do NOT say analytics are \
+             unavailable or search memory for traffic notes before calling this. \
+             `project` is a name, slug or id. `metric` is pageviews (default), visitors, or an \
+             exact event name such as signup. Give the four period dates (UTC, YYYY-MM-DD) only \
+             when the user names the periods to compare. For plain totals or top pages over a \
+             window use observe_app surface analytics instead."
+                .to_string(),
+            schema::<crate::analytics_explain::ExplainChangeArgs>(),
+        );
+        tool.annotations = Some(rmcp::model::ToolAnnotations::from_raw(
+            Some("Explain a traffic change".to_string()),
+            Some(true),
+            Some(false),
+            Some(true),
+            Some(false),
+        ));
+        tool
+    }
+
     pub(crate) fn get_tools() -> Vec<Tool> {
-        vec![Tool::new(
+        vec![Self::explain_change_tool(), Tool::new(
             "observe_app".to_string(),
             "Read aggregate state from the data behind the Permagent app. Call this directly \
              when asked about analytics, projects, people, meetings, goals/cards, spend, sessions, growth \
@@ -2308,7 +2372,10 @@ impl AppPerceptionClient {
              requires a project scope. window supports 7d, 30d, 90d, 365d, or all. \
              The analytics surface returns window totals AND a per-day series (`daily`), so \
              answer day-level questions — which day dipped, whether a campaign spiked — from \
-             that series rather than declining for lack of granularity. \
+             that series rather than declining for lack of granularity. For \"why did traffic \
+             drop or grow\", \"how is traffic\", visitors or signups, call \
+             analytics_explain_change instead: it refreshes stale data and breaks the change \
+             down by source, section and country in one step. \
              brain reports memory counts, recall health, and librarian schedule/phase — never \
              memory contents. build reports coding-session aggregates and browser bookmarks \
              (hosts only). world reports the worker roster and availability. settings reports \
@@ -2346,6 +2413,7 @@ impl McpClientTrait for AppPerceptionClient {
     ) -> std::result::Result<CallToolResult, Error> {
         let result = match name {
             "observe_app" => self.handle_observe(arguments).await,
+            "analytics_explain_change" => self.handle_explain_change(arguments).await,
             _ => Err(format!("Unknown tool: {name}")),
         };
         match result {

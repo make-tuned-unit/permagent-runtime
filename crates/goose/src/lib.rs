@@ -11,6 +11,7 @@ pub mod activity_journal;
 pub mod after_turn;
 pub mod agent_health;
 pub mod agents;
+pub mod analytics_explain;
 pub mod app_catalog;
 pub mod app_views;
 pub mod attachments;
