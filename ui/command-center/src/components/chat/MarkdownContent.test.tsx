@@ -128,3 +128,30 @@ describe('untrusted', () => {
     expect(el.querySelector('li')?.style.whiteSpace).toBe('pre-line');
   });
 });
+
+describe('inline code in a narrow chat', () => {
+  const PATH = '/Users/j/Documents/dev/picker/pre_surge_scanner/.venv/bin/python';
+
+  it('prefers to break after / _ - . and no longer breaks anywhere ("/Use" then "rs/j")', () => {
+    const code = render('Run `' + PATH + '` now').querySelector('code')!;
+    expect(code.style.wordBreak).toBe('normal');
+    expect(code.style.overflowWrap).toBe('anywhere'); // mid-word only when one part is wider than the line
+    // A break opportunity after every slash and between the parts of a name.
+    expect(code.querySelectorAll('wbr').length).toBeGreaterThanOrEqual(8);
+    const html = code.innerHTML;
+    expect(html).toContain('Users/<wbr>');
+    expect(html).toContain('pre_<wbr>surge_<wbr>scanner');
+    expect(html).toContain('/<wbr>.venv');
+  });
+
+  it('copying gives the exact original string: the break hints add no characters', () => {
+    const code = render('`' + PATH + '`').querySelector('code')!;
+    expect(code.textContent).toBe(PATH);
+  });
+
+  it('leaves short and plain inline code alone', () => {
+    const code = render('`npm`').querySelector('code')!;
+    expect(code.querySelectorAll('wbr')).toHaveLength(0);
+    expect(code.textContent).toBe('npm');
+  });
+});

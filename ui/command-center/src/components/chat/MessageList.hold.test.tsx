@@ -153,6 +153,64 @@ describe('when the turn ends', () => {
   });
 });
 
+describe('scrolling when the answer arrives', () => {
+  /** jsdom has no layout: give the scroller and the answer row real numbers. */
+  function layout(answerHeight: number) {
+    const el = container.querySelector('[data-testid="message-scroller"]') as HTMLElement;
+    const sc = { top: 1200, writes: [] as number[] };
+    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => sc.top, set: (v: number) => { sc.top = v; sc.writes.push(v); } });
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => 3000 });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 500 });
+    el.getBoundingClientRect = () => ({ top: 100, height: 500 } as DOMRect);
+    const proto = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return this.getAttribute('data-message-id') === 'live' ? ({ top: 800, height: answerHeight } as DOMRect) : proto.call(this);
+    };
+    return { el, sc, restore: () => { HTMLElement.prototype.getBoundingClientRect = proto; } };
+  }
+  const finishTurn = () => act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); });
+  const rehydrate = () => act(async () => { store.setState({ chatHistoryLoaded: false }); });
+  const rehydrated = () => act(async () => { store.setState({ chatHistoryLoaded: true }); });
+
+  it('an answer taller than the visible area is shown from its beginning and stays there through the rehydrate', async () => {
+    await mount(toolTurn());
+    const { sc, restore } = layout(1400);
+    try {
+      await finishTurn();
+      expect(sc.writes.at(-1)).toBe(1200 + (800 - 100) - space.sm);
+      const placed = sc.top;
+      await rehydrate(); await rehydrated();
+      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      expect(sc.top).toBe(placed);
+    } finally { restore(); }
+  });
+
+  it('a short answer is left to the ordinary pin to the bottom', async () => {
+    await mount(toolTurn());
+    const { sc, restore } = layout(120);
+    try {
+      await finishTurn();
+      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      expect(sc.writes.at(-1)).toBe(3000 - 500);
+    } finally { restore(); }
+  });
+
+  it('a reader who scrolled up is not moved', async () => {
+    await mount(toolTurn());
+    const { el, sc, restore } = layout(1400);
+    try {
+      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      sc.top = 100; // the reader's own scroll, far from the end
+      await act(async () => { el.dispatchEvent(new Event('scroll')); });
+      sc.writes.length = 0;
+      await finishTurn();
+      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      expect(sc.writes).toEqual([]);
+      expect(sc.top).toBe(100);
+    } finally { restore(); }
+  });
+});
+
 describe('answerRevealTop', () => {
   const box = { scrollTop: 900, clientHeight: 500, scrollerTop: 100 };
   it('puts the start of a tall answer at the top of the visible area', () => {
