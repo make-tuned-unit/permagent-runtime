@@ -215,12 +215,17 @@ export function GrowAnalytics({
   // again every 5 s, for at most 2 minutes, until it is done. The figures are
   // replaced in place; nothing else on the screen moves.
   const fpServerRefreshing = !!fpStats?.refreshing;
+  // Past the limit the page has stopped asking: the panel says "Refresh to
+  // update" instead of claiming the figures are about to change.
+  const [fpPollExhausted, setFpPollExhausted] = useState(false);
   useEffect(() => {
+    setFpPollExhausted(false);
     if (!fpServerRefreshing) return;
     const startedAt = Date.now();
     const timer = setInterval(() => {
       if (Date.now() - startedAt >= FP_REFRESH_POLL_LIMIT_MS) {
         clearInterval(timer);
+        setFpPollExhausted(true);
         return;
       }
       loadFpStats(project.id, false, false, true);
@@ -363,6 +368,7 @@ export function GrowAnalytics({
       projectId={project.id}
       stats={fpStats}
       statsState={fpRefreshing ? 'loading' : fpState}
+      pollExhausted={fpPollExhausted}
       onRefresh={(opts) => loadFpStats(project.id, !opts?.poll, !opts?.poll)}
     />
   );

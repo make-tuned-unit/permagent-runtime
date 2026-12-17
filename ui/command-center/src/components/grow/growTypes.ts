@@ -122,6 +122,9 @@ export interface FirstPartyStats {
   /** True when an older computation was served while a newer one runs: the
    *  figures will move, so the panel says so and asks again. */
   refreshing?: boolean;
+  /** When the last background refresh failed (RFC 3339); set only while an
+   *  older computation is being shown because of it. */
+  refreshError?: string | null;
   enabled: boolean;
   receiving: boolean;
   periodDays: number;
@@ -138,7 +141,8 @@ export interface FirstPartyStats {
   signedUpUsers?: number | null;
   /** The event the count came from, so the tile can name its own source. */
   signupEventName?: string | null;
-  eventsLast5m: number;
+  /** Null when the live read failed: unknown, not zero. */
+  eventsLast5m: number | null;
   botsExcluded: number;
   includingBots: boolean;
   /** When the drain loop last completed a pass — the staleness signal. */

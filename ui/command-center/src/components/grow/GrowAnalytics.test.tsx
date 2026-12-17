@@ -486,6 +486,87 @@ describe('GrowAnalytics - first-party stats request discipline', () => {
       }
     });
 
+    it('polls never ask for a fresh computation, never replace a request in flight, and stay quiet', async () => {
+      vi.useFakeTimers();
+      try {
+        const signals: AbortSignal[] = [];
+        let n = 0;
+        apiFetch.mockImplementation((url: string, options?: RequestInit) => {
+          if (url.includes('/analytics/first_party/stats')) {
+            n += 1;
+            if (n === 1) return Promise.resolve({ ...base, refreshing: true });
+            if (options?.signal) signals.push(options.signal);
+            return new Promise(() => {}); // a slow poll that never answers
+          }
+          if (url.endsWith('/analytics/first_party')) return Promise.resolve({ enabled: true, snippet: '', agentPrompt: '' });
+          if (url.includes('/analytics/first_party/step_options')) return Promise.resolve({ events: [], paths: [], periodDays: 30, includingBots: false });
+          if (url.includes('/analytics/connection')) return Promise.resolve({ connected: false });
+          return Promise.resolve({});
+        });
+        await act(async () => { root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        const state = () => container.querySelector('[data-stats-state]')?.getAttribute('data-stats-state');
+        expect(state()).toBe('ready');
+        await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+        // The first poll is in flight; quiet means the panel is not told it is loading.
+        expect(statsCalls()).toHaveLength(2);
+        expect(state()).toBe('ready');
+        // Later polls neither stack on it nor abort it.
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+        expect(statsCalls()).toHaveLength(2);
+        expect(signals[0].aborted).toBe(false);
+        // And none of them asked for a fresh computation.
+        expect(statsCalls().every(([u]) => !String(u).includes('fresh=1'))).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('after two minutes of asking, stops claiming the figures are refreshing', async () => {
+      vi.useFakeTimers();
+      try {
+        mockStats(() => ({ ...base, refreshing: true }));
+        await act(async () => { root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(container.textContent).toContain('refreshing…');
+        await act(async () => { await vi.advanceTimersByTimeAsync(70_000); });
+        expect(container.textContent).not.toContain('refreshing…');
+        expect(container.textContent).toContain('Refresh to update');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a failure outranks "refreshing", and Retry asks for a fresh computation', async () => {
+      let n = 0;
+      apiFetch.mockImplementation((url: string) => {
+        if (url.includes('/analytics/first_party/stats')) {
+          n += 1;
+          return n === 1 ? Promise.reject(new Error('boom')) : Promise.resolve({ ...base, refreshing: false });
+        }
+        if (url.endsWith('/analytics/first_party')) return Promise.resolve({ enabled: true, snippet: '', agentPrompt: '' });
+        if (url.includes('/analytics/first_party/step_options')) return Promise.resolve({ events: [], paths: [], periodDays: 30, includingBots: false });
+        if (url.includes('/analytics/connection')) return Promise.resolve({ connected: false });
+        return Promise.resolve({});
+      });
+      await act(async () => { root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />); });
+      await flush();
+      const retry = Array.from(container.querySelectorAll('button')).find((b) => /retry analytics/i.test(b.textContent ?? ''));
+      expect(retry, 'Retry analytics button').toBeTruthy();
+      expect(String(statsCalls()[0][0])).not.toContain('fresh=1');
+      await act(async () => { retry!.click(); });
+      await flush();
+      expect(String(statsCalls()[1][0])).toContain('?fresh=1');
+    });
+
+    it('says when the server\'s last background refresh failed, ahead of "refreshing…"', async () => {
+      mockStats(() => ({ ...base, refreshing: true, refreshError: '2026-12-17T15:41:00Z' }));
+      await act(async () => { root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />); });
+      await flush();
+      expect(container.textContent).toContain('refresh failed');
+      expect(container.textContent).not.toContain('refreshing…');
+    });
+
     it('the first load answers from the server cache; the Refresh button asks for a fresh computation', async () => {
       mockStats(() => ({ ...base, refreshing: false }));
       await act(async () => { root.render(<GrowAnalytics project={project} posts={[]} colors={colors} />); });
