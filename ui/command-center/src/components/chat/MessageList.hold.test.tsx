@@ -284,38 +284,72 @@ describe('scrolling when the answer arrives', () => {
   });
 });
 
-describe('a reader whose scroll event has not arrived yet', () => {
-  // A browser delivers the scroll event a frame after the reader moved. If the
-  // Finish lands in between, the reveal must read the live position, not the
-  // flag the event would have cleared.
-  it('is not moved by the reveal', async () => {
+describe('the reveal reads the live scroll position', () => {
+  // A browser delivers the reader's scroll event a frame after they moved, and
+  // pulls scrollTop itself when the scroll range shrinks. Neither may be confused
+  // with the other when the answer lands before our next pin.
+  const pill = () => container.textContent?.includes('Jump to latest') ?? false;
+  async function scene(opts: { answerHeight: number; after: { scrollHeight: number; clientHeight: number; scrollTop: number } }) {
     const frames = new Map<number, FrameRequestCallback>();
     let id = 0;
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.set(++id, cb); return id; });
     vi.stubGlobal('cancelAnimationFrame', (n: number) => { frames.delete(n); });
     await mount(toolTurn());
     const el = container.querySelector('[data-testid="message-scroller"]') as HTMLElement;
-    const sc = { top: 1200, writes: [] as number[] };
-    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => sc.top, set: (v: number) => { sc.top = v; sc.writes.push(v); } });
-    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => 3000 });
-    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 500 });
-    el.getBoundingClientRect = () => ({ top: 100, height: 500 } as DOMRect);
+    const box = { top: 1200, scrollHeight: 3000, clientHeight: 500, writes: [] as number[] };
+    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => box.top, set: (v: number) => { box.top = v; box.writes.push(v); } });
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => box.scrollHeight });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => box.clientHeight });
+    el.getBoundingClientRect = () => ({ top: 100, height: box.clientHeight } as DOMRect);
     const proto = HTMLElement.prototype.getBoundingClientRect;
+    // The answer starts 700 below the scroller's top, or just inside the box once it has shrunk.
+    let answerTop = 800;
     HTMLElement.prototype.getBoundingClientRect = function () {
-      return this.getAttribute('data-message-id') === 'live' ? ({ top: 800, height: 1400 } as DOMRect) : proto.call(this);
+      return this.getAttribute('data-message-id') === 'live' ? ({ top: answerTop, height: opts.answerHeight } as DOMRect) : proto.call(this);
     };
+    const flush = () => act(async () => { while (frames.size) { const [k, cb] = [...frames][0]; frames.delete(k); cb(0); } });
+    await flush(); // our own pin
+    expect(box.top).toBe(3000 - 500);
+    box.writes.length = 0;
+    return {
+      el, box, flush, restore: () => { HTMLElement.prototype.getBoundingClientRect = proto; },
+      change: (top: number) => { Object.assign(box, opts.after, { top: opts.after.scrollTop }); answerTop = top; },
+      finish: () => act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); }),
+    };
+  }
+
+  it('a reader who moved up, scroll event not yet delivered, is not moved by the reveal', async () => {
+    const t = await scene({ answerHeight: 1400, after: { scrollHeight: 3000, clientHeight: 500, scrollTop: 100 } });
     try {
-      await act(async () => { while (frames.size) { const [k, cb] = [...frames][0]; frames.delete(k); cb(0); } }); // our own pin
-      expect(sc.top).toBe(3000 - 500);
-      sc.writes.length = 0;
-      sc.top = 100; // the reader moved; no scroll event yet
-      await act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); });
-      expect(sc.writes).toEqual([]);
-      expect(sc.top).toBe(100);
-      expect(container.textContent).toContain('first scan is queued'); // the answer is shown, just not scrolled to
-      await act(async () => { el.dispatchEvent(new Event('scroll')); }); // the late event agrees
-      expect(sc.writes).toEqual([]);
-    } finally { HTMLElement.prototype.getBoundingClientRect = proto; }
+      t.change(800); // the answer is far below the visible area
+      await t.finish();
+      expect(t.box.writes).toEqual([]);
+      expect(t.box.top).toBe(100);
+      expect(container.textContent).toContain('first scan is queued');
+      await act(async () => { t.el.dispatchEvent(new Event('scroll')); }); // the late event agrees
+      expect(t.box.writes).toEqual([]);
+    } finally { t.restore(); }
+  });
+
+  it('content that got 200px shorter pulls scrollTop down: a short answer is still pinned into view, no pill', async () => {
+    const t = await scene({ answerHeight: 120, after: { scrollHeight: 2920, clientHeight: 500, scrollTop: 2300 } }); // 200px shorter, plus the 120px answer
+    try {
+      t.change(500); // inside the visible area
+      await t.finish();
+      await t.flush();
+      expect(pill()).toBe(false);
+      expect(t.box.top).toBe(2920 - 500); // pinned to the new bottom
+    } finally { t.restore(); }
+  });
+
+  it('a scroller 100px taller pulls scrollTop down: a tall answer is still shown from its beginning', async () => {
+    const t = await scene({ answerHeight: 1400, after: { scrollHeight: 4400, clientHeight: 600, scrollTop: 2400 } }); // taller box, plus the 1400px answer
+    try {
+      t.change(500);
+      await t.finish();
+      expect(t.box.writes.length).toBeGreaterThan(0); // the reveal ran
+      expect(t.box.top).toBe(2400 + (500 - 100) - space.sm);
+    } finally { t.restore(); }
   });
 });
 

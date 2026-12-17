@@ -307,23 +307,26 @@ export function MessageList() {
     const el = scrollRef.current;
     const content = contentRef.current;
     if (!el || !content || !autoScrollRef.current) return;
+    const target = [...content.querySelectorAll<HTMLElement>('[data-message-id]')]
+      .find(node => fresh.includes(node.dataset.messageId ?? ''));
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const scrollerTop = el.getBoundingClientRect().top;
     // The reader may have scrolled up and the Finish landed before their scroll
-    // event did (browsers deliver it a frame late). Read the live position: above
-    // our last pin and away from the bottom is the reader, so leave them be.
+    // event did (browsers deliver it a frame late). Above our last pin AND the
+    // answer starting well below the visible area is the reader. A scrollTop
+    // pulled down by the browser when the range shrank leaves the answer in
+    // view, so it is not mistaken for them.
     const pinned = lastPinTop.current;
-    if (pinned !== null && el.scrollTop < pinned - 1 && !isAtBottom(el)) {
+    if (pinned !== null && el.scrollTop < pinned - 1 && rect.top - scrollerTop > el.clientHeight + BOTTOM_SLACK_PX) {
       autoScrollRef.current = false;
       setAutoScroll(false);
       setShowJump(true);
       return;
     }
-    const target = [...content.querySelectorAll<HTMLElement>('[data-message-id]')]
-      .find(node => fresh.includes(node.dataset.messageId ?? ''));
-    if (!target) return;
-    const rect = target.getBoundingClientRect();
     const top = answerRevealTop({
       scrollTop: el.scrollTop, clientHeight: el.clientHeight,
-      scrollerTop: el.getBoundingClientRect().top, answerTop: rect.top, answerHeight: rect.height,
+      scrollerTop, answerTop: rect.top, answerHeight: rect.height,
     });
     if (top === null) return;
     if (pinFrame.current !== null) { cancelAnimationFrame(pinFrame.current); pinFrame.current = null; }
