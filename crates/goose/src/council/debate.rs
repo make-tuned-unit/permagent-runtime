@@ -12,9 +12,10 @@ use crate::conversation::message::Message;
 use crate::model::ModelConfig;
 use crate::providers::base::Provider;
 use crate::providers::base::ProviderUsage;
-use crate::providers::canonical::{
-    cache_savings_of, cost_breakdown, maybe_get_pricing, worst_case_pricing,
+use crate::providers::canonical::published_prices::{
+    cache_savings_usd, exact_settlement, published_pricing_upper_bound,
 };
+use crate::providers::canonical::{cost_breakdown, maybe_get_pricing, worst_case_pricing};
 use crate::providers::RetryConfig;
 use crate::session::{budget_task_id, CostLedgerRow, CostTier, Session, SessionManager};
 
@@ -30,11 +31,13 @@ fn council_ledger_row(
     // builder until the two paths can share one constructor without widening
     // this Council slice. Keep attribution and pricing fields in lockstep.
     let pricing = maybe_get_pricing(provider, model);
-    let breakdown = pricing
-        .as_ref()
-        .and_then(|p| cost_breakdown(&usage.usage, p));
+    let breakdown = exact_settlement(provider, model, &usage.usage, pricing.as_ref());
+    // Same fallback order as the main ledger: the model's published upper
+    // bound (Haiku 5.5 with incomplete usage), else the provider worst case.
     let estimated = if cost_tier.is_chargeable() && breakdown.is_none() {
-        worst_case_pricing(provider).and_then(|p| cost_breakdown(&usage.usage, &p))
+        published_pricing_upper_bound(provider, model)
+            .or_else(|| worst_case_pricing(provider))
+            .and_then(|p| cost_breakdown(&usage.usage, &p))
     } else {
         None
     };
@@ -93,10 +96,7 @@ fn council_ledger_row(
         cache_write_cost,
         cost_usd,
         cache_savings_usd: if cost_tier.is_chargeable() {
-            pricing
-                .as_ref()
-                .map(|p| cache_savings_of(&usage.usage, p))
-                .unwrap_or(0.0)
+            cache_savings_usd(provider, model, &usage.usage, pricing.as_ref())
         } else {
             0.0
         },
@@ -1797,6 +1797,49 @@ mod tests {
                     .unwrap();
             assert_eq!(stored_tier, tier.as_str());
         }
+    }
+
+    /// Haiku 5.5 (the owner's chair) settles through the same exact / upper
+    /// bound path as the main ledger, not the provider's worst case.
+    #[tokio::test]
+    async fn council_row_settles_haiku_55_like_the_main_ledger() {
+        let (_temp, _manager, session) = test_session().await;
+        let row = |usage: crate::providers::base::Usage| {
+            let provider_usage = ProviderUsage::new("claude-haiku-5-5".to_string(), usage)
+                .with_invocation_id("council-call".to_string());
+            council_ledger_row(
+                &session,
+                &session.id,
+                "anthropic",
+                "claude-haiku-5-5",
+                CostTier::PaidApi,
+                &provider_usage,
+            )
+            .unwrap()
+        };
+        let complete = row(
+            crate::providers::base::Usage::new(Some(2_000), Some(1_000), None)
+                .with_cache_tokens(Some(0), Some(0)),
+        );
+        assert!(!complete.is_estimated);
+        assert!(
+            (complete.cost_usd - 0.0007).abs() < 1e-12,
+            "{}",
+            complete.cost_usd
+        );
+        // No cache counts: not exact, but the published upper bound, never the
+        // provider's worst case.
+        let incomplete = row(crate::providers::base::Usage::new(
+            Some(2_000),
+            Some(1_000),
+            None,
+        ));
+        assert!(incomplete.is_estimated);
+        assert!(
+            (incomplete.cost_usd - 0.0035).abs() < 1e-12,
+            "{}",
+            incomplete.cost_usd
+        );
     }
 
     fn member(p: &str) -> Member {

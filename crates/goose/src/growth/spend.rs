@@ -15,6 +15,9 @@
 //! a missing price can only make the cap fire early, never late.
 
 use crate::providers::base::Usage;
+use crate::providers::canonical::published_prices::{
+    exact_settlement, published_pricing_upper_bound,
+};
 use crate::providers::canonical::{cost_of, maybe_get_pricing, worst_case_pricing, Pricing};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -31,6 +34,15 @@ pub struct Rate {
 /// `None` only when nothing at all is priced for the provider — such a call
 /// cannot be bounded and is refused.
 pub fn rate_for(provider: &str, model: &str) -> Option<Rate> {
+    // A model whose bill depends on the prompt tier and cache TTL (Haiku 5.5)
+    // is planned at its published upper bound, not the provider's worst case;
+    // its settlement below is exact when the usage is complete.
+    if let Some(pricing) = published_pricing_upper_bound(provider, model) {
+        return Some(Rate {
+            pricing,
+            exact: false,
+        });
+    }
     if let Some(pricing) = maybe_get_pricing(provider, model) {
         if pricing.input.is_some() && pricing.output.is_some() {
             return Some(Rate {
@@ -181,8 +193,16 @@ impl SpendMeter {
     /// with no token counts at all is charged at the hold, as unknown.
     pub fn settle(&self, hold: Hold, usage: &Usage) -> f64 {
         let has_usage = usage.input_tokens.is_some() || usage.output_tokens.is_some();
+        let mut exact_price = false;
         let cost = if has_usage {
-            cost_of(usage, &hold.rate.pricing).unwrap_or(hold.usd)
+            let published = maybe_get_pricing(&hold.provider, &hold.model);
+            match exact_settlement(&hold.provider, &hold.model, usage, published.as_ref()) {
+                Some(b) => {
+                    exact_price = true;
+                    b.total_cost
+                }
+                None => cost_of(usage, &hold.rate.pricing).unwrap_or(hold.usd),
+            }
         } else {
             hold.usd
         };
@@ -198,7 +218,7 @@ impl SpendMeter {
             cost_usd: cost,
             held_usd: hold.usd,
             status: if has_usage { "ok" } else { "failed" }.to_string(),
-            estimated_price: !hold.rate.exact,
+            estimated_price: !hold.rate.exact && !exact_price,
         });
         cost
     }
@@ -223,6 +243,23 @@ mod tests {
         assert!(rate.exact, "Opus 5.5 carries its own published price");
         assert_eq!(rate.pricing.input, Some(4.0));
         assert_eq!(rate.pricing.output, Some(20.0));
+    }
+
+    #[test]
+    fn haiku_55_is_planned_at_its_upper_bound_and_settles_exactly() {
+        let rate = rate_for("anthropic", "claude-haiku-5-5").expect("priced");
+        assert!(!rate.exact);
+        assert_eq!(rate.pricing.output, Some(2.50));
+        let meter = SpendMeter::new(1.0);
+        let hold = meter
+            .hold("chair", "anthropic", "claude-haiku-5-5", 3_000, 2_000)
+            .unwrap();
+        assert!(hold.usd < 0.01, "held at the Haiku bound, not a worst case");
+        let complete =
+            Usage::new(Some(2_000), Some(1_000), None).with_cache_tokens(Some(0), Some(0));
+        let cost = meter.settle(hold, &complete);
+        assert!((cost - 0.0007).abs() < 1e-12, "{cost}");
+        assert!(!meter.calls()[0].estimated_price);
     }
 
     #[test]

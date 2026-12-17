@@ -19,11 +19,11 @@ use crate::cost_router::cache::SystemPromptParts;
 use crate::providers::base::stream_from_single_message;
 use crate::providers::base::{MessageStream, Provider, ProviderUsage};
 use crate::providers::canonical::published_prices::{
-    published_exact_settlement, published_pricing_upper_bound,
+    cache_savings_usd as exact_cache_savings_usd, exact_settlement, published_pricing_upper_bound,
 };
 use crate::providers::canonical::{
-    cache_hit_rate_of, cache_savings_of, canonical_name, cost_breakdown, maybe_get_pricing,
-    offpeak_factor_at, worst_case_pricing,
+    cache_hit_rate_of, canonical_name, cost_breakdown, maybe_get_pricing, offpeak_factor_at,
+    worst_case_pricing,
 };
 use crate::providers::errors::ProviderError;
 use crate::providers::toolshim::{
@@ -2044,13 +2044,9 @@ pub(crate) async fn record_provider_usage(
     // `Pricing` cannot express, so it settles through its own exact function
     // when the usage is complete. Incomplete usage falls through to the
     // upper-bound estimate below, still marked `is_estimated`.
-    let exact_published = provider
+    let breakdown = provider
         .as_deref()
-        .and_then(|p| published_exact_settlement(p, &model, &usage.usage));
-    let breakdown = pricing
-        .as_ref()
-        .and_then(|p| cost_breakdown(&usage.usage, p))
-        .or(exact_published)
+        .and_then(|p| exact_settlement(p, &model, &usage.usage, pricing.as_ref()))
         .map(|b| b.scaled(offpeak_factor));
     if offpeak_factor != 1.0 {
         tracing::debug!(
@@ -2123,9 +2119,11 @@ pub(crate) async fn record_provider_usage(
             (true, None, None) => (0.0, 0.0, 0.0, 0.0, 0.0, true),
         };
     let cache_savings_usd = if cost_tier.is_chargeable() {
-        pricing
-            .as_ref()
-            .map(|p| cache_savings_of(&usage.usage, p) * offpeak_factor)
+        provider
+            .as_deref()
+            .map(|p| {
+                exact_cache_savings_usd(p, &model, &usage.usage, pricing.as_ref()) * offpeak_factor
+            })
             .unwrap_or(0.0)
     } else {
         0.0
