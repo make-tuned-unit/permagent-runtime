@@ -229,11 +229,46 @@ async fn fetch_feed(url: &str) -> Result<String, String> {
     if !resp.status().is_success() {
         return Err(format!("answered {}", resp.status()));
     }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     // Streamed with a byte cap: a feed is never allowed to fill memory.
     let body = super::browser::read_capped(resp, FEED_BYTE_CAP)
         .await
         .map_err(|e| format!("could not read its response ({e})"))?;
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    Ok(decode_feed(&body, content_type.as_deref()))
+}
+
+/// Decode feed bytes in the charset the feed declares: the `Content-Type`
+/// charset first, then the XML declaration's `encoding`, else UTF-8.
+fn decode_feed(bytes: &[u8], content_type: Option<&str>) -> String {
+    let from_header = content_type.and_then(|ct| {
+        ct.split(';')
+            .filter_map(|p| p.trim().strip_prefix("charset="))
+            .next()
+            .map(|c| c.trim_matches('"').to_string())
+    });
+    let from_xml = || {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned();
+        let decl = head.strip_prefix('\u{feff}').unwrap_or(&head);
+        let end = decl.find("?>")?;
+        let decl = &decl[..end];
+        let at = decl.find("encoding")?;
+        let rest = decl[at + "encoding".len()..]
+            .trim_start()
+            .strip_prefix('=')?
+            .trim_start();
+        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let rest = &rest[1..];
+        Some(rest[..rest.find(quote)?].to_string())
+    };
+    let encoding = from_header
+        .or_else(from_xml)
+        .and_then(|label| encoding_rs::Encoding::for_label(label.trim().as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(bytes).0.into_owned()
 }
 
 /// The most of a feed that is read.
@@ -474,5 +509,24 @@ mod tests {
         assert!(out.contains("did not make anything up"));
         assert!(out.contains("web_search"));
         assert!(out.contains("404"));
+    }
+}
+
+#[cfg(test)]
+mod feed_decode_tests {
+    use super::decode_feed;
+
+    #[test]
+    fn a_feed_is_decoded_in_the_charset_it_declares() {
+        // "café" in ISO-8859-1: the 0xE9 byte is not valid UTF-8.
+        let latin1 = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><rss><t>caf\xe9</t></rss>";
+        assert!(decode_feed(latin1, None).contains("café"));
+        // The header wins over the declaration.
+        let plain = b"<rss><t>caf\xe9</t></rss>";
+        assert!(
+            decode_feed(plain, Some("application/rss+xml; charset=iso-8859-1")).contains("café")
+        );
+        // No declaration at all is UTF-8.
+        assert!(decode_feed("<rss>café</rss>".as_bytes(), None).contains("café"));
     }
 }

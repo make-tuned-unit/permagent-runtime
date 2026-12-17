@@ -572,11 +572,20 @@ fn host_of(url: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// `64:ff9b::/96`: the well-known NAT64 prefix, which carries an IPv4 address
-/// in its last 32 bits and so can reach private IPv4 hosts through a gateway.
-fn is_nat64(v6: &std::net::Ipv6Addr) -> bool {
+/// `64:ff9b::/96`: the well-known NAT64 prefix. Its last 32 bits are an IPv4
+/// address that a gateway connects to, so it is private exactly when that IPv4
+/// address is (as with `::ffff:a.b.c.d`). Public IPv4 hosts stay reachable on
+/// an IPv6-only network.
+fn nat64_embedded(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     let s = v6.segments();
-    s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0)
+    (s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0)).then(|| {
+        std::net::Ipv4Addr::new(
+            (s[6] >> 8) as u8,
+            (s[6] & 0xff) as u8,
+            (s[7] >> 8) as u8,
+            (s[7] & 0xff) as u8,
+        )
+    })
 }
 
 /// `::/96` (IPv4-compatible, deprecated): the first 96 bits zero and a non-zero
@@ -608,7 +617,7 @@ fn is_private_ip(ip: IpAddr) -> bool {
                 || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
                 || (v6.segments()[0] & 0xffc0) == 0xfec0 // fec0::/10 site-local (deprecated)
-                || is_nat64(&v6) // 64:ff9b::/96 embeds an IPv4 address of any kind
+                || nat64_embedded(&v6).is_some_and(|m| is_private_ip(IpAddr::V4(m))) // 64:ff9b::/96 gateway to that IPv4
                 || is_v4_compatible(&v6) // ::/96 with a non-zero embedded IPv4
                 || v6
                     .to_ipv4_mapped()
@@ -710,9 +719,18 @@ pub(crate) async fn guarded_get(
             .filter(|d| !d.is_zero())
             .ok_or_else(|| "The request took too long".to_string())?;
         let guard_url = url.clone();
-        let (key, addrs) = tokio::task::spawn_blocking(move || resolve_fetch_host(&guard_url))
-            .await
-            .map_err(|e| format!("SSRF guard task panicked: {e}"))??;
+        // The DNS lookup is inside the deadline too.
+        let (key, addrs) = tokio::time::timeout(
+            remaining,
+            tokio::task::spawn_blocking(move || resolve_fetch_host(&guard_url)),
+        )
+        .await
+        .map_err(|_| "The request took too long".to_string())?
+        .map_err(|e| format!("SSRF guard task panicked: {e}"))??;
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "The request took too long".to_string())?;
         let client = reqwest::Client::builder()
             .user_agent(user_agent)
             .no_proxy()
@@ -1812,13 +1830,14 @@ mod tests {
 
     use super::{
         act_result_error, act_snapshot_identity, append_capped, authenticate_bridge_request,
-        begin_snapshot_request, bridge_http_error, browser_page_content_result,
+        bearer_allowed, begin_snapshot_request, bridge_http_error, browser_page_content_result,
         complete_snapshot_request, consume_snapshot_identity, display_host, format_act_failure,
         format_act_success, format_open_website_confirmation, format_snapshot, guard_fetch_host,
-        guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
-        parse_control_plane_port, pin_key, reject_control_plane_on, unknown_key_refusal,
-        validate_act_args, validate_content_length, ActResult, PageContent, PageIdentity,
-        PageSnapshot, SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN, READ_BYTE_CAP,
+        guard_webview_url, host_of, is_private_ip, origin_of, page_snapshot_error,
+        parse_browser_ref, parse_control_plane_port, pin_key, reject_control_plane_on,
+        unknown_key_refusal, validate_act_args, validate_content_length, ActResult, PageContent,
+        PageIdentity, PageSnapshot, SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN,
+        READ_BYTE_CAP,
     };
     use std::collections::HashMap;
     use std::net::IpAddr;
@@ -2249,7 +2268,8 @@ mod tests {
         for s in [
             "64:ff9b::7f00:1",
             "64:ff9b::a00:1",
-            "64:ff9b::808:808",
+            "64:ff9b::c0a8:101",
+            "64:ff9b::a9fe:a9fe",
             "::7f00:1",
             "::a00:5",
             "fec0::1",
@@ -2257,7 +2277,13 @@ mod tests {
         ] {
             assert!(is_private_ip(s.parse().unwrap()), "{s}");
         }
-        for s in ["2606:4700::1111", "64:ff9b:1::1", "2001:db8::1"] {
+        // A public IPv4 host stays reachable through NAT64.
+        for s in [
+            "2606:4700::1111",
+            "64:ff9b:1::1",
+            "2001:db8::1",
+            "64:ff9b::808:808",
+        ] {
             assert!(!is_private_ip(s.parse().unwrap()), "{s}");
         }
         assert!(guard_fetch_host("http://[64:ff9b::7f00:1]/").is_err());
