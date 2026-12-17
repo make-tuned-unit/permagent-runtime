@@ -169,10 +169,10 @@ pub fn speak_numbers(text: &str) -> String {
         } else {
             major
         };
-        let minor_word = if cents == 1 {
-            minor.trim_end_matches('s')
-        } else {
-            minor
+        let minor_word = match (cents, minor) {
+            (1, "pence") => "penny",
+            (1, m) => m.trim_end_matches('s'),
+            (_, m) => m,
         };
         match (whole.trim_start_matches('0').is_empty(), cents) {
             (true, 0) => format!("0 {major}"),
@@ -366,6 +366,8 @@ mod tests {
             ("a $5k budget", "a 5 thousand dollars budget"),
             ("cost $0.99", "cost 99 cents"),
             ("cost £0.01", "cost 1 penny"),
+            ("cost £1.01", "cost 1 pound 1 penny"),
+            ("cost £2.05", "cost 2 pounds 5 pence"),
             (
                 "Revenue was $5,000, up 10%.",
                 "Revenue was 5,000 dollars, up 10%.",

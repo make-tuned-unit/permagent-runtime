@@ -786,9 +786,11 @@ fn spawn_parakeet_load() {
 
 /// One pass of the idle watcher: unload the better model when no voice turn
 /// happened for `idle`. Returns true when it unloaded.
-fn idle_unload_tick(idle: std::time::Duration) -> bool {
-    let unloaded =
-        crate::voice::parakeet::global_switch().is_some_and(|switch| switch.unload_if_idle(idle));
+fn idle_unload_tick(
+    switch: Option<&crate::voice::parakeet::SwitchableStt>,
+    idle: std::time::Duration,
+) -> bool {
+    let unloaded = switch.is_some_and(|switch| switch.unload_if_idle(idle));
     if unloaded {
         tracing::info!(
             target: "permagentd::voice",
