@@ -41,6 +41,7 @@ function makeStore() {
     chatSessionId: string | null;
     chatHistoryLoaded: boolean;
     chatSendNonce: number;
+    connectionStatus: string;
     loadSessionMessages: () => void;
   }>(() => ({
     chatMessages: [],
@@ -51,6 +52,11 @@ function makeStore() {
     chatSessionId: 's1',
     chatHistoryLoaded: true,
     chatSendNonce: 0,
+    // These tests pin scroll and render COST per delta, so they run with the
+    // stream marked lost: lib/chatHold.ts then releases the text (as for Stop)
+    // and each delta is visible. The hold itself is tested in
+    // MessageList.hold.test.tsx.
+    connectionStatus: 'disconnected',
     loadSessionMessages: () => {},
   }));
 }
@@ -63,7 +69,7 @@ vi.mock('../../lib/store', () => {
       hoisted.reads++;
       return select(state);
     }), s);
-  return { useCommandCenter, recordStreamVisibleContent: vi.fn() };
+  return { useCommandCenter };
 });
 vi.mock('../settings/useSettings', () => ({ usePersona: () => ({ data: undefined }) }));
 vi.mock('../../lib/useVoices', () => ({ useVoicePreview: () => ({ preview: vi.fn(), playingId: null }) }));
@@ -176,20 +182,17 @@ describe('streaming does not re-parse the whole transcript', () => {
     expect(readsOnUnrelatedChange()).toBe(short);
   });
 
-  it('keeps a paced reply mounted when it becomes history and updates the author name', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  it('keeps a finished reply mounted when it becomes history and updates the author name', async () => {
     hoisted.store.setState({ _streamingMessageId: 'live' });
     await mountWithStream();
     const rows = container.querySelectorAll('[data-message-role]');
     const row = rows[rows.length - 1];
-    expect(row.textContent).toContain('Show all');
     act(() => hoisted.store.setState(s => ({
       _streamingMessageId: null, isStreaming: false, agentName: 'Ada',
       chatMessages: [...s.chatMessages, { id: 'next', role: 'user', content: 'Next', timestamp: '2026-01-02T00:00:00Z' }],
     })));
     expect(row.isConnected).toBe(true);
     expect(row.textContent).toContain('Ada');
-    expect(row.textContent).toContain('Show all');
   });
 
   it('a delta re-renders only the message that changed', async () => {
@@ -229,7 +232,7 @@ describe('autoscroll pins without animating', () => {
     expect(s.writes).toEqual([1500]);
   });
 
-  it('follows late formatting and paced text after Finish, only while reading the end', async () => {
+  it('follows late formatting after Finish, only while reading the end', async () => {
     const observed = new Map<Element, () => void>();
     vi.stubGlobal('ResizeObserver', class {
       constructor(private notify: () => void) {}

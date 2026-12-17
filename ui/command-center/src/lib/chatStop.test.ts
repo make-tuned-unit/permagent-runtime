@@ -113,7 +113,7 @@ describe('active request tracking', () => {
     expect(s._streamingMessageId).toBe('msg-y');
   });
 
-  it('treats Finish reason stop as an ordinary paced completion without a confirmed Stop', () => {
+  it('treats Finish reason stop as an ordinary completion without a confirmed Stop', () => {
     useCommandCenter.setState({
       isStreaming: true,
       _activeRequestId: 'req-1',
@@ -132,9 +132,8 @@ describe('active request tracking', () => {
     const s = useCommandCenter.getState();
     expect(s.isStreaming).toBe(false);
     expect(s._activeRequestId).toBeNull();
-    expect(s.chatMessages[0].paceInitialVisibleChars).toBeUndefined();
     expect(s.loadSessionMessages).toHaveBeenCalledWith('s1', {
-      retainMessageId: 'live-stop', paceSegments: true,
+      retainMessageId: 'live-stop',
     });
   });
 
@@ -151,13 +150,12 @@ describe('active request tracking', () => {
     expect(await useCommandCenter.getState().stopStreaming()).toBe(true);
     useCommandCenter.getState().handleSessionEvent({ type: 'Finish', reason: 'stop', token_state: tokenState() });
     const state = useCommandCenter.getState();
-    expect(state.chatMessages[0].paceInitialVisibleChars).toBe('partial answer'.length);
     expect(loadSessionMessages).toHaveBeenCalledWith('sess-1', {
-      retainMessageId: 'live-stop', paceSegments: false,
+      retainMessageId: 'live-stop',
     });
   });
 
-  it('keeps a Finish paced when it beats the cancel response, then reveals on confirmed cancel', async () => {
+  it('rehydrates once when Finish beats the cancel response, and again on confirmed cancel', async () => {
     let resolveCancel!: (value: { cancelled: boolean }) => void;
     cancelReply.mockImplementationOnce(() => new Promise(resolve => { resolveCancel = resolve; }));
     const loadSessionMessages = vi.fn(() => Promise.resolve());
@@ -171,15 +169,13 @@ describe('active request tracking', () => {
     });
     const stopping = useCommandCenter.getState().stopStreaming();
     useCommandCenter.getState().handleSessionEvent({ type: 'Finish', reason: 'stop', token_state: tokenState() });
-    expect(useCommandCenter.getState().chatMessages[0].paceInitialVisibleChars).toBeUndefined();
     expect(loadSessionMessages).toHaveBeenLastCalledWith('sess-1', {
-      retainMessageId: 'live-race', paceSegments: true,
+      retainMessageId: 'live-race',
     });
     resolveCancel({ cancelled: true });
     expect(await stopping).toBe(true);
-    expect(useCommandCenter.getState().chatMessages[0].paceInitialVisibleChars).toBe('race answer'.length);
     expect(loadSessionMessages).toHaveBeenLastCalledWith('sess-1', {
-      retainMessageId: 'live-race', paceSegments: false,
+      retainMessageId: 'live-race',
     });
   });
 
@@ -199,9 +195,8 @@ describe('active request tracking', () => {
     useCommandCenter.getState().handleSessionEvent({ type: 'Finish', reason: 'stop', token_state: tokenState() });
     resolveCancel({ cancelled: false });
     expect(await stopping).toBe(false);
-    expect(useCommandCenter.getState().chatMessages[0].paceInitialVisibleChars).toBeUndefined();
     expect(loadSessionMessages).toHaveBeenLastCalledWith('sess-1', {
-      retainMessageId: 'live-race', paceSegments: true,
+      retainMessageId: 'live-race',
     });
   });
 
@@ -225,21 +220,14 @@ describe('active request tracking', () => {
     const stopping = useCommandCenter.getState().stopStreaming();
     useCommandCenter.getState().handleSessionEvent({ type: 'Finish', reason: 'stop', token_state: tokenState() });
     await vi.waitFor(() => expect(useCommandCenter.getState().chatMessages.map(m => m.id)).toEqual(['user-1', 'assistant-1', 'assistant-2']));
-    expect(useCommandCenter.getState().chatMessages.slice(1).map(m => m.paceInitialVisibleChars)).toEqual([0, 0]);
 
     resolveCancel({ cancelled: true });
     expect(await stopping).toBe(true);
     await vi.waitFor(() => {
       expect(getSession).toHaveBeenCalledTimes(2);
-      expect(useCommandCenter.getState().chatMessages.slice(1).map(m => m.paceInitialVisibleChars)).toEqual([
-        'first segment'.length, 'second segment'.length,
-      ]);
     });
     const messages = useCommandCenter.getState().chatMessages;
     expect(messages.map(m => m.id)).toEqual(['user-1', 'assistant-1', 'assistant-2']);
-    expect(messages.slice(1).map(m => m.paceInitialVisibleChars)).toEqual([
-      'first segment'.length, 'second segment'.length,
-    ]);
     expect(getSession).toHaveBeenCalledTimes(2);
   });
 
@@ -261,12 +249,11 @@ describe('active request tracking', () => {
     await expect(stopping).rejects.toThrow('cancel network failure');
     const current = useCommandCenter.getState();
     expect(current._explicitStopAttempt).toBeNull();
-    expect(current.chatMessages[0].paceInitialVisibleChars).toBeUndefined();
     expect(loadSessionMessages).toHaveBeenCalledWith('sess-1', {
-      retainMessageId: 'live-reject', paceSegments: true,
+      retainMessageId: 'live-reject',
     });
     expect(loadSessionMessages).not.toHaveBeenCalledWith('sess-1', {
-      retainMessageId: 'live-reject', paceSegments: false,
+      retainMessageId: 'live-reject',
     });
   });
 
@@ -296,7 +283,6 @@ describe('active request tracking', () => {
     expect(current.chatSessionId).toBe('sess-new');
     expect(current._activeRequestId).toBe('req-new');
     expect(current.isStreaming).toBe(true);
-    expect(current.chatMessages[0].paceInitialVisibleChars).toBeUndefined();
   });
 
   it('clears the active request_id on an Error frame', () => {
@@ -337,7 +323,6 @@ describe('stopStreaming', () => {
     expect(s.isStreaming).toBe(false);
     expect(s._activeRequestId).toBeNull();
     expect(s._streamingMessageId).toBeNull();
-    expect(s.chatMessages[0].paceInitialVisibleChars).toBe('partial answer'.length);
   });
 
   it('is a no-op (returns false) when not streaming', async () => {

@@ -17,7 +17,7 @@ vi.mock('./api', () => ({
   readerIngest: vi.fn(),
 }));
 
-import { recordStreamVisibleContent, useCommandCenter } from './store';
+import { useCommandCenter } from './store';
 
 beforeEach(() => {
   getSession.mockReset();
@@ -95,11 +95,9 @@ describe('live stream/history reconciliation', () => {
     expect(messages.map(m => m.content)).toEqual(['before', '', 'after']);
     expect(messages[1].tool_calls?.[0]).toMatchObject({ id: 'tool-1', name: 'shell', result: 'ok', success: true });
     expect(messages.some(m => m.id === 'live-turn')).toBe(false);
-    expect(messages[0].paceInitialVisibleChars).toBe('before'.length);
-    expect(messages[2].paceInitialVisibleChars).toBe(0);
   });
 
-  it('preserves the visible post-tool answer when Finish replaces the quiet work group', async () => {
+  it('keeps the post-tool answer's identity when Finish replaces the quiet work group', async () => {
     const narration = 'Checking 🔎';
     useCommandCenter.setState({
       chatMessages: [{
@@ -107,7 +105,6 @@ describe('live stream/history reconciliation', () => {
         content: narration + '\n\nResults', liveAnswerStart: narration.length + 2,
       }],
     });
-    recordStreamVisibleContent('live-turn', 'Res');
     getSession.mockResolvedValueOnce({
       id: 'sess-1',
       conversation: [
@@ -119,7 +116,7 @@ describe('live stream/history reconciliation', () => {
     await useCommandCenter.getState().loadSessionMessages('sess-1', { retainMessageId: 'live-turn' });
     const [step, answer] = useCommandCenter.getState().chatMessages;
     expect(step).toMatchObject({ id: 'step', content: narration });
-    expect(answer).toMatchObject({ id: 'live-turn', content: 'Results', paceInitialVisibleChars: 3 });
+    expect(answer).toMatchObject({ id: 'live-turn', content: 'Results' });
   });
 
   it('reuses the live row id only for an exact authoritative text match', async () => {

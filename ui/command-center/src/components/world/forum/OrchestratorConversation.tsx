@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useCommandCenter } from '../../../lib/store';
+import { useDisplayChat } from '../../../lib/chatHold';
 import { useHabitatTravel } from './habitatMotion';
 import { stripVoiceDeliveryTags } from '../../../lib/voiceDeliveryTags';
 import { api, extractText } from '../../../lib/api';
@@ -22,7 +23,7 @@ async function loadCurrentChatTranscript(): Promise<TranscriptLine[]> {
 export function OrchestratorConversation({ name, onLeave }: { name: string; onLeave: () => void }) {
   const engine = useCommandCenter(s => s.voiceEngine);
   const conversation = useCommandCenter(s => s.voiceConversation);
-  const messages = useCommandCenter(s => s.chatMessages);
+  const messages = useDisplayChat();
   const travel = useHabitatTravel('henry');
   const [transcript, setTranscript] = useState(false);
   const [startError, setStartError] = useState('');
@@ -37,7 +38,7 @@ export function OrchestratorConversation({ name, onLeave }: { name: string; onLe
       .catch(() => { /* keep the last good transcript */ });
     return () => { alive = false; };
   }, [transcript, engine?.state]);
-  const lines: Array<{ id: string; role: string; content: string }> = voiceLines ?? messages;
+  const lines: Array<{ id: string; role: string; content: string }> = voiceLines ?? messages.filter(m => m.content?.trim());
   const active = !!engine && (engine.handsFree || !['idle', 'error'].includes(engine.state));
   const status = engine?.state === 'playing' ? 'Speaking' : engine?.state === 'recording' ? 'Listening to you' : engine?.state === 'processing' ? 'Thinking' : engine?.state === 'connecting' ? 'Connecting voice…' : active ? conversation?.wakeHint || 'Ready to listen' : 'A moment, face to face';
   const end = () => { if (engine) { void engine.setHandsFree(false); engine.deactivate(); } };

@@ -141,9 +141,10 @@ export interface ChatMessage {
   /** UTF-16 offset of the final answer in a live aggregate, after its most
    *  recent tool request and the paragraph break before the next segment. */
   liveAnswerStart?: number;
-  /** Transient UI hint: characters already shown in the live aggregate before
-   *  Finish split it into authoritative assistant segments. Never persisted. */
-  paceInitialVisibleChars?: number;
+  /** Display-only, set by lib/chatHold.ts while a turn runs and never stored:
+   *  the note written before a tool call, which only the expanded steps strip
+   *  shows. The row's own `content` is emptied in that projection. */
+  holdNote?: string;
 }
 
 export interface SessionState {
@@ -666,7 +667,6 @@ interface CommandCenterStore {
   loadSessionMessages: (sessionId: string, opts?: {
     quiet?: boolean;
     retainMessageId?: string | null;
-    paceSegments?: boolean;
   }) => Promise<void>;
   handleSessionEvent: (data: SSEEvent, lastEventId?: string) => void;
   clearEvents: () => void;
@@ -1200,17 +1200,15 @@ let _quietSessionMessagesLoadEpoch = 0;
 let _sessionMessagesTurnEpoch = 0;
 let _chatSessionSelectionEpoch = 0;
 let _nonQuietSessionLoadInFlight = false;
-const _visibleStreamText = new Map<string, string>();
 const NEW_CHAT_DRAFT_KEY = '__new_chat__';
 export const chatDraftKey = (sessionId: string | null) => sessionId ?? NEW_CHAT_DRAFT_KEY;
-/** Record the live prefix actually painted so Finish can reconcile only text
- *  already seen, while never hiding a corrected authoritative segment. */
-export function recordStreamVisibleContent(messageId: string, content: string): void {
-  _visibleStreamText.set(messageId, content);
-  if (_visibleStreamText.size > 32) {
-    const oldest = _visibleStreamText.keys().next().value;
-    if (oldest) _visibleStreamText.delete(oldest);
-  }
+/** A terminal frame replayed from an EARLIER request (a null-cursor connect
+ *  replays the session's buffered events after `ActiveRequests`) must not end
+ *  the turn that is running now: the chat holds the running turn's text until
+ *  it really ends, and a stale Finish would release it mid-turn. */
+function isStaleTerminalFrame(data: SSEEvent, st: { isStreaming: boolean; _activeRequestId: string | null }): boolean {
+  const id = (data as { request_id?: unknown }).request_id;
+  return st.isStreaming && !!st._activeRequestId && typeof id === 'string' && id !== '' && id !== st._activeRequestId;
 }
 function syncSignature(sessionId: string, msgs: ChatMessage[]): string {
   return `${sessionId}|${msgs.length}|${msgs.map(m => `${m.role}${m.content.length}`).join(',')}`;
@@ -2399,17 +2397,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         && _sessionMessagesTurnEpoch === attempt.turnEpoch;
       if (stillCurrent) {
         streamBuffer.flush();
-        set(s => ({
+        set({
           isStreaming: false,
           _streamingMessageId: null,
           _activeRequestId: null,
           _explicitStopAttempt: null,
-          ...(attempt.streamMessageId ? {
-            chatMessages: s.chatMessages.map(m => m.id === attempt.streamMessageId
-              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
-              : m),
-          } : {}),
-        }));
+        });
       } else {
         set({ _explicitStopAttempt: null });
       }
@@ -2425,19 +2418,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         && _sessionMessagesTurnEpoch === attempt.turnEpoch;
       set({ _explicitStopAttempt: null });
       if (stillCurrentTurn) {
-        if (attempt.streamMessageId) {
-          set(s => ({
-            chatMessages: s.chatMessages.map(m => m.id === attempt.streamMessageId
-              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
-              : m),
-          }));
-        }
         // Finish may beat the cancel response. Reconcile again only after the
         // daemon confirms cancellation and only while this turn still owns the
         // view; this cannot overwrite a later send/session switch.
         void get().loadSessionMessages(attempt.sessionId, {
           retainMessageId: attempt.streamMessageId ?? undefined,
-          paceSegments: false,
         });
       }
       return true;
@@ -2844,7 +2829,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    *  inline via sessionLoadError (MessageList renders it with a Retry —
    *  the #568 lesson), instead of silently discarding a working session and
    *  leaving connectSession running against a disowned id. */
-  loadSessionMessages: async (sessionId: string, opts?: { quiet?: boolean; retainMessageId?: string | null; paceSegments?: boolean }) => {
+  loadSessionMessages: async (sessionId: string, opts?: { quiet?: boolean; retainMessageId?: string | null }) => {
     // quiet = the live-sync poll (liveSessionSync.ts): a background re-read of
     // the open session that must not flash the loading state, surface a
     // transient failure, or touch anything when nothing changed on the hub.
@@ -2883,17 +2868,6 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         let msgs = session.conversation
           .map((m, i) => (isToolResultCarrier(m) ? null : daemonMsgToChat(m, i, sessionId, responses)))
           .filter((m): m is ChatMessage => m !== null);
-        if (opts?.paceSegments === false) {
-          // An explicit Stop can be confirmed after the first Finish rehydrate
-          // has already replaced the live aggregate with authoritative rows.
-          // In that case retainMessageId no longer resolves to a live row; use
-          // the conversation's current user-turn boundary to reveal its
-          // assistant segments without changing older history.
-          const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
-          msgs = msgs.map((m, i) => i > lastUser && m.role === 'assistant'
-            ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
-            : m);
-        }
         // A completed stream uses a client-local row id. Keep that React
         // identity only when the daemon has an authoritative row with exactly
         // the same prose; multi-segment turns remain separate authoritative
@@ -2902,32 +2876,6 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         if (retainedId) {
           const live = get().chatMessages.find(m => m.id === retainedId && m.role === 'assistant');
           if (live) {
-            if (opts?.paceSegments !== false) {
-              const visible = _visibleStreamText.get(retainedId) ?? '';
-              // The Working disclosure owns the pre-tool prose. The live
-              // answer bubble reports its own visible prefix from this offset.
-              const visibleLength = Array.from(live.content.slice(0, live.liveAnswerStart ?? 0)).length
-                + Array.from(visible).length;
-              const livePoints = Array.from(live.content);
-              let searchFrom = 0;
-              const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
-              msgs = msgs.map((m, i) => {
-                if (m.role !== 'assistant' || !m.content || i <= lastUser) return m;
-                const segment = Array.from(m.content);
-                let at = -1;
-                for (let j = searchFrom; j <= livePoints.length - segment.length; j++) {
-                  if (segment.every((char, k) => livePoints[j + k] === char)) { at = j; break; }
-                }
-                if (at < 0) {
-                  // Changed authoritative text is a correction; show it in full
-                  // rather than replaying or concealing it as if already seen.
-                  return { ...m, paceInitialVisibleChars: segment.length };
-                }
-                searchFrom = at + segment.length;
-                const shown = Math.max(0, Math.min(segment.length, visibleLength - at));
-                return { ...m, paceInitialVisibleChars: shown };
-              });
-            }
             let match = -1;
             const liveAnswer = live.content.slice(live.liveAnswerStart ?? 0);
             const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
@@ -2942,7 +2890,6 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
                 ? { ...m, id: retainedId, context_attached: live.context_attached ?? m.context_attached }
                 : m);
             }
-            _visibleStreamText.delete(retainedId);
           }
         }
         const sig = syncSignature(sessionId, msgs);
@@ -3148,7 +3095,6 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
                 }
                 if (calls === m.tool_calls) return m;
                 if (addedRequest) {
-                  _visibleStreamText.delete(m.id);
                   return { ...m, tool_calls: calls, liveAnswerStart: m.content ? m.content.length + 2 : 0 };
                 }
                 return { ...m, tool_calls: calls };
@@ -3160,6 +3106,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         break;
       }
       case 'Error': {
+        if (isStaleTerminalFrame(data, get())) break;
         const errMsg = (data as { type: string; error: string }).error;
         set(s => ({
           isStreaming: false,
@@ -3176,6 +3123,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         break;
       }
       case 'Finish': {
+        if (isStaleTerminalFrame(data, get())) break;
         const finishedMessageId = get()._streamingMessageId;
         const currentSessionId = get().chatSessionId;
         const stopAttempt = get()._explicitStopAttempt;
@@ -3249,11 +3197,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           _activeRequestId: null,
           ...(!stopMatchesCurrentTurn || stoppedByUser ? { _explicitStopAttempt: null } : {}),
           // No call stays live once the turn is over, even if the rehydrate below fails.
-          chatMessages: endLiveCalls(stoppedByUser && finishedMessageId
-            ? s.chatMessages.map(m => m.id === finishedMessageId
-              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
-              : m)
-            : s.chatMessages),
+          chatMessages: endLiveCalls(s.chatMessages),
         }));
         // Reload proposals + skills after each reply completes — the agent may
         // have created a skill (save_skill) or a new proposal may have fired.
@@ -3269,10 +3213,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // streaming message — a separate, behaviorally-verified follow-on.)
         {
           const sid = get().chatSessionId;
-          if (sid) void get().loadSessionMessages(sid, {
-            retainMessageId: finishedMessageId,
-            paceSegments: !stoppedByUser,
-          });
+          if (sid) void get().loadSessionMessages(sid, { retainMessageId: finishedMessageId });
         }
         break;
       }

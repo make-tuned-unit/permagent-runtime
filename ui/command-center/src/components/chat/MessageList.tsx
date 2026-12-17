@@ -1,6 +1,8 @@
 import { useRef, useEffect, useLayoutEffect, useMemo, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronDown, FiVolume2 } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
+import { useDisplayChat, useHeldChatIds } from '../../lib/chatHold';
+import { useReleasedIds } from './useReleasedIds';
 import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -52,7 +54,18 @@ export function isLayoutDrivenScroll(
   return now.scrollHeight - now.scrollTop - now.clientHeight <= explained;
 }
 
-function renderChatItem(item: GroupedChatItem, entering: ReadonlySet<string>, agentName: string, streamId: string | null) {
+/** Where to put the scroller when an answer has just arrived in one piece.
+ *  An answer taller than the visible area is read from its beginning, not its
+ *  end; a shorter one needs no special place (the normal pin shows all of it).
+ *  Pure: jsdom has no layout, so the decision is tested apart from a scroller. */
+export function answerRevealTop(box: {
+  scrollTop: number; clientHeight: number; scrollerTop: number; answerTop: number; answerHeight: number;
+}): number | null {
+  if (box.answerHeight <= box.clientHeight) return null;
+  return Math.max(0, box.scrollTop + (box.answerTop - box.scrollerTop) - space.sm);
+}
+
+function renderChatItem(item: GroupedChatItem, entering: ReadonlySet<string>, released: ReadonlySet<string>, agentName: string) {
   return item.kind === 'work_group' ? (
     <AssistantWorkGroup
       key={item.id}
@@ -65,16 +78,18 @@ function renderChatItem(item: GroupedChatItem, entering: ReadonlySet<string>, ag
       key={item.message.id}
       message={item.message}
       agentName={agentName}
-      isLiveStream={streamId === item.message.id}
-      entering={entering.has(item.slotKey)}
+      entering={entering.has(item.slotKey) || released.has(item.message.id)}
     />
   );
 }
 
 export function MessageList() {
   const { colors } = useTheme();
-  const chatMessages = useCommandCenter(s => s.chatMessages);
-  const streamId = useCommandCenter(s => s._streamingMessageId);
+  // Everything drawn here goes through the one hold rule (lib/chatHold.ts):
+  // while a turn runs, no prose and no reasoning; the answer arrives whole.
+  const chatMessages = useDisplayChat();
+  const heldIds = useHeldChatIds();
+  const released = useReleasedIds(heldIds);
   const isStreaming = useCommandCenter(s => s.isStreaming);
   const agentName = useCommandCenter(s => s.agentName);
   // C8 / #568 lesson: a transient history-load failure surfaces inline with a
@@ -110,6 +125,9 @@ export function MessageList() {
   // not mistaken for the reader scrolling away. Null ⇒ the next event is theirs.
   const selfScrollTop = useRef<number | null>(null);
   const pinFrame = useRef<number | null>(null);
+  // The session whose reader was placed at the start of a long answer.
+  const anchoredFor = useRef<string | null>(null);
+  const [announcement, setAnnouncement] = useState('');
 
   // Mirror of `autoScroll` for the scroll handler, and the scroller's box sizes
   // at our last pin: a scroll event arriving after the box itself changed size
@@ -190,8 +208,8 @@ export function MessageList() {
   useLayoutEffect(() => { previous.current = timeline; }, [timeline]);
   const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? timeline.slots : null);
   // Keep the list flat so completing a turn never remounts a paced bubble.
-  const history = useMemo(() => timeline.history.map(item => renderChatItem(item, entering, agentName, streamId)),
-    [timeline.history, entering, agentName, streamId]);
+  const history = useMemo(() => timeline.history.map(item => renderChatItem(item, entering, released, agentName)),
+    [timeline.history, entering, released, agentName]);
 
   // Tool calls: a live call without a result is running (never one from history, never one waiting for approval); when its result lands it is
   // a confirmed finish. The first loaded list is a silent baseline, and a
@@ -218,15 +236,56 @@ export function MessageList() {
   // starting (isStreaming false -> true), and the list mounting with history.
   // Before this, only scrolling back to the bottom or the pill re-armed the pin,
   // so one stray scroll event left every later reply below the fold.
-  useEffect(() => { engage(); }, [chatSendNonce, engage]);
+  useEffect(() => { anchoredFor.current = null; engage(); }, [chatSendNonce, engage]);
   const wasStreaming = useRef(isStreaming);
   useEffect(() => {
-    if (isStreaming && !wasStreaming.current) engage();
+    if (isStreaming && !wasStreaming.current) {
+      anchoredFor.current = null;
+      setAnnouncement('');
+      engage();
+    }
     wasStreaming.current = isStreaming;
   }, [isStreaming, engage]);
+  // The Finish rehydrate reloads the list; it must not drag a reader who was
+  // just placed at the start of a long answer down to its end.
   useEffect(() => {
-    if (chatHistoryLoaded) engage();
+    if (chatHistoryLoaded && anchoredFor.current !== chatSessionId) engage();
   }, [chatHistoryLoaded, chatSessionId, engage]);
+
+  // The answer arrives in one piece. If it is taller than the visible area,
+  // show its beginning; if the reader has scrolled up, leave them where they
+  // are. Also tell screen readers once, in one piece.
+  const revealed = useRef<ReadonlySet<string>>(new Set());
+  useLayoutEffect(() => {
+    const fresh = [...released].filter(id => !revealed.current.has(id));
+    revealed.current = released;
+    if (fresh.length === 0) return;
+    const texts: string[] = [];
+    for (const item of [...timeline.history, ...timeline.live]) {
+      if (item.kind === 'message' && fresh.includes(item.message.id) && item.message.content?.trim()) texts.push(item.message.content);
+    }
+    if (texts.length > 0) setAnnouncement(texts.join('\n\n'));
+    const el = scrollRef.current;
+    const content = contentRef.current;
+    if (!el || !content || !autoScrollRef.current) return;
+    const target = [...content.querySelectorAll<HTMLElement>('[data-message-id]')]
+      .find(node => fresh.includes(node.dataset.messageId ?? ''));
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const top = answerRevealTop({
+      scrollTop: el.scrollTop, clientHeight: el.clientHeight,
+      scrollerTop: el.getBoundingClientRect().top, answerTop: rect.top, answerHeight: rect.height,
+    });
+    if (top === null) return;
+    if (pinFrame.current !== null) { cancelAnimationFrame(pinFrame.current); pinFrame.current = null; }
+    el.scrollTop = top;
+    selfScrollTop.current = el.scrollTop;
+    pinnedSize.current = null;
+    anchoredFor.current = chatSessionId;
+    autoScrollRef.current = false;
+    setAutoScroll(false);
+    setShowJump(true);
+  }, [released]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => {
     if (pinFrame.current !== null) cancelAnimationFrame(pinFrame.current);
@@ -366,8 +425,11 @@ export function MessageList() {
           )
         )}
 
+        {/* One polite announcement per finished answer. The working state is
+            announced by the indicator below; no fragments in between. */}
+        <div data-testid="reply-announcer" role="status" aria-live="polite" className="sr-only">{announcement}</div>
         <div ref={contentRef} className="space-y-3 empty:hidden">
-          {history.concat(timeline.live.map(item => renderChatItem(item, entering, agentName, streamId)))}
+          {history.concat(timeline.live.map(item => renderChatItem(item, entering, released, agentName)))}
           {showStreamingIndicator && <StreamingIndicator />}
         </div>
       </div>
