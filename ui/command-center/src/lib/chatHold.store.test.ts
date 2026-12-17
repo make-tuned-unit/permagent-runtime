@@ -472,6 +472,29 @@ describe('the end of an adopted turn', () => {
     expect(store.getState().isStreaming).toBe(false);
   });
 
+  for (const order of ['the Finish read first', 'the plain read first'] as const) {
+    it(`an older daemon: a plain read starting during the Finish read does not strand the hold (${order})`, async () => {
+      const s = await connect({ own: false });
+      store.setState({ loadSessionMessages: realLoad, _activeRequestId: null, isStreaming: false, chatHistoryLoaded: true, _lastEventSessionId: 'session', chatActiveKnown: false });
+      const old = (conversation: object[]) => ({ id: 'session', updated_at: new Date().toISOString(), conversation }); // no active_request_ids
+      const getSession = vi.spyOn(api, 'getSession').mockResolvedValue(old([U, STEP]) as never);
+      vi.spyOn(api, 'getSessionActivity').mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+      await store.getState().loadSessionMessages('session', { quiet: true });
+      s.emit({ type: 'ActiveRequests', request_ids: ['req-old-' + order.length] });
+      expect(store.getState().isStreaming).toBe(true);
+      const releases: Array<() => void> = [];
+      getSession.mockImplementation((() => new Promise(res => { releases.push(() => res(old([U, STEP, ANS]))); pending.push(() => res(old([U, STEP, ANS]))); })) as never);
+      s.emit(finish('req-old-' + order.length));
+      void store.getState().loadSessionMessages('session');
+      await flush();
+      expect(releases).toHaveLength(2);
+      const [a, b] = order === 'the Finish read first' ? [0, 1] : [1, 0];
+      releases[a](); await flush(); releases[b](); await flush(); await flush();
+      expect(store.getState().isStreaming).toBe(false);
+      expect(view().filter(m => m.role === 'assistant').map(m => m.content)).toContain('It is running now.');
+    });
+  }
+
   it('a failed read still ends the turn', async () => {
     const { s, getSession } = await adopted('req-end-3');
     getSession.mockRejectedValue(new Error('offline'));

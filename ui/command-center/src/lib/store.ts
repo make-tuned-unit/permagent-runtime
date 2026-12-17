@@ -1219,6 +1219,9 @@ let _lastSyncedSig = '';
 // A quiet poll must never supersede a Finish load and strand chatHistoryLoaded.
 /** Counts session reads as they start, so a read can tell a newer one replaced it. */
 let _sessionReadSeq = 0;
+/** Whether the latest session read came from a daemon that reports running turns. An older one
+ *  does not, so no newer read can end an adopted turn and the fallback must. */
+let _readsReportTurns = false;
 let _sessionMessagesLoadEpoch = 0;
 let _quietSessionMessagesLoadEpoch = 0;
 let _sessionMessagesTurnEpoch = 0;
@@ -1318,7 +1321,7 @@ function endAdoptedTurnAfterRead(
   void Promise.resolve(read).finally(() => {
     const s = get();
     // A newer read has replaced this one: it decides how the turn ends.
-    if (_sessionReadSeq !== mine) return;
+    if (_sessionReadSeq !== mine && _readsReportTurns) return;
     if (s.chatSessionId !== sid || !s.isStreaming || s._streamingMessageId || s._activeRequestId !== requestId) return;
     set(st => ({ isStreaming: false, _activeRequestId: null, _explicitStopAttempt: null, chatMessages: endLiveCalls(st.chatMessages) }));
   });
@@ -3012,6 +3015,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         set({ chatSessionRouteEvidence: !!session.provider_name?.trim() && !!session.model_config?.model_name?.trim() });
         const updated = Date.parse(String((session as { updated_at?: string }).updated_at ?? ''));
         set({ chatSessionUpdatedAt: Number.isFinite(updated) ? updated : null });
+        _readsReportTurns = Array.isArray(session.active_request_ids);
         loadedTurn = turnPatchFromSession(get(), session.active_request_ids);
       }
       if (session.conversation && session.conversation.length > 0) {
