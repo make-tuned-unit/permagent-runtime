@@ -5490,7 +5490,7 @@ impl Agent {
                                     provider_refused_this_iteration = true;
                                     let from = previous.get_name().to_string();
                                     let restored = match self
-                                        .update_provider(Arc::clone(&previous), &session_config.id)
+                                        .update_provider_unless_voice(Arc::clone(&previous), &session_config.id)
                                         .await
                                     {
                                         Ok(()) => true,
@@ -7630,6 +7630,54 @@ impl Agent {
         *self.provider.lock().await = Some(provider);
     }
 
+    /// End a pending transient fallback now, as a new reply would, so a voice
+    /// turn starts from the chat's own model and records it as the one to go
+    /// back to. The "back on the chosen model" notice is persisted as usual.
+    pub async fn end_transient_failover_now(&self, session_id: &str) {
+        self.end_transient_failover(session_id, true).await;
+    }
+
+    /// Give the chat back after a voice turn that installed `installed` over
+    /// `original`. Switches back when `installed` is still live, or when the
+    /// live provider is the transient fallback taken FROM `installed` (that
+    /// record is cleared so nothing later puts the voice model back). Any other
+    /// live provider is a choice made meanwhile and stands. In memory only.
+    pub async fn end_voice_borrow(
+        &self,
+        installed: &Arc<dyn Provider>,
+        original: Arc<dyn Provider>,
+    ) {
+        let record_fallback = {
+            let mut slot = self.transient_failover.lock().await;
+            match slot.as_ref() {
+                Some(t) if Arc::ptr_eq(&t.original, installed) => slot.take().map(|t| t.fallback),
+                _ => None,
+            }
+        };
+        let mut live = self.provider.lock().await;
+        let ours = live.as_ref().is_some_and(|p| {
+            Arc::ptr_eq(p, installed) || record_fallback.as_ref().is_some_and(|f| Arc::ptr_eq(p, f))
+        });
+        if ours {
+            *live = Some(original);
+        }
+    }
+
+    /// Like [`Self::update_provider`], but while `session_id` is on a voice turn
+    /// the switch is in memory only, so the saved session never records a model
+    /// that a voice turn's failover or overflow arm moved to.
+    async fn update_provider_unless_voice(
+        &self,
+        provider: Arc<dyn Provider>,
+        session_id: &str,
+    ) -> Result<()> {
+        if crate::events::voice_origin::is_voice_turn(session_id) {
+            self.switch_provider_in_memory(provider).await;
+            return Ok(());
+        }
+        self.update_provider(provider, session_id).await
+    }
+
     pub async fn update_provider(
         &self,
         provider: Arc<dyn Provider>,
@@ -7720,7 +7768,10 @@ impl Agent {
         let context_limit = provider.get_model_config().context_limit;
 
         if sticky {
-            if let Err(e) = self.update_provider(provider, session_id).await {
+            if let Err(e) = self
+                .update_provider_unless_voice(provider, session_id)
+                .await
+            {
                 warn!(
                     fallback_provider = %target.provider,
                     fallback_model = %target.model,
@@ -11860,5 +11911,188 @@ mod prewarm_wiring_tests {
                 .count(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod voice_borrow_tests {
+    use super::*;
+
+    fn squash(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
+    /// The failover and overflow arms must go through the voice-aware switch;
+    /// each assertion fails if one of them goes back to a saving switch.
+    #[test]
+    fn failover_and_overflow_arms_never_save_during_a_voice_turn() {
+        let source = squash(include_str!("agent.rs"));
+        let cut = source.find("modvoice_borrow_tests").unwrap();
+        let production = &source[..cut];
+        assert_eq!(
+            production
+                .matches("self.update_provider_unless_voice(")
+                .count(),
+            2
+        );
+        assert!(production.contains(
+            "if let Err(e) = self.update_provider_unless_voice(provider, session_id).await{warn!(fallback_provider"
+        ));
+        assert!(production
+            .contains(".update_provider_unless_voice(Arc::clone(&previous),&session_config.id)"));
+        assert!(production.contains("if crate::events::voice_origin::is_voice_turn(session_id){self.switch_provider_in_memory(provider).await;"));
+    }
+
+    struct NamedFixture(&'static str);
+
+    #[async_trait::async_trait]
+    impl Provider for NamedFixture {
+        fn get_name(&self) -> &str {
+            self.0
+        }
+        fn get_model_config(&self) -> crate::model::ModelConfig {
+            crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+        }
+        async fn stream(
+            &self,
+            _model_config: &crate::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> std::result::Result<crate::providers::base::MessageStream, ProviderError> {
+            Err(ProviderError::ExecutionError("fixture".into()))
+        }
+    }
+
+    fn fixture(name: &'static str) -> Arc<dyn Provider> {
+        Arc::new(NamedFixture(name))
+    }
+
+    async fn transient(agent: &Agent, original: &Arc<dyn Provider>, fallback: &Arc<dyn Provider>) {
+        *agent.transient_failover.lock().await = Some(TransientFailover {
+            original: Arc::clone(original),
+            fallback: Arc::clone(fallback),
+            fallback_target: crate::cost_router::role_map::RoleModel {
+                provider: "fb".into(),
+                model: "m".into(),
+            },
+            until: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        });
+        agent.switch_provider_in_memory(Arc::clone(fallback)).await;
+    }
+
+    async fn live_name(agent: &Agent) -> String {
+        agent.provider().await.unwrap().get_name().to_string()
+    }
+
+    /// (b) A transient error on the voice model mid-turn: the fallback is
+    /// replaced by the chat model, and the record is gone so nothing puts the
+    /// voice model back for the next typed reply.
+    #[tokio::test]
+    async fn a_transient_failover_on_the_voice_model_ends_on_the_chat_model() {
+        let (chat, voice, fallback) = (fixture("chat"), fixture("voice"), fixture("fallback"));
+        let agent = Agent::new();
+        agent.switch_provider_in_memory(Arc::clone(&voice)).await;
+        transient(&agent, &voice, &fallback).await;
+        agent.end_voice_borrow(&voice, Arc::clone(&chat)).await;
+        assert_eq!(live_name(&agent).await, "chat");
+        assert!(agent.transient_failover.lock().await.is_none());
+        // The next typed reply finds nothing to undo.
+        assert!(agent.end_transient_failover("s", true).await.is_none());
+        assert_eq!(live_name(&agent).await, "chat");
+    }
+
+    /// (a) A transient fallback pending on the chat model is ended before the
+    /// voice turn borrows anything, so the snapshot is the chat model itself
+    /// and the fallback is not made permanent by the restore.
+    #[tokio::test]
+    async fn a_pending_fallback_is_ended_before_the_voice_snapshot() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "voice borrow".into(),
+                crate::session::SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await?;
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let (chat, fallback, voice) = (fixture("chat"), fixture("fallback"), fixture("voice"));
+        agent.switch_provider_in_memory(Arc::clone(&chat)).await;
+        transient(&agent, &chat, &fallback).await;
+        agent.end_transient_failover_now(&session.id).await;
+        let snapshot = agent.provider().await.unwrap();
+        assert_eq!(snapshot.get_name(), "chat");
+        agent.switch_provider_in_memory(Arc::clone(&voice)).await;
+        agent.end_voice_borrow(&voice, snapshot).await;
+        assert_eq!(live_name(&agent).await, "chat");
+        Ok(())
+    }
+
+    /// A model switched to meanwhile (not ours, not our fallback) stands.
+    #[tokio::test]
+    async fn a_switch_made_meanwhile_is_not_undone_by_the_borrow_ending() {
+        let (chat, voice, other) = (fixture("chat"), fixture("voice"), fixture("other"));
+        let agent = Agent::new();
+        agent.switch_provider_in_memory(Arc::clone(&other)).await;
+        agent.end_voice_borrow(&voice, chat).await;
+        assert_eq!(live_name(&agent).await, "other");
+    }
+
+    /// Sticky failover and the local-overflow arm switch through
+    /// `update_provider_unless_voice`: during a voice turn the saved session
+    /// never records the model they move to; outside a voice turn it does.
+    #[tokio::test]
+    async fn a_switch_during_a_voice_turn_is_not_saved_but_a_typed_one_is() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "no save".into(),
+                crate::session::SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await?;
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        agent.update_provider(fixture("chat"), &session.id).await?;
+        crate::events::voice_origin::begin(
+            &session.id,
+            crate::events::voice_origin::VoiceOrigin {
+                client: crate::events::voice_origin::VoiceClient::Desktop,
+                device_name: None,
+                voice_only: false,
+            },
+        );
+        agent
+            .update_provider_unless_voice(fixture("fallback"), &session.id)
+            .await?;
+        crate::events::voice_origin::end(&session.id);
+        assert_eq!(live_name(&agent).await, "fallback");
+        let saved = manager.get_session(&session.id, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("chat"));
+
+        agent
+            .update_provider_unless_voice(fixture("typed"), &session.id)
+            .await?;
+        let saved = manager.get_session(&session.id, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("typed"));
+        Ok(())
     }
 }
