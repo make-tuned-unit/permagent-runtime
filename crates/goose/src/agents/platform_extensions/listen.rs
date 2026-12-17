@@ -215,16 +215,17 @@ fn probe_feed(body: &str, limit: usize) -> Result<Vec<crate::rss::Item>, String>
 /// `default-features = false`, so the URL already carries any query string (see
 /// [`crate::rss::google_news_search_url`]).
 async fn fetch_feed(url: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("Permagent/1.0 (audience listener)")
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("could not reach it ({e})"))?;
+    // The same guarded fetch as `read_webpage`: one URL parser, private
+    // addresses refused after DNS, resolved addresses pinned, no proxy, and a
+    // fresh check on every redirect hop.
+    let (resp, _) = super::browser::guarded_get(
+        url,
+        "Permagent/1.0 (audience listener)",
+        std::time::Duration::from_secs(15),
+        None,
+    )
+    .await
+    .map_err(|e| format!("could not reach it ({e})"))?;
     if !resp.status().is_success() {
         return Err(format!("answered {}", resp.status()));
     }

@@ -660,7 +660,72 @@ fn resolve_fetch_host(url: &str) -> Result<(String, Vec<SocketAddr>), String> {
     if validated.is_empty() {
         return Err(format!("Host {host} did not resolve to any address"));
     }
-    Ok((host, validated))
+    Ok((pin_key(&parsed), validated))
+}
+
+/// The name reqwest looks a pin up by: the host EXACTLY as the URL spells it,
+/// trailing dot included. Pinning under any other spelling misses, and the name
+/// is resolved again at connect time (DNS rebinding).
+fn pin_key(url: &reqwest::Url) -> String {
+    url.host_str().unwrap_or_default().to_string()
+}
+
+/// GET a public URL server-side with the full guard on EVERY hop: the one URL
+/// parser, the private-address check after DNS resolution, the resolved
+/// addresses pinned into the client, no proxy (a configured proxy would bypass
+/// the pin), and redirects followed by hand so each hop is checked again. A
+/// bearer token is sent only to the host of the first URL. Returns the final
+/// response and its URL.
+pub(crate) async fn guarded_get(
+    start: &str,
+    user_agent: &str,
+    timeout: std::time::Duration,
+    bearer: Option<&str>,
+) -> Result<(reqwest::Response, String), String> {
+    let mut url = start.to_string();
+    let first_host = display_host(start).unwrap_or_default();
+    let mut redirects = 0;
+    loop {
+        let guard_url = url.clone();
+        let (key, addrs) = tokio::task::spawn_blocking(move || resolve_fetch_host(&guard_url))
+            .await
+            .map_err(|e| format!("SSRF guard task panicked: {e}"))??;
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&key, &addrs)
+            .timeout(timeout)
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let mut req = client.get(&url);
+        if let Some(token) = bearer {
+            if display_host(&url).as_deref() == Some(first_host.as_str()) {
+                req = req.header("Authorization", format!("Bearer {token}"));
+            }
+        }
+        let response = req
+            .send()
+            .await
+            .map_err(|e| format!("Could not fetch {url}: {e}"))?;
+        if !response.status().is_redirection() {
+            return Ok((response, url));
+        }
+        if redirects >= MAX_REDIRECTS {
+            return Err("Too many redirects".to_string());
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .ok_or_else(|| format!("{url} redirected without a Location header"))?
+            .to_str()
+            .map_err(|e| format!("{url} returned an invalid redirect Location: {e}"))?;
+        url = reqwest::Url::parse(&url)
+            .and_then(|base| base.join(location))
+            .map_err(|e| format!("{url} returned an invalid redirect Location: {e}"))?
+            .to_string();
+        redirects += 1;
+    }
 }
 
 /// Hosts that are the user's *own* machine: `localhost`, `*.localhost`, and any
@@ -1068,43 +1133,14 @@ impl BrowserClient {
     // string_slice: the truncation walks back to `is_char_boundary` first.
     #[allow(clippy::string_slice)]
     async fn handle_read_webpage(&self, url: &str) -> Result<Vec<Content>, String> {
-        let mut url = normalize_web_url(url)?;
-        let mut redirects = 0;
-        let mut resp = loop {
-            let guard_url = url.clone();
-            let (host, addrs) = tokio::task::spawn_blocking(move || resolve_fetch_host(&guard_url))
-                .await
-                .map_err(|e| format!("SSRF guard task panicked: {e}"))??;
-            let client = reqwest::Client::builder()
-                .user_agent("Permagent/1.0 (in-app reader)")
-                .redirect(reqwest::redirect::Policy::none())
-                .resolve_to_addrs(&host, &addrs)
-                .timeout(std::time::Duration::from_secs(20))
-                .build()
-                .map_err(|e| format!("HTTP client error: {e}"))?;
-            let response = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| format!("Could not fetch {url}: {e}"))?;
-            if !response.status().is_redirection() {
-                break response;
-            }
-            if redirects >= MAX_REDIRECTS {
-                return Err("Too many redirects".to_string());
-            }
-            let location = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .ok_or_else(|| format!("{url} redirected without a Location header"))?
-                .to_str()
-                .map_err(|e| format!("{url} returned an invalid redirect Location: {e}"))?;
-            url = reqwest::Url::parse(&url)
-                .and_then(|base| base.join(location))
-                .map_err(|e| format!("{url} returned an invalid redirect Location: {e}"))?
-                .to_string();
-            redirects += 1;
-        };
+        let url = normalize_web_url(url)?;
+        let (mut resp, url) = guarded_get(
+            &url,
+            "Permagent/1.0 (in-app reader)",
+            std::time::Duration::from_secs(20),
+            None,
+        )
+        .await?;
         if !resp.status().is_success() {
             return Err(format!("{url} answered {}", resp.status()));
         }
@@ -1717,12 +1753,12 @@ mod tests {
     use super::{
         act_result_error, act_snapshot_identity, append_capped, authenticate_bridge_request,
         begin_snapshot_request, bridge_http_error, browser_page_content_result,
-        complete_snapshot_request, consume_snapshot_identity, format_act_failure,
+        complete_snapshot_request, consume_snapshot_identity, display_host, format_act_failure,
         format_act_success, format_open_website_confirmation, format_snapshot, guard_fetch_host,
         guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
-        parse_control_plane_port, reject_control_plane_on, validate_act_args,
-        validate_content_length, ActResult, PageContent, PageIdentity, PageSnapshot,
-        SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN, READ_BYTE_CAP,
+        parse_control_plane_port, pin_key, reject_control_plane_on, unknown_key_refusal,
+        validate_act_args, validate_content_length, ActResult, PageContent, PageIdentity,
+        PageSnapshot, SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN, READ_BYTE_CAP,
     };
     use std::collections::HashMap;
     use std::net::IpAddr;
@@ -2122,6 +2158,20 @@ mod tests {
                 "{s} must be public"
             );
         }
+    }
+
+    #[test]
+    fn a_trailing_dot_host_is_pinned_under_its_exact_spelling() {
+        let u = reqwest::Url::parse("http://evil.example.:3001/").unwrap();
+        // The pin must use the name the client will look up, dot included...
+        assert_eq!(pin_key(&u), "evil.example.");
+        // ...while the card and the localhost check use the trimmed name.
+        assert_eq!(
+            display_host("http://evil.example.:3001/").as_deref(),
+            Some("evil.example")
+        );
+        assert!(guard_fetch_host("http://localhost.:3001/").is_err());
+        assert!(guard_fetch_host("http://foo.localhost./").is_err());
     }
 
     #[test]

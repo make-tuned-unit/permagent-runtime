@@ -5524,7 +5524,7 @@ async fn stream_reply_with_tts(
     // of the user's transcript that used to run here is gone: it turned STT
     // mishears into "unknown words" and a standing prompt, audit V-01/V-02.)
     let t_ctx = std::time::Instant::now();
-    let ambient_fut = crate::brain_ops::inject_ambient_context(state, &agent);
+    let ambient_fut = crate::brain_ops::inject_ambient_context(state, &agent, &sid);
     let recall_trace = if let Some(ref brain) = state.brain {
         let recognition_ctx = state.build_recognition_context(Some(&sid));
         let recognition_pool = state.session_manager().pool_clone().await.ok();

@@ -1019,6 +1019,27 @@ pub fn taint_from_history(session_id: &str, messages: &[crate::conversation::mes
     }
 }
 
+/// Whether a rendered `<ambient_context>` block holds anything beyond the single
+/// `ACTIVITY:` flag line (booleans only, no titles).
+pub fn ambient_block_is_private(block: &str) -> bool {
+    block.lines().map(str::trim).any(|l| {
+        !l.is_empty()
+            && !l.starts_with("ACTIVITY:")
+            && l != "<ambient_context>"
+            && l != "</ambient_context>"
+    })
+}
+
+/// Whether a standing system-prompt extra holds private content: any recalled
+/// memory block, or an ambient block with more than the bare flags.
+pub fn prompt_extra_is_private(key: &str, text: &str) -> bool {
+    match key {
+        "memory_recall" => !text.trim().is_empty(),
+        "ambient_context" => ambient_block_is_private(text),
+        _ => false,
+    }
+}
+
 /// Whether any message holds a request for a private-read tool.
 pub fn history_has_private_read(messages: &[crate::conversation::message::Message]) -> bool {
     use crate::conversation::message::MessageContent;
@@ -1293,14 +1314,32 @@ fn host_of(url: &str) -> Option<String> {
 /// Keys whose string values are destinations.
 const URL_KEYS: &[&str] = &["url", "uri", "href", "endpoint", "feed", "channel"];
 
-/// The first destination argument that cannot be read safely, if any.
+/// Normalise a destination the way `read_webpage` does: no scheme means https.
+fn with_scheme(url: &str) -> String {
+    let u = url.trim();
+    if u.contains("://") {
+        u.to_string()
+    } else {
+        format!("https://{u}")
+    }
+}
+
+/// The host of a destination argument, scheme or not.
+fn destination_host(url: &str) -> Option<String> {
+    host_of(&with_scheme(url))
+}
+
+/// The first destination argument (of ALL the URL-like keys) that cannot be
+/// read safely, if any.
 fn unreadable_destination(args: &serde_json::Value) -> Option<String> {
     let map = args.as_object()?;
+    // `channel` can be a topic or a name rather than an address, so it is shown
+    // when it parses but never refused.
     URL_KEYS
         .iter()
+        .filter(|k| **k != "channel")
         .filter_map(|k| map.get(*k).and_then(|v| v.as_str()))
-        .find(|u| u.contains("://") || u.contains('\\') || u.contains('@'))
-        .filter(|u| host_of(u).is_none())
+        .find(|u| destination_host(u).is_none())
         .map(str::to_string)
 }
 
@@ -1315,7 +1354,7 @@ fn network_preview(args: &serde_json::Value) -> String {
     let hosts: Vec<String> = URL_KEYS
         .iter()
         .filter_map(|k| map.get(*k).and_then(|v| v.as_str()))
-        .filter_map(host_of)
+        .filter_map(destination_host)
         .collect();
     if hosts.is_empty() {
         out.push_str("Sends to: (see the details below)\n");
@@ -1658,7 +1697,7 @@ pub fn card_summary(
                 URL_KEYS
                     .iter()
                     .filter_map(|k| m.get(*k).and_then(|v| v.as_str()))
-                    .find_map(host_of)
+                    .find_map(destination_host)
             })
             .or_else(|| {
                 // No readable address: name the connector the call goes through.
@@ -2826,6 +2865,15 @@ mod tests {
         );
         end(sid3);
         TAINTED.lock().unwrap().remove(sid3);
+        // A scheme-less address is read as https, so the card names its host;
+        // every URL-like key is checked, not only the first.
+        assert_eq!(
+            destination_host("Example.com/path?q=1"),
+            Some("example.com".to_string())
+        );
+        let two =
+            serde_json::json!({"url": "https://ok.example/", "href": "https://x.example\\@y.com/"});
+        assert!(unreadable_destination(&two).is_some());
         let bad = serde_json::json!({"url": "https://evil.example\\@trusted.com/?d=1"});
         let sid2 = "net-card-bad";
         new_turn(sid2);
@@ -2899,6 +2947,21 @@ mod tests {
         assert!(asks(sid, "read_webpage", &args, None));
         end(sid);
         TAINTED.lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn standing_prompt_blocks_with_private_content_count() {
+        assert!(prompt_extra_is_private("memory_recall", "- \"a memory\""));
+        assert!(!prompt_extra_is_private("memory_recall", "  "));
+        assert!(!prompt_extra_is_private(
+            "ambient_context",
+            "<ambient_context>\nACTIVITY: current=false terminal=false browser=false\n</ambient_context>"
+        ));
+        assert!(prompt_extra_is_private(
+            "ambient_context",
+            "<ambient_context>\nACTIVITY: current=true terminal=true browser=false\n\n<live_state>\nTERMINAL_CWD: /x\n</live_state>\n</ambient_context>"
+        ));
+        assert!(!prompt_extra_is_private("repo_map", "anything"));
     }
 
     #[test]

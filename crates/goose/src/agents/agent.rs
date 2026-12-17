@@ -4449,6 +4449,19 @@ impl Agent {
                         &session_config.id,
                         conversation.messages(),
                     );
+                    // An earlier recall or ambient block can still sit in the
+                    // prompt after the in-memory mark lapsed.
+                    let carries_private = {
+                        let pm = self.prompt_manager.lock().await;
+                        ["memory_recall", "ambient_context"].iter().any(|k| {
+                            pm.system_prompt_extra(k).is_some_and(|t| {
+                                crate::events::voice_origin::prompt_extra_is_private(k, t)
+                            })
+                        })
+                    };
+                    if carries_private {
+                        crate::events::voice_origin::mark_tainted(&session_config.id);
+                    }
                 }
                 // Voice turns carry earlier tool results at most 2 KB each
                 // (the current turn's own results are untouched).

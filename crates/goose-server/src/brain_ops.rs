@@ -824,6 +824,12 @@ async fn drain_chat_memory_outbox(
 
 // ── Ambient context injection ────────────────────────────────────────────
 
+/// Whether a rendered `<ambient_context>` block holds anything beyond the
+/// single `ACTIVITY:` flag line (which carries booleans only, no titles).
+pub(crate) fn ambient_is_private(block: &str) -> bool {
+    permagent::events::voice_origin::ambient_block_is_private(block)
+}
+
 /// Inject ambient context (project focus, probed/recalled memories) into the
 /// agent's system prompt via the ContextBuilder.
 ///
@@ -833,6 +839,7 @@ async fn drain_chat_memory_outbox(
 pub async fn inject_ambient_context(
     state: &crate::state::AppState,
     agent: &Arc<permagent::agents::Agent>,
+    session_id: &str,
 ) -> Option<permagent::activity::context_builder::Digest> {
     let context_builder = state.context_builder.as_ref()?;
 
@@ -872,6 +879,14 @@ pub async fn inject_ambient_context(
                     recalled = digest.recalled_memories.len(),
                     "Injecting ambient context into system prompt"
                 );
+                // Anything past the bare ACTIVITY flags (memory text, terminal,
+                // browser address, project, recent events, window or document
+                // names) is private and may carry text others wrote. Mark the
+                // session BEFORE the prompt is extended: voice can drop this
+                // future on a timeout.
+                if ambient_is_private(&ambient_block) {
+                    taint_for_recall(Some(session_id));
+                }
                 agent
                     .extend_system_prompt("ambient_context".to_string(), ambient_block)
                     .await;
@@ -904,6 +919,24 @@ pub fn read_only_brain_conn() -> Result<rusqlite::Connection, rusqlite::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_bare_activity_line_is_not_private() {
+        assert!(!ambient_is_private("<ambient_context>\nACTIVITY: current=true terminal=false browser=false\n</ambient_context>"));
+        let with = |extra: &str| {
+            format!("<ambient_context>\nACTIVITY: current=true terminal=false browser=false\n\n{extra}\n</ambient_context>")
+        };
+        for extra in [
+            "<live_state>\nTERMINAL_CWD: /x\n</live_state>",
+            "<live_state>\nBROWSER_URL: https://a.example/\n</live_state>",
+            "<live_state>\nPROJECT: demo\n</live_state>",
+            "<recent_activity>\n- Mail: Re: invoice\n</recent_activity>",
+            "<recognized_memories>\n- \"x\"\n</recognized_memories>",
+        ] {
+            assert!(ambient_is_private(&with(extra)), "{extra}");
+        }
+        assert!(!ambient_is_private(""));
+    }
+
     #[test]
     fn injected_recall_taints_the_voice_session() {
         use permagent::events::voice_origin::is_tainted;
