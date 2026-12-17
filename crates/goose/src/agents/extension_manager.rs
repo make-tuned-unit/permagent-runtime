@@ -4366,12 +4366,12 @@ mod tests {
     fn authorized_transport_wraps_the_bounded_client() {
         fn assert_bounded(_: &StreamableHttpClientTransport<AuthClient<BoundedHttpClient>>) {}
         let _ = assert_bounded;
-        let _: fn(
+        type Builder = fn(
             &str,
             reqwest::Client,
             rmcp::transport::AuthorizationManager,
             Arc<str>,
-        ) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>> =
-            bounded_authorized_transport;
+        ) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>>;
+        let _: Builder = bounded_authorized_transport;
     }
 }
