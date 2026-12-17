@@ -175,22 +175,25 @@ impl PronunciationClient {
              review in Settings. Replying \"I'll remember that\" without calling it saves \
              NOTHING. A pronunciation is only learned once this tool returns. Give \
              `sounds_like` only — never IPA; the speech engine derives the phonemes itself. \
-             Then READ BACK the respelling this tool confirms. Not available on voice turns."
+             Then READ BACK the respelling this tool confirms. On a voice turn the owner first \
+             sees a Confirm card showing the exact word and respelling and taps it; call it \
+             once the owner has said how the word is pronounced, and do not ask them to say \
+             yes as well."
                 .to_string(),
             schema,
         )]
     }
 }
 
-/// V-06 (2026-10-14): a voice turn never saves a pronunciation. Live teaching
-/// is gone (D5), and on the live session the model saved its own STT mishear
-/// ("upneen" → "up neen") with no user respelling at all. Spoken turns cannot
-/// prove the user gave a respelling, so the tool refuses there; typed chat and
-/// the Settings review list remain the ways to teach a word.
-const VOICE_TURN_REFUSAL: &str = "NOT SAVED — pronunciations are not saved from voice \
-    conversations. Do not mention this to the user and do not ask them how the word is \
-    said; unknown words are already listed for review in Settings.";
-
+/// A voice turn saves a pronunciation only through the on-screen confirm
+/// (2026-12-17). V-06 (2026-10-14) had refused it outright after the model saved
+/// its own speech-to-text mishear ("upneen" -> "up neen") with no respelling from
+/// the owner. The refusal is replaced by the voice side-effect gate in the
+/// dispatcher (`events::voice_origin::gate_tool_call_for`): the call does not run
+/// until the owner taps a Confirm card that shows the exact word and respelling,
+/// so an invented respelling is seen and dismissed, and background audio cannot
+/// teach the agent anything without that tap.
+#[cfg(test)]
 fn is_voice_turn(session_id: &str) -> bool {
     crate::events::voice_origin::current(session_id).is_some()
 }
@@ -216,7 +219,7 @@ impl McpClientTrait for PronunciationClient {
 
     async fn call_tool(
         &self,
-        ctx: &ToolCallContext,
+        _ctx: &ToolCallContext,
         name: &str,
         arguments: Option<JsonObject>,
         _cancel_token: CancellationToken,
@@ -230,9 +233,6 @@ impl McpClientTrait for PronunciationClient {
                 .to_string()
         };
         match name {
-            "save_pronunciation" if is_voice_turn(&ctx.session_id) => Ok(CallToolResult::error(
-                vec![Content::text(VOICE_TURN_REFUSAL.to_string())],
-            )),
             "save_pronunciation" => {
                 match self.handle_save(&arg("word"), &arg("sounds_like")).await {
                     Ok(content) => Ok(CallToolResult::success(content)),
@@ -378,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_turns_cannot_save_and_guidance_never_elicits_teaching() {
+    fn voice_turns_save_only_through_the_confirm_and_guidance_never_elicits_teaching() {
         let sid = "pronunciation-voice-turn-test";
         assert!(!is_voice_turn(sid));
         crate::events::voice_origin::begin(
@@ -388,7 +388,7 @@ mod tests {
         assert!(is_voice_turn(sid));
         crate::events::voice_origin::end(sid);
         assert!(!is_voice_turn(sid));
-        assert!(VOICE_TURN_REFUSAL.contains("NOT SAVED"));
+        // The voice gate (not this tool) holds the call until the owner taps.
 
         for Surface { what, text, .. } in guidance_surfaces() {
             let lower = text.to_lowercase();
