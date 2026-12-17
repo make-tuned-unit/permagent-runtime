@@ -19,6 +19,21 @@ function nodeText(node: ReactNode): string {
   return '';
 }
 
+/** Let inline code wrap where a person would: after `/`, `_`, `-` and `.`
+ *  (spaces already wrap). A `<wbr>` is a break opportunity with no character of
+ *  its own, so copying still yields the exact original text. A single part
+ *  wider than the line still breaks mid-word, via `overflow-wrap: anywhere`. */
+export function withSoftBreaks(children: ReactNode): ReactNode {
+  if (typeof children === 'string') {
+    // After a slash; after `_`, `-` or `.` only between letters or digits, so `.venv` and `--flag` stay whole.
+    const parts = children.split(/(\/(?=[^\s/])|(?<=[A-Za-z0-9])[_.-](?=[A-Za-z0-9]))/);
+    if (parts.length === 1) return children;
+    return parts.map((part, i) => (i % 2 === 1 ? [part, <wbr key={i} />] : part));
+  }
+  if (Array.isArray(children)) return children.map(withSoftBreaks);
+  return children;
+}
+
 function hostOf(url: string): string | null {
   try { return new URL(url).host.toLowerCase(); } catch { return null; }
 }
@@ -83,10 +98,10 @@ export function MarkdownContent({ content, untrusted = false }: { content: strin
             return (
               <code
                 className="rounded px-1 py-0.5 text-pa-caption"
-                style={{ backgroundColor: colors.codeBg, color: colors.codeText, wordBreak: 'break-all', fontFamily: font.mono }}
+                style={{ backgroundColor: colors.codeBg, color: colors.codeText, wordBreak: 'normal', overflowWrap: 'anywhere', fontFamily: font.mono }}
                 {...props}
               >
-                {children}
+                {withSoftBreaks(children)}
               </code>
             );
           }

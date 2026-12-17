@@ -485,6 +485,9 @@ export interface DaemonMessage {
 
 /** Session as returned by the daemon (snake_case, no rename_all) */
 export interface Session {
+  /** Request ids of the session's in-flight turns (GET /sessions/{id} only; absent
+   *  from an older daemon, which does not say). */
+  active_request_ids?: string[];
   id: string;
   name: string;
   working_dir: string;
@@ -2139,6 +2142,11 @@ export const api = {
   // Session detail — GET /api/sessions/{id} returns Session with conversation
   getSession: (id: string, signal?: AbortSignal) =>
     apiFetch<Session>(`/api/sessions/${encodeURIComponent(id)}`, { signal }),
+
+  /** Whether a turn is running in the session: GET /api/sessions/{id}/active.
+   *  Light (no conversation), for polling. */
+  getSessionActivity: (id: string) =>
+    apiFetch<{ active_request_ids: string[] }>(`/api/sessions/${encodeURIComponent(id)}/active`),
 
   /** Parent + child cost rollup — GET /api/sessions/{id}/cost */
   getSessionCost: (id: string) =>

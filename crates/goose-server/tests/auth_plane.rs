@@ -242,6 +242,18 @@ async fn control_plane_requires_token_and_our_origin() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
+    // ── GET /sessions/{id}/active (light in-flight check) needs the bearer token ──
+    let resp = app
+        .clone()
+        .oneshot(req("GET", "/sessions/ghost/active", None, None, None, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "the activity route must 401 without a token"
+    );
+
     // ── Diagnostics zip is no longer public ──
     let resp = app
         .clone()

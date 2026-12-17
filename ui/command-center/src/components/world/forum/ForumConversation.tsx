@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useCommandCenter } from '../../../lib/store';
+import { useDisplayChat } from '../../../lib/chatHold';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
 import { MessageBubble } from '../../chat/MessageBubble';
 
 export function ForumConversation() {
   const { colors } = useTheme();
-  const messages = useCommandCenter(s=>s.chatMessages);
+  const messages = useDisplayChat();
   const streaming = useCommandCenter(s=>s.isStreaming);
   const requestId = useCommandCenter(s=>s._activeRequestId);
   const connection = useCommandCenter(s=>s.connectionStatus);

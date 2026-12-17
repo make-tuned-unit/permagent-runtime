@@ -134,7 +134,7 @@ it('flushes before local stop recovery and ignores an obsolete session even with
   stream.emit(textFrame('a🌐'), 1);
   vi.spyOn(api, 'cancelReply').mockResolvedValue({ cancelled: false });
   await store.getState().stopStreaming();
-  expect(messageNow()).toMatchObject({ content: 'a🌐', paceInitialVisibleChars: 2 });
+  expect(messageNow()).toMatchObject({ content: 'a🌐' });
   const second = await connect(true);
   second.emit(textFrame('late'), 2);
   store.setState({ chatSessionId: 'other' });

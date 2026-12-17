@@ -19,6 +19,36 @@ use std::sync::Arc;
 use std::time::Duration;
 use utoipa::ToSchema;
 
+/// `GET /sessions/{id}`: the session plus whether a turn is running in it right
+/// now, so a window that opens or reloads mid-turn knows from its very first
+/// load (before any events stream is up) to hold the running turn's text.
+#[derive(Serialize, ToSchema)]
+pub struct SessionWithActivity {
+    #[serde(flatten)]
+    session: Session,
+    /// Request ids of this session's in-flight turns (empty when idle). Read
+    /// from the session's existing event bus; none is created for it.
+    active_request_ids: Vec<String>,
+}
+
+/// The in-flight request ids of a session's bus, if it has one.
+async fn in_flight_request_ids(
+    bus: Option<&crate::session_event_bus::SessionEventBus>,
+) -> Vec<String> {
+    match bus {
+        Some(bus) => bus.active_request_ids().await,
+        None => Vec::new(),
+    }
+}
+
+/// `GET /sessions/{id}/active`: only whether a turn is running, for a client that
+/// polls it and must not pull the whole conversation (inline images included).
+#[derive(Serialize, ToSchema)]
+pub struct SessionActivity {
+    /// Request ids of this session's in-flight turns (empty when idle).
+    active_request_ids: Vec<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionListResponse {
@@ -176,7 +206,7 @@ async fn list_sessions(
         ("session_id" = String, Path, description = "Unique identifier for the session")
     ),
     responses(
-        (status = 200, description = "Session history retrieved successfully", body = Session),
+        (status = 200, description = "Session history retrieved successfully", body = SessionWithActivity),
         (status = 401, description = "Unauthorized - missing or invalid bearer token"),
         (status = 404, description = "Session not found"),
         (status = 500, description = "Internal server error")
@@ -210,7 +240,51 @@ async fn get_session(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
-    Ok(session_response(session, private))
+    let bus = state.get_event_bus(&session.id).await;
+    let active_request_ids = in_flight_request_ids(bus.as_deref()).await;
+    let mut headers = axum::http::HeaderMap::new();
+    if private {
+        headers.insert(
+            "x-permagent-private-media",
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    Ok((
+        headers,
+        Json(SessionWithActivity {
+            session,
+            active_request_ids,
+        }),
+    ))
+}
+
+/// Which requests are running in this session right now, without reading the
+/// conversation. A session the daemon has never heard of answers 200 with an
+/// empty list (nothing is running there), not 404.
+#[utoipa::path(
+    get,
+    path = "/sessions/{session_id}/active",
+    params(
+        ("session_id" = String, Path, description = "Unique identifier for the session")
+    ),
+    responses(
+        (status = 200, description = "The session's in-flight request ids", body = SessionActivity),
+        (status = 401, description = "Unauthorized - missing or invalid bearer token"),
+    ),
+    security(
+        ("api_key" = [])
+    ),
+    tag = "Session Management"
+)]
+async fn get_session_activity(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+) -> Json<SessionActivity> {
+    // Reads the session's existing bus; none is created for an idle session.
+    let bus = state.get_event_bus(&session_id).await;
+    Json(SessionActivity {
+        active_request_ids: in_flight_request_ids(bus.as_deref()).await,
+    })
 }
 
 #[utoipa::path(
@@ -851,6 +925,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/sessions/{session_id}", get(get_session))
         .route("/api/sessions/{session_id}", delete(delete_session))
         .route("/api/sessions/{session_id}/cost", get(get_session_cost))
+        .route(
+            "/api/sessions/{session_id}/active",
+            get(get_session_activity),
+        )
         .route("/api/sessions/{session_id}/export", get(export_session))
         .route(
             "/api/sessions/import",
@@ -873,6 +951,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/sessions/{session_id}", get(get_session))
         .route("/sessions/{session_id}", delete(delete_session))
         .route("/sessions/{session_id}/cost", get(get_session_cost))
+        .route("/sessions/{session_id}/active", get(get_session_activity))
         .route("/sessions/{session_id}/export", get(export_session))
         .route(
             "/sessions/import",
@@ -995,6 +1074,112 @@ fn delete_session_error(session_id: &str, error: &anyhow::Error) -> ErrorRespons
         ErrorResponse::not_found(format!("Session {session_id} not found"))
     } else {
         ErrorResponse::internal(format!("Session {session_id} delete failed: {error:#}"))
+    }
+}
+
+#[cfg(test)]
+mod in_flight_request_tests {
+    use super::in_flight_request_ids;
+    use crate::session_event_bus::SessionEventBus;
+
+    #[tokio::test]
+    async fn ids_are_present_while_a_request_is_registered_and_empty_after_cleanup() {
+        let bus = SessionEventBus::new();
+        assert!(in_flight_request_ids(Some(&bus)).await.is_empty());
+        bus.register_request("r1".to_string()).await;
+        assert_eq!(
+            in_flight_request_ids(Some(&bus)).await,
+            vec!["r1".to_string()]
+        );
+        bus.cleanup_request("r1").await;
+        assert!(in_flight_request_ids(Some(&bus)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_bus_has_no_in_flight_ids() {
+        assert!(in_flight_request_ids(None).await.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod activity_route_tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use permagent::config::GooseMode;
+    use serial_test::serial;
+    use tower::ServiceExt;
+
+    async fn get_json(state: &Arc<AppState>, uri: String) -> serde_json::Value {
+        let response = routes(state.clone())
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn chat_session(state: &AppState) -> String {
+        state
+            .session_manager()
+            .create_session(
+                crate::test_support::test_root(),
+                "activity route".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_light_route_reports_in_flight_ids_and_creates_no_bus() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let id = chat_session(&state).await;
+        let uri = format!("/api/sessions/{id}/active");
+        assert_eq!(
+            get_json(&state, uri.clone()).await,
+            serde_json::json!({ "active_request_ids": [] })
+        );
+        assert!(state.get_event_bus(&id).await.is_none());
+        let bus = state.get_or_create_event_bus(&id).await;
+        bus.register_request("r1".to_string()).await;
+        assert_eq!(
+            get_json(&state, uri.clone()).await,
+            serde_json::json!({ "active_request_ids": ["r1"] })
+        );
+        bus.cleanup_request("r1").await;
+        assert_eq!(
+            get_json(&state, uri).await,
+            serde_json::json!({ "active_request_ids": [] })
+        );
+    }
+
+    /// The session read is the serialized `Session` plus `active_request_ids`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_session_read_is_the_session_plus_its_active_ids() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let id = chat_session(&state).await;
+        let bus = state.get_or_create_event_bus(&id).await;
+        bus.register_request("r9".to_string()).await;
+        let session = state
+            .session_manager()
+            .get_session(&id, true)
+            .await
+            .unwrap();
+        let mut expected = serde_json::to_value(&session).unwrap();
+        expected["active_request_ids"] = serde_json::json!(["r9"]);
+        assert_eq!(
+            get_json(&state, format!("/api/sessions/{id}")).await,
+            expected
+        );
     }
 }
 
