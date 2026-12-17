@@ -20,11 +20,21 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-async fn mint_stream_token(State(state): State<Arc<AppState>>) -> Json<StreamTokenResponse> {
+async fn mint_stream_token(
+    State(state): State<Arc<AppState>>,
+    principal: Option<axum::Extension<crate::middleware::auth::AuthPrincipal>>,
+) -> Json<StreamTokenResponse> {
     let token = hex::encode(rand::random::<[u8; 32]>());
-    state.stream_tokens.insert(
+    // Record who minted it: only master-minted tokens may open the desktop
+    // voice profile (a paired device can mint one as well).
+    let by_master = matches!(
+        principal.as_deref(),
+        Some(crate::middleware::auth::AuthPrincipal::Master)
+    );
+    state.stream_tokens.insert_minted(
         token.clone(),
         Instant::now() + Duration::from_secs(STREAM_TOKEN_TTL_SECS),
+        by_master,
     );
     Json(StreamTokenResponse {
         token,

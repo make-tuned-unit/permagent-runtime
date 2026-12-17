@@ -24,21 +24,43 @@ type ExtensionLoadingTasks =
 /// deliberately not consulted by the bearer middleware for protected routes.
 #[derive(Clone, Default)]
 pub struct StreamTokenStore {
-    entries: Arc<StdMutex<HashMap<String, Instant>>>,
+    /// token -> (expiry, minted with the master daemon credential).
+    entries: Arc<StdMutex<HashMap<String, (Instant, bool)>>>,
 }
 
 impl StreamTokenStore {
+    /// Insert a token whose minter is unknown (treated as not master-minted).
     pub fn insert(&self, token: String, expires_at: Instant) {
+        self.insert_minted(token, expires_at, false);
+    }
+
+    /// Insert a token and record whether the MASTER daemon credential minted
+    /// it. A paired device can mint one too, so a stream token alone proves
+    /// nothing about who holds it; the desktop voice profile admits only
+    /// master-minted ones.
+    pub fn insert_minted(&self, token: String, expires_at: Instant, by_master: bool) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        entries.retain(|_, expiry| *expiry > now);
-        entries.insert(token, expires_at);
+        entries.retain(|_, (expiry, _)| *expiry > now);
+        entries.insert(token, (expires_at, by_master));
+    }
+
+    /// True when `provided` is a live token minted with the master credential.
+    pub fn minted_by_master(&self, provided: &str) -> bool {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let mut matched = subtle::Choice::from(0);
+        for (token, (expiry, master)) in entries.iter() {
+            let live = subtle::Choice::from((*expiry > now && *master) as u8);
+            matched |= subtle::ConstantTimeEq::ct_eq(token.as_bytes(), provided.as_bytes()) & live;
+        }
+        bool::from(matched)
     }
 
     pub fn contains_unexpired(&self, provided: &str) -> bool {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        entries.retain(|_, expiry| *expiry > now);
+        entries.retain(|_, (expiry, _)| *expiry > now);
 
         // Do not use HashMap::contains_key for a secret. Scan all live entries
         // and compare every candidate in constant time.

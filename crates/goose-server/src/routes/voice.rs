@@ -1012,7 +1012,16 @@ fn voice_origin_from_query(
         query.client.as_deref(),
         device_name.as_deref(),
     );
-    if desktop_profile_admitted(query.client.as_deref(), principal, local_direct) {
+    let scoped_by_master = query
+        .token
+        .as_deref()
+        .is_some_and(|t| state.stream_tokens.minted_by_master(t));
+    if desktop_profile_admitted(
+        query.client.as_deref(),
+        principal,
+        local_direct,
+        scoped_by_master,
+    ) {
         origin.with_desktop_abilities()
     } else {
         origin
@@ -1034,17 +1043,20 @@ fn desktop_profile_admitted(
     declared: Option<&str>,
     principal: &crate::middleware::auth::StreamPrincipal,
     local_direct: bool,
+    scoped_by_master: bool,
 ) -> bool {
     use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
     let declared_desktop = declared
         .map(|d| d.trim().eq_ignore_ascii_case("desktop_voice"))
         .unwrap_or(false);
-    local_direct
-        && declared_desktop
-        && matches!(
-            principal,
-            StreamPrincipal::Long(AuthPrincipal::Master) | StreamPrincipal::Scoped
-        )
+    let owner_credential = match principal {
+        StreamPrincipal::Long(AuthPrincipal::Master) => true,
+        // A stream token proves nothing about its holder (a paired device can
+        // mint one), so only one minted with the master credential counts.
+        StreamPrincipal::Scoped => scoped_by_master,
+        StreamPrincipal::Long(AuthPrincipal::Device(_)) => false,
+    };
+    local_direct && declared_desktop && owner_credential
 }
 
 async fn voice_ws_handler(
@@ -6884,41 +6896,24 @@ mod tests {
         use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
         let master = StreamPrincipal::Long(AuthPrincipal::Master);
         let device = StreamPrincipal::Long(AuthPrincipal::Device("d1".to_string()));
-        // The app on this Mac, either credential it may hold.
-        assert!(desktop_profile_admitted(
-            Some("desktop_voice"),
-            &master,
-            true
-        ));
-        assert!(desktop_profile_admitted(
-            Some(" Desktop_Voice "),
-            &StreamPrincipal::Scoped,
-            true
-        ));
+        let scoped = StreamPrincipal::Scoped;
+        let ok = |decl: Option<&str>, p: &StreamPrincipal, local: bool, by_master: bool| {
+            desktop_profile_admitted(decl, p, local, by_master)
+        };
+        // The app on this Mac, on the master credential or a master-minted token.
+        assert!(ok(Some("desktop_voice"), &master, true, false));
+        assert!(ok(Some(" Desktop_Voice "), &scoped, true, true));
+        // A stream token minted by a paired device never qualifies.
+        assert!(!ok(Some("desktop_voice"), &scoped, true, false));
         // Not declared, declared as something else, a paired device, or not local.
-        assert!(!desktop_profile_admitted(None, &master, true));
-        assert!(!desktop_profile_admitted(Some("ios_voice"), &master, true));
-        assert!(!desktop_profile_admitted(
-            Some("watch_voice"),
-            &master,
-            true
-        ));
-        assert!(!desktop_profile_admitted(
-            Some("desktop_voice"),
-            &device,
-            true
-        ));
-        assert!(!desktop_profile_admitted(
-            Some("desktop_voice"),
-            &master,
-            false
-        ));
-        assert!(!desktop_profile_admitted(
-            Some("desktop_voice"),
-            &StreamPrincipal::Scoped,
-            false
-        ));
+        assert!(!ok(None, &master, true, false));
+        assert!(!ok(Some("ios_voice"), &master, true, false));
+        assert!(!ok(Some("watch_voice"), &master, true, false));
+        assert!(!ok(Some("desktop_voice"), &device, true, false));
+        assert!(!ok(Some("desktop_voice"), &master, false, false));
+        assert!(!ok(Some("desktop_voice"), &scoped, false, true));
     }
+
     async fn voice_session_fixture() -> (
         tempfile::TempDir,
         permagent::session::SessionManager,
