@@ -119,6 +119,9 @@ export interface FirstPartyStats {
   /** RFC 3339 time the daemon computed these figures; a repeat view inside
    *  its cache window returns the earlier computation. */
   computedAt?: string;
+  /** True when an older computation was served while a newer one runs: the
+   *  figures will move, so the panel says so and asks again. */
+  refreshing?: boolean;
   enabled: boolean;
   receiving: boolean;
   periodDays: number;

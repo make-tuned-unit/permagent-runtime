@@ -300,7 +300,7 @@ export function FirstPartyAnalyticsPanel({
             <span style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono }}>
               ● live{stats && stats.eventsLast5m > 0 ? ` · ${stats.eventsLast5m} events / 5m` : ''}
               {stats?.computedAt ? ` · as of ${new Date(stats.computedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}
-              {statsState === 'loading' ? ' · refreshing…' : statsState === 'error' ? ' · refresh failed' : ''}
+              {statsState === 'loading' || stats?.refreshing ? ' · refreshing…' : statsState === 'error' ? ' · refresh failed' : ''}
             </span>
           )}
         </div>
