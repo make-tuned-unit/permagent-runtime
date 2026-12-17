@@ -76602,23 +76602,29 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 .unwrap_or(0)
                 .max(canonical_context),
         );
-        let bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
-            "anthropic",
-            &strict_model.model_name,
-            crate::session::CostTier::PaidApi,
-            &strict_model,
-            1,
-            None,
-        )
-        .unwrap()
-        .expect("fixture model has complete conservative pricing");
-        let cap_text = format!("{:.17}", bound.amount_usd + 0.0000001);
+        // The bound depends on the configured cache TTL (a process env var),
+        // so compute it under the env lock with the TTL pinned to the default.
+        let cap_text = {
+            let _ttl = env_lock::lock_env([("CLAUDE_CACHE_TTL", None::<&str>)]);
+            let bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
+                "anthropic",
+                &strict_model.model_name,
+                crate::session::CostTier::PaidApi,
+                &strict_model,
+                1,
+                None,
+            )
+            .unwrap()
+            .expect("fixture model has complete conservative pricing");
+            format!("{:.17}", bound.amount_usd + 0.0000001)
+        };
         let db = stop_db.to_string_lossy().into_owned();
         let _env = env_lock::lock_env([
             (DB_ENV, Some(db.as_str())),
             (SCOPE_ENV, Some("dispatch-stop-test")),
             (RUN_ID_ENV, Some("stopped-run")),
             (RUN_CEILING_ENV, Some(cap_text.as_str())),
+            ("CLAUDE_CACHE_TTL", None::<&str>),
             (AGGREGATE_CEILING_ENV, None::<&str>),
             (PROVIDER_CEILINGS_ENV, None::<&str>),
             (

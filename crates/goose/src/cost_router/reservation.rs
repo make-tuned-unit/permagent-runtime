@@ -912,16 +912,22 @@ mod tests {
             cache_read: Some(0.2),
             cache_write: Some(5.0),
         };
-        let cfg = config(Some(100_000), Some(10_000));
-        {
-            let _g = env_lock::lock_env([("CLAUDE_CACHE_TTL", None::<&str>)]);
-            assert_eq!(
-                reservation_pricing_for_model("anthropic", "claude-opus-5-5", &cfg, five_min)
-                    .cache_write,
-                Some(5.0)
-            );
-        }
-        let _g = env_lock::lock_env([("CLAUDE_CACHE_TTL", Some("1h"))]);
+        // The TTL comes from the request params, which win over the process
+        // env, so this test never touches shared env state.
+        let with_ttl = |ttl: &str| ModelConfig {
+            request_params: Some(std::collections::HashMap::from([(
+                "cache_ttl".to_string(),
+                serde_json::json!(ttl),
+            )])),
+            ..config(Some(100_000), Some(10_000))
+        };
+        let default_ttl = with_ttl("5m");
+        let cfg = with_ttl("1h");
+        assert_eq!(
+            reservation_pricing_for_model("anthropic", "claude-opus-5-5", &default_ttl, five_min)
+                .cache_write,
+            Some(5.0)
+        );
         assert_eq!(
             reservation_pricing_for_model("anthropic", "claude-opus-5-5", &cfg, five_min)
                 .cache_write,

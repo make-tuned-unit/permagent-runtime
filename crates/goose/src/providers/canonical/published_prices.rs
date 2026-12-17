@@ -2430,9 +2430,6 @@ mod tests {
         ));
     }
 
-    /// Every non-first-party Haiku 5.5 route is bounded at Haiku's own long
-    /// tier x1.1 (not the provider worst case), and a small turn stays well
-    /// under the default task cap.
     /// Unknown endpoints fail closed; a declared first-party wrapper still
     /// prices as Anthropic.
     #[test]
@@ -2446,6 +2443,9 @@ mod tests {
         });
     }
 
+    /// Every non-first-party Haiku 5.5 route is bounded at Haiku's own long
+    /// tier x1.1 (not the provider worst case), and a small turn stays well
+    /// under the default task cap.
     #[test]
     fn non_anthropic_haiku_routes_get_haikus_own_upper_bound() {
         for (provider, model) in [
