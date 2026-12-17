@@ -148,7 +148,7 @@ fn redacted_tool_input_summary(
     crate::privacy::redact(
         &serde_json::json!({
             "tool": tool_name,
-            "arguments": arguments,
+            "arguments": crate::security::redact_typed_text(tool_name, arguments),
         })
         .to_string(),
     )

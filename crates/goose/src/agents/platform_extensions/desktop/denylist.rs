@@ -40,6 +40,11 @@ pub const DEFAULT_APP_RULES: &[(&str, &str)] = &[
     ("ai.permagent.*", "Permagent itself"),
     ("Permagent*", "Permagent itself"),
     ("permagentd", "Permagent itself"),
+    // Apps whose whole purpose is to run what is typed into them.
+    ("com.apple.scripteditor2", "script runner"),
+    ("Script Editor", "script runner"),
+    ("com.apple.automator", "script runner"),
+    ("Automator", "script runner"),
     ("com.apple.systempreferences", "System Settings"),
     ("com.apple.systemsettings", "System Settings"),
     ("System Settings", "System Settings"),

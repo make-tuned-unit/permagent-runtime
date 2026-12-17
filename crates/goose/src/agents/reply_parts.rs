@@ -1306,6 +1306,7 @@ impl Agent {
         let voice_turn = crate::events::voice_origin::is_voice_turn(session_id);
         if voice_turn {
             tools.retain(|t| crate::events::voice_origin::voice_tool_allowed(session_id, &t.name));
+            crate::events::voice_origin::cap_voice_tools(&mut tools, |t| t.name.as_ref());
         }
 
         #[cfg(feature = "code-mode")]

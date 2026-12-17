@@ -772,42 +772,99 @@ fn real_frontmost() -> Result<(String, Option<String>), String> {
     Err("frontmost app probe is macOS only".to_string())
 }
 
-/// What a desktop acting call is aimed at, for the voice confirm card and the
-/// voice one-confirm-per-task window. Read from the call and the session's own
+/// What a desktop call is aimed at, for the voice confirm card, the voice
+/// grant and the card's binding. Read from the call and the session's own
 /// snapshot (the app the element ref resolves to), never from model prose.
-/// `None` for anything that is not a desktop acting call, or whose element
-/// cannot be resolved (the voice gate then asks every time).
+/// `None` for anything that is not a desktop call, or whose element cannot be
+/// resolved (the voice gate then asks every time and holds no grant).
 pub fn voice_target(
     session_id: &str,
     tool_name: &str,
     args: Option<&Value>,
 ) -> Option<crate::events::voice_origin::VoiceTarget> {
+    use crate::events::voice_origin::{TargetBinding, VoiceTarget};
     let tool = base_name(tool_name);
     let arg = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_str);
     match tool {
         "desktop_open_app" => {
             let app = arg("app")?.trim();
-            Some(crate::events::voice_origin::VoiceTarget {
-                apps: vec![app.to_string()],
+            Some(VoiceTarget {
+                app_name: Some(cap_chars(app, DESCRIBE_LABEL_MAX)),
                 label: Some(format!("open {}", cap_chars(app, DESCRIBE_LABEL_MAX))),
+                ..Default::default()
             })
         }
         "desktop_click" | "desktop_type" => {
             let target = resolve(session_id, arg("element_id")?).ok()?;
-            let mut apps = vec![target.app_name.clone()];
-            apps.extend(target.bundle_id.clone());
             let verb = if tool == "desktop_click" {
                 "press"
             } else {
                 "type into"
             };
-            Some(crate::events::voice_origin::VoiceTarget {
-                apps,
+            Some(VoiceTarget {
+                app_name: Some(target.app_name.clone()),
+                bundle_id: target.bundle_id.clone(),
                 label: Some(format!("{verb} {}", describe_locator(&target))),
+                card_summary: None,
+                binding: Some(TargetBinding {
+                    generation: target.generation,
+                    pid: target.pid,
+                    bundle_id: target.bundle_id.clone(),
+                    fingerprint: fingerprint(&target),
+                }),
+                typed_text: (tool == "desktop_type").then(|| arg("text").unwrap_or("").to_string()),
+            })
+        }
+        "desktop_tree" => {
+            let app = arg("app")?.trim();
+            Some(VoiceTarget {
+                app_name: Some(cap_chars(app, DESCRIBE_LABEL_MAX)),
+                card_summary: Some(format!(
+                    "Let Henry read what's on screen in {}?",
+                    cap_chars(app, DESCRIBE_LABEL_MAX)
+                )),
+                ..Default::default()
             })
         }
         _ => None,
     }
+}
+
+/// An element's identity inside its snapshot: role, label and tree path.
+fn fingerprint(target: &Target) -> String {
+    let l = &target.locator;
+    format!("{}|{:?}|{:?}|{:?}", l.role, l.title, l.description, l.path)
+}
+
+/// Run when an approved voice card is about to execute: the element ref must
+/// still resolve to EXACTLY what the owner was shown (same snapshot, same app
+/// and process, same element). Anything else refuses with a plain message.
+pub fn verify_voice_binding(
+    session_id: &str,
+    tool_name: &str,
+    args: &Value,
+    bound: &crate::events::voice_origin::TargetBinding,
+) -> Result<(), String> {
+    let _ = tool_name;
+    let element_id = args
+        .get("element_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "The approved action named no element.".to_string())?;
+    let now = resolve(session_id, element_id).map_err(|_| {
+        "The screen changed since you were asked, so nothing was done. Ask again.".to_string()
+    })?;
+    if now.generation != bound.generation
+        || now.pid != bound.pid
+        || now.bundle_id != bound.bundle_id
+        || fingerprint(&now) != bound.fingerprint
+    {
+        return Err(
+            "What you approved is no longer what that control points to (the window or the app \
+             changed), so nothing was done. Ask again."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Judge one tool call. Records a "judged" ticket for desktop element actions.
@@ -831,6 +888,21 @@ pub fn judge_call(session_id: &str, tool_name: &str, args: Option<&Value>) -> Op
                 summary: format!("{tool} on {}", describe_locator(&target)),
                 target_names,
                 hard_refusal: denied || target.locator.secure || target.locator.sensitive.is_some(),
+            })
+        }
+        "desktop_open_app" => {
+            let app = arg("app")?;
+            // Starting an app is an action on the owner's desktop: it asks like
+            // the other desktop actions, even in Automatic mode, unless the owner
+            // has seeded this class as allowed. A denied app is refused outright.
+            let denied = DenyPolicy::from_config()
+                .check_app(app, Some(app))
+                .is_some();
+            Some(Consequence {
+                class: "desktop_open_app",
+                summary: format!("open the app {}", truncate(app, 60)),
+                target_names: vec![app.to_string()],
+                hard_refusal: denied,
             })
         }
         "computer_control" => {
@@ -1301,7 +1373,11 @@ mod tests {
             Some(&json!({"app": "Notes"})),
         )
         .unwrap();
-        assert_eq!(open.apps, vec!["Notes".to_string()]);
+        assert_eq!(open.app_name.as_deref(), Some("Notes"));
+        assert!(
+            open.bundle_id.is_none(),
+            "an open request names no bundle until it resolves"
+        );
         assert_eq!(open.label.as_deref(), Some("open Notes"));
         // No snapshot, no target (the voice gate then asks every time).
         assert!(voice_target(

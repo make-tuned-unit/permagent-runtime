@@ -133,6 +133,28 @@ pub fn find_app_by_name(name: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// The `.app` folder whose bundle id is `id` (case-insensitive), searched in
+/// `roots` in order.
+pub fn find_app_by_bundle(id: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let mut apps: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
+            .collect();
+        apps.sort();
+        for app in apps.into_iter().take(2_000) {
+            if bundle_id_of(&app).is_some_and(|b| b.eq_ignore_ascii_case(id)) {
+                return Some(app);
+            }
+        }
+    }
+    None
+}
+
 /// `CFBundleIdentifier` of an app folder: read from an XML Info.plist
 /// directly, from a binary one through `plutil`.
 pub fn bundle_id_of(app: &Path) -> Option<String> {
@@ -215,12 +237,28 @@ pub fn resolve_and_check(
                 path: Some(path),
             }
         }
-        AppRef::BundleId(id) => ResolvedApp {
-            asked: id.clone(),
-            name: id.clone(),
-            bundle_id: Some(id.clone()),
-            path: None,
-        },
+        AppRef::BundleId(id) => {
+            // Same path as a name: deny-check the id, then find the real app
+            // folder that carries it, so the display name and the true bundle
+            // are checked too and `open` is handed that folder, never the id.
+            deny(policy, id, Some(id))?;
+            let path = find_app_by_bundle(id, roots).ok_or_else(|| {
+                format!(
+                    "No installed app has the bundle id {id:?}. Check it, or give the app's name."
+                )
+            })?;
+            let display = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(id)
+                .to_string();
+            ResolvedApp {
+                asked: id.clone(),
+                name: display,
+                bundle_id: bundle_id_of(&path).or_else(|| Some(id.clone())),
+                path: Some(path),
+            }
+        }
     };
     deny(policy, &resolved.asked, resolved.bundle_id.as_deref())?;
     deny(policy, &resolved.name, resolved.bundle_id.as_deref())?;
@@ -239,14 +277,11 @@ fn deny(policy: &DenyPolicy, name: &str, bundle: Option<&str>) -> Result<(), Str
 #[cfg(target_os = "macos")]
 pub fn launch(app: &ResolvedApp) -> Result<(), String> {
     let mut cmd = std::process::Command::new("/usr/bin/open");
-    match (&app.path, &app.bundle_id) {
-        (Some(path), _) => {
+    match &app.path {
+        Some(path) => {
             cmd.arg(path);
         }
-        (None, Some(id)) => {
-            cmd.arg("-b").arg(id);
-        }
-        (None, None) => return Err("Nothing to open.".to_string()),
+        None => return Err("Nothing to open.".to_string()),
     }
     let out = cmd
         .stdin(std::process::Stdio::null())
@@ -362,8 +397,12 @@ mod tests {
         // By the name the model typed, with nothing installed at all.
         let e = resolve_and_check("Keychain Access", &roots, &policy).unwrap_err();
         assert!(e.contains("desktop_target_denied"), "{e}");
-        // By bundle id.
+        // By bundle id, before anything is looked up.
         let e = resolve_and_check("com.1password.1password", &roots, &policy).unwrap_err();
+        assert!(e.contains("desktop_target_denied"), "{e}");
+        // By a bundle id whose real app carries a denied name.
+        fake_app(dir.path(), "Keychain Access", "com.example.kc");
+        let e = resolve_and_check("com.example.kc", &roots, &policy).unwrap_err();
         assert!(e.contains("desktop_target_denied"), "{e}");
         // Permagent itself, and System Settings, can never be opened by it.
         for locked in [
@@ -378,6 +417,21 @@ mod tests {
         fake_app(dir.path(), "Vault Helper", "com.bitwarden.desktop");
         let e = resolve_and_check("Vault Helper", &roots, &policy).unwrap_err();
         assert!(e.contains("desktop_target_denied"), "{e}");
+    }
+
+    #[test]
+    fn a_bundle_id_resolves_to_the_real_folder_or_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_app(dir.path(), "Notes", "com.example.notes");
+        let roots = vec![dir.path().to_path_buf()];
+        let r = resolve_and_check("com.example.NOTES", &roots, &DenyPolicy::default()).unwrap();
+        assert_eq!(r.name, "Notes");
+        assert!(
+            r.path.unwrap().ends_with("Notes.app"),
+            "launched by folder, not by id"
+        );
+        let e = resolve_and_check("com.example.none", &roots, &DenyPolicy::default()).unwrap_err();
+        assert!(e.contains("No installed app"), "{e}");
     }
 
     #[test]

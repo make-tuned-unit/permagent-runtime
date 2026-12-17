@@ -215,6 +215,7 @@ struct AppsParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct OpenAppParams {
     /// The app to open or switch to: its name (e.g. "Notes") or its bundle id
     /// (e.g. "com.apple.Notes"). Not a path.
@@ -245,6 +246,7 @@ struct TreeParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ClickParams {
     /// An element ref (e.g. "e12") from the latest desktop_tree snapshot.
     element_id: String,
@@ -255,6 +257,7 @@ struct ClickParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct TypeParams {
     /// An element ref (e.g. "e12") from the latest desktop_tree snapshot.
     element_id: String,
@@ -535,6 +538,13 @@ impl DesktopClient {
         if let Some(why) = policy.check_app(&app_name, bundle_id.as_deref()) {
             return Err(denylist::denied_error(&why));
         }
+        // Voice: Messages, Mail and credential apps are read only after a tap.
+        crate::events::voice_origin::authorize_execution(
+            session_id,
+            "desktop_tree",
+            bundle_id.as_deref(),
+            Some(&app_name),
+        )?;
 
         let scope = params
             .window
@@ -595,6 +605,13 @@ impl DesktopClient {
         })
         .await
         .map_err(|e| e.to_string())??;
+        // Voice: opening an app runs only after the owner's tap.
+        crate::events::voice_origin::authorize_execution(
+            session_id,
+            "desktop_open_app",
+            resolved.bundle_id.as_deref(),
+            Some(&resolved.name),
+        )?;
         let to_launch = resolved.clone();
         tokio::task::spawn_blocking(move || open_app::launch(&to_launch))
             .await
@@ -651,6 +668,13 @@ impl DesktopClient {
     ) -> std::result::Result<String, String> {
         let params: ClickParams = Self::parse(arguments)?;
         let target = gate::resolve(session_id, &params.element_id)?;
+        // Voice: the app this ref resolves to NOW must be one the owner approved.
+        crate::events::voice_origin::authorize_execution(
+            session_id,
+            "desktop_click",
+            target.bundle_id.as_deref(),
+            Some(&target.app_name),
+        )?;
         let locator = &target.locator;
         if !locator.pressable {
             return Err(format!(
@@ -682,6 +706,12 @@ impl DesktopClient {
     ) -> std::result::Result<String, String> {
         let params: TypeParams = Self::parse(arguments)?;
         let target = gate::resolve(session_id, &params.element_id)?;
+        crate::events::voice_origin::authorize_execution(
+            session_id,
+            "desktop_type",
+            target.bundle_id.as_deref(),
+            Some(&target.app_name),
+        )?;
         if let Some(refusal) = type_refusal(&params.element_id, &target.locator) {
             return Err(refusal);
         }
