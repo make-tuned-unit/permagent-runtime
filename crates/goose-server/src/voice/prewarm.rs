@@ -28,34 +28,12 @@ pub const LIKELY_COLD_AFTER_ONE_HOUR: Duration = Duration::from_secs(55 * 60);
 /// for this long: the answer will not have changed.
 pub const SKIP_BACKOFF: Duration = Duration::from_secs(60);
 
-/// The prompt carries an hour-granular date line, so a prewarm written this
-/// close to the top of the hour is a different prefix from the turn that
-/// follows it.
-const HOUR_EDGE_SECS: u32 = 20;
-
-/// True when the cache TTL is configured to one hour.
+/// True when the cache TTL is configured to one hour. Read the way the
+/// provider reads it, so the two cannot disagree.
 pub fn one_hour_ttl() -> bool {
-    let configured = std::env::var("CLAUDE_CACHE_TTL").ok().or_else(|| {
-        permagent::config::Config::global()
-            .get_param::<String>("cache_ttl")
-            .ok()
-    });
-    matches!(
-        configured.map(|s| s.trim().to_lowercase()).as_deref(),
-        Some("1h" | "1hr" | "1hour" | "hour" | "extended" | "long")
-    )
-}
-
-/// Seconds into the current local hour.
-pub fn seconds_into_local_hour() -> u32 {
-    use chrono::Timelike;
-    let now = chrono::Local::now();
-    now.minute() * 60 + now.second()
-}
-
-/// Whether a prewarm sent now would land across the hourly date-line change.
-pub fn crosses_the_hour(seconds_into_hour: u32) -> bool {
-    seconds_into_hour + HOUR_EDGE_SECS >= 3600
+    use permagent::cost_router::cache::CacheTtl;
+    use permagent::providers::formats::anthropic::cache_ttl;
+    cache_ttl(&permagent::model::ModelConfig::default()) == CacheTtl::OneHour
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +43,6 @@ pub enum Decision {
     SkipInFlight,
     SkipTurnActive,
     SkipBackoff,
-    SkipHourEdge,
 }
 
 impl Decision {
@@ -76,7 +53,6 @@ impl Decision {
             Self::SkipInFlight => "skip_in_flight",
             Self::SkipTurnActive => "skip_turn_active",
             Self::SkipBackoff => "skip_backoff",
-            Self::SkipHourEdge => "skip_hour_edge",
         }
     }
 }
@@ -92,26 +68,16 @@ pub struct SessionGate {
 
 impl SessionGate {
     pub fn decide(&self, now: Instant, turn_active: bool) -> Decision {
-        self.decide_with(now, turn_active, false, 0)
+        self.decide_with(now, turn_active, false)
     }
 
-    /// `decide` for a cache TTL of one hour or five minutes and a clock
-    /// position (seconds into the local hour).
-    pub fn decide_with(
-        &self,
-        now: Instant,
-        turn_active: bool,
-        one_hour: bool,
-        seconds_into_hour: u32,
-    ) -> Decision {
+    /// `decide` for a cache TTL of one hour or five minutes.
+    pub fn decide_with(&self, now: Instant, turn_active: bool, one_hour: bool) -> Decision {
         if turn_active {
             return Decision::SkipTurnActive;
         }
         if self.in_flight {
             return Decision::SkipInFlight;
-        }
-        if crosses_the_hour(seconds_into_hour) {
-            return Decision::SkipHourEdge;
         }
         if matches!(self.last_skip, Some(at) if now.saturating_duration_since(at) < SKIP_BACKOFF) {
             return Decision::SkipBackoff;
@@ -173,13 +139,7 @@ fn prune(map: &mut HashMap<String, SessionGate>, now: Instant) {
 
 /// Decide for `session_id` and, on `Run`, mark the pre-warm in flight.
 pub fn try_begin(session_id: &str, now: Instant, turn_active: bool) -> Decision {
-    try_begin_with(
-        session_id,
-        now,
-        turn_active,
-        one_hour_ttl(),
-        seconds_into_local_hour(),
-    )
+    try_begin_with(session_id, now, turn_active, one_hour_ttl())
 }
 
 pub fn try_begin_with(
@@ -187,12 +147,11 @@ pub fn try_begin_with(
     now: Instant,
     turn_active: bool,
     one_hour: bool,
-    seconds_into_hour: u32,
 ) -> Decision {
     let mut map = gates().lock().unwrap_or_else(|e| e.into_inner());
     prune(&mut map, now);
     let gate = map.entry(session_id.to_string()).or_default();
-    let decision = gate.decide_with(now, turn_active, one_hour, seconds_into_hour);
+    let decision = gate.decide_with(now, turn_active, one_hour);
     if decision == Decision::Run {
         gate.begin();
     }
@@ -272,16 +231,16 @@ mod tests {
         let now = Instant::now();
         note_request("prewarm-test-a", now);
         assert_eq!(
-            try_begin_with("prewarm-test-a", now, false, false, 0),
+            try_begin_with("prewarm-test-a", now, false, false),
             Decision::SkipRecentRequest
         );
         assert_eq!(
-            try_begin_with("prewarm-test-b", now, false, false, 0),
+            try_begin_with("prewarm-test-b", now, false, false),
             Decision::Run
         );
         // b is now in flight until it finishes.
         assert_eq!(
-            try_begin_with("prewarm-test-b", now, false, false, 0),
+            try_begin_with("prewarm-test-b", now, false, false),
             Decision::SkipInFlight
         );
         finish("prewarm-test-b", now, true, false);
@@ -306,28 +265,15 @@ mod tests {
         let mut gate = SessionGate::default();
         gate.note_request(t0);
         let later = t0 + Duration::from_secs(10 * 60);
-        assert_eq!(gate.decide_with(later, false, false, 0), Decision::Run);
+        assert_eq!(gate.decide_with(later, false, false), Decision::Run);
         assert_eq!(
-            gate.decide_with(later, false, true, 0),
+            gate.decide_with(later, false, true),
             Decision::SkipRecentRequest
         );
         assert_eq!(
-            gate.decide_with(t0 + LIKELY_COLD_AFTER_ONE_HOUR, false, true, 0),
+            gate.decide_with(t0 + LIKELY_COLD_AFTER_ONE_HOUR, false, true),
             Decision::Run
         );
-    }
-
-    #[test]
-    fn no_prewarm_in_the_last_seconds_of_the_hour() {
-        let gate = SessionGate::default();
-        let now = Instant::now();
-        assert_eq!(
-            gate.decide_with(now, false, false, 3590),
-            Decision::SkipHourEdge
-        );
-        assert_eq!(gate.decide_with(now, false, false, 3500), Decision::Run);
-        assert!(crosses_the_hour(3599));
-        assert!(!crosses_the_hour(0));
     }
 
     #[test]
