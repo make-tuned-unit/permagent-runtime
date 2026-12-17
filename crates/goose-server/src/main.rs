@@ -180,8 +180,17 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Commands::ProfileRestore { backup } => {
             let root = permagent::config::paths::Paths::data_dir();
-            profile_backup::restore(&backup, &root)?;
+            let report = profile_backup::restore(&backup, &root)?;
             println!("Restored profile at {}", root.display());
+            if !report.dropped_links.is_empty() {
+                println!(
+                    "Left out {} worker-environment symbolic link(s) with absolute targets; they are rebuilt on demand:",
+                    report.dropped_links.len()
+                );
+                for link in &report.dropped_links {
+                    println!("  {}", link.display());
+                }
+            }
         }
         Commands::Mcp { server } => {
             logging::setup_logging(Some(&format!("mcp-{}", server.name())))?;

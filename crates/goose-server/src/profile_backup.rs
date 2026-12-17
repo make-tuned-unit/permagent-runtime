@@ -95,9 +95,17 @@ pub fn create(root: &Path, output: &Path) -> Result<()> {
         root.display()
     );
 
+    // Refuse now what a restore would refuse later.
+    vet_symlinks(&root, false).context("this profile could not be restored")?;
+    write_backup(&root, output)
+}
+
+/// The archive-writing half of [`create`], for a canonical, locked, vetted
+/// profile root.
+fn write_backup(root: &Path, output: &Path) -> Result<()> {
     let destination = new_path(output)?;
     ensure!(
-        !destination.starts_with(&root),
+        !destination.starts_with(root),
         "choose a backup destination outside the profile"
     );
     let stage = staging(&destination)?;
@@ -111,13 +119,13 @@ pub fn create(root: &Path, output: &Path) -> Result<()> {
     };
     let mut archive = tar::Builder::new(BufWriter::new(private_file(&tar_path)?));
     archive.follow_symlinks(false);
-    archive.append_dir_all("", &root)?;
+    archive.append_dir_all("", root)?;
     let writer = archive.into_inner()?;
     writer.into_inner()?.sync_all()?;
 
     let manifest = Manifest {
         version: 1,
-        profile: root,
+        profile: root.to_path_buf(),
         sha256: HashReader::open(&tar_path)?.finish()?,
     };
     let mut file = private_file(&stage.path().join("manifest.json"))?;
@@ -127,43 +135,84 @@ pub fn create(root: &Path, output: &Path) -> Result<()> {
     publish(stage, &destination)
 }
 
-/// Symbolic links in a restored profile are checked before anything else
-/// looks at the profile, because everything later (the SQLite checks here and
-/// Permagent itself) follows them.
+/// What a restore changed on its way to publishing the profile.
+#[derive(Debug, Default)]
+pub struct RestoreReport {
+    /// Links under `worker-env/` that were left out because they pointed at an
+    /// absolute path (relative to the profile). They are disposable: worker
+    /// environments are rebuilt on demand.
+    pub dropped_links: Vec<PathBuf>,
+}
+
+fn names_folder(component: Option<Component<'_>>, folder: &str) -> bool {
+    // Case-insensitive: the default APFS volume is, so `Spectral` and
+    // `spectral` are one folder there.
+    matches!(component, Some(Component::Normal(name))
+        if name.to_str().is_some_and(|n| n.eq_ignore_ascii_case(folder)))
+}
+
+/// Symbolic links in a profile are checked before anything else looks at it,
+/// because everything later (the SQLite checks here and Permagent itself)
+/// follows them. The same classification runs when a backup is taken, so a
+/// backup never holds a link that restore would refuse.
 ///
 /// * No link may sit under `spectral/`, or be `spectral` itself: that folder
 ///   holds the session database and SQLite opens `<database>-wal` next to
-///   whatever the database path points at.
-/// * Elsewhere a link is allowed only when its target is relative, climbs
-///   (`..`) only at the start, and stays inside the stage when resolved
-///   against the link's own folder. Permagent's own profile has such links
-///   (pnpm caches under `worker-env/cache`). Absolute targets, targets that
-///   leave the profile, and targets that climb after naming a folder (which
-///   could pass through another link) are refused.
+///   whatever the database path points at. Strict, whatever the target.
+/// * Under `worker-env/` a link with an absolute target is disposable: worker
+///   virtual environments (`runs/<id>/venv`) get absolute interpreter links
+///   from both `uv venv` and `python -m venv`, and are rebuilt on demand.
+///   With `drop_disposable` such a link is removed (restore); otherwise it is
+///   left alone (backup, where it simply will not survive the restore).
+/// * Elsewhere an absolute target is allowed: a profile archive is already
+///   trusted code, since `config.yaml` can start commands.
+/// * A relative target must climb (`..`) only at the start, and stay inside
+///   the root when resolved against the link's own folder. Permagent's own
+///   profile has such links (pnpm caches under `worker-env/cache`). Targets
+///   that leave the profile, and targets that climb after naming a folder
+///   (which could pass through another link), are refused.
 ///
 /// The walk never follows a link, so a link's folder is always a real folder
-/// inside the stage and the lexical resolution below is exact.
-fn check_restored_symlinks(stage: &Path) -> Result<()> {
-    fn walk(stage: &Path, dir: &Path, depth: usize) -> Result<()> {
+/// inside the root and the lexical resolution below is exact.
+fn vet_symlinks(root: &Path, drop_disposable: bool) -> Result<Vec<PathBuf>> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        depth: usize,
+        drop_disposable: bool,
+        dropped: &mut Vec<PathBuf>,
+    ) -> Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
             let kind = entry.file_type()?;
             if kind.is_dir() {
-                walk(stage, &path, depth + 1)?;
+                walk(root, &path, depth + 1, drop_disposable, dropped)?;
                 continue;
             }
             if !kind.is_symlink() {
                 continue;
             }
-            let relative = path.strip_prefix(stage)?;
+            let relative = path.strip_prefix(root)?;
             ensure!(
-                relative.components().next() != Some(Component::Normal("spectral".as_ref())),
-                "profile archive contains a symbolic link in the session database folder: {}",
+                !names_folder(relative.components().next(), "spectral"),
+                "profile contains a symbolic link in the session database folder: {}",
                 relative.display()
             );
             let target = fs::read_link(&path)?;
-            let mut below_stage = depth; // folders between the stage and the link
+            if target.is_absolute() {
+                if names_folder(relative.components().next(), "worker-env") && drop_disposable {
+                    tracing::warn!(
+                        "dropping the absolute symbolic link {} -> {} from the restored profile; worker environments are rebuilt on demand",
+                        relative.display(),
+                        target.display()
+                    );
+                    fs::remove_file(&path)?;
+                    dropped.push(relative.to_path_buf());
+                }
+                continue;
+            }
+            let mut below_root = depth; // folders between the root and the link
             let mut climbing = true;
             for component in target.components() {
                 match component {
@@ -171,27 +220,28 @@ fn check_restored_symlinks(stage: &Path) -> Result<()> {
                     Component::ParentDir => {
                         ensure!(
                             climbing,
-                            "profile archive contains a symbolic link that climbs out of a folder it entered: {}",
+                            "profile contains a symbolic link that climbs out of a folder it entered: {}",
                             relative.display()
                         );
                         ensure!(
-                            below_stage > 0,
-                            "profile archive contains a symbolic link that leaves the profile: {}",
+                            below_root > 0,
+                            "profile contains a symbolic link that leaves the profile: {}",
                             relative.display()
                         );
-                        below_stage -= 1;
+                        below_root -= 1;
                     }
                     Component::Normal(_) => climbing = false,
-                    Component::RootDir | Component::Prefix(_) => anyhow::bail!(
-                        "profile archive contains a symbolic link to an absolute path: {}",
-                        relative.display()
-                    ),
+                    Component::RootDir | Component::Prefix(_) => {
+                        unreachable!("absolute targets are handled above")
+                    }
                 }
             }
         }
         Ok(())
     }
-    walk(stage, stage, 0)
+    let mut dropped = Vec::new();
+    walk(root, root, 0, drop_disposable, &mut dropped)?;
+    Ok(dropped)
 }
 
 /// SQLite older than 3.54 can hand back uninitialised page-cache memory when a
@@ -218,13 +268,13 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
         if kind.is_symlink() {
             // A link standing in for one of the SQLite files defeats the
             // header comparison.
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let is_sqlite_sidecar = name.ends_with("-wal") || name.ends_with("-shm");
-            let has_wal = {
+            let has_wal = ["-wal", "-WAL"].iter().any(|suffix| {
                 let mut wal = entry.file_name();
-                wal.push("-wal");
+                wal.push(suffix);
                 fs::symlink_metadata(path.with_file_name(wal)).is_ok()
-            };
+            });
             ensure!(
                 !(is_sqlite_sidecar || has_wal),
                 "profile archive contains a symbolic link where a database or its write-ahead log is expected: {}",
@@ -239,9 +289,16 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some(db_name) = name.strip_suffix("-wal") else {
+        // SQLite on a case-insensitive volume (default APFS) opens `x.db-WAL`
+        // as the log of `x.db`, so the suffix is matched without case.
+        let Some(stem_len) = name
+            .len()
+            .checked_sub("-wal".len())
+            .filter(|at| name.is_char_boundary(*at) && name[*at..].eq_ignore_ascii_case("-wal"))
+        else {
             continue;
         };
+        let db_name = &name[..stem_len];
         if !kind.is_file() {
             continue;
         }
@@ -275,11 +332,14 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
                 path.display()
             );
             fs::remove_file(&path)?;
-            let shm = path.with_file_name(format!("{db_name}-shm"));
-            match fs::remove_file(&shm) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
+            // Both spellings, for a case-sensitive volume; on a
+            // case-insensitive one they are the same file.
+            for suffix in ["-shm", "-SHM"] {
+                match fs::remove_file(path.with_file_name(format!("{db_name}{suffix}"))) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
             continue;
         };
@@ -311,7 +371,7 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn restore(backup: &Path, root: &Path) -> Result<()> {
+pub fn restore(backup: &Path, root: &Path) -> Result<RestoreReport> {
     let destination =
         new_path(root).context("move the existing stopped profile aside before restoring")?;
     let manifest: Manifest = serde_json::from_reader(File::open(backup.join("manifest.json"))?)?;
@@ -338,13 +398,14 @@ pub fn restore(backup: &Path, root: &Path) -> Result<()> {
         digest == manifest.sha256,
         "profile archive checksum mismatch"
     );
-    check_restored_symlinks(stage.path())?;
+    let dropped_links = vet_symlinks(stage.path(), true)?;
     ensure!(
         fs::symlink_metadata(stage.path().join("spectral/permagent.db")).is_ok_and(|m| m.is_file()),
         "profile archive is missing its session database"
     );
     check_restored_sqlite_files(stage.path())?;
-    publish(stage, &destination)
+    publish(stage, &destination)?;
+    Ok(RestoreReport { dropped_links })
 }
 
 #[cfg(test)]
@@ -502,7 +563,7 @@ mod tests {
         fs::remove_file(&wal)?;
         std::os::unix::fs::symlink(&elsewhere, &wal)?;
         let output = work.path().join("backup");
-        create(&root, &output)?;
+        write_backup(&root.canonicalize()?, &output)?;
         fs::rename(&root, work.path().join("saved"))?;
         let error = restore(&output, &root).unwrap_err();
         assert!(error.to_string().contains("symbolic link"), "{error:#}");
@@ -524,7 +585,7 @@ mod tests {
             }
             std::os::unix::fs::symlink(&target, &link)?;
             let output = work.path().join("backup");
-            create(&root, &output)?;
+            write_backup(&root.canonicalize()?, &output)?;
             fs::rename(&root, work.path().join("saved"))?;
             let error = restore(&output, &root).unwrap_err();
             assert!(
@@ -666,56 +727,99 @@ mod tests {
         let root = profile_with_wal(work.path(), 4096, 4096)?;
         tweak(&root, work.path())?;
         let output = work.path().join("backup");
-        create(&root, &output)?;
+        // The backup is written without the check `create` makes, as an older
+        // build or a hand-made archive would have.
+        write_backup(&root.canonicalize()?, &output)?;
         fs::rename(&root, work.path().join("saved"))?;
         let result = restore(&output, &root).err();
         Ok((result, root.exists()))
     }
 
     #[test]
-    fn restore_refuses_a_database_link_to_a_database_outside_the_profile() -> Result<()> {
+    fn restore_refuses_a_database_link_to_a_database_inside_or_outside_the_profile() -> Result<()> {
         // (a) no `-wal` beside the link: SQLite would open `<target>-wal`.
-        let (error, published) = restore_after(|root, work| {
-            let outside = work.join("outside.db");
-            fs::rename(root.join("spectral/permagent.db"), &outside)?;
+        // The targets are RELATIVE and stay in the profile, so only the rule
+        // for the `spectral` folder can refuse them.
+        let (error, published) = restore_after(|root, _| {
+            fs::rename(root.join("spectral/permagent.db"), root.join("moved.db"))?;
             fs::remove_file(root.join("spectral/permagent.db-wal"))?;
             fs::remove_file(root.join("spectral/permagent.db-shm")).ok();
-            std::os::unix::fs::symlink(&outside, root.join("spectral/permagent.db"))?;
+            std::os::unix::fs::symlink("../moved.db", root.join("spectral/permagent.db"))?;
             Ok(())
         })?;
         let error = error.expect("restore must refuse");
-        assert!(error.to_string().contains("symbolic link"), "{error:#}");
+        assert!(
+            error.to_string().contains("session database folder"),
+            "{error:#}"
+        );
         assert!(!published);
         Ok(())
     }
 
     #[test]
     fn restore_refuses_a_spectral_folder_that_is_a_link() -> Result<()> {
-        // (b) the whole folder points out of the stage, and even to a place
-        // inside the profile.
-        for target in ["outside", "other"] {
-            let (error, published) = restore_after(|root, work| {
-                let moved = if target == "outside" {
-                    work.join("outside")
-                } else {
-                    root.join("other")
-                };
-                fs::rename(root.join("spectral"), &moved)?;
-                std::os::unix::fs::symlink(&moved, root.join("spectral"))?;
+        // (b) the whole folder is a relative link to another folder inside
+        // the profile, which holds the database.
+        let (error, published) = restore_after(|root, _| {
+            fs::rename(root.join("spectral"), root.join("other"))?;
+            std::os::unix::fs::symlink("other", root.join("spectral"))?;
+            Ok(())
+        })?;
+        let error = error.expect("restore must refuse");
+        assert!(
+            error.to_string().contains("session database folder"),
+            "{error:#}"
+        );
+        assert!(!published);
+        Ok(())
+    }
+
+    #[test]
+    fn restore_refuses_any_link_under_spectral_whatever_its_target() -> Result<()> {
+        // Relative and absolute, directly under it, nested, and spelled with
+        // another case (the default APFS volume is case-insensitive).
+        for (at, target) in [
+            ("spectral/notes", "permagent.db"),
+            ("spectral/sub/deep", "../permagent.db"),
+            ("spectral/abs", "/etc/hosts"),
+            ("Spectral/notes", "x"),
+            ("SPECTRAL/notes", "x"),
+        ] {
+            let (error, published) = restore_after(|root, _| {
+                let link = root.join(at);
+                fs::create_dir_all(link.parent().unwrap())?;
+                std::os::unix::fs::symlink(target, link)?;
                 Ok(())
             })?;
-            let error = error.unwrap_or_else(|| panic!("{target}: restore must refuse"));
-            assert!(error.to_string().contains("symbolic link"), "{error:#}");
+            let error = error.unwrap_or_else(|| panic!("{at} -> {target}: must refuse"));
+            assert!(
+                error.to_string().contains("session database folder"),
+                "{at}: {error:#}"
+            );
             assert!(!published);
         }
         Ok(())
     }
 
     #[test]
-    fn restore_refuses_folder_links_that_leave_the_profile() -> Result<()> {
-        // (c) absolute, climbing out, and climbing through another link.
-        let cases: [(&str, &str); 4] = [
-            ("worker-env", "/etc"),
+    fn create_refuses_a_profile_that_restore_would_refuse() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 4096)?;
+        std::os::unix::fs::symlink("permagent.db", root.join("spectral/notes"))?;
+        let output = work.path().join("backup");
+        let error = create(&root, &output).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("session database folder"),
+            "{error:#}"
+        );
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_refuses_relative_folder_links_that_leave_the_profile() -> Result<()> {
+        // (c) climbing out, and climbing through another link.
+        let cases: [(&str, &str); 3] = [
             ("worker-env", "../../outside"),
             ("deep/er/link", "../../../outside"),
             ("deep/er/link", "../../er/../../.."),
@@ -731,6 +835,163 @@ mod tests {
             assert!(error.to_string().contains("symbolic link"), "{error:#}");
             assert!(!published);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn restore_refuses_a_link_that_climbs_out_through_a_link_that_reaches_the_root() -> Result<()> {
+        // `x` is depth-legal: three folders down, three `..` up, so it
+        // resolves to the profile root. `L -> x/..` then resolves one folder
+        // ABOVE the root, but a lexical check that ignores `x` being a link
+        // would count it as an ordinary folder and let it through. Only the
+        // rule "climb only at the start" stops it.
+        let (error, published) = restore_after(|root, _| {
+            fs::create_dir_all(root.join("a/b/c"))?;
+            std::os::unix::fs::symlink("../../..", root.join("a/b/c/x"))?;
+            std::os::unix::fs::symlink("x/..", root.join("a/b/c/L"))?;
+            Ok(())
+        })?;
+        let error = error.expect("restore must refuse");
+        assert!(
+            error
+                .to_string()
+                .contains("climbs out of a folder it entered"),
+            "{error:#}"
+        );
+        assert!(!published);
+
+        // The first link alone is fine.
+        let (error, published) = restore_after(|root, _| {
+            fs::create_dir_all(root.join("a/b/c"))?;
+            std::os::unix::fs::symlink("../../..", root.join("a/b/c/x"))?;
+            Ok(())
+        })?;
+        assert!(error.is_none(), "{error:#?}");
+        assert!(published);
+        Ok(())
+    }
+
+    /// A virtual environment the way `python3 -m venv` makes it: interpreter
+    /// links with ABSOLUTE targets. Falls back to a hand-made link when there
+    /// is no python3 here.
+    fn make_venv(venv: &Path) -> Result<()> {
+        let made = std::process::Command::new("python3")
+            .args(["-m", "venv", "--without-pip"])
+            .arg(venv)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !made {
+            fs::create_dir_all(venv.join("bin"))?;
+            let interpreter = venv.parent().unwrap().join("python-real");
+            fs::write(&interpreter, "#!/bin/sh\n")?;
+            std::os::unix::fs::symlink(&interpreter, venv.join("bin/python3"))?;
+            fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n")?;
+        }
+        Ok(())
+    }
+
+    fn absolute_links_under(dir: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                absolute_links_under(&entry.path(), found)?;
+            } else if entry.file_type()?.is_symlink() && fs::read_link(entry.path())?.is_absolute()
+            {
+                found.push(entry.path());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_worker_venv_with_absolute_links_is_backed_up_and_restored_without_them() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 4096)?;
+        let venv = root.join("worker-env/runs/run-1/venv");
+        fs::create_dir_all(venv.parent().unwrap())?;
+        make_venv(&venv)?;
+        let mut before = Vec::new();
+        absolute_links_under(&venv, &mut before)?;
+        assert!(!before.is_empty(), "the venv must have an absolute link");
+        // A relative link next to it must survive.
+        std::os::unix::fs::symlink("venv", root.join("worker-env/runs/run-1/current"))?;
+
+        let output = work.path().join("backup");
+        create(&root, &output)?; // not refused at backup time
+        fs::rename(&root, work.path().join("saved"))?;
+        let report = restore(&output, &root)?;
+
+        let mut after = Vec::new();
+        absolute_links_under(&root, &mut after)?;
+        assert!(after.is_empty(), "absolute links survived: {after:?}");
+        assert_eq!(report.dropped_links.len(), before.len());
+        for link in &report.dropped_links {
+            assert!(link.starts_with("worker-env"), "{link:?}");
+            assert!(!root.join(link).exists() && root.join(link).symlink_metadata().is_err());
+        }
+        assert!(root.join("worker-env/runs/run-1/current").is_symlink());
+        assert!(venv.join("pyvenv.cfg").is_file());
+        assert!(root.join("spectral/permagent.db").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn absolute_links_outside_worker_env_and_spectral_are_kept() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = profile_with_wal(work.path(), 4096, 4096)?;
+        fs::create_dir_all(root.join("tools"))?;
+        std::os::unix::fs::symlink("/usr/bin/env", root.join("tools/env"))?;
+        std::os::unix::fs::symlink("/usr", root.join("usr-link"))?;
+        let output = work.path().join("backup");
+        create(&root, &output)?;
+        fs::rename(&root, work.path().join("saved"))?;
+        let report = restore(&output, &root)?;
+        assert!(report.dropped_links.is_empty());
+        assert_eq!(
+            fs::read_link(root.join("tools/env"))?,
+            Path::new("/usr/bin/env")
+        );
+        assert!(root.join("usr-link").is_symlink());
+        Ok(())
+    }
+
+    #[test]
+    fn a_wal_with_another_case_is_still_a_wal() -> Result<()> {
+        // `x.db-WAL` is the log of `x.db` for SQLite on a case-insensitive
+        // volume (probed: it reads the rows out of it).
+        for spelling in ["permagent.db-WAL", "permagent.db-Wal"] {
+            let work = tempfile::tempdir()?;
+            let root = profile_with_wal(work.path(), 4096, 8192)?;
+            fs::rename(
+                root.join("spectral/permagent.db-wal"),
+                root.join("spectral").join(spelling),
+            )?;
+            let error = check_restored_sqlite_files(&root).unwrap_err();
+            assert!(
+                error.to_string().contains("page size"),
+                "{spelling}: {error:#}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_orphan_wal_with_another_case_is_dropped_with_its_shm() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        fs::write(work.path().join("cache.db-WAL"), wal_header(8192))?;
+        fs::write(work.path().join("cache.db-SHM"), [0u8; 32])?;
+        check_restored_sqlite_files(work.path())?;
+        assert!(fs::read_dir(work.path())?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_symlinked_wal_with_another_case_is_refused() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        fs::write(work.path().join("real"), wal_header(8192))?;
+        std::os::unix::fs::symlink("real", work.path().join("a.db-WAL"))?;
+        let error = check_restored_sqlite_files(work.path()).unwrap_err();
+        assert!(error.to_string().contains("symbolic link"), "{error:#}");
         Ok(())
     }
 
