@@ -257,9 +257,29 @@ impl McpClientTrait for PronunciationClient {
     }
 }
 
+/// The first argument key that is not `word` or `sounds_like`.
+fn unknown_key(arguments: Option<&JsonObject>) -> Option<&String> {
+    arguments.and_then(|a| {
+        a.keys()
+            .find(|k| !matches!(k.as_str(), "word" | "sounds_like"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_word_and_sounds_like_are_accepted() {
+        let ok = serde_json::json!({"word": "leads", "sounds_like": "leeds"});
+        assert!(unknown_key(ok.as_object()).is_none());
+        let extra = serde_json::json!({"word": "a", "sounds_like": "b", "ipa": "x"});
+        assert_eq!(
+            unknown_key(extra.as_object()).map(String::as_str),
+            Some("ipa")
+        );
+        assert!(unknown_key(None).is_none());
+    }
 
     /// One place a model reads pronunciation guidance from. `refers_by_name` is
     /// false for the tool's own description, which is attached to the tool and

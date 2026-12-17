@@ -103,6 +103,12 @@ pub const MAX_WORD_CHARS: usize = 64;
 pub const MAX_RESPELLING_CHARS: usize = 120;
 pub const MAX_ENTRIES: usize = 500;
 
+/// A new word is refused once the list holds [`MAX_ENTRIES`]; changing an
+/// existing word is always allowed.
+fn list_is_full(len: usize, word_exists: bool) -> bool {
+    !word_exists && len >= MAX_ENTRIES
+}
+
 fn check_sizes(word: &str, sounds_like: &str) -> Result<(), String> {
     if word.chars().count() > MAX_WORD_CHARS {
         return Err(format!("word is longer than {MAX_WORD_CHARS} characters"));
@@ -131,7 +137,7 @@ pub fn save(word: &str, entry: PronunciationEntry) -> Result<usize, String> {
     let count = {
         let mut cache = CACHE.write().unwrap_or_else(PoisonError::into_inner);
         let entries = cache.get_or_insert_with(load_from_disk);
-        if !entries.contains_key(&word) && entries.len() >= MAX_ENTRIES {
+        if list_is_full(entries.len(), entries.contains_key(&word)) {
             return Err(format!(
                 "the pronunciation list is full ({MAX_ENTRIES} words); remove one first"
             ));
@@ -182,6 +188,13 @@ fn persist(entries: &HashMap<String, PronunciationEntry>) -> Result<(), String> 
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    #[test]
+    fn a_full_list_refuses_new_words_but_not_changes() {
+        assert!(!list_is_full(MAX_ENTRIES - 1, false));
+        assert!(list_is_full(MAX_ENTRIES, false));
+        assert!(!list_is_full(MAX_ENTRIES, true));
+    }
 
     #[test]
     fn oversized_words_and_respellings_are_refused() {

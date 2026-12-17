@@ -93,6 +93,10 @@ mod tests {
             serde_json::json!(STREAM_TOKEN_TTL_SECS)
         );
         assert!(state.stream_tokens.contains_unexpired(scoped));
+        assert!(
+            state.stream_tokens.minted_by_master(scoped),
+            "a master mint is recorded as master-minted"
+        );
 
         // The established daemon token and the freshly minted scoped token
         // both get past /events auth. With no upgrade headers Axum then
@@ -188,5 +192,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(scoped_as_bearer.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_device_minted_token_is_never_master_minted() {
+        use crate::middleware::auth::AuthPrincipal;
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let by_device = mint_stream_token(
+            State(state.clone()),
+            Some(axum::Extension(AuthPrincipal::Device("phone-1".into()))),
+        )
+        .await;
+        let by_master = mint_stream_token(
+            State(state.clone()),
+            Some(axum::Extension(AuthPrincipal::Master)),
+        )
+        .await;
+        let unknown = mint_stream_token(State(state.clone()), None).await;
+        assert!(state.stream_tokens.contains_unexpired(&by_device.0.token));
+        assert!(!state.stream_tokens.minted_by_master(&by_device.0.token));
+        assert!(state.stream_tokens.minted_by_master(&by_master.0.token));
+        assert!(!state.stream_tokens.minted_by_master(&unknown.0.token));
+        assert!(!state.stream_tokens.minted_by_master("not-a-token"));
     }
 }

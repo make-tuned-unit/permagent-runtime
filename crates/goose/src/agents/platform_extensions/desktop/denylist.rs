@@ -194,6 +194,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn script_runners_are_denied_by_default() {
+        let p = DenyPolicy::default();
+        assert!(p
+            .check_app("Script Editor", Some("com.apple.ScriptEditor2"))
+            .is_some());
+        assert!(p
+            .check_app("Automator", Some("com.apple.Automator"))
+            .is_some());
+        assert!(p.check_app("Notes", Some("com.apple.Notes")).is_none());
+    }
+
+    #[test]
     fn glob_basics() {
         assert!(glob_match("com.1password.*", "com.1password.1password"));
         assert!(glob_match("COM.APPLE.MAIL", "com.apple.mail"));
