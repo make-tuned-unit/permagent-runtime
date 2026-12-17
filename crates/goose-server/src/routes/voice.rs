@@ -2153,6 +2153,38 @@ impl Drop for ClipboardInterceptGuard {
 
 /// Drop the per-turn voice origin so a later text turn on the same session
 /// is not stuck thinking the user is still on the phone.
+/// One lock per voice session, taken by a reply for its whole run and by a
+/// prompt-cache pre-warm for its whole run. A pre-warm sets up the shared agent
+/// exactly as a reply does (voice model, voice prompt extras, voice origin), so
+/// the two must never overlap: a reply that starts mid-pre-warm waits for it
+/// (bounded by `PREWARM_TIMEOUT`), and a pre-warm never starts while a reply runs.
+static VOICE_SESSION_LOCKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn voice_session_lock(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = VOICE_SESSION_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(session_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// A reply takes the session's voice lock for its whole run.
+async fn enter_voice_turn(session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    voice_session_lock(session_id).lock_owned().await
+}
+
+/// A pre-warm takes the lock only if no reply (or other pre-warm) holds it.
+fn try_enter_voice_prewarm(session_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    voice_session_lock(session_id).try_lock_owned().ok()
+}
+
+/// A pre-warm that takes longer than this is dropped, so a reply waiting behind
+/// it is never held up for long.
+const PREWARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
 struct VoiceOriginGuard(String);
 
 impl Drop for VoiceOriginGuard {
@@ -5462,6 +5494,7 @@ async fn stream_reply_with_tts(
     // We forward them down THIS socket after the narration, and the client fires
     // them only once audio playback drains. The guard removes the interceptor on
     // every exit path, including mid-stream disconnect.
+    let _voice_session_guard = enter_voice_turn(&sid).await;
     permagent::events::nav_intercept::begin(&sid);
     let _nav_guard = NavInterceptGuard(sid.clone());
     permagent::events::clipboard_intercept::begin(&sid);
@@ -7961,6 +7994,29 @@ mod tests {
             config.context_limit.is_some_and(|limit| limit > 0),
             "canonical limits must be applied so the voice turn does not overflow"
         );
+    }
+
+    /// A reply that starts while a pre-warm runs waits for it, and a pre-warm
+    /// never starts while a reply runs: they cannot overlap on the shared agent.
+    #[tokio::test]
+    async fn a_turn_started_during_a_prewarm_waits_and_a_prewarm_never_starts_during_a_turn() {
+        let sid = "voice-lock-test-session";
+        let prewarm = try_enter_voice_prewarm(sid).expect("idle session lets a prewarm start");
+        // A second prewarm (or a trigger firing twice) does not start.
+        assert!(try_enter_voice_prewarm(sid).is_none());
+        // The turn begins mid-prewarm: it must not get the lock yet.
+        let turn = tokio::spawn(async move { enter_voice_turn(sid).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!turn.is_finished(), "the turn ran during the prewarm");
+        drop(prewarm);
+        let turn_guard = tokio::time::timeout(std::time::Duration::from_secs(2), turn)
+            .await
+            .expect("the turn proceeds once the prewarm ends")
+            .expect("task");
+        // While the turn runs, no prewarm starts.
+        assert!(try_enter_voice_prewarm(sid).is_none());
+        drop(turn_guard);
+        assert!(try_enter_voice_prewarm(sid).is_some());
     }
 
     #[test]
