@@ -419,6 +419,11 @@ pub fn real_side_effects_forbidden() -> bool {
 #[doc(hidden)]
 pub fn forbid_real_side_effects() {
     REAL_SIDE_EFFECTS_FORBIDDEN.store(true, Ordering::SeqCst);
+    // A test process must never download iCloud-only files. Shells that start
+    // cargo can have the materialize policy ON and children inherit it, so a
+    // test that walks a folder in ~/Documents blocked for hours on 2026-12-17.
+    // Process-wide, and inherited by child processes the tests spawn.
+    crate::icloud::set_process_policy(false);
 }
 
 /// Pin the toolchain managers to their real homes, before any test points
