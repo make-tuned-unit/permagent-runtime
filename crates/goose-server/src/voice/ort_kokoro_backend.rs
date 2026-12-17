@@ -335,6 +335,10 @@ fn plan_segments(sentence: &str, lexicon: &PronunciationLexicon) -> Vec<Segment>
     // Lowercased, punctuation-stripped words for the heteronym rules, which
     // look at the neighbours of a word ("to use" vs "the use").
     let keys: Vec<String> = words.iter().map(|w| match_key(w)).collect();
+    let breaks: Vec<bool> = words
+        .iter()
+        .map(|w| w.ends_with([',', ';', ':', '.', '!', '?', '\u{2014}']))
+        .collect();
     let max_phrase = lexicon.max_phrase_words().max(1);
 
     let mut segments: Vec<Segment> = Vec::new();
@@ -356,7 +360,7 @@ fn plan_segments(sentence: &str, lexicon: &PronunciationLexicon) -> Vec<Segment>
             }
         }
         if matched.is_none() {
-            if let Some(ipa) = crate::voice::pronunciations::resolve_heteronym(&keys, i) {
+            if let Some(ipa) = crate::voice::pronunciations::resolve_heteronym(&keys, &breaks, i) {
                 matched = Some((1, ipa.to_string()));
             }
         }
@@ -425,6 +429,9 @@ fn phonemize(
 ) -> anyhow::Result<(String, Vec<String>)> {
     let sentence = crate::voice::speech_normalize::fold_apostrophes(sentence);
     let sentence = crate::voice::pronunciations::speak_numbers(&sentence);
+    let sentence = crate::voice::pronunciations::calm_shouting(&sentence, |w| {
+        crate::voice::compound::WordDict::known(&MisakiDict(g2p), w)
+    });
     let mut out = String::new();
     let mut unresolved: Vec<String> = Vec::new();
     for seg in plan_segments(&sentence, lexicon) {
@@ -1260,6 +1267,33 @@ mod tests {
             segs.contains(&Segment::Override("kləʊ".to_string())),
             "{segs:?}"
         );
+    }
+
+    #[test]
+    fn shouted_ordinary_words_are_spoken_not_spelled() {
+        let g2p = real_g2p();
+        let lex = technical_lexicon();
+        for (shout, plain) in [
+            ("the board gives a few LEADS", "the board gives a few leads"),
+            (
+                "FREE trials for NEW accounts",
+                "free trials for new accounts",
+            ),
+        ] {
+            let (a, _) = phonemize(&g2p, shout, &lex).unwrap();
+            let (b, _) = phonemize(&g2p, plain, &lex).unwrap();
+            assert_eq!(clean(&a), clean(&b), "{shout}");
+        }
+        // Initialisms stay spelled out.
+        let (cpa, _) = phonemize(&g2p, "the CPA", &lex).unwrap();
+        let (word, _) = phonemize(&g2p, "the cpa", &lex).unwrap();
+        assert_eq!(
+            clean(&cpa),
+            clean(&word),
+            "CPA is in the keep list and unchanged"
+        );
+        let (roi, _) = phonemize(&g2p, "ROI", &lex).unwrap();
+        assert!(clean(&roi).contains("ˈaɪ"), "{roi}");
     }
 
     #[test]
