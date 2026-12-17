@@ -945,12 +945,15 @@ async fn previous_period_stats(
     days: u32,
     including_bots: bool,
 ) -> Result<Option<PreviousPeriod>, sqlx::Error> {
-    // The current window is whole days: `created_at >= datetime('now', '-N
+    // Both windows are in whole-date terms: `created_at >= datetime('now', '-N
     // days')` compared as text takes every row on the boundary date (a `T`
-    // sorts above the space `datetime()` writes). The previous window is its
-    // exact complement in the same terms, so the two cover the same number of
-    // days and a period-over-period change is not overstated by the partial
-    // boundary day an instant-exact bound left out.
+    // sorts above the space `datetime()` writes), and `created_at <
+    // datetime('now', '-N days')` leaves that date out. The previous window is
+    // therefore exactly the N dates before the current window's first date.
+    // The current window also holds today so far, so against N whole dates it
+    // is a little longer, by today's elapsed fraction of a day; that bias
+    // (up to 1/N) is the same one the current window's own day-granular bound
+    // has always had, and is accepted rather than mixing instant bounds in.
     let current_from = format!("-{days} days");
     let previous_from = format!("-{} days", u64::from(days) * 2);
     // Fixed fragment chosen from two literals, never user input — same
@@ -1999,7 +2002,7 @@ where
                 .clone()
         };
 
-        let mut rx = {
+        let (mut rx, joined_older) = {
             let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
             let mut stale = None;
             if let Some((at, v, marks)) = &st.cached {
@@ -2022,8 +2025,13 @@ where
                     return Ok((v, true));
                 }
             }
+            let mut joined_older = false;
             let rx = match &st.running {
                 Some(r) if r.epoch == st.epoch && (!current_only || r.marks == st.marks) => {
+                    // A run that began before the latest mark may have read
+                    // rows from before it: its result is not current, and the
+                    // caller must be told so it asks again.
+                    joined_older = r.marks != st.marks;
                     r.rx.clone()
                 }
                 _ => {
@@ -2061,11 +2069,11 @@ where
             if let Some(v) = stale {
                 return Ok((v, true));
             }
-            rx
+            (rx, joined_older)
         };
         let outcome = rx.wait_for(|o| o.is_some()).await.map(|o| o.clone());
         match outcome {
-            Ok(Some(result)) => result.map(|v| (v, false)),
+            Ok(Some(result)) => result.map(|v| (v, joined_older)),
             _ => Err(self.on_failure.clone()),
         }
     }
@@ -2535,7 +2543,10 @@ async fn first_party_stats_on_window(
     // session_attribution; fall back to the first pageview (referrer +
     // utm_source/utm_medium). Never require utm_*.
     times.mark("lists");
-    let traffic = attribution::rollup_traffic_sources_on_window(&mut *conn, including_bots).await;
+    let traffic = strict(
+        attribution::rollup_traffic_sources_on_window(&mut *conn, including_bots).await,
+        "traffic sources",
+    )?;
     let top_sources: Vec<NamedCount> = traffic
         .top_sources
         .into_iter()
@@ -4252,6 +4263,25 @@ mod tests {
         assert_eq!(fresh["refreshing"], serde_json::json!(false));
     }
 
+    /// Sets the test-only cache windows and clears them when dropped, so a
+    /// failing assertion cannot leave them set for the next test.
+    struct WindowsOverride;
+    impl WindowsOverride {
+        fn set(ttl: Duration, max_stale: Duration) -> Self {
+            *test_windows().lock().unwrap_or_else(|e| e.into_inner()) = Some((ttl, max_stale));
+            Self
+        }
+        fn none() -> Self {
+            *test_windows().lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Self
+        }
+    }
+    impl Drop for WindowsOverride {
+        fn drop(&mut self) {
+            *test_windows().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     async fn insert_recent_pageviews(pool: &Pool<Sqlite>, project_id: &str, n: usize) {
         for i in 0..n {
             sqlx::query(
@@ -4316,7 +4346,7 @@ mod tests {
         ]);
         let (app, _collect_app, pool, _state) = test_app().await;
         let project = seed_project(&pool, "fp-stale-served").await;
-        *test_windows().lock().unwrap() = Some((Duration::ZERO, Duration::from_secs(3600)));
+        let _windows = WindowsOverride::set(Duration::ZERO, Duration::from_secs(3600));
         insert_recent_pageviews(&pool, &project.id, 4).await;
 
         let first = stats_json(&app, &project.id, "").await;
@@ -4345,7 +4375,6 @@ mod tests {
         let fresh = stats_json(&app, &project.id, "?fresh=1").await;
         assert_eq!(fresh["pageviews"], serde_json::json!(9));
         assert_eq!(fresh["refreshing"], serde_json::json!(false));
-        *test_windows().lock().unwrap() = None;
     }
 
     /// A drain pass writes its cursor and time through `persist_drain_state`;
@@ -4366,8 +4395,8 @@ mod tests {
         let mut config = lag_config(Some("1"), Some("1"));
         config.drain_url = Some("https://example.org/api/permagent-analytics/drain".into());
         write_config(&pool, project.clone(), &config).await.unwrap();
-        *test_windows().lock().unwrap() =
-            Some((Duration::from_secs(3600), Duration::from_secs(6 * 3600)));
+        let _windows =
+            WindowsOverride::set(Duration::from_secs(3600), Duration::from_secs(6 * 3600));
         insert_recent_pageviews(&pool, &project.id, 4).await;
 
         let warmed = stats_json(&app, &project.id, "").await;
@@ -4397,7 +4426,6 @@ mod tests {
         assert_eq!(stale["pageviews"], serde_json::json!(4));
         let refreshed = wait_for_pageviews(&app, &project.id, 7, true).await;
         assert_eq!(refreshed["refreshing"], serde_json::json!(false));
-        *test_windows().lock().unwrap() = None;
     }
 
     #[test]
@@ -4439,6 +4467,36 @@ mod tests {
             .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 3))
             .await;
         assert_eq!(held, Ok((2, false)));
+    }
+
+    #[tokio::test]
+    async fn joining_a_run_that_began_before_a_mark_is_reported_as_refreshing() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        // Cold: the prewarm starts, then the boot drain marks the slot.
+        let prewarm = {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute_marked("k", hour, hour, counted(&runs, 200, 1))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        flight.mark_stale(|k| *k == "k");
+        // The owner opens the tab and joins the older run: its answer is not
+        // current, so it must say so (the page polls on it).
+        let joined = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 2))
+            .await;
+        assert_eq!(joined, Ok((1, true)));
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "it joined, it did not start a run"
+        );
+        assert_eq!(prewarm.await.unwrap(), Ok((1, true)));
     }
 
     #[tokio::test]
@@ -5884,7 +5942,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial]
     async fn idle_slots_are_pruned() {
+        let _windows = WindowsOverride::none();
         let flight = flight(2);
         for n in 0..(SLOT_PRUNE_ABOVE + 20) {
             let key: &'static str = Box::leak(format!("k{n}").into_boxed_str());

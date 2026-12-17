@@ -775,23 +775,29 @@ fn numeric_id_gt(a: &str, b: &str) -> bool {
 /// `date()`. What a relay may also send — a space for the `T`
 /// (`2026-12-17 08:00:00`, as a database prints it) or a bare `+00` offset —
 /// sorts and parses differently from every other row, so it is rewritten to
-/// `…T…Z`. Anything else is kept as it came.
+/// `…T…Z`. Anything else is kept as it came. (Current chrono also accepts a
+/// space in RFC 3339 input, so those parse without the rewrite; the output is
+/// still the canonical `T…Z` form.)
 fn normalize_event_time(raw: &str) -> String {
     let raw = raw.trim();
     if chrono::DateTime::parse_from_rfc3339(raw).is_ok() {
         return raw.to_string();
     }
     let mut text = raw.replacen(' ', "T", 1);
-    // `+00` / `-05`: add the minutes RFC 3339 requires.
-    if let Some(split) = text.len().checked_sub(3) {
-        let tail = &text[split..];
-        if text.is_char_boundary(split)
-            && (tail.starts_with('+') || tail.starts_with('-'))
-            && tail[1..].chars().all(|c| c.is_ascii_digit())
-            && text[..split].contains(':')
-        {
-            text.push_str(":00");
-        }
+    // `+00` / `-05`: add the minutes RFC 3339 requires. `get` rather than a
+    // slice: the text is a relay's, and a multibyte character can straddle the
+    // split.
+    let offset_only = text
+        .len()
+        .checked_sub(3)
+        .and_then(|split| Some((text.get(..split)?, text.get(split..)?)))
+        .is_some_and(|(head, tail)| {
+            (tail.starts_with('+') || tail.starts_with('-'))
+                && tail.bytes().skip(1).all(|b| b.is_ascii_digit())
+                && head.contains(':')
+        });
+    if offset_only {
+        text.push_str(":00");
     }
     if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&text) {
         return at
@@ -1850,5 +1856,14 @@ mod tests {
             "2026-12-17T08:00:00.000Z"
         );
         assert_eq!(normalize_event_time("not a time"), "not a time");
+        // A multibyte character straddling the offset split must not panic.
+        for odd in [
+            "2026-12-17T08:00:00 \u{1F600}",
+            "2026-12-17 08:00:00+\u{1F600}",
+            "é:é",
+            "\u{1F600}",
+        ] {
+            assert_eq!(normalize_event_time(odd), odd);
+        }
     }
 }

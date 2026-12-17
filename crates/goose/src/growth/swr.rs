@@ -139,13 +139,16 @@ impl<V: Clone + Send + Sync + 'static> StaleCache<V> {
             let started = Instant::now();
             // Bounded like the stats endpoint's reads: a refresh that hangs
             // must not hold a permit (and block every later refresh) forever.
-            let work = tokio::spawn(compute());
-            let abort = work.abort_handle();
+            let mut work = tokio::spawn(compute());
             let computed =
-                match tokio::time::timeout(crate::app_views::ANALYTICS_READ_LIMIT, work).await {
+                match tokio::time::timeout(crate::app_views::ANALYTICS_READ_LIMIT, &mut work).await
+                {
                     Ok(joined) => joined.ok().flatten(),
                     Err(_) => {
-                        abort.abort();
+                        // The permit is held until the aborted task has ended, so
+                        // a later refresh cannot overlap its database statement.
+                        work.abort();
+                        let _ = work.await;
                         None
                     }
                 };
