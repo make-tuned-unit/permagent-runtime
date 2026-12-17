@@ -285,6 +285,9 @@ pub enum CallPurpose {
     Escalation,
     /// A coordinator turn that routes or summarises goals.
     Coordinate,
+    /// A zero-output request that only writes the provider's prompt cache so
+    /// the next voice turn reads it. Its cost is the cache-write tokens.
+    PromptPrewarm,
     /// The caller did not know. The honest default.
     #[default]
     Unknown,
@@ -308,6 +311,7 @@ impl CallPurpose {
             CallPurpose::Score => "score",
             CallPurpose::Escalation => "escalation",
             CallPurpose::Coordinate => "coordinate",
+            CallPurpose::PromptPrewarm => "prompt_prewarm",
             CallPurpose::Unknown => "unknown",
         }
     }

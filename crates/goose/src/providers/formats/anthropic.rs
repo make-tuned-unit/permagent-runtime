@@ -1110,6 +1110,38 @@ pub fn create_request_split(
     Ok(payload)
 }
 
+/// The request body for a cache pre-warm: the real request's body (same tools,
+/// system, history, thinking and effort, so the prefix is byte-identical) with
+/// `max_tokens: 0`, which runs prefill, writes the cache at the breakpoints and
+/// returns at once with no output. `stream` stays off: `max_tokens: 0` is a 400
+/// with `stream: true`. When the history ends on an assistant message (it does
+/// after every reply) a one-word user turn closes it, because a request cannot
+/// end on an assistant turn; that placeholder is the only part of the body a
+/// real request does not share.
+pub fn create_prewarm_request(
+    model_config: &ModelConfig,
+    system: &SystemPromptParts,
+    messages: &[Message],
+    tools: &[Tool],
+    ttl: CacheTtl,
+) -> Result<Value> {
+    let mut closed;
+    let messages = if messages.last().map(|m| m.role == Role::Assistant) == Some(true) {
+        closed = messages.to_vec();
+        closed.push(Message::user().with_text("warmup"));
+        &closed[..]
+    } else {
+        messages
+    };
+    let mut payload = create_request_split(model_config, system, messages, tools, &[], ttl)?;
+    let obj = payload
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("request body is not an object"))?;
+    obj.insert("max_tokens".to_string(), json!(0));
+    obj.remove("stream");
+    Ok(payload)
+}
+
 fn observe_anthropic_served_model(
     candidate: Option<&str>,
     observed_model: &mut Option<String>,
@@ -1737,6 +1769,49 @@ mod tests {
         assert_eq!(usage.cache_read_input_tokens, Some(5000));
         assert_eq!(usage.cache_write_input_tokens, Some(10000));
 
+        Ok(())
+    }
+
+    #[test]
+    fn prewarm_request_is_the_real_request_with_zero_output_and_no_stream() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let mut params = std::collections::HashMap::new();
+        params.insert("thinking_type".to_string(), json!("between_tools"));
+        let mut config = cfg("claude-sonnet-5-5");
+        config.request_params = Some(params);
+        let system = SystemPromptParts::all_stable("system".to_string());
+        let history = [
+            Message::user().with_text("first"),
+            Message::assistant().with_text("reply"),
+        ];
+        let real = create_request_split(
+            &config,
+            &system,
+            &[
+                history[0].clone(),
+                history[1].clone(),
+                Message::user().with_text("next"),
+            ],
+            &[],
+            &[],
+            CacheTtl::FiveMinute,
+        )?;
+        let warm = create_prewarm_request(&config, &system, &history, &[], CacheTtl::FiveMinute)?;
+        assert_eq!(warm["max_tokens"], 0);
+        assert!(warm.get("stream").is_none());
+        // Same cached prefix: system, thinking, effort and the shared history.
+        assert_eq!(warm["system"], real["system"]);
+        assert_eq!(warm["thinking"], real["thinking"]);
+        assert_eq!(warm["output_config"], real["output_config"]);
+        assert_eq!(warm["messages"][0], real["messages"][0]);
+        assert_eq!(warm["messages"][1], real["messages"][1]);
+        // A history that ends on an assistant turn is closed with a user turn.
+        assert_eq!(warm["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(warm["messages"][2]["role"], "user");
         Ok(())
     }
 

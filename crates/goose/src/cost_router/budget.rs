@@ -240,6 +240,13 @@ impl BudgetVerdict {
     }
 }
 
+/// Optional work that spends money (a prompt-cache prewarm) runs only while the
+/// budget is healthy: any band above `Ok`, including the non-blocking `Soft`,
+/// skips it. A skipped prewarm only costs the next turn its cold prefill.
+pub fn prewarm_allowed(verdict: &BudgetVerdict) -> bool {
+    verdict.band == BudgetBand::Ok
+}
+
 /// Zero-dollar activity does not exhaust a zero-dollar budget. Positive spend
 /// (including reservation exposure) still meets a ceiling inclusively.
 /// Callers validate amounts and ceilings before reservation admission.
@@ -676,6 +683,23 @@ pub fn spawn_unknown_hold_sweeper(pool: Pool<Sqlite>) -> tokio::task::JoinHandle
             }
         }
     })
+}
+
+#[cfg(test)]
+mod prewarm_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_prewarm_runs_only_while_the_budget_is_ok() {
+        let cfg = BudgetConfig::default();
+        assert!(prewarm_allowed(&budget_verdict(0.0, 0.0, &cfg)));
+        let hard = budget_verdict(1.0e9, 1.0e9, &cfg);
+        assert!(!prewarm_allowed(&hard));
+        // Unpriced spend lifts Ok to Soft, which also skips optional work.
+        assert!(!prewarm_allowed(&budget_verdict_with_unpriced(
+            0.0, 0.0, 1, &cfg
+        )));
+    }
 }
 
 #[cfg(test)]

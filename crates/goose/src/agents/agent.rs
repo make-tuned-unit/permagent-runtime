@@ -48,7 +48,7 @@ use crate::mcp_utils::ToolResult;
 use crate::permission::permission_inspector::PermissionInspector;
 use crate::permission::permission_judge::PermissionCheckResult;
 use crate::permission::PermissionConfirmation;
-use crate::providers::base::{PermissionRouting, Provider, ProviderUsage};
+use crate::providers::base::{PermissionRouting, Provider, ProviderUsage, Usage};
 use crate::providers::errors::ProviderError;
 use crate::recipe::{Author, Recipe, Response, Settings};
 use crate::scheduler_trait::SchedulerTrait;
@@ -3748,6 +3748,80 @@ impl Agent {
     ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         self.reply_with_origin(user_message, session_config, cancel_token, None, false)
             .await
+    }
+
+    /// Write the provider's prompt cache for the request a voice turn in this
+    /// session would send next (same tools, system prompt, history and
+    /// thinking settings), without generating anything. The history is closed
+    /// with a one-word placeholder user turn, which is also what makes the
+    /// previous turn's tool results compact exactly as they will on the real
+    /// turn. Returns `None` when the provider has no zero-output prefill.
+    ///
+    /// Nothing is stored: not in the session, not in the cost ledger's turn
+    /// rows. The caller (voice) gates and logs it.
+    pub async fn prewarm_prompt_cache(&self, session_id: &str) -> Result<Option<Usage>> {
+        let provider = self.provider().await?;
+        // A prewarm is a chargeable call: it waits for a healthy budget. A
+        // snapshot that cannot be read denies it (fail closed, like the gate).
+        let pool = self.config.session_manager.pool_clone().await?;
+        let snapshot =
+            crate::agents::platform_extensions::orchestrator::spend_snapshot(&pool, session_id)
+                .await?;
+        let verdict = crate::cost_router::budget::budget_verdict_with_unpriced(
+            snapshot.task_spent_usd,
+            snapshot.session_spent_usd,
+            snapshot.unpriced_calls,
+            &crate::cost_router::budget::load_budget_config(),
+        );
+        if !crate::cost_router::budget::prewarm_allowed(&verdict) {
+            return Ok(None);
+        }
+        let session = self
+            .config
+            .session_manager
+            .get_session(session_id, true)
+            .await?;
+        let mut messages = session
+            .conversation
+            .clone()
+            .map(|c| c.messages().clone())
+            .unwrap_or_default();
+        let mut placeholder = Message::user().with_text("warmup");
+        placeholder.metadata.user_turn_start = true;
+        messages.push(placeholder);
+        let context = self
+            .prepare_reply_context(
+                session_id,
+                Conversation::new_unvalidated(messages),
+                session.working_dir.as_path(),
+            )
+            .await?;
+        let mut conversation = context.conversation;
+        if crate::events::voice_origin::is_voice_turn(session_id) {
+            conversation = crate::events::voice_origin::compact_voice_history(conversation);
+        }
+        // The same view of the history the real request sends.
+        let viewed = crate::agents::observation_mask::model_view(conversation.messages());
+        let repeatable = crate::agents::observation_mask::repeatable_tools(
+            context.tools.iter().chain(context.toolshim_tools.iter()),
+        );
+        let masked = crate::agents::observation_mask::mask_for_request(
+            &viewed,
+            crate::agents::observation_mask::configured_keep_turns(),
+            &repeatable,
+            &crate::agents::observation_mask::configured_economics(),
+            crate::agents::observation_mask::session_rewrite(session_id),
+        );
+        let usage = crate::agents::reply_parts::AccountedFastCompletion::prewarm_accounted(
+            Arc::clone(&self.config.session_manager),
+            session,
+            provider,
+            &context.system_prompt,
+            &masked,
+            &context.tools,
+        )
+        .await?;
+        Ok(usage.map(|u| u.usage))
     }
 
     #[instrument(

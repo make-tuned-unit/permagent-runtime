@@ -15,7 +15,8 @@ use super::base::{
 };
 use super::errors::ProviderError;
 use super::formats::anthropic::{
-    cache_ttl, create_request_split, response_to_streaming_message, thinking_type, ThinkingType,
+    cache_ttl, create_prewarm_request, create_request_split, get_usage,
+    response_to_streaming_message, thinking_type, ThinkingType,
 };
 use super::inventory::{config_secret_value, serialize_string_map, InventoryIdentityInput};
 use super::openai_compatible::handle_status_openai_compat;
@@ -337,6 +338,40 @@ impl Provider for AnthropicProvider {
             tools,
         )
         .await
+    }
+
+    async fn prewarm_prefix(
+        &self,
+        model_config: &ModelConfig,
+        session_id: &str,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<Option<crate::providers::base::Usage>, ProviderError> {
+        let payload = create_prewarm_request(
+            model_config,
+            system,
+            messages,
+            tools,
+            cache_ttl(model_config),
+        )?;
+        let conditional_headers = self.get_conditional_headers();
+        // permagent-dispatch: seam=anthropic_cache_prewarm_v1 class=excluded reason=zero_output_prefill_cache_write authority=voice_prewarm
+        let response = self
+            .with_retry(|| async {
+                let mut request = self.api_client.request(Some(session_id), "v1/messages");
+                for (key, value) in &conditional_headers {
+                    request = request.header(key, value)?;
+                }
+                let resp = request.response_post(&payload).await?;
+                handle_status_openai_compat(resp).await
+            })
+            .await?;
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|e| ProviderError::RequestFailed(format!("prewarm response: {e}")))?;
+        Ok(get_usage(&body).ok())
     }
 
     async fn stream_split(

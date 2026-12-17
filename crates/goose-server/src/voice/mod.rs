@@ -13,6 +13,7 @@ pub mod name_syllables;
 pub mod oov_fallback;
 pub mod oov_log;
 pub mod ort_kokoro_backend;
+pub mod prewarm;
 pub mod proper_noun_corrector;
 pub mod prosody;
 pub mod provider;

@@ -2185,6 +2185,135 @@ fn try_enter_voice_prewarm(session_id: &str) -> Option<tokio::sync::OwnedMutexGu
 /// it is never held up for long.
 const PREWARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// Rebuild a probably-cold prompt cache before the first turn needs it, with one
+/// zero-output request over the exact prefix the turn will send. Gated by
+/// `voice::prewarm` (cache likely cold, not already running, no turn active),
+/// off the socket path, and logged either way. Never an error to the owner: a
+/// failed pre-warm only means the turn pays the cold prefill it would have paid.
+fn spawn_prompt_cache_prewarm(
+    state: &AppState,
+    session_id: Option<&str>,
+    origin: &permagent::events::voice_origin::VoiceOrigin,
+    surface: VoiceSurface,
+    trigger: &'static str,
+) {
+    let Some(session_id) = session_id.map(str::to_string) else {
+        return;
+    };
+    let Some(session_guard) = try_enter_voice_prewarm(&session_id) else {
+        tracing::debug!(
+            target: "permagentd::voice",
+            event = "voice_prompt_prewarm",
+            trigger,
+            decision = crate::voice::prewarm::Decision::SkipTurnActive.as_str(),
+            "prompt-cache prewarm not needed"
+        );
+        return;
+    };
+    let decision = crate::voice::prewarm::try_begin(&session_id, std::time::Instant::now(), false);
+    if decision != crate::voice::prewarm::Decision::Run {
+        tracing::debug!(
+            target: "permagentd::voice",
+            event = "voice_prompt_prewarm",
+            trigger,
+            decision = decision.as_str(),
+            "prompt-cache prewarm not needed"
+        );
+        return;
+    }
+    let state = state.clone();
+    let origin = origin.clone();
+    tokio::spawn(async move {
+        let _session_guard = session_guard;
+        let started = std::time::Instant::now();
+        let outcome = match tokio::time::timeout(
+            PREWARM_TIMEOUT,
+            run_prompt_cache_prewarm(&state, &session_id, &origin, surface),
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(_) => Err(anyhow::anyhow!("prewarm timed out")),
+        };
+        let ok = matches!(outcome, Ok(Some(_)));
+        crate::voice::prewarm::finish(&session_id, std::time::Instant::now(), ok);
+        match outcome {
+            Ok(Some(usage)) => tracing::info!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "run",
+                outcome = "warmed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                input_tokens = usage.input_tokens,
+                cache_write_tokens = usage.cache_write_input_tokens,
+                cache_read_tokens = usage.cache_read_input_tokens,
+                "prompt cache prewarmed"
+            ),
+            Ok(None) => tracing::info!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "run",
+                outcome = "unsupported_or_skipped",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "prompt-cache prewarm not available for this provider"
+            ),
+            Err(error) => tracing::warn!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "run",
+                outcome = "failed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "prompt-cache prewarm failed; the first turn pays the cold prefill"
+            ),
+        }
+    });
+}
+
+async fn run_prompt_cache_prewarm(
+    state: &AppState,
+    session_id: &str,
+    origin: &permagent::events::voice_origin::VoiceOrigin,
+    surface: VoiceSurface,
+) -> anyhow::Result<Option<permagent::providers::base::Usage>> {
+    let sid = match resolve_voice_turn_session(state.session_manager(), Some(session_id)).await {
+        Ok(id) => id,
+        Err(VoiceTurnSessionError::Lookup(error)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let agent = state
+        .get_agent(sid.clone())
+        .await
+        .map_err(|e| anyhow::anyhow!("no agent: {e}"))?;
+    ensure_voice_session_extensions(state, &agent, &sid).await;
+    if apply_voice_model(&agent, &sid).await.is_none() {
+        // No voice route: the turn runs on the session's own model and the
+        // prefix is the chat one. Not this feature's business.
+        return Ok(None);
+    }
+    agent
+        .extend_system_prompt(
+            "voice_reply_style".to_string(),
+            voice_style_for(surface, origin.client),
+        )
+        .await;
+    agent
+        .extend_system_prompt("voice_origin".to_string(), origin.prompt_block())
+        .await;
+    // The voice tool profile and history compaction key off the origin binding.
+    // The session's voice lock (held by the caller) means no reply can own it
+    // now, so bind it here and release it on every path.
+    let _origin_guard = VoiceOriginGuard(sid.clone());
+    permagent::events::voice_origin::begin(&sid, origin.clone());
+    agent.prewarm_prompt_cache(&sid).await
+}
+
 struct VoiceOriginGuard(String);
 
 impl Drop for VoiceOriginGuard {
@@ -3113,6 +3242,15 @@ async fn handle_voice_socket(
                             }
                         }
                         client_hello = Some(hello);
+                        spawn_prompt_cache_prewarm(
+                            state.as_ref(),
+                            session_id.as_deref(),
+                            &origin,
+                            VoiceSurface::parse(
+                                client_hello.as_ref().and_then(|h| h.surface.as_deref()),
+                            ),
+                            "connect",
+                        );
                     }
                     Ok(ClientMessage::Start { payload: start_raw })
                         if recording && stop_grace.is_some() =>
@@ -3148,6 +3286,17 @@ async fn handle_voice_socket(
                         }
                         let start = sanitize_start(start_raw);
                         spawn_resident_tts_warm(state.as_ref());
+                        // The owner is about to speak for seconds: the best
+                        // moment to rebuild a cold prompt cache.
+                        spawn_prompt_cache_prewarm(
+                            state.as_ref(),
+                            session_id.as_deref(),
+                            &origin,
+                            VoiceSurface::parse(
+                                client_hello.as_ref().and_then(|h| h.surface.as_deref()),
+                            ),
+                            "capture_start",
+                        );
                         if note_missing_hello_warning(
                             client_hello.is_some(),
                             &mut warned_missing_hello,
@@ -5618,6 +5767,8 @@ async fn stream_reply_with_tts(
     // Voice proposes; a tap commits. A transcript is not the owner's own typed
     // instruction (any voice in earshot, or a recording, can produce one), so it
     // is never marked as a human submission.
+    // The request that follows keeps the provider's prompt cache warm.
+    crate::voice::prewarm::note_request(&sid, std::time::Instant::now());
     let stream_result = agent
         .reply_agent_authored(user_msg, session_config, None)
         .await;

@@ -1018,6 +1018,22 @@ pub trait Provider: Send + Sync {
             .await
     }
 
+    /// Write the prompt cache for this exact request prefix without generating
+    /// anything (zero output tokens), so the next real request reads it instead
+    /// of paying the cold prefill. `Ok(None)`: this provider has no such
+    /// operation (the default). Only the providers whose API supports a
+    /// zero-token prefill override it.
+    async fn prewarm_prefix(
+        &self,
+        _model_config: &ModelConfig,
+        _session_id: &str,
+        _system: &SystemPromptParts,
+        _messages: &[Message],
+        _tools: &[Tool],
+    ) -> Result<Option<Usage>, ProviderError> {
+        Ok(None)
+    }
+
     /// Complete with a specific model config.
     #[tracing::instrument(
         skip(self, model_config, session_id, system, messages, tools),

@@ -3904,6 +3904,146 @@ impl AccountedFastCompletion {
         Ok((response, usage))
     }
 
+    /// Write the prompt cache for this exact request prefix through the same
+    /// reservation and settlement boundary as every other chargeable call: the
+    /// spend gate can refuse it (the caller treats a refusal as "skip"), and its
+    /// cache-write tokens are priced into a `prompt_prewarm` ledger row. `None`
+    /// when the provider has no zero-output prefill (nothing was sent, nothing
+    /// is recorded).
+    pub(crate) async fn prewarm_accounted(
+        manager: Arc<SessionManager>,
+        session: Session,
+        provider: Arc<dyn Provider>,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<Option<ProviderUsage>> {
+        let model_config = provider.get_model_config();
+        let completion = Self {
+            manager,
+            session,
+            provider,
+            is_compaction_usage: false,
+            provenance: CallProvenance::with_purpose(CallPurpose::PromptPrewarm),
+        };
+        completion
+            .prewarm_one(model_config, system, messages, tools)
+            .await
+    }
+
+    async fn prewarm_one(
+        &self,
+        model_config: crate::model::ModelConfig,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<Option<ProviderUsage>> {
+        let rendered = system.render();
+        let counted = counted_prompt_tokens(&[rendered.as_str()], messages, tools).await;
+        let invocation = reserve_provider_invocation_for_model(
+            Arc::clone(&self.manager),
+            &self.session,
+            self.provider.get_name(),
+            self.provider.cost_tier(),
+            model_config.clone(),
+            self.provider.retry_config().max_physical_attempts(),
+            uuid::Uuid::new_v4().to_string(),
+            counted,
+            self.provenance.clone(),
+        )
+        .await
+        .map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
+        let mut unknown_guard = FastReservationUnknownGuard::new(
+            Arc::clone(&self.manager),
+            invocation.reservation_id.clone(),
+            invocation.invocation_id.clone(),
+        );
+        let mut native_route_unsent_guard =
+            NativeRouteUnsentGuard::new(Arc::clone(&self.manager), &invocation);
+        match mark_provider_dispatch_possible(&self.manager, &invocation).await? {
+            DispatchMark::Marked => native_route_unsent_guard.disarm(),
+            DispatchMark::ReservationInactive => {
+                anyhow::bail!("paid provider reservation disappeared before dispatch");
+            }
+            DispatchMark::NativeRefused(error) => {
+                unknown_guard.disarm();
+                return Err(error.context(
+                    "native worker provider route could not be marked before dispatch; \
+                     the request was not sent",
+                ));
+            }
+        }
+        let (result, attempt_evidence) =
+            crate::cost_router::authorized_attempts::with_reservation_attempts_evidence(
+                Arc::clone(&self.manager),
+                invocation.invocation_id.clone(),
+                invocation.attempts_reserved,
+                self.provider
+                    // permagent-dispatch: seam=voice_prompt_prewarm_v1 class=wrapped contract=reservation_settlement
+                    .prewarm_prefix(&model_config, &self.session.id, system, messages, tools),
+            )
+            .await;
+        let usage = match result {
+            Ok(Some(usage)) => usage,
+            Ok(None) => {
+                // Nothing was sent: release the hold and record nothing.
+                unknown_guard.release_not_sent().await?;
+                mark_provider_dispatch_not_sent(&self.manager, &invocation).await?;
+                return Ok(None);
+            }
+            Err(error) => {
+                if crate::cost_router::authorized_attempts::is_proven_not_sent(
+                    &error,
+                    &attempt_evidence,
+                ) {
+                    unknown_guard.release_not_sent().await?;
+                    mark_provider_dispatch_not_sent(&self.manager, &invocation).await?;
+                } else {
+                    unknown_guard
+                        .mark_unknown(FastUnknownCause::ProviderError)
+                        .await?;
+                }
+                return Err(anyhow::Error::new(error).context("prompt prewarm failed"));
+            }
+        };
+        let has_usage = usage.input_tokens.is_some()
+            || usage.cache_read_input_tokens.is_some()
+            || usage.cache_write_input_tokens.is_some();
+        if invocation.cost_tier.is_chargeable() && !has_usage {
+            unknown_guard
+                .mark_unknown(FastUnknownCause::MissingUsage)
+                .await?;
+            return Err(anyhow::anyhow!(
+                "prompt prewarm returned no authoritative provider usage"
+            ));
+        }
+        let usage = ProviderUsage::new(model_config.model_name.clone(), usage)
+            .with_invocation_id(invocation.invocation_id.clone());
+        if let Err(error) = record_provider_usage(
+            Arc::clone(&self.manager),
+            &self.session.id,
+            self.session.schedule_id.clone(),
+            &usage,
+            false,
+            Some(&invocation),
+            None,
+            // No generated content: an empty, fully observed response.
+            CallOutcome::from_message(&Message::assistant()),
+            attempt_evidence.may_have_unsettled_billable_attempts(),
+        )
+        .await
+        {
+            unknown_guard
+                .mark_unknown(FastUnknownCause::SettlementFailure)
+                .await?;
+            return Err(anyhow::anyhow!(
+                "prompt prewarm usage settlement failed: {error}"
+            ));
+        }
+        unknown_guard.disarm();
+        Ok(Some(usage))
+    }
+
     async fn complete_fast_inner(
         &self,
         system: &str,
