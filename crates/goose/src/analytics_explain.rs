@@ -1023,7 +1023,7 @@ fn empty_report(project: &Project, metric: &Metric, freshness: Freshness, why: &
 // ── Rendering ───────────────────────────────────────────────────────────────
 
 fn num(v: f64) -> String {
-    if v >= 10.0 || v == 0.0 {
+    if v >= 10.0 || (v - v.round()).abs() < 0.05 {
         format!("{}", v.round() as i64)
     } else {
         format!("{v:.1}")

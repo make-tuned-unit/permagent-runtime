@@ -762,7 +762,8 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 display_name: "App Perception",
                 description:
                     "Read privacy-bounded aggregate state from the data behind the Permagent app \
-                     without navigating or taking screenshots (observe_app): analytics, projects, \
+                     without navigating or taking screenshots (observe_app), and explain why website traffic \
+                     rose or fell from fresh local analytics (analytics_explain_change): analytics, projects, \
                      goals/cards, spend, sessions, growth actions, the Finance tab, agent briefings, the decision \
                      inbox, skills, scheduled automations, execution trace, brain, build, world, \
                      settings, and an overall home summary",
