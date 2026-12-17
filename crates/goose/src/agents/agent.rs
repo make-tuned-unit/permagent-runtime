@@ -8573,6 +8573,7 @@ mod tests {
                     total_tokens: Some(17),
                     cache_read_input_tokens: Some(0),
                     cache_write_input_tokens: Some(0),
+                    cache_write_1h_input_tokens: None,
                 },
             )
             .with_invocation_id(invocation.invocation_id.clone());
