@@ -7621,6 +7621,15 @@ impl Agent {
         prompt_manager.set_worker_key(key);
     }
 
+    /// Point this agent at `provider` for now, in memory only. Nothing is saved
+    /// to the session and a pending failover timer is left alone, so a crash or
+    /// restart leaves the chat on the model it had. This is how a voice turn
+    /// borrows the voice model; use [`Self::update_provider`] for a switch the
+    /// owner or the chat route actually makes.
+    pub async fn switch_provider_in_memory(&self, provider: Arc<dyn Provider>) {
+        *self.provider.lock().await = Some(provider);
+    }
+
     pub async fn update_provider(
         &self,
         provider: Arc<dyn Provider>,

@@ -188,7 +188,15 @@ impl AgentManager {
                     "Restoring evicted session {} (provider: {:?})",
                     session_id, session.provider_name
                 );
-                if let Err(e) = agent.restore_provider_from_session(&session).await {
+                // An earlier build saved the voice model into the chat while
+                // borrowing it for a spoken turn. Such a chat goes back to the
+                // default chat model instead of being stuck on the voice one.
+                if stuck_on_voice_model(&session) {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        "chat was saved on the voice model; using the default chat model"
+                    );
+                } else if let Err(e) = agent.restore_provider_from_session(&session).await {
                     tracing::warn!(
                         "Failed to restore provider for session {}: {}",
                         session_id,
@@ -885,5 +893,78 @@ mod tests {
             default_route_from(Some("custom_deepseek".into()), Some("".into())),
             Some(("custom_deepseek".to_string(), None))
         );
+    }
+}
+
+/// True when the saved provider and model are exactly the voice route and the
+/// chat route is "the session's model" (not set), which is how a chat looked
+/// after a build that saved the voice model into it. Kept this narrow.
+pub fn saved_on_voice_model(
+    saved_provider: Option<&str>,
+    saved_model: Option<&str>,
+    voice: Option<(&str, &str)>,
+    chat_route_configured: bool,
+) -> bool {
+    let Some((voice_provider, voice_model)) = voice else {
+        return false;
+    };
+    !chat_route_configured
+        && saved_provider == Some(voice_provider)
+        && saved_model == Some(voice_model)
+}
+
+fn stuck_on_voice_model(session: &crate::session::Session) -> bool {
+    let voice = crate::config::voice_model_from_config();
+    let chat = crate::config::role_model_from_config(crate::config::ModelRole::Chat);
+    saved_on_voice_model(
+        session.provider_name.as_deref(),
+        session.model_config.as_ref().map(|m| m.model_name.as_str()),
+        voice
+            .as_ref()
+            .map(|(route, _)| (route.provider.as_str(), route.model.as_str())),
+        chat.route.is_some(),
+    )
+}
+
+#[cfg(test)]
+mod voice_heal_tests {
+    use super::saved_on_voice_model;
+
+    #[test]
+    fn only_a_chat_saved_on_exactly_the_voice_route_with_no_chat_route_is_healed() {
+        let voice = Some(("custom_anthropic_x", "claude-sonnet-5-5"));
+        assert!(saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-sonnet-5-5"),
+            voice,
+            false
+        ));
+        // The owner set a chat route: leave the chat alone.
+        assert!(!saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-sonnet-5-5"),
+            voice,
+            true
+        ));
+        // A different model, a different provider, or no voice route.
+        assert!(!saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-opus-5-5"),
+            voice,
+            false
+        ));
+        assert!(!saved_on_voice_model(
+            Some("anthropic"),
+            Some("claude-sonnet-5-5"),
+            voice,
+            false
+        ));
+        assert!(!saved_on_voice_model(None, None, voice, false));
+        assert!(!saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-sonnet-5-5"),
+            None,
+            false
+        ));
     }
 }
