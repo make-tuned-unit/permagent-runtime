@@ -233,21 +233,32 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         }
         CurrentChatMonitor.shared.setBusy("watch", true)
         defer { CurrentChatMonitor.shared.setBusy("watch", false) }
+        var acc = AssistantAccumulator()
         do {
             // Watch chat joins the suite-wide current chat (shared with the
             // phone chat and voice views, the desktop and the Orb).
             let sid = try await MobileSession.currentChatSessionId()
-            var acc = AssistantAccumulator()
             var lastSent = Date.distantPast
             for try await delta in APIClient.shared.replyStream(text, sessionId: sid) {
                 acc.apply(delta)
+                if let approval = delta.awaitingApproval {
+                    // Something the owner must answer is never held back.
+                    var ask = WatchResponse.ack(id, op: "chatDelta")
+                    ask.text = "I asked to use \(approval.toolName) — approve or deny on your iPhone."
+                    send(ask, durable: false)
+                    lastSent = Date()
+                    continue
+                }
                 // One message per token floods WCSession (sends fail and the
                 // fallbacks pile up behind the final reply). Progress at ~1 Hz.
                 guard Date().timeIntervalSince(lastSent) >= 1 else { continue }
                 lastSent = Date()
+                // The wrist shows the reply, so it follows the same hold as the
+                // phone's chat (TurnHold): no text or reasoning until the turn is
+                // done. This keep-alive carries no words and keeps the watch's
+                // thinking state and watchdog going. `acc` still gets everything.
                 var payload = WatchResponse.ack(id, op: "chatDelta")
-                payload.text = acc.text.isEmpty ? acc.thinking : acc.text
-                payload.thinking = acc.text.isEmpty && !acc.thinking.isEmpty
+                payload.thinking = true
                 send(payload, durable: false)
             }
             var done = WatchResponse.ack(id, op: "chatDelta")
@@ -259,7 +270,11 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             // 2026-11-06 (F7 repair): the hub answered — e.g. "still working
             // on your last message" — so say what it said, not "Couldn't
             // reach the hub". The hub refused the turn, so keep the input.
-            send(WatchResponse.fail(id, op: "chatDelta", message))
+            // An error from the hub releases what was written after the last
+            // tool call, as the desktop and the phone do.
+            var failure = WatchResponse.fail(id, op: "chatDelta", message)
+            if !acc.tail.isEmpty { failure.text = acc.tail }
+            send(failure)
             return false
         } catch {
             let hubHasIt = ChatConnection.isLoss(error)

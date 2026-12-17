@@ -340,7 +340,9 @@ actor APIClient {
                     var parser = ReplyStreamParser()
                     for try await line in bytes.lines {
                         guard SessionFrame.chatRequestId(of: line) == requestId else { continue }
-                        switch parser.consume(line: line) {
+                        let toolsBefore = parser.toolActivityCount
+                        let outcome = parser.consume(line: line)
+                        switch outcome {
                         case .none:
                             break
                         case .delta(let delta):
@@ -349,6 +351,14 @@ actor APIClient {
                             continuation.finish(); return
                         case .error(let message):
                             continuation.finish(throwing: APIError.daemon(message)); return
+                        }
+                        // After any text the frame carried: a tool was asked for or
+                        // answered, so what was written so far was a note. Screens
+                        // hold running text (TurnHold) and need to know where the
+                        // last tool call fell; the marker carries no text.
+                        if parser.toolActivityCount != toolsBefore {
+                            continuation.yield(ReplyDelta(text: "", thinking: "", awaitingApproval: nil,
+                                                          segmentBreak: false, toolActivity: true))
                         }
                     }
                     // The watch ended without a terminal frame (hub restart, or
@@ -389,7 +399,7 @@ actor APIClient {
     /// content and uses this stream only for "is it done yet".
     nonisolated func sessionEvents(sessionId: String) -> AsyncThrowingStream<SessionEvent, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let work = Task {
                 do {
                     await loadSavedPairing()
                     guard let config = await self.config else {
@@ -442,6 +452,9 @@ actor APIClient {
                     continuation.finish(throwing: error)
                 }
             }
+            // A caller that stops reading (the first ActiveRequests frame is all a
+            // probe needs) must not leave the socket open for ten minutes.
+            continuation.onTermination = { _ in work.cancel() }
         }
     }
 }
