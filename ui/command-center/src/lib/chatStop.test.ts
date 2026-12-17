@@ -149,7 +149,6 @@ describe('active request tracking', () => {
     });
     expect(await useCommandCenter.getState().stopStreaming()).toBe(true);
     useCommandCenter.getState().handleSessionEvent({ type: 'Finish', reason: 'stop', token_state: tokenState() });
-    const state = useCommandCenter.getState();
     expect(loadSessionMessages).toHaveBeenCalledWith('sess-1', {
       retainMessageId: 'live-stop',
     });
@@ -252,9 +251,8 @@ describe('active request tracking', () => {
     expect(loadSessionMessages).toHaveBeenCalledWith('sess-1', {
       retainMessageId: 'live-reject',
     });
-    expect(loadSessionMessages).not.toHaveBeenCalledWith('sess-1', {
-      retainMessageId: 'live-reject',
-    });
+    // A failed cancel adds no second reconcile on top of Finish's own.
+    expect(loadSessionMessages).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a late cancel response after switching sessions and starting another turn', async () => {

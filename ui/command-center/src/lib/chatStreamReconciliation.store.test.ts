@@ -74,7 +74,6 @@ describe('live stream/history reconciliation', () => {
     useCommandCenter.setState({
       chatMessages: [{ id: 'live-turn', role: 'assistant', content: 'before\n\nafter', timestamp: new Date(3000).toISOString() }],
     });
-    recordStreamVisibleContent('live-turn', 'before\n\n');
     getSession.mockResolvedValueOnce({
       id: 'sess-1',
       conversation: [
@@ -97,7 +96,7 @@ describe('live stream/history reconciliation', () => {
     expect(messages.some(m => m.id === 'live-turn')).toBe(false);
   });
 
-  it('keeps the post-tool answer's identity when Finish replaces the quiet work group', async () => {
+  it('keeps the post-tool answer identity when Finish replaces the quiet work group', async () => {
     const narration = 'Checking 🔎';
     useCommandCenter.setState({
       chatMessages: [{

@@ -171,5 +171,5 @@ it('an Error ends the hold and shows the text so far beside the error', async ()
   s.emit({ type: 'Error', error: 'provider down', request_id: 'req-1' });
   expect(store.getState().isStreaming).toBe(false);
   expect(drawn()).toEqual(['before the failure']);
-  expect(view().at(-1)?.content).toContain('provider down');
+  expect(view()[view().length - 1].content).toContain('provider down');
 });

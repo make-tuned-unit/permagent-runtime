@@ -177,7 +177,7 @@ describe('scrolling when the answer arrives', () => {
     const { sc, restore } = layout(1400);
     try {
       await finishTurn();
-      expect(sc.writes.at(-1)).toBe(1200 + (800 - 100) - space.sm);
+      expect(sc.writes[sc.writes.length - 1]).toBe(1200 + (800 - 100) - space.sm);
       const placed = sc.top;
       await rehydrate(); await rehydrated();
       await act(async () => { await new Promise(r => setTimeout(r, 20)); });
@@ -191,7 +191,7 @@ describe('scrolling when the answer arrives', () => {
     try {
       await finishTurn();
       await act(async () => { await new Promise(r => setTimeout(r, 20)); });
-      expect(sc.writes.at(-1)).toBe(3000 - 500);
+      expect(sc.writes[sc.writes.length - 1]).toBe(3000 - 500);
     } finally { restore(); }
   });
 
