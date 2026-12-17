@@ -398,7 +398,7 @@ fn path_and_section(raw: &str) -> (String, String) {
     } else {
         format!("/{p}")
     };
-    let section = match p[1..].split('/').next() {
+    let section = match p.trim_start_matches('/').split('/').next() {
         Some(seg) if !seg.is_empty() => format!("/{}", seg.to_ascii_lowercase()),
         _ => "/".to_string(),
     };
@@ -428,8 +428,6 @@ const SCAN_SQL_NAMED: &str =
        AND kind = ?4 AND name = ?5 COLLATE NOCASE";
 
 struct Scan {
-    start: NaiveDate,
-    days: usize,
     total: Vec<u32>,
     dims: [HashMap<String, Vec<u32>>; 4],
     bots: Vec<u32>,
@@ -466,8 +464,6 @@ async fn scan(
     let (kind, name) = metric_sql(metric);
     let own = own_host(project);
     let mut out = Scan {
-        start,
-        days,
         total: vec![0; days],
         dims: Default::default(),
         bots: vec![0; days],
@@ -1232,7 +1228,7 @@ fn render_with(r: &Report, top: usize, with_country: bool, with_pages: bool) -> 
         .unwrap_or_default();
     out.push_str(&format!(
         "As of {}; {}{through}.",
-        Utc::now().format("%Y-%m-%d %H:%MZ"),
+        r.as_of.format("%Y-%m-%d %H:%MZ"),
         freshness_text(r)
     ));
     if !r.caveats.is_empty() {
