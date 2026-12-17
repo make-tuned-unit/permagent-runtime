@@ -942,10 +942,17 @@ pub(crate) fn period_and_previous_window(
 async fn previous_period_stats(
     conn: &mut sqlx::SqliteConnection,
     project_id: &str,
-    previous_start: chrono::DateTime<chrono::Utc>,
-    previous_end: chrono::DateTime<chrono::Utc>,
+    days: u32,
     including_bots: bool,
 ) -> Result<Option<PreviousPeriod>, sqlx::Error> {
+    // The current window is whole days: `created_at >= datetime('now', '-N
+    // days')` compared as text takes every row on the boundary date (a `T`
+    // sorts above the space `datetime()` writes). The previous window is its
+    // exact complement in the same terms, so the two cover the same number of
+    // days and a period-over-period change is not overstated by the partial
+    // boundary day an instant-exact bound left out.
+    let current_from = format!("-{days} days");
+    let previous_from = format!("-{} days", u64::from(days) * 2);
     // Fixed fragment chosen from two literals, never user input — same
     // pattern as `bot_filter` throughout this file.
     let bot_filter = if including_bots {
@@ -957,10 +964,10 @@ async fn previous_period_stats(
     // used, and counting walked every older row of the project.
     let has_prior_history: bool = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM analytics_events
-          WHERE project_id = ?1 AND created_at < ?2{bot_filter})"
+          WHERE project_id = ?1 AND created_at < datetime('now', ?2){bot_filter})"
     )))
     .bind(project_id)
-    .bind(previous_end.to_rfc3339())
+    .bind(&current_from)
     .fetch_one(&mut *conn)
     .await?;
     if !has_prior_history {
@@ -971,11 +978,12 @@ async fn previous_period_stats(
         "SELECT coalesce(sum(kind = 'pageview'), 0),
                 count(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_hash END)
            FROM analytics_events
-          WHERE project_id = ?1 AND created_at >= ?2 AND created_at < ?3{bot_filter}"
+          WHERE project_id = ?1
+            AND created_at >= datetime('now', ?2) AND created_at < datetime('now', ?3){bot_filter}"
     )))
     .bind(project_id)
-    .bind(previous_start.to_rfc3339())
-    .bind(previous_end.to_rfc3339())
+    .bind(&previous_from)
+    .bind(&current_from)
     .fetch_one(&mut *conn)
     .await?;
     Ok(Some(PreviousPeriod {
@@ -2290,8 +2298,7 @@ async fn first_party_stats_on_window(
     let enabled = config.is_some();
     let since = format!("-{days} days");
     let now = chrono::Utc::now();
-    let ((period_start, _period_end), (previous_start, previous_end)) =
-        period_and_previous_window(now, days);
+    let ((period_start, _period_end), _previous) = period_and_previous_window(now, days);
 
     // Bots are excluded from EVERY figure by default. On a site with 50
     // prerendered SEO pages, crawler traffic is a large share of all requests
@@ -2594,14 +2601,7 @@ async fn first_party_stats_on_window(
     // fabricated when there is nothing to shift back into.
     times.mark("receiving");
     let previous_period = strict(
-        previous_period_stats(
-            &mut *conn,
-            &project.id,
-            previous_start,
-            previous_end,
-            including_bots,
-        )
-        .await,
+        previous_period_stats(&mut *conn, &project.id, days, including_bots).await,
         "previous period",
     )?;
     times.mark("previous_period");
