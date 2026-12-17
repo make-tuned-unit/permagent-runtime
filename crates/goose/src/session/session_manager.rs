@@ -180,7 +180,34 @@ impl SessionType {
 }
 
 static SESSION_STORAGE: LazyLock<Arc<SessionStorage>> =
-    LazyLock::new(|| Arc::new(SessionStorage::new_spectral()));
+    LazyLock::new(|| Arc::new(build_global_session_storage()));
+
+fn build_global_session_storage() -> SessionStorage {
+    // The global storage resolves its database path ONCE, at first use. In this
+    // crate's test binary, first use can fall inside another test's
+    // `PERMAGENT_PATH_ROOT` window, which would put the process-wide database
+    // in that test's temp dir, deleted when the test ends ("unable to open
+    // database file" for every later test). So tests use the path captured at
+    // process start, before any test ran.
+    #[cfg(test)]
+    if let Some(db_path) = PINNED_TEST_SPECTRAL_DB.get() {
+        return SessionStorage::new_spectral_at(db_path.clone());
+    }
+    SessionStorage::new_spectral()
+}
+
+/// The spectral database path resolved at process start in this crate's test
+/// binary. Holds only a path: no pool and no runtime, so it is safe to set from
+/// a `#[ctor]`.
+#[cfg(test)]
+static PINNED_TEST_SPECTRAL_DB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Capture the global session database path under the pinned test root.
+/// Called once from the test binary's `#[ctor]`, right after the root is pinned.
+#[cfg(test)]
+pub(crate) fn pin_spectral_db_path_for_tests() {
+    let _ = PINNED_TEST_SPECTRAL_DB.set(Paths::spectral_db());
+}
 
 /// Billing tier of a provider call. Stored as TEXT in `cost_ledger.cost_tier`
 /// (no SQLite `CHECK` — validated here in Rust to avoid the widen-in-two-places
@@ -3307,7 +3334,10 @@ impl SessionStorage {
 
     /// Create a SessionStorage pointing at the Spectral database.
     pub fn new_spectral() -> Self {
-        let db_path = Paths::spectral_db();
+        Self::new_spectral_at(Paths::spectral_db())
+    }
+
+    fn new_spectral_at(db_path: PathBuf) -> Self {
         Self {
             pool: Self::create_pool(&db_path),
             initialized: tokio::sync::OnceCell::new(),
@@ -13430,5 +13460,31 @@ mod fresh_profile_briefings_tests {
             Some("No coding worker is available; enable one and it will retry.")
         );
         assert_eq!(row.ref_id.as_deref(), Some("synthetic-project"));
+    }
+}
+
+#[cfg(test)]
+mod global_storage_pin_tests {
+    use super::build_global_session_storage;
+
+    /// The process-wide session database must live under the root pinned at
+    /// process start, even when the first use happens inside another test's
+    /// `PERMAGENT_PATH_ROOT` window (which is deleted when that test ends).
+    #[tokio::test]
+    async fn global_storage_ignores_a_path_root_window_open_at_first_use() {
+        let window = tempfile::tempdir().unwrap();
+        let window_root = window.path().display().to_string();
+        let _guard = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(window_root.as_str()))]);
+
+        let storage = build_global_session_storage();
+
+        assert!(
+            storage
+                .db_path
+                .starts_with(crate::config::base::test_config_root()),
+            "global storage opened at {} instead of the pinned test root",
+            storage.db_path.display()
+        );
+        assert!(!storage.db_path.starts_with(window.path()));
     }
 }
