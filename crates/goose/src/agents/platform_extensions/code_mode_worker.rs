@@ -229,7 +229,7 @@ impl WorkerFootprintMonitor {
                     }
                 }
             });
-            return Ok(Self {
+            Ok(Self {
                 stop_rx,
                 stop_tx: Some(stop_tx),
                 unavailable_event_tx: None,
@@ -239,7 +239,7 @@ impl WorkerFootprintMonitor {
                 limit_bytes,
                 capability: "macos_phys_footprint_observed_kill_only",
                 monitor_note: None,
-            });
+            })
         }
 
         #[cfg(not(target_os = "macos"))]
