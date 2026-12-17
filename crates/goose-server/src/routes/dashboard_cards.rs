@@ -1030,7 +1030,7 @@ async fn get_calendar(State(state): State<Arc<AppState>>) -> Json<CardData> {
     // is known for today and the first read is running does the route wait,
     // for at most three seconds.
     let CalendarSnapshot {
-        cells: mut cells,
+        mut cells,
         note: apple_note,
         ..
     } = CALENDAR_READER
