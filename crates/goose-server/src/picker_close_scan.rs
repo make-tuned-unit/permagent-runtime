@@ -24,6 +24,11 @@ use std::time::Duration;
 const STARTUP_DELAY: Duration = Duration::from_secs(90);
 const SCAN_POLL: Duration = Duration::from_secs(20);
 const SCAN_BUDGET: Duration = Duration::from_secs(45 * 60);
+/// How long the scan waits for a scanner it just started to bind its port.
+/// `ensure_running` only waits a few seconds (it serves interactive calls);
+/// a loaded Mac can take longer, and the scan has a 45-minute budget.
+const SCANNER_UP_BUDGET: Duration = Duration::from_secs(3 * 60);
+const SCANNER_UP_POLL: Duration = Duration::from_secs(5);
 
 pub fn spawn(state: Arc<AppState>) {
     tracing::info!(
@@ -232,13 +237,59 @@ fn announce_judgement(state: &str) {
     ));
 }
 
+/// Poll `fetch` until the scanner is reachable, for at most `budget`.
+/// Returns the final status and how long was waited. Never sleeps when the
+/// first check already succeeds.
+async fn wait_until_reachable<F, Fut>(
+    mut fetch: F,
+    budget: Duration,
+    poll: Duration,
+) -> (picker::PickerStatus, Duration)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = picker::PickerStatus>,
+{
+    let started = tokio::time::Instant::now();
+    let deadline = started + budget;
+    loop {
+        let status = fetch().await;
+        let now = tokio::time::Instant::now();
+        if status.reachable || now >= deadline {
+            return (status, now - started);
+        }
+        tokio::time::sleep(poll.min(deadline - now)).await;
+    }
+}
+
+/// The folder named in `ensure_running`'s "see <dir>/launchd.err.log" hint.
+fn log_folder_hint(msg: &str) -> Option<&str> {
+    let rest = &msg[msg.find("see ")? + 4..];
+    rest.split_once("/launchd.err.log").map(|(dir, _)| dir)
+}
+
 async fn start_and_wait() -> Result<(), String> {
-    picker::ensure_running().await?;
-    let status = picker::status().await;
+    let started_msg = picker::ensure_running().await?;
+    let (status, waited) =
+        wait_until_reachable(picker::status, SCANNER_UP_BUDGET, SCANNER_UP_POLL).await;
+    if waited >= Duration::from_secs(1) {
+        tracing::info!(
+            target: "permagentd::finance",
+            "close scan waited {}s for the scanner to come up",
+            waited.as_secs()
+        );
+    }
     if !status.reachable {
-        return Err(status
-            .detail
-            .unwrap_or_else(|| "the stock scanner is not running".into()));
+        let logs = log_folder_hint(&started_msg)
+            .map(|d| format!(" Its log folder is {d}."))
+            .unwrap_or_default();
+        return Err(format!(
+            "the scanner did not come up within {} minutes.{logs}{}",
+            SCANNER_UP_BUDGET.as_secs() / 60,
+            status
+                .detail
+                .map(|d| format!(" Last probe: {d}"))
+                .unwrap_or_default()
+        ));
     }
     if !status.scan_in_progress {
         picker::start_scan().await?;
@@ -273,6 +324,67 @@ fn emit_pick(pick: &DailyPick) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn up(reachable: bool) -> picker::PickerStatus {
+        picker::PickerStatus {
+            reachable,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scanner_wait_succeeds_after_a_few_polls() {
+        let mut calls = 0u32;
+        let (st, waited) = wait_until_reachable(
+            || {
+                calls += 1;
+                let reachable = calls >= 4;
+                async move { up(reachable) }
+            },
+            Duration::from_secs(180),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(st.reachable);
+        assert_eq!(calls, 4);
+        assert_eq!(waited, Duration::from_secs(15));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scanner_wait_gives_up_at_the_budget() {
+        let mut calls = 0u32;
+        let (st, waited) = wait_until_reachable(
+            || {
+                calls += 1;
+                async { up(false) }
+            },
+            Duration::from_secs(180),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(!st.reachable);
+        assert_eq!(waited, Duration::from_secs(180));
+        assert_eq!(calls, 37);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scanner_wait_does_not_sleep_when_already_reachable() {
+        let (st, waited) = wait_until_reachable(
+            || async { up(true) },
+            Duration::from_secs(180),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(st.reachable);
+        assert_eq!(waited, Duration::ZERO);
+    }
+
+    #[test]
+    fn log_folder_is_read_from_the_launchd_hint() {
+        let msg = "asked launchd to start the scanner (x). If it stays down, Flask may have failed — see /data/picker-logs/launchd.err.log.";
+        assert_eq!(log_folder_hint(msg), Some("/data/picker-logs"));
+        assert_eq!(log_folder_hint("the scanner was already running"), None);
+    }
 
     /// `unwrap_or_default()` on a read error and `continue` on every failed
     /// price request both used to end as an empty list, recorded as a clean
