@@ -671,7 +671,14 @@ impl Config {
         let config =
             Config::new_with_file_secrets(root.join(CONFIG_YAML_NAME), root.join("secrets.yaml"))
                 .expect("file-backed test config");
-        GLOBAL_CONFIG.set(config).is_ok()
+        let set = GLOBAL_CONFIG.set(config).is_ok();
+        // Read the file once now. `load_raw` creates or migrates a file on a
+        // plain read, and doing that on the first read of some test would
+        // overwrite a value another test just set.
+        if set {
+            let _ = Config::global().all_values();
+        }
+        set
     }
 
     /// Create a new configuration instance with custom paths
