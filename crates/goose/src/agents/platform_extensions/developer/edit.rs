@@ -254,9 +254,15 @@ impl EditTools {
                 let why = if crate::icloud::is_deadlock_error(&error) {
                     // The folder itself is not on this Mac, so nothing is
                     // downloading it.
-                    "it is in a folder stored only in iCloud that is not on this Mac; run \
-                     `brctl download <folder>`"
-                        .to_string()
+                    let folder = path
+                        .parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                        .replace('\'', "'\\''");
+                    format!(
+                        "it is in a folder stored only in iCloud that is not on this Mac; run \
+                         `brctl download '{folder}'`"
+                    )
                 } else {
                     error.to_string()
                 };

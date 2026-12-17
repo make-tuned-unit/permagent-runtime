@@ -771,10 +771,12 @@ pub async fn ensure_running() -> Result<String, String> {
             .ok()
             .and_then(|out| parse_etime(&out));
         if age.is_some_and(|a| a < HUNG_AFTER) {
-            if printed.as_deref().is_some_and(exited_with_failure) {
+            if let Some(code) = printed.as_deref().and_then(failed_exit_code) {
                 let logs = scanner_logs_dir(&root, icloud::may_be_cloud_only(&root));
                 return Err(format!(
-                    "The scanner keeps exiting; see {}/launchd.err.log. Nothing was changed.",
+                    "The scanner is still starting up; its previous run exited with code {code}. \
+                     If it does not come up within a minute, see {}/launchd.err.log. \
+                     Nothing was changed.",
                     logs.display()
                 ));
             }
@@ -969,16 +971,14 @@ enum JobState {
     Running(u32),
 }
 
-/// Pure: whether `launchctl print` output shows the job's last exit was a
-/// failure (a code other than 0 or "(never exited)").
-fn exited_with_failure(printed: &str) -> bool {
-    printed.lines().any(|line| {
-        line.trim()
-            .strip_prefix("last exit code = ")
-            .is_some_and(|v| {
-                let v = v.trim();
-                v != "0" && !v.starts_with("(never exited)")
-            })
+/// Pure: the code of the job's last exit from `launchctl print` output, when it
+/// was a failure (anything but 0 or "(never exited)"). It can be stale, so it is
+/// only reported as a fact about the previous run.
+fn failed_exit_code(printed: &str) -> Option<String> {
+    printed.lines().find_map(|line| {
+        let v = line.trim().strip_prefix("last exit code = ")?.trim();
+        let code = v.split(|c: char| !c.is_ascii_digit()).next()?;
+        (!code.is_empty() && code != "0").then(|| code.to_string())
     })
 }
 
@@ -1743,12 +1743,21 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_last_exit_is_a_crash_loop_signal() {
-        assert!(exited_with_failure("\tlast exit code = 1\n"));
-        assert!(exited_with_failure("\tlast exit code = 78: EX_CONFIG\n"));
-        assert!(!exited_with_failure("\tlast exit code = (never exited)\n"));
-        assert!(!exited_with_failure("\tlast exit code = 0\n"));
-        assert!(!exited_with_failure("\tstate = running\n"));
+    fn a_failed_last_exit_is_reported_as_a_fact_about_the_previous_run() {
+        assert_eq!(
+            failed_exit_code("\tlast exit code = 1\n").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            failed_exit_code("\tlast exit code = 78: EX_CONFIG\n").as_deref(),
+            Some("78")
+        );
+        assert_eq!(
+            failed_exit_code("\tlast exit code = (never exited)\n"),
+            None
+        );
+        assert_eq!(failed_exit_code("\tlast exit code = 0\n"), None);
+        assert_eq!(failed_exit_code("\tstate = running\n"), None);
     }
 
     #[test]
