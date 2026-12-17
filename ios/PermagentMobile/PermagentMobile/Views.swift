@@ -375,6 +375,19 @@ struct OpenDecision: Decodable, Identifiable {
     let headline: String?
     let detail: String?
     let goal_title: String?
+    /// Only the tool request an approval decision belongs to is read from the
+    /// payload; any other payload shape decodes to nil.
+    let payload: Payload?
+
+    struct Payload: Decodable {
+        let request_id: String?
+
+        private enum Keys: String, CodingKey { case request_id }
+        init(from decoder: Decoder) throws {
+            let c = try? decoder.container(keyedBy: Keys.self)
+            request_id = (try? c?.decodeIfPresent(String.self, forKey: .request_id)) ?? nil
+        }
+    }
 
     /// choice / input decisions need a picker or free text — not a binary
     /// approve/reject. Those are answered on the desktop for now.
@@ -519,7 +532,7 @@ struct InboxView: View {
 struct ChatDecisionStrip: View {
     var tick: Int = 0
     /// The owner answered a decision (the chat stops showing "approve or deny").
-    var onAnswered: (String) -> Void = { _ in }
+    var onAnswered: (String?) -> Void = { _ in }
     @State private var items: [OpenDecision] = []
     @State private var busy: Set<String> = []
 
@@ -591,11 +604,13 @@ struct ChatDecisionStrip: View {
     private func answer(_ id: String, _ verb: String) {
         guard !busy.contains(id) else { return }
         busy.insert(id)
+        // Taken now: the list reloads after the answer.
+        let requestId = items.first { $0.id == id }?.payload?.request_id
         Task {
             struct Body: Encodable { let answer: String }
             struct Resp: Decodable { let effect: String? }
             let answered = (try? await APIClient.shared.post("/api/decisions/\(id)/answer", body: Body(answer: verb), as: Resp.self)) != nil
-            if answered { onAnswered(id) }
+            if answered { onAnswered(requestId) }
             await load()
             busy.remove(id)
         }
@@ -780,6 +795,8 @@ struct ChatView: View {
     /// what a running reply shows (see ChatTurnModel in ChatStream.swift).
     @StateObject private var runner = ChatTurnRunner(services: .live)
     @State private var sentCount = 0
+    /// A running-check before a send is under way: Send waits for it.
+    @State private var checkingSend = false
     @State private var sessionError: String?
     @State private var showHistory = false
     /// Grace window so a short lock doesn't kill the stream immediately.
@@ -842,6 +859,8 @@ struct ChatView: View {
         runner.onPrivacy = { isPrivate in isPrivateMedia = isPrivate }
         // The stored copy has landed: only now is the background grace done.
         runner.onSettled = { endBackgroundGrace() }
+        // The message never reached the hub: it goes back in the composer.
+        runner.onRestoreDraft = { text in if draft.isEmpty { draft = text } }
     }
 
     /// Start fresh: the hub creates a new plain chat and makes it current for
@@ -1048,7 +1067,7 @@ struct ChatView: View {
                             }
                         }
                     }
-                    ChatDecisionStrip(tick: decisionTick, onAnswered: { id in dispatch(.approvalAnswered(decisionId: id)) })
+                    ChatDecisionStrip(tick: decisionTick, onAnswered: { requestId in dispatch(.approvalAnswered(decisionId: requestId)) })
                     if let sessionError {
                         Text(sessionError).font(.brandCaption).foregroundStyle(ChatSurface.muted)
                             .padding(.horizontal)
@@ -1438,7 +1457,7 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !sending && !model.isEnding && !openingChat && !privateEntryPending && hasDraft
+        !sending && !checkingSend && !model.isEnding && !openingChat && !privateEntryPending && hasDraft
     }
 
     /// Whether there is anything to send — drives WHICH control occupies the
@@ -1458,7 +1477,12 @@ struct ChatView: View {
         if hubTurnLive {
             // The phone only watches a turn the hub is running, and the hub
             // refuses a second message. Ask first; the draft stays put.
-            Task { if await runner.clearToSend() { send() } }
+            checkingSend = true
+            Task {
+                let clear = await runner.clearToSend()
+                checkingSend = false
+                if clear { send() }
+            }
             return
         }
         draft = ""

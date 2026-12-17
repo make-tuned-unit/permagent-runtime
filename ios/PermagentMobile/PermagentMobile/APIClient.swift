@@ -338,6 +338,9 @@ actor APIClient {
                         throw APIError.daemon(refusal)
                     }
                     try Self.check(resp)
+                    // The hub has the message: anything that fails from here on is
+                    // a lost connection, not an unsent message.
+                    continuation.yield(ReplyDelta(text: "", thinking: "", awaitingApproval: nil, accepted: true))
 
                     // 3. Render this turn's frames. The parsing — including the
                     //    segment-break bookkeeping that fixes "…works.Let me dig
