@@ -2186,7 +2186,7 @@ mod tests {
             .with_text("send it")
             .with_user_turn_start()
             .with_owner_typed();
-        let run = |msgs: Vec<Message>| async {
+        let run = |msgs: Vec<Message>| async move {
             DesktopGateInspector::new(None)
                 .inspect(
                     session,

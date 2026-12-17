@@ -3848,7 +3848,11 @@ impl Agent {
         // is the PROVENANCE the owner-instruction pass reads, set only for a
         // human-typed submission.
         let mut user_message = user_message;
-        user_message.metadata.user_turn_start = starts_new_turn;
+        // A spoken turn is a turn start on ANY session type: the voice gate and
+        // the desktop inspector read the boundary to tell a transcript from a
+        // typed message, and not every voice session counts as "interactive".
+        user_message.metadata.user_turn_start =
+            starts_new_turn || crate::events::voice_origin::is_voice_turn(&session_config.id);
         user_message.metadata.owner_typed = starts_new_turn && human_submitted;
         if starts_new_turn {
             session_manager

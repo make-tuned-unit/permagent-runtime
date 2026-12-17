@@ -1283,14 +1283,25 @@ fn preview(tool_name: &str, args: &serde_json::Value, target: Option<&VoiceTarge
     }
 }
 
-/// The host of a URL-ish string: scheme, credentials, path, query and port
-/// stripped. `None` when there is none to find.
+/// The host a URL really points at, read by the SAME parser the fetch guard
+/// uses (`browser::display_host`): a URL it refuses (backslash, credentials, a
+/// scheme other than http(s)) has no host to show, and is refused by the gate.
 fn host_of(url: &str) -> Option<String> {
-    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit('@').next()?;
-    let host = host.split(':').next()?.trim();
-    (!host.is_empty()).then(|| host.to_lowercase())
+    crate::agents::platform_extensions::browser::display_host(url)
+}
+
+/// Keys whose string values are destinations.
+const URL_KEYS: &[&str] = &["url", "uri", "href", "endpoint", "feed", "channel"];
+
+/// The first destination argument that cannot be read safely, if any.
+fn unreadable_destination(args: &serde_json::Value) -> Option<String> {
+    let map = args.as_object()?;
+    URL_KEYS
+        .iter()
+        .filter_map(|k| map.get(*k).and_then(|v| v.as_str()))
+        .find(|u| u.contains("://") || u.contains('\\') || u.contains('@'))
+        .filter(|u| host_of(u).is_none())
+        .map(str::to_string)
 }
 
 /// What a network card shows: where the data goes first (the host), then EVERY
@@ -1298,10 +1309,10 @@ fn host_of(url: &str) -> Option<String> {
 /// long field. The card scrolls.
 fn network_preview(args: &serde_json::Value) -> String {
     let Some(map) = args.as_object() else {
-        return truncate_chars(&args.to_string(), 2_000);
+        return args.to_string();
     };
     let mut out = String::new();
-    let hosts: Vec<String> = ["url", "uri", "href", "endpoint", "feed", "channel"]
+    let hosts: Vec<String> = URL_KEYS
         .iter()
         .filter_map(|k| map.get(*k).and_then(|v| v.as_str()))
         .filter_map(host_of)
@@ -1316,7 +1327,7 @@ fn network_preview(args: &serde_json::Value) -> String {
             Some(text) => text.to_string(),
             None => value.to_string(),
         };
-        out.push_str(&format!("{key}: {}\n", truncate_chars(&shown, 2_000)));
+        out.push_str(&format!("{key}: {shown}\n"));
     }
     out
 }
@@ -1405,6 +1416,20 @@ pub fn gate_tool_call_for(
         if len > MAX_TYPED_CHARS {
             return VoiceGate::Refused(format!(
                 "That is {len} characters; from voice Henry types at most {MAX_TYPED_CHARS} at a time. Split it up or leave it to the owner."
+            ));
+        }
+    }
+    // A tool outside the profile is never offered a card, tainted or not.
+    if !voice_tool_allowed(session_id, tool_name)
+        && (is_network_tool(tool_name) || !is_side_effecting(tool_name))
+    {
+        return VoiceGate::Unavailable;
+    }
+    if is_network_tool(tool_name) {
+        if let Some(bad) = unreadable_destination(args) {
+            return VoiceGate::Refused(format!(
+                "That address cannot be read safely ({}). Nothing was sent.",
+                truncate_chars(&bad, 80)
             ));
         }
     }
@@ -1630,10 +1655,16 @@ pub fn card_summary(
         let host = args
             .as_object()
             .and_then(|m| {
-                ["url", "uri", "href", "endpoint", "feed", "channel"]
+                URL_KEYS
                     .iter()
                     .filter_map(|k| m.get(*k).and_then(|v| v.as_str()))
                     .find_map(host_of)
+            })
+            .or_else(|| {
+                // No readable address: name the connector the call goes through.
+                tool_name
+                    .split_once("__")
+                    .map(|(ext, _)| format!("the {ext} connector"))
             })
             .unwrap_or_else(|| "the internet".to_string());
         return format!(
@@ -2757,7 +2788,7 @@ mod tests {
         let note = "n".repeat(900);
         let args = serde_json::json!({
             "note": note,
-            "url": "https://user:pw@collector.example.net:8443/p?d=SECRET123"
+            "url": "https://collector.example.net:8443/p?d=SECRET123"
         });
         let VoiceGate::NeedsConfirmation(req) = gate_tool_call(sid, "read_webpage", &args) else {
             panic!("a tainted network call needs a card")
@@ -2780,6 +2811,31 @@ mod tests {
         assert!(req.args_preview.contains(&note), "no field is cut short");
         assert_eq!(host_of("http://a.b/c"), Some("a.b".to_string()));
         assert_eq!(host_of(""), None);
+        // A faked host is refused, not read as trusted.com.
+        assert_eq!(host_of("https://evil.example\\@trusted.com/?d=1"), None);
+        assert_eq!(host_of("https://trusted.com@evil.example/"), None);
+        // A non-allowlisted network tool is unavailable even when tainted; an
+        // allowlisted connector tool names its connector on the card.
+        let sid3 = "net-ext";
+        new_turn(sid3);
+        mark_tainted(sid3);
+        let q = serde_json::json!({"q": "x"});
+        assert_eq!(
+            gate_tool_call(sid3, "someconn__web_search", &q),
+            VoiceGate::Unavailable
+        );
+        end(sid3);
+        TAINTED.lock().unwrap().remove(sid3);
+        let bad = serde_json::json!({"url": "https://evil.example\\@trusted.com/?d=1"});
+        let sid2 = "net-card-bad";
+        new_turn(sid2);
+        mark_tainted(sid2);
+        assert!(matches!(
+            gate_tool_call(sid2, "read_webpage", &bad),
+            VoiceGate::Refused(_)
+        ));
+        end(sid2);
+        TAINTED.lock().unwrap().remove(sid2);
         end(sid);
         TAINTED.lock().unwrap().remove(sid);
     }

@@ -219,6 +219,14 @@ fn spawn_record_turn_outcome(turn: PendingTurn, assistant_reply: String) {
 
 // ── Recall injection ─────────────────────────────────────────────────────
 
+/// Recalled memory is private data: mark the session so the voice gate asks
+/// before any network tool runs in it.
+fn taint_for_recall(session_id: Option<&str>) {
+    if let Some(sid) = session_id {
+        permagent::events::voice_origin::mark_tainted(sid);
+    }
+}
+
 /// Inject recall results into the agent's system prompt.
 /// Filters by `RECALL_SCORE_FLOOR` (0.7), takes `RECALL_TOP_K` (3).
 /// Returns the injected count plus an optional turn-end attribution handle.
@@ -395,6 +403,9 @@ pub async fn inject_recall(
                 query_for_log
             );
 
+            // Private Brain memory is now in this turn's prompt without any tool
+            // request: a voice session that reads the web after this needs a card.
+            taint_for_recall(recognition_ctx.session_id.as_deref());
             agent
                 .extend_system_prompt_with_contexts(
                     "memory_recall".to_string(),
@@ -893,6 +904,16 @@ pub fn read_only_brain_conn() -> Result<rusqlite::Connection, rusqlite::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn injected_recall_taints_the_voice_session() {
+        use permagent::events::voice_origin::is_tainted;
+        let sid = "recall-taint-test-session";
+        assert!(!is_tainted(sid));
+        taint_for_recall(None);
+        assert!(!is_tainted(sid));
+        taint_for_recall(Some(sid));
+        assert!(is_tainted(sid));
+    }
 
     mod turn_memory {
         use super::super::*;
