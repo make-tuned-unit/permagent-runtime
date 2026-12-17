@@ -16,6 +16,7 @@ let windowExists = false;
 let failCreate = false;
 let readyDelay = 5;
 let lookupDelay = 0;
+let ignoreFailures = 0;
 const created: string[] = [];
 
 vi.mock('@tauri-apps/api/webviewWindow', () => {
@@ -38,7 +39,10 @@ vi.mock('@tauri-apps/api/webviewWindow', () => {
       if (e === 'tauri://error' && failCreate) setTimeout(() => cb({ payload: 'boom' }), 0);
       return () => undefined;
     }
-    async setIgnoreCursorEvents(v: boolean) { calls.push(`ignore:${v}`); }
+    async setIgnoreCursorEvents(v: boolean) {
+      calls.push(`ignore:${v}`);
+      if (!v && ignoreFailures > 0) { ignoreFailures--; throw new Error('denied'); }
+    }
     async show() { calls.push('show'); }
     async hide() { calls.push('hide'); }
     async close() { calls.push('close'); windowExists = false; }
@@ -105,11 +109,11 @@ const presence = (phase: string) => act(() => { useCommandCenter.setState({ voic
 const worldToken = Symbol('world');
 
 beforeEach(() => {
-  calls.length = 0; created.length = 0; windowExists = false; failCreate = false; readyDelay = 5; lookupDelay = 0;
+  calls.length = 0; created.length = 0; windowExists = false; failCreate = false; readyDelay = 5; lookupDelay = 0; ignoreFailures = 0;
   vi.mocked(toast).mockClear();
   localStorage.clear();
   setHidden(false);
-  useCommandCenter.setState({ workspacesLoaded: false, voiceEngine: null, voiceConversation: null, chatDockOpen: false, voicePresence: { phase: 'world_seated' }, agentName: 'Henry' } as never);
+  useCommandCenter.setState({ workspacesLoaded: false, voiceEngine: null, voiceConversation: null, chatDockOpen: false, workspaces: [], activeWorkspaceId: null, voicePresence: { phase: 'world_seated' }, agentName: 'Henry' } as never);
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -358,5 +362,65 @@ describe('FloatHenryHost', () => {
     loadWorkspaces();
     await settle(3600);
     expect(natives()).toEqual(['create']);
+  });
+
+  const ws = (id: string, tool: string, isDefault = false) => ({ id, isDefault, sortOrder: isDefault ? 0 : 1, layoutJson: { type: 'panel', tool } });
+  it('decides the launch hold from where it will land: Home, not the stored World workspace', async () => {
+    useCommandCenter.setState({ workspaces: [ws('home', 'dashboard', true), ws('w', 'world')], activeWorkspaceId: 'w' } as never);
+    setFloatOpen(true);
+    act(() => root.render(<FloatHenryHost />));
+    loadWorkspaces();
+    await settle(900); // normal settle only, not the 3 s World hold
+    expect(natives()).toEqual(['create']);
+  });
+
+  it('holds for World when Home itself is a World workspace, and for the last workspace when it is World', async () => {
+    useCommandCenter.setState({ workspaces: [ws('home', 'world', true), ws('d', 'dashboard')], activeWorkspaceId: 'd' } as never);
+    setFloatOpen(true);
+    act(() => root.render(<FloatHenryHost />));
+    loadWorkspaces();
+    await settle(1200);
+    expect(natives()).toEqual([]);
+  });
+
+  it('settles as soon as World has reported, so leaving World early shows Henry without waiting out the hold', async () => {
+    localStorage.setItem('permagent-open-on-launch', 'world');
+    setFloatOpen(true);
+    act(() => root.render(<FloatHenryHost />));
+    loadWorkspaces();
+    await settle(500);
+    act(() => setWorldPanelOpen(worldToken, true));
+    await settle(300);
+    act(() => setWorldPanelOpen(worldToken, false));
+    await settle(900); // well inside the 3 s hold
+    expect(natives()).toEqual(['create']);
+  });
+
+  it('retries a failed clickable-switch once and then reveals', async () => {
+    ignoreFailures = 1;
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    expect(calls.filter(c => c === 'ignore:false')).toHaveLength(2);
+    expect(calls).toContain('emit:henry-float-enter');
+    expect(getFloatOpen()).toBe(true);
+  });
+
+  it('never reveals a click-through window: two failures stay closed and tell the owner', async () => {
+    ignoreFailures = 2;
+    await mount();
+    act(() => setFloatOpen(true)); await settle(800);
+    expect(calls).not.toContain('emit:henry-float-enter');
+    expect(getFloatOpen()).toBe(false);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(isFloatActive()).toBe(false);
+  });
+
+  it('answers a reloaded widget through the queue and never reveals after a close', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    const enters = () => calls.filter(c => c === 'emit:henry-float-enter').length;
+    act(() => { requestFloatReady('reload'); setFloatOpen(false); });
+    await settle(900);
+    expect(enters()).toBe(1);
   });
 });

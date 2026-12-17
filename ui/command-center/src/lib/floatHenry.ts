@@ -109,6 +109,11 @@ export function createFloatWindowController(ops: { open: (stillWanted: () => boo
     // Effect cleanup makes the current owner unwanted, but StrictMode may
     // immediately set up the same component again; this controller is reusable.
     dispose() { wanted = false; return reconcile(); },
+    /** Run a task in order with opens and closes, so it can never interleave with one. */
+    enqueue(task: () => Promise<void>) {
+      queue = queue.then(task, task).catch(() => undefined);
+      return queue;
+    },
   };
 }
 

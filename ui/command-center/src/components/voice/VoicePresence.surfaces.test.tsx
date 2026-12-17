@@ -72,4 +72,9 @@ describe('voice presence orb vs other voice controls', () => {
     set({ worldConversationActive: true }); // seated at the table
     expect(orb()).toBeNull();
   });
+  it('a stuck "returning" phase (its timer cancelled by an unmount) never hides the only control', () => {
+    act(() => root.render(<VoicePresence />));
+    set({ voiceEngine: engine('recording', true), voicePresence: { phase: 'returning' } });
+    expect(orb()).not.toBeNull();
+  });
 });

@@ -70,3 +70,21 @@ export function applyOpenOnLaunch(
   }
   actions.navigateToTool(pref);
 }
+
+/**
+ * Whether the app will land on World once the launch preference is applied
+ * (the same rules as `applyOpenOnLaunch`): a destination preference decides
+ * by itself, Home looks at the home workspace, "last" at the stored active one.
+ */
+export function launchLandsInWorld(
+  pref: OpenOnLaunch,
+  state: { workspaces: LaunchWorkspace[]; activeWorkspaceId: string | null },
+  toolOf: (workspaceId: string) => ToolType | null,
+): boolean {
+  if (pref === 'last') return !!state.activeWorkspaceId && toolOf(state.activeWorkspaceId) === 'world';
+  if (pref === 'default') {
+    const home = homeWorkspaceId(state.workspaces);
+    return !!home && toolOf(home) === 'world';
+  }
+  return pref === 'world';
+}

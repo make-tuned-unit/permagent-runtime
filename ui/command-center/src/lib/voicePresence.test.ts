@@ -32,7 +32,9 @@ describe('voice presence state machine', () => {
     expect(showPresenceOrb(live)).toBe(true);
     expect(showPresenceOrb({ ...live, phase: 'world_seated' })).toBe(true); // World open but not seated, dock closed
     expect(showPresenceOrb({ ...live, voiceLive: false })).toBe(false);
-    expect(showPresenceOrb({ ...live, phase: 'returning' })).toBe(false);
+    // 'returning' is cleared by a timer that can be cancelled on unmount; it must never hide the only control.
+    expect(showPresenceOrb({ ...live, phase: 'returning' })).toBe(true);
+    expect(showPresenceOrb({ ...live, phase: 'returning', worldConversation: true })).toBe(false); // seated return is covered
     expect(showPresenceOrb({ ...live, chatOrbVisible: true })).toBe(false); // dock orb
     expect(showPresenceOrb({ ...live, worldConversation: true })).toBe(false); // seated at the table
     expect(showPresenceOrb({ ...live, floatShown: true })).toBe(false); // the widget has the mic button

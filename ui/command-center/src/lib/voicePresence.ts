@@ -77,5 +77,5 @@ export function showPresenceOrb(opts: {
 }): boolean {
   if (opts.floatShown || !opts.voiceLive || opts.worldConversation || opts.chatOrbVisible) return false;
   if (opts.chatWindowOpen || opts.surfaceShown) return false;
-  return opts.phase !== 'returning';
+  return true;
 }

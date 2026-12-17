@@ -8,7 +8,7 @@
 // hidden and shown, so reopening is instant and nothing reloads the 3D avatar.
 import { useEffect, useRef, useState } from 'react';
 import { primaryToolType, useCommandCenter } from '../../lib/store';
-import { getOpenOnLaunch } from '../../lib/openOnLaunch';
+import { getOpenOnLaunch, launchLandsInWorld } from '../../lib/openOnLaunch';
 import {
   FLOAT_LABEL, FLOAT_WINDOW, createFloatWindowController, floatWanted, loadFloatPos, placeFloatWindow, setFloatOpen, useFloatOpen,
 } from '../../lib/floatHenry';
@@ -30,9 +30,24 @@ const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in 
 /** Reveal the (already created) widget: it takes clicks again and plays its enter. */
 async function revealWidget(win?: { setIgnoreCursorEvents: (v: boolean) => Promise<void> } | null): Promise<void> {
   const target = win ?? await (await import('@tauri-apps/api/webviewWindow')).WebviewWindow.getByLabel(FLOAT_LABEL);
-  await target?.setIgnoreCursorEvents(false).catch(() => undefined);
+  // Revealing a window that still ignores the mouse would leave Henry visible
+  // but click-through, so a failure here must not reveal: retry once, then fail.
+  let failure: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { await target?.setIgnoreCursorEvents(false); failure = undefined; break; } catch (error) {
+      failure = error;
+      console.warn('Henry float: could not make the window clickable', error);
+    }
+  }
+  if (failure) throw failure;
   const { emit } = await import('@tauri-apps/api/event');
   await emit('henry-float-enter').catch(() => undefined);
+}
+
+/** A failed open simply stays closed: un-press the control and tell the owner. */
+function failOpen(): void {
+  setFloatOpen(false);
+  toast('Henry could not open on your desktop', 'Try the desktop button again in a moment.', undefined, { tone: 'danger', force: true });
 }
 
 async function openWidget(stillWanted: () => boolean): Promise<void> {
@@ -139,10 +154,7 @@ export function FloatHenryHost() {
     controller.current = createFloatWindowController({
       open: openWidget, close: closeWidget, active: setFloatActive,
       // A failed open simply stays closed: the control un-presses.
-      openFailed: () => {
-        setFloatOpen(false);
-        toast('Henry could not open on your desktop', 'Try the desktop button again in a moment.', undefined, { tone: 'danger', force: true });
-      },
+      openFailed: failOpen,
     });
   }
 
@@ -155,20 +167,24 @@ export function FloatHenryHost() {
   // owner lands in World before anything shows (and the avatar never flashes
   // in and out on launch). A short settle lets World report its panel.
   const workspacesLoaded = useCommandCenter(s => s.workspacesLoaded);
-  const landsInWorld = useCommandCenter(s => {
-    const ws = s.workspaces.find(w => w.id === s.activeWorkspaceId);
-    return getOpenOnLaunch() === 'world' || (!!ws && primaryToolType(ws.layoutJson) === 'world');
-  });
   const [settled, setSettled] = useState(false);
   // Landing in World: treat World as open until ForumView/WorldView reports
   // (it fades in later than the first frame), with a bounded fallback.
   const holdForWorld = useRef(false);
   useEffect(() => {
     if (!workspacesLoaded) return;
-    holdForWorld.current = landsInWorld;
-    const id = window.setTimeout(() => setSettled(true), landsInWorld ? WORLD_HOLD_MS : SETTLE_MS);
+    // Decided once, from where the app will actually land after the launch
+    // preference is applied, not from the stored active workspace.
+    const state = useCommandCenter.getState();
+    const toolOf = (id: string) => {
+      const ws = state.workspaces.find(w => w.id === id);
+      return ws ? primaryToolType(ws.layoutJson) : null;
+    };
+    const lands = launchLandsInWorld(getOpenOnLaunch(), state, toolOf);
+    holdForWorld.current = lands;
+    const id = window.setTimeout(() => setSettled(true), lands ? WORLD_HOLD_MS : SETTLE_MS);
     return () => window.clearTimeout(id);
-  }, [workspacesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [workspacesLoaded]);
   useEffect(() => { if (holdForWorld.current && worldPanel) setSettled(true); }, [worldPanel]);
   const wanted = settled && floatWanted(open, worldPanel);
   const wantedNow = useRef(false);
@@ -190,7 +206,14 @@ export function FloatHenryHost() {
     const drain = () => {
       // A widget that reloaded (or lost its enter) announces ready again:
       // answer while the avatar is wanted and visible.
-      if (consumeAnyFloatReady() && wantedNow.current) void revealWidget();
+      if (consumeAnyFloatReady()) {
+        // In the controller's queue so a close can never interleave, and
+        // re-checked at run time against what the owner wants now.
+        void controller.current?.enqueue(async () => {
+          if (!wantedNow.current) return;
+          try { await revealWidget(); } catch { failOpen(); }
+        });
+      }
       if (consumeFloatClose()) setFloatOpen(false);
       if (!consumeFloatChat()) return;
       // Bring Permagent forward to text chat. A FAULTED voice orb is exited
