@@ -1034,23 +1034,29 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_read_is_not_cached_as_a_segment() {
-        let pool = pool().await;
-        let id = project(&pool, "Flaky", "active").await;
-        pageviews(&pool, &id, "/blog/a", "https://www.google.com/", 450).await;
-        let expected = segment_for(&pool, &id, now()).await;
-        sqlx::query("ALTER TABLE analytics_events RENAME TO analytics_events_away")
-            .execute(&pool)
+        // A database whose schema is not there yet: every read fails.
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
             .await
             .unwrap();
-        // Every query fails: the caller still gets an answer (the empty one)...
-        let during = segment_for_cached(&pool, &id, now(), REUSE).await;
-        assert_ne!(during, expected);
-        sqlx::query("ALTER TABLE analytics_events_away RENAME TO analytics_events")
-            .execute(&pool)
-            .await
-            .unwrap();
-        // ...but it was not kept: the next call reads the data.
-        assert_eq!(segment_for_cached(&pool, &id, now(), REUSE).await, expected);
+        let id = "flaky-failed-read";
+        let during = segment_for_cached(&pool, id, now(), REUSE).await;
+        assert_eq!(
+            during,
+            ProjectSegment {
+                tier: TrafficTier::Low,
+                shape: SiteShape::SinglePage,
+                channel: Channel::Direct
+            },
+            "the caller still gets an answer"
+        );
+        // The schema and the traffic arrive. The empty answer was not kept.
+        init_spectral_db(&pool).await.unwrap();
+        pageviews(&pool, id, "/blog/a", "https://www.google.com/", 450).await;
+        let expected = segment_for(&pool, id, now()).await;
+        assert_eq!(expected.channel, Channel::Search);
+        assert_eq!(segment_for_cached(&pool, id, now(), REUSE).await, expected);
     }
 
     #[tokio::test]
