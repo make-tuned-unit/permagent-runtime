@@ -756,6 +756,12 @@ fn sd(s: &[f64]) -> f64 {
 /// two weekly counts. Fewer than 4 earlier pairs, or a week under 50 events,
 /// is "too little data".
 pub fn assess(daily: &[f64]) -> Call {
+    assess_with_swing(daily).0
+}
+
+/// [`assess`] plus the typical week-over-week swing (the sd of earlier weekly
+/// % changes, as a fraction), when there are enough earlier pairs.
+fn assess_with_swing(daily: &[f64]) -> (Call, Option<f64>) {
     let mut padded = vec![0.0; HISTORY_DAYS.saturating_sub(daily.len())];
     padded.extend_from_slice(daily);
     let d = &padded[padded.len() - HISTORY_DAYS..];
@@ -770,15 +776,20 @@ pub fn assess(daily: &[f64]) -> Call {
         .map(|i| (week(i) - week(i + 1)) / week(i + 1))
         .collect();
     if pcts.len() < MIN_HISTORY_PAIRS || a < MIN_WEEK_EVENTS || b < MIN_WEEK_EVENTS {
-        return Call::TooLittle;
+        return (
+            Call::TooLittle,
+            (pcts.len() >= MIN_HISTORY_PAIRS).then(|| sd(&pcts)),
+        );
     }
     let change = (a - b) / b;
     let z = (a - b).abs() / (a + b).sqrt();
-    if change.abs() > f64::max(0.10, NOISE_SD_MULT * sd(&pcts)) && z >= 3.0 {
+    let swing = sd(&pcts);
+    let call = if change.abs() > f64::max(0.10, NOISE_SD_MULT * swing) && z >= 3.0 {
         Call::Outside
     } else {
         Call::Within
-    }
+    };
+    (call, Some(swing))
 }
 
 // ── Report ──────────────────────────────────────────────────────────────────
@@ -803,6 +814,8 @@ struct Report {
     week_b: u32,
     month: Option<(u64, u64)>,
     call: Call,
+    /// Typical week-over-week swing as a fraction, when known.
+    swing: Option<f64>,
     movers: [Vec<Mover>; 4],
     bots: (u32, u32),
     /// (local time label, weekday label, today so far, same hours last week)
@@ -888,6 +901,7 @@ async fn build_report(
         week_b: 0,
         month: None,
         call: Call::TooLittle,
+        swing: None,
         movers: Default::default(),
         bots: (0, 0),
         today: None,
@@ -1137,17 +1151,27 @@ fn render_with(r: &Report, top: usize, with_country: bool, with_pages: bool) -> 
         }
         return out;
     }
-    let call = match r.call {
-        Call::Outside => "outside normal variation",
-        Call::Within => "within normal variation",
-        Call::TooLittle => "too little data to call it",
+    let change = if r.week_b > 0 {
+        (r.week_a as f64 - r.week_b as f64) / r.week_b as f64
+    } else {
+        0.0
     };
-    out.push_str(&format!(
-        "Last 7 complete days {} vs the 7 before {} ({}): {call}.",
+    let head = format!(
+        "Last 7 complete days {} vs the 7 before {} ({})",
         r.week_a,
         r.week_b,
         pct(r.week_b as f64, r.week_a as f64)
-    ));
+    );
+    match (r.call, r.swing) {
+        (Call::Outside, _) => out.push_str(&format!("{head}: outside normal variation.")),
+        // Large but not flagged: never say steady or normal.
+        (Call::Within, Some(x)) if change.abs() >= 0.15 => out.push_str(&format!(
+            "{head}. Weekly swings here are often this large (typical \u{b1}{}%), so this isn't a clear change yet; check again next week.",
+            (x * 100.0).round() as i64
+        )),
+        (Call::Within, _) => out.push_str(&format!("{head}: within normal variation.")),
+        (Call::TooLittle, _) => out.push_str(&format!("{head}: too little data to call it.")),
+    }
     if let Some((b, a)) = r.month {
         out.push_str(&format!(
             " 28 days {a} vs the 28 before {b} ({}).",
@@ -1873,6 +1897,53 @@ mod tests {
             println!("-30% base {base} cv {cv}: outside {power:.3}");
             assert!(power >= floor, "power {power} at {base}/day, cv {cv}");
         }
+    }
+
+    #[test]
+    fn a_large_unflagged_change_never_reads_steady_or_normal() {
+        // Weekly totals swing about +-30%, then the last week is -27%.
+        let weeks = [
+            1000.0, 1400.0, 800.0, 1300.0, 700.0, 1350.0, 750.0, 1300.0, 1000.0, 730.0,
+        ];
+        let daily: Vec<f64> = weeks.iter().flat_map(|w| vec![w / 7.0; 7]).collect();
+        let (call, swing) = assess_with_swing(&daily);
+        assert_eq!(call, Call::Within);
+        let swing = swing.unwrap();
+        let r = Report {
+            project_name: "X".into(),
+            metric: "m".into(),
+            tz: FixedOffset::east_opt(0).unwrap(),
+            horizon: Some(at("2026-12-17", "12:00:00")),
+            behind: None,
+            last_error: None,
+            freshness: Freshness::Recent,
+            age: None,
+            days: vec![(date("2026-12-16"), 1)],
+            week_a: 730,
+            week_b: 1000,
+            month: None,
+            call,
+            swing: Some(swing),
+            movers: Default::default(),
+            bots: (0, 0),
+            today: None,
+            caveats: Vec::new(),
+            as_of: at("2026-12-17", "12:00:00"),
+        };
+        let out = render(&r);
+        assert!(out.contains("(-27%)"), "{out}");
+        assert!(
+            out.contains("Weekly swings here are often this large (typical \u{b1}"),
+            "{out}"
+        );
+        assert!(
+            out.contains("isn't a clear change yet; check again next week."),
+            "{out}"
+        );
+        assert!(
+            !out.contains("steady") && !out.contains("within normal variation"),
+            "{out}"
+        );
     }
 
     #[test]
