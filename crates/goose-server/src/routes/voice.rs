@@ -6990,6 +6990,9 @@ async fn ensure_voice_session_extensions(
     }
 }
 
+/// Words the first spoken clause must hold before a comma may end it.
+pub const FIRST_CLAUSE_MIN_WORDS: usize = 4;
+
 /// Find the earliest speakable boundary in the buffer.
 ///
 /// Returns `(end_inclusive, next_start)` — both valid byte indices.
@@ -7007,7 +7010,12 @@ async fn ensure_voice_session_extensions(
 /// on, rather than a re-implementation that would drift from it.
 pub fn find_speakable_boundary(text: &str, first_chunk: bool) -> Option<(usize, usize)> {
     let sentence_min = if first_chunk { 3 } else { 5 };
-    let clause_min = if first_chunk { 12 } else { 25 };
+    // Later chunks wait for a real clause (25 characters) so a sentence is not
+    // chopped into fragments. The FIRST chunk is the one the owner waits for, so
+    // it leaves at the first comma, semicolon, dash or colon once it holds
+    // `FIRST_CLAUSE_MIN_WORDS` words: "Sure, I can" is too short to sound like
+    // speech, "Sure, I can do that," is not.
+    let clause_min = if first_chunk { 0 } else { 25 };
 
     // First pass: sentence boundary (strongest break, lowest minimum)
     let mut iter = text.char_indices().peekable();
@@ -7026,6 +7034,14 @@ pub fn find_speakable_boundary(text: &str, first_chunk: bool) -> Option<(usize, 
     let mut iter = text.char_indices().peekable();
     while let Some((i, ch)) = iter.next() {
         if i < clause_min {
+            continue;
+        }
+        if first_chunk
+            && text
+                .get(..i)
+                .map_or(0, |head| head.split_whitespace().count())
+                < FIRST_CLAUSE_MIN_WORDS
+        {
             continue;
         }
         let next_byte = i + ch.len_utf8();
@@ -8270,6 +8286,24 @@ mod tests {
         );
         let (end, _) = hit.unwrap();
         assert_eq!("Yes.".get(..=end), Some("Yes."));
+    }
+
+    #[test]
+    fn the_first_clause_leaves_at_a_comma_after_four_words() {
+        // Three words and a comma is too short to sound like speech.
+        assert!(find_speakable_boundary("Sure, I can, ", true).is_none());
+        assert!(find_speakable_boundary("Sure thing, ", true).is_none());
+        // Four words end the clause at the comma, with no 12-character floor in the way.
+        let text = "I do it, then";
+        assert!(find_speakable_boundary(text, true).is_none(), "three words");
+        let text = "Yes I can do, then more";
+        let (end, next) = find_speakable_boundary(text, true).expect("four words and a comma");
+        assert_eq!(text.get(..=end), Some("Yes I can do,"));
+        assert_eq!(text.get(next..), Some(" then more"));
+        // A short complete sentence still goes at once.
+        assert!(find_speakable_boundary("Yes.", true).is_some());
+        // Later chunks keep their sentence-sized rule.
+        assert!(find_speakable_boundary("Yes I can do, ", false).is_none());
     }
 
     #[test]
