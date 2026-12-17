@@ -850,19 +850,13 @@ async fn prefetch_checkout(root: &std::path::Path) -> Result<(), String> {
     }
     let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let files = icloud::find_dataless(&root, icloud::CHECKOUT_SKIP_DIRS, usize::MAX);
-        if files.is_empty() {
-            return Ok(());
-        }
-        let progress = icloud::download_files(files, PREFETCH_CONCURRENCY, PREFETCH_BUDGET);
-        if progress.complete() {
-            Ok(())
-        } else {
-            Err(icloud::checkout_downloading_message(
-                progress.ready,
-                progress.total,
-            ))
-        }
+        icloud::prefetch_tree(
+            &root,
+            icloud::CHECKOUT_SKIP_DIRS,
+            PREFETCH_CONCURRENCY,
+            PREFETCH_BUDGET,
+        )
+        .map_err(|p| icloud::checkout_downloading_message(p.ready, p.total))
     })
     .await
     .map_err(|e| format!("checking the scanner's files failed: {e}"))?
@@ -1157,14 +1151,17 @@ async fn which_python() -> Result<std::path::PathBuf, String> {
 }
 
 async fn python_imports_flask(python: &std::path::Path) -> bool {
-    tokio::process::Command::new(python)
+    // Bounded: a Python started from an iCloud folder may be waiting on a download.
+    let mut command = tokio::process::Command::new(python);
+    command
         .args(["-c", "import flask"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(30), command.status()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => false,
+    }
 }
 
 async fn run_owned(bin: &str, args: &[String]) -> Result<String, String> {

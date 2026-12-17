@@ -19,6 +19,9 @@
 //!   indexer never pulls a whole project out of iCloud. A child spawned from
 //!   such a thread still gets the process policy, not the thread's (checked
 //!   with `getiopolicy_np` in a child for both `posix_spawn` and fork+exec).
+//! * A new thread does NOT inherit its creator's thread policy (measured: it
+//!   reads the process policy, ON), so long-lived threads and runtimes started
+//!   outside `build_runtime` call [`thread_start_hook`] themselves.
 //! * Where the daemon does want a file ([`read_with_download`],
 //!   [`download_files`]), a dedicated thread turns its own policy ON, with a
 //!   time limit.
@@ -32,7 +35,8 @@ use std::time::{Duration, Instant};
 /// `SF_DATALESS` in `st_flags`: the file's data lives only in iCloud.
 pub const SF_DATALESS: u32 = 0x4000_0000;
 
-/// `EDEADLK`, the same number (11) on macOS and Linux.
+/// `EDEADLK` on macOS. (Linux numbers it 35 and uses 11 for `EAGAIN`, so the
+/// deadlock check below is macOS only.)
 pub const EDEADLK: i32 = 11;
 
 /// How long one file download may take before we say "still downloading".
@@ -56,7 +60,7 @@ pub fn flags_are_dataless(flags: u32) -> bool {
 
 /// Whether `err` is the "Resource deadlock avoided" read failure.
 pub fn is_deadlock_error(err: &io::Error) -> bool {
-    err.raw_os_error() == Some(EDEADLK)
+    cfg!(target_os = "macos") && err.raw_os_error() == Some(EDEADLK)
 }
 
 /// The note to append to a shell result whose output contains the deadlock
@@ -274,7 +278,7 @@ pub fn download_file(path: &Path, timeout: Duration) -> Download {
         .name("icloud-download".into())
         .spawn(move || {
             set_thread_policy(true);
-            let _ = tx.send(drain_file(&owned));
+            let _ = tx.send(drain_path(&owned));
         });
     if let Err(e) = spawned {
         return Download::Failed(e);
@@ -286,12 +290,31 @@ pub fn download_file(path: &Path, timeout: Duration) -> Download {
     }
 }
 
+/// Read a file end to end, or list a directory, so the system downloads it.
+fn drain_path(path: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(path)?.is_dir() {
+        return std::fs::read_dir(path).map(|entries| entries.for_each(drop));
+    }
+    drain_file(path)
+}
+
 fn drain_file(path: &Path) -> io::Result<()> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut buf = vec![0u8; 256 * 1024];
     while file.read(&mut buf)? > 0 {}
     Ok(())
+}
+
+/// Run a blocking wait without holding a tokio worker: the file tools run
+/// directly on the runtime, and a download may take up to a minute.
+fn off_async_worker<R>(f: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
 }
 
 /// Whether a failed read of `path` is worth a download attempt.
@@ -315,7 +338,7 @@ fn read_with_download_for(path: &Path, timeout: Duration) -> io::Result<Vec<u8>>
         return Err(first);
     }
     let pending = || io::Error::new(io::ErrorKind::WouldBlock, STILL_DOWNLOADING_DETAIL);
-    match download_file(path, timeout) {
+    match off_async_worker(|| download_file(path, timeout)) {
         Download::TimedOut => Err(pending()),
         Download::Failed(e) if is_deadlock_error(&e) => Err(pending()),
         Download::Failed(_) | Download::Ready => match std::fs::read(path) {
@@ -338,14 +361,25 @@ pub fn read_to_string_with_download(path: &Path) -> io::Result<String> {
     })
 }
 
-/// Files under `root` stored only in iCloud, skipping directories named in
-/// `skip` at any depth, never following symlinks, stopping at `cap` results.
+/// Paths under `root` stored only in iCloud: files, and directories whose
+/// listing is not on this Mac (those cannot be searched until downloaded, so
+/// they count as not local). Skips directories named in `skip` at any depth,
+/// never follows symlinks, and stops at `cap` results.
 pub fn find_dataless(root: &Path, skip: &[&str], cap: usize) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                if is_deadlock_error(&e) || is_dataless(&dir) {
+                    found.push(dir);
+                    if found.len() >= cap {
+                        return found;
+                    }
+                }
+                continue;
+            }
         };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -354,7 +388,15 @@ pub fn find_dataless(root: &Path, skip: &[&str], cap: usize) -> Vec<PathBuf> {
             };
             if kind.is_dir() {
                 let name = entry.file_name();
-                if !skip_dir(&name.to_string_lossy(), skip) {
+                if skip_dir(&name.to_string_lossy(), skip) {
+                    continue;
+                }
+                if is_dataless(&path) {
+                    found.push(path);
+                    if found.len() >= cap {
+                        return found;
+                    }
+                } else {
                     stack.push(path);
                 }
             } else if kind.is_file() && is_dataless(&path) {
@@ -366,6 +408,42 @@ pub fn find_dataless(root: &Path, skip: &[&str], cap: usize) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// Most find-then-download rounds [`prefetch_tree`] makes; each round reaches
+/// one more level of directories that were not on this Mac.
+const MAX_PREFETCH_ROUNDS: usize = 8;
+
+/// Download everything under `root` that is stored only in iCloud (see
+/// [`find_dataless`]), `concurrency` at a time, within `budget`. `Ok` when
+/// nothing is left; otherwise the progress so far.
+pub fn prefetch_tree(
+    root: &Path,
+    skip: &[&str],
+    concurrency: usize,
+    budget: Duration,
+) -> Result<(), Progress> {
+    let deadline = Instant::now() + budget;
+    let mut seen = 0usize;
+    let mut ready = 0usize;
+    for _ in 0..MAX_PREFETCH_ROUNDS {
+        let pending = find_dataless(root, skip, usize::MAX);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let round = download_files(pending, concurrency, left);
+        seen += round.total;
+        ready += round.ready;
+        if !round.complete() {
+            return Err(Progress { ready, total: seen });
+        }
+    }
+    // Still not local after every round: say so rather than claim success.
+    Err(Progress {
+        ready,
+        total: seen + 1,
+    })
 }
 
 /// Progress of [`download_files`].
@@ -412,7 +490,7 @@ pub fn download_files(files: Vec<PathBuf>, concurrency: usize, budget: Duration)
                     }
                     let next = queue.lock().ok().and_then(|mut q| q.pop());
                     let Some(path) = next else { break };
-                    if drain_file(&path).is_ok() {
+                    if drain_path(&path).is_ok() {
                         ready.fetch_add(1, Ordering::Relaxed);
                     }
                     finished.fetch_add(1, Ordering::Relaxed);
@@ -448,8 +526,11 @@ mod tests {
     }
 
     #[test]
-    fn errno_11_is_the_deadlock_error() {
-        assert!(is_deadlock_error(&io::Error::from_raw_os_error(11)));
+    fn errno_11_is_the_deadlock_error_on_macos_only() {
+        assert_eq!(
+            is_deadlock_error(&io::Error::from_raw_os_error(11)),
+            cfg!(target_os = "macos")
+        );
         assert!(!is_deadlock_error(&io::Error::from_raw_os_error(2)));
         assert!(!is_deadlock_error(&io::Error::other("x")));
     }
@@ -539,6 +620,25 @@ mod tests {
         assert!(find_dataless(dir.path(), CHECKOUT_SKIP_DIRS, 10).is_empty());
         assert_eq!(read_with_download(&f).unwrap(), b"hello");
         assert_eq!(read_to_string_with_download(&f).unwrap(), "hello");
+    }
+
+    #[test]
+    fn a_local_tree_needs_no_prefetch_and_skipped_folders_are_not_walked() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".venv/lib")).unwrap();
+        std::fs::write(dir.path().join("src/a.py"), "x").unwrap();
+        std::fs::write(dir.path().join(".venv/lib/b.py"), "y").unwrap();
+        assert!(prefetch_tree(dir.path(), CHECKOUT_SKIP_DIRS, 2, Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn draining_a_directory_lists_it_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "x").unwrap();
+        assert!(drain_path(dir.path()).is_ok());
+        assert!(drain_path(&dir.path().join("a")).is_ok());
+        assert!(drain_path(&dir.path().join("missing")).is_err());
     }
 
     #[test]
