@@ -1,0 +1,80 @@
+/** @vitest-environment jsdom */
+/** The dock header's open/close control for Henry's floating avatar. */
+import { act } from 'react-dom/test-utils';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getFloatOpen, setFloatOpen } from '../../lib/floatHenry';
+
+const { storeState } = vi.hoisted(() => ({
+  storeState: {
+    agentName: 'Henry',
+    chatDockOpen: true,
+    chatWindowOpen: false,
+    worldConversationActive: false,
+    voiceConversation: null as { exit: () => void; state?: string } | null,
+    closeChatDock: vi.fn(),
+  },
+}));
+
+vi.mock('./ChatView', () => ({ ChatView: () => null }));
+vi.mock('../../lib/chatWindow', () => ({ createChatWindow: vi.fn() }));
+vi.mock('../../lib/speakReplies', () => ({ useSpeakReplies: () => false, setSpeakReplies: vi.fn() }));
+vi.mock('../../lib/store', () => ({
+  useCommandCenter: Object.assign(
+    (sel: (s: typeof storeState) => unknown) => sel(storeState),
+    { getState: () => storeState },
+  ),
+}));
+
+import { ChatDock } from './ChatDock';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement;
+let root: Root;
+const control = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+
+beforeEach(() => {
+  localStorage.clear();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root.render(<ChatDock />));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  localStorage.clear();
+});
+
+describe('chat dock Henry toggle', () => {
+  it('starts closed with a clear label and aria-pressed=false', () => {
+    const b = control('Show Henry on your desktop')!;
+    expect(b).toBeTruthy();
+    expect(b.getAttribute('aria-pressed')).toBe('false');
+    expect(getFloatOpen()).toBe(false);
+  });
+
+  it('opens and closes the avatar on click, flipping label and pressed state', () => {
+    act(() => control('Show Henry on your desktop')!.click());
+    expect(getFloatOpen()).toBe(true);
+    const hide = control('Hide Henry')!;
+    expect(hide.getAttribute('aria-pressed')).toBe('true');
+    act(() => hide.click());
+    expect(getFloatOpen()).toBe(false);
+    expect(control('Show Henry on your desktop')!.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('is a real button, reachable by keyboard focus', () => {
+    const b = control('Show Henry on your desktop')!;
+    expect(b.tagName).toBe('BUTTON');
+    expect(b.tabIndex).toBeGreaterThanOrEqual(0);
+    b.focus();
+    expect(document.activeElement).toBe(b);
+  });
+
+  it('follows a change made elsewhere (World header, Settings, the widget)', () => {
+    act(() => setFloatOpen(true));
+    expect(control('Hide Henry')!.getAttribute('aria-pressed')).toBe('true');
+  });
+});

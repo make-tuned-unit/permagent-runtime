@@ -21,7 +21,7 @@ import { HABITAT_ARRIVAL, HABITAT_PLACES, HABITAT_START, ORCHESTRATOR_TABLE_SEAT
 import { nextAgentFocus } from './agentFocus';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { HeroGardenDecor, HeroGardenAgents } from './HeroGardenKit';
-import { FloatPinButton } from '../../voice/FloatPinButton';
+import { FloatHenryToggle } from '../../voice/FloatHenryToggle';
 import { HabitatLearning } from './HabitatLearning';
 import { applyForumSurfaceMaterials } from './ForumSurfaceMaterials';
 import { Suspense, useEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
@@ -853,7 +853,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
             <h1 style={typeRamp.display}>The Solar Forum</h1>
             <p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p>
           </div>
-          <FloatPinButton style={{ pointerEvents: 'auto', marginLeft: 'auto', flexShrink: 0 }} />
+          <FloatHenryToggle style={{ pointerEvents: 'auto', marginLeft: 'auto', flexShrink: 0 }} />
         </header>
       )}
       {!agoraOpen && <ForumPlaceRail

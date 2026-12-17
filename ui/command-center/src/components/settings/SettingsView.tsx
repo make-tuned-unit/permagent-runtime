@@ -1,5 +1,5 @@
 import './settingsLayout.css';
-import { useState, useEffect, useCallback, useRef, useLayoutEffect, useSyncExternalStore, type CSSProperties } from 'react';
+import { useState, useEffect, useCallback, useRef, useLayoutEffect, type CSSProperties } from 'react';
 import {
   FiCommand, FiCpu, FiDatabase, FiEdit3, FiKey, FiLock, FiServer,
   FiShield, FiSliders, FiSmartphone, FiSun, FiUser, FiUsers,
@@ -38,7 +38,7 @@ import { StateBlock } from '../common/StateBlock';
 import { H1 } from '../common/H1';
 import { Tooltip } from '../common/Tooltip';
 import { Toggle } from '../common/Toggle';
-import { getFloatMode, setFloatMode, subscribeFloatMode, type FloatMode } from '../../lib/floatHenry';
+import { setFloatOpen, useFloatOpen } from '../../lib/floatHenry';
 import { CallOfferSettings } from './CallOfferSettings';
 import { makeQrMatrix } from '../../lib/qrMatrix';
 import { resolvePairingBase } from './pairingBase';
@@ -1574,19 +1574,10 @@ function ServicesPanel() {
 
 function FloatHenryPreference() {
   const agentName = useCommandCenter(s => s.agentName);
-  const mode = useSyncExternalStore(subscribeFloatMode, getFloatMode, getFloatMode);
+  const open = useFloatOpen();
   return (
-    <Row label={`Show ${agentName}`} hint="Keep the avatar visible across tabs and apps, including while the microphone is off.">
-      <Select
-        aria-label={`${agentName} desktop visibility`}
-        value={mode}
-        onChange={event => setFloatMode(event.target.value as FloatMode)}
-        wrapperStyle={SELECT_LAYOUT}
-      >
-        <option value="off">Off</option>
-        <option value="voice-only">When voice is active</option>
-        <option value="pinned">Keep {agentName} visible</option>
-      </Select>
+    <Row label={`Show ${agentName} on your desktop`} hint="Keeps the avatar floating above your other apps until you close it. Nothing else opens or closes it.">
+      <Toggle on={open} onChange={setFloatOpen} label={`Show ${agentName} on your desktop`} />
     </Row>
   );
 }

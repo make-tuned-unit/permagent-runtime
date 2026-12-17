@@ -2,20 +2,21 @@
 // frosted pill beneath (chat, voice). Rendered in its own transparent Tauri
 // window (view=float). Mirror only: it reads the live feed and sends commands
 // back through lib/voiceHandoff, so there is no second voice socket and no
-// daemon token here. It renders ON DEMAND: <= 30 fps while Henry // speaks, otherwise one still frame and no rAF at all.
+// daemon token here. It renders ON DEMAND: <= 30 fps while Henry listens or
+// speaks, otherwise one still frame and no rAF at all, and nothing while the
+// main window has the widget hidden (the window is hidden, not destroyed).
 import { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useGLTF } from '@react-three/drei';
-import { FiMessageSquare, FiMic, FiMicOff, FiMapPin } from 'react-icons/fi';
+import { FiMessageSquare, FiMic, FiMicOff, FiX } from 'react-icons/fi';
 import { Glass } from './components/common/Glass';
 import { extendForumLoader } from './components/world/forum/forumGltf';
 import {
   agentKitUrl, buildHeroRobot, disposeHeroRobot, heroProportions, setHeroEyeMaterial,
 } from './components/world/forum/heroRobot';
 import { createFloatLoop, createFloatPositionTracker, floatAnimating, floatVoiceView, saveFloatPos } from './lib/floatHenry';
-import { readFloatVoiceError, readLiveConversation, requestFloatChat, requestFloatPin, requestFloatReady, requestFloatUnpin, requestVoiceEnd, requestVoiceStart } from './lib/voiceHandoff';
-import { getFloatMode } from './lib/floatHenry';
+import { readFloatVoiceError, readLiveConversation, requestFloatChat, requestFloatClose, requestFloatReady, requestVoiceEnd, requestVoiceStart } from './lib/voiceHandoff';
 import { getReduceMotion, space } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
 
@@ -32,7 +33,6 @@ function HenryBody({ feed, reduce, active, onModelReady }: { active: boolean; fe
     return robot;
   }, [scene]);
   useEffect(() => () => disposeHeroRobot(owned), [owned]);
-  useEffect(() => { onModelReady(); }, [onModelReady]);
 
   const draw = useCallback((now: number) => {
     const s = feed.current.state;
@@ -58,6 +58,9 @@ function HenryBody({ feed, reduce, active, onModelReady }: { active: boolean; fe
   useEffect(() => {
     loop.setActive(active, performance.now());
   }, [loop, active]);
+  // Declared after the loop effect on purpose: the settled first frame has been
+  // drawn by the time this runs, so the window is revealed onto a real picture.
+  useEffect(() => { onModelReady(); }, [onModelReady]);
 
   const proportions = heroProportions('henry');
   return (
@@ -98,11 +101,21 @@ export default function FloatWidgetApp() {
   const [state, setState] = useState<string | null>(null);
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [visible, setVisible] = useState(document.visibilityState !== 'hidden');
+  // `shown` is the host's word: it hides the native window after the exit
+  // transition and shows it again on the next open. While not shown, the widget
+  // runs no frame loop and no polling.
+  const [shown, setShown] = useState(true);
   const [exiting, setExiting] = useState(false);
-  const [pinned, setPinned] = useState(() => getFloatMode() === 'pinned');
   const [modelReady, setModelReady] = useState(false);
+  const [fallbackReady, setFallbackReady] = useState(false);
   const onModelReady = useCallback(() => setModelReady(true), []);
+  // Revealed once the first frame is drawn, or after a grace period so a
+  // failed model still shows the silhouette fallback instead of nothing.
+  const revealed = modelReady || fallbackReady;
+  useEffect(() => {
+    const id = window.setTimeout(() => setFallbackReady(true), 3000);
+    return () => window.clearTimeout(id);
+  }, []);
   const readyToken = new URLSearchParams(window.location.search).get('readyToken');
 
   useEffect(() => {
@@ -114,25 +127,28 @@ export default function FloatWidgetApp() {
     return () => query.removeEventListener?.('change', update);
   }, []);
 
-  // The host waits for this per-open token before hiding the in-app presence
-  // control. At this point the full-body fallback and action pill are mounted.
+  // The host waits for this token before treating the window as open. It is
+  // sent only once the first frame (or the fallback) is on screen, so the
+  // owner never sees an empty window.
   useEffect(() => {
-    if (readyToken) requestFloatReady(readyToken);
-  }, [readyToken]);
-
-  useEffect(() => {
-    const update = () => setPinned(getFloatMode() === 'pinned');
-    window.addEventListener('storage', update);
-    window.addEventListener('permagent-float-setting', update);
-    return () => { window.removeEventListener('storage', update); window.removeEventListener('permagent-float-setting', update); };
-  }, []);
+    if (!readyToken || !revealed) return;
+    const id = window.setTimeout(() => requestFloatReady(readyToken), 30);
+    return () => window.clearTimeout(id);
+  }, [readyToken, revealed]);
 
   useEffect(() => {
     let off: (() => void) | undefined;
     let dead = false;
-    void import('@tauri-apps/api/event').then(({ listen }) => listen('henry-float-exit', () => {
-      setExiting(true); // The authorized main-window host closes after the CSS exit completes.
-    })).then(unlisten => { if (dead) unlisten(); else off = unlisten; }).catch(() => undefined);
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      const offExit = await listen('henry-float-exit', () => {
+        // Play the exit, then stop all work. The authorized main-window host
+        // hides the native window once the CSS exit completes.
+        setExiting(true);
+        setShown(false);
+      });
+      const offEnter = await listen('henry-float-enter', () => { setExiting(false); setShown(true); });
+      return () => { offExit(); offEnter(); };
+    }).then(unlisten => { if (dead) unlisten(); else off = unlisten; }).catch(() => undefined);
     return () => { dead = true; off?.(); };
   }, []);
 
@@ -144,7 +160,7 @@ export default function FloatWidgetApp() {
   }, []);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!shown) return;
     const sync = () => {
       const live = readLiveConversation('float');
       const err = readFloatVoiceError();
@@ -154,16 +170,12 @@ export default function FloatWidgetApp() {
       setVoiceError(prev => (prev === err ? prev : err));
     };
     sync();
-    const id = window.setInterval(sync, 150);
-    return () => window.clearInterval(id);
-  }, [visible]);
-
-  // Hidden: release the WebGL context entirely (the Canvas unmounts).
-  useEffect(() => {
-    const onVis = () => setVisible(document.visibilityState !== 'hidden');
-    document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
-  }, []);
+    // Fast while a conversation is live so the ring and mouth track it; slow
+    // when idle. A storage event wakes it at once where webviews deliver them.
+    const id = window.setInterval(sync, voiceActive ? 150 : 500);
+    window.addEventListener('storage', sync);
+    return () => { window.clearInterval(id); window.removeEventListener('storage', sync); };
+  }, [shown, voiceActive]);
 
   // Remember where the owner dropped it.
   useEffect(() => {
@@ -202,29 +214,25 @@ export default function FloatWidgetApp() {
 
   const { ring, title: voiceTitle, label: voiceLabel } = floatVoiceView(voiceActive, state, voiceError);
   return (
-    <div className="float-root" data-exiting={exiting ? 'true' : 'false'} data-reduce={reduce ? 'true' : 'false'}>
+    <div className="float-root" data-exiting={exiting ? 'true' : 'false'} data-revealed={revealed ? 'true' : 'false'} data-reduce={reduce ? 'true' : 'false'}>
       <style>{CSS}</style>
       <div
         className="float-stage"
         data-tauri-drag-region
       >
-        {visible && (
-          <>
-          {!modelReady && <HenrySilhouette />}
-          <FloatModelBoundary>
-          <Canvas
-            frameloop="never"
-            dpr={[1, 2]}
-            gl={{ alpha: true, antialias: true, powerPreference: 'low-power' }}
-            camera={{ position: [0, 1.0, 5.0], fov: 30 }}
-            onCreated={({ camera, gl }) => { camera.lookAt(0, 0.95, 0); gl.setClearColor(new THREE.Color(0), 0); }}
-            style={{ pointerEvents: 'none' }}
-          >
-            <Suspense fallback={null}><HenryBody feed={feed} reduce={reduce} active={floatAnimating(state, reduce)} onModelReady={onModelReady} /></Suspense>
-          </Canvas>
-          </FloatModelBoundary>
-          </>
-        )}
+        {!modelReady && <HenrySilhouette />}
+        <FloatModelBoundary>
+        <Canvas
+          frameloop="never"
+          dpr={[1, 2]}
+          gl={{ alpha: true, antialias: true, powerPreference: 'low-power' }}
+          camera={{ position: [0, 1.0, 5.0], fov: 30 }}
+          onCreated={({ camera, gl }) => { camera.lookAt(0, 0.95, 0); gl.setClearColor(new THREE.Color(0), 0); }}
+          style={{ pointerEvents: 'none' }}
+        >
+          <Suspense fallback={null}><HenryBody feed={feed} reduce={reduce} active={shown && floatAnimating(state, reduce)} onModelReady={onModelReady} /></Suspense>
+        </Canvas>
+        </FloatModelBoundary>
       </div>
       <div data-tauri-drag-region style={{ margin: '6px 0 10px' }}>
         <Glass
@@ -237,8 +245,8 @@ export default function FloatWidgetApp() {
             <FiMessageSquare aria-hidden="true" size={20} />
           </button>
           <span className="float-sep" aria-hidden />
-          <button type="button" className="float-btn" aria-label={pinned ? 'Unpin avatar from the desktop' : 'Pin avatar on the desktop'} aria-pressed={pinned} onClick={() => { if (pinned) { setPinned(false); requestFloatUnpin(); } else { setPinned(true); requestFloatPin(); } }}>
-            <FiMapPin aria-hidden="true" size={18} />
+          <button type="button" className="float-btn" aria-label="Close the floating avatar" title="Close" onClick={requestFloatClose}>
+            <FiX aria-hidden="true" size={18} />
           </button>
           <span className="float-sep" aria-hidden />
           <button type="button" className="float-btn float-voice" data-ring={ring} data-live={state === 'recording' || state === 'playing' ? 'true' : 'false'} title={voiceTitle} aria-label={voiceLabel} onClick={voiceActive ? requestVoiceEnd : requestVoiceStart}>
@@ -253,6 +261,7 @@ export default function FloatWidgetApp() {
 const CSS = `
 .float-root{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;user-select:none;-webkit-user-select:none;transform-origin:100% 100%;animation:float-in var(--pa-dur-enter,250ms) var(--pa-ease-out,ease-out) both}
 .float-root[data-reduce=true]{animation:float-fade .15s linear both}
+.float-root[data-revealed=false]{animation:none;opacity:0;pointer-events:none}
 .float-root[data-exiting=true]{animation:float-out var(--pa-dur-exit,180ms) ease-in both;pointer-events:none}
 .float-root[data-exiting=true][data-reduce=true]{animation:float-fade-out .15s linear both}
 .float-stage{flex:1;width:100%;min-height:0;filter:drop-shadow(0 8px 10px rgba(0,0,0,.28))}

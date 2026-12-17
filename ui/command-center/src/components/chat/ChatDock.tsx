@@ -11,6 +11,7 @@ import { Suspense, useCallback, useEffect, useRef, useState, type CSSProperties,
 import { FiExternalLink, FiVolume2, FiVolumeX, FiX } from 'react-icons/fi';
 import { Button } from '../common/Button';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
+import { FloatHenryToggle } from '../voice/FloatHenryToggle';
 import { LazyChatView } from './lazyChat';
 import { PanelLoading } from '../common/lazyPanel';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -382,6 +383,7 @@ export function ChatDock() {
           {/* Speak replies (#18) — the agent voices completed replies; this is
               the mute. Voice-first onboarding flips it on; the pref persists. */}
           <SpeakToggle />
+          <FloatHenryToggle variant="icon" />
           {isTauri() && <DetachButton />}
           <Tooltip content={endVoiceOnClose ? 'Close chat and end voice' : 'Close chat'}>
             <Button size="legacy"
