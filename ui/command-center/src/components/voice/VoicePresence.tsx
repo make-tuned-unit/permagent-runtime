@@ -1,5 +1,5 @@
 import { useCommandCenter } from '../../lib/store';
-import { useFloatActive } from '../../lib/floatHenryState';
+import { useFloatActive, useWorldPanelOpen } from '../../lib/floatHenryState';
 import { showPresenceOrb } from '../../lib/voicePresence';
 import './voicePresence.css';
 import { Button } from '../common/Button';
@@ -18,8 +18,9 @@ export function VoicePresence() {
   const worldConversation = useCommandCenter(s => s.worldConversationActive);
   const chatOrbVisible = useCommandCenter(s => !!s.voiceConversation && s.chatDockOpen && !s.chatWindowOpen);
   const floatShown = useFloatActive();
+  const worldPanel = useWorldPanelOpen();
   const voiceLive = !!engine && (engine.handsFree || !['idle', 'error'].includes(engine.state));
-  if (!engine || !showPresenceOrb({ voiceLive, phase, worldConversation, chatOrbVisible, floatShown })) return null;
+  if (!engine || !showPresenceOrb({ voiceLive, phase, worldConversation, chatOrbVisible, floatShown, worldPanel })) return null;
   const label = engine.state === 'ready' && !engine.handsFree ? 'Voice ready' : LABEL[engine.state] ?? 'Voice active';
   const end = () => { void engine.setHandsFree(false); engine.deactivate(); };
   return (

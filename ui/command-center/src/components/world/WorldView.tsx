@@ -36,7 +36,7 @@ import { Button } from '../common/Button';
 import { TourMode } from './camera/TourMode';
 import { createFrameClock, stepFrameClock, worldFrameDue, type FrameClock } from './frameClock';
 import { HUD_PANEL_RADIUS, hudTransition } from './hudChrome';
-import { setWorldInstanceVisible } from '../../lib/floatHenryState';
+import { setWorldInstanceVisible, setWorldPanelOpen } from '../../lib/floatHenryState';
 
 // DEV-ONLY: window.__worldDev harness for ambience evidence (no-op in prod).
 installDevHarness();
@@ -301,6 +301,10 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
     const active = visible && canvasActive && !document.hidden;
     setWorldInstanceVisible(worldVisibilityToken.current, active);
     return () => { setWorldInstanceVisible(worldVisibilityToken.current, false); };
+  }, [visible, canvasActive]);
+  useEffect(() => {
+    setWorldPanelOpen(worldVisibilityToken.current, visible && canvasActive);
+    return () => { setWorldPanelOpen(worldVisibilityToken.current, false); };
   }, [visible, canvasActive]);
   // Someone who asked for less motion did not ask for the resolution to
   // breathe in and out underneath them, so the adaptive lever is held still

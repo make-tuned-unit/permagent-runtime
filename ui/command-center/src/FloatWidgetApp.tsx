@@ -101,17 +101,19 @@ export default function FloatWidgetApp() {
   const [state, setState] = useState<string | null>(null);
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  // `shown` is the host's word: it hides the native window after the exit
-  // transition and shows it again on the next open. While not shown, the widget
+  // `shown` is the host's word and starts false: the widget announces it is
+  // ready but stays invisible until the host reveals it (`henry-float-enter`),
+  // and only if the owner still wants it by then. The host hides the native
+  // window after the exit transition and shows it again on the next open. While not shown, the widget
   // runs no frame loop and no polling.
-  const [shown, setShown] = useState(true);
+  const [shown, setShown] = useState(false);
   const [exiting, setExiting] = useState(false);
   const [modelReady, setModelReady] = useState(false);
   const [fallbackReady, setFallbackReady] = useState(false);
   const onModelReady = useCallback(() => setModelReady(true), []);
-  // Revealed once the first frame is drawn, or after a grace period so a
+  // Ready to announce once the first frame is drawn, or after a grace period so a
   // failed model still shows the silhouette fallback instead of nothing.
-  const revealed = modelReady || fallbackReady;
+  const frameReady = modelReady || fallbackReady;
   useEffect(() => {
     const id = window.setTimeout(() => setFallbackReady(true), 3000);
     return () => window.clearTimeout(id);
@@ -131,10 +133,10 @@ export default function FloatWidgetApp() {
   // sent only once the first frame (or the fallback) is on screen, so the
   // owner never sees an empty window.
   useEffect(() => {
-    if (!readyToken || !revealed) return;
+    if (!readyToken || !frameReady) return;
     const id = window.setTimeout(() => requestFloatReady(readyToken), 30);
     return () => window.clearTimeout(id);
-  }, [readyToken, revealed]);
+  }, [readyToken, frameReady]);
 
   useEffect(() => {
     let off: (() => void) | undefined;
@@ -214,7 +216,7 @@ export default function FloatWidgetApp() {
 
   const { ring, title: voiceTitle, label: voiceLabel } = floatVoiceView(voiceActive, state, voiceError);
   return (
-    <div className="float-root" data-exiting={exiting ? 'true' : 'false'} data-revealed={revealed ? 'true' : 'false'} data-reduce={reduce ? 'true' : 'false'}>
+    <div className="float-root" data-exiting={exiting ? 'true' : 'false'} data-shown={shown ? 'true' : 'false'} data-reduce={reduce ? 'true' : 'false'}>
       <style>{CSS}</style>
       <div
         className="float-stage"
@@ -224,7 +226,7 @@ export default function FloatWidgetApp() {
         <FloatModelBoundary>
         <Canvas
           frameloop="never"
-          dpr={[1, 1.5]}
+          dpr={[1, 2]}
           gl={{ alpha: true, antialias: true, powerPreference: 'low-power' }}
           camera={{ position: [0, 1.0, 5.0], fov: 30 }}
           onCreated={({ camera, gl }) => { camera.lookAt(0, 0.95, 0); gl.setClearColor(new THREE.Color(0), 0); }}
@@ -245,12 +247,12 @@ export default function FloatWidgetApp() {
             <FiMessageSquare aria-hidden="true" size={20} />
           </button>
           <span className="float-sep" aria-hidden />
-          <button type="button" className="float-btn" aria-label="Close the floating avatar" title="Close" onClick={requestFloatClose}>
-            <FiX aria-hidden="true" size={18} />
-          </button>
-          <span className="float-sep" aria-hidden />
           <button type="button" className="float-btn float-voice" data-ring={ring} data-live={state === 'recording' || state === 'playing' ? 'true' : 'false'} title={voiceTitle} aria-label={voiceLabel} onClick={voiceActive ? requestVoiceEnd : requestVoiceStart}>
             {voiceActive ? <FiMicOff aria-hidden="true" size={20} /> : <FiMic aria-hidden="true" size={20} />}
+          </button>
+          <span className="float-sep" aria-hidden style={{ marginLeft: 8, marginRight: 4 }} />
+          <button type="button" className="float-btn" aria-label="Close the floating avatar" title="Close" onClick={requestFloatClose}>
+            <FiX aria-hidden="true" size={18} />
           </button>
         </Glass>
       </div>
@@ -261,7 +263,7 @@ export default function FloatWidgetApp() {
 const CSS = `
 .float-root{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;user-select:none;-webkit-user-select:none;transform-origin:100% 100%;animation:float-in var(--pa-dur-enter,250ms) var(--pa-ease-out,ease-out) both}
 .float-root[data-reduce=true]{animation:float-fade .15s linear both}
-.float-root[data-revealed=false]{animation:none;opacity:0;pointer-events:none}
+.float-root[data-shown=false]{animation:none;opacity:0;pointer-events:none}
 .float-root[data-exiting=true]{animation:float-out var(--pa-dur-exit,180ms) ease-in both;pointer-events:none}
 .float-root[data-exiting=true][data-reduce=true]{animation:float-fade-out .15s linear both}
 .float-stage{flex:1;width:100%;min-height:0;filter:drop-shadow(0 8px 10px rgba(0,0,0,.28))}

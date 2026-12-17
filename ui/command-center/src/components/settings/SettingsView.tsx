@@ -1576,7 +1576,7 @@ function FloatHenryPreference() {
   const agentName = useCommandCenter(s => s.agentName);
   const open = useFloatOpen();
   return (
-    <Row label={`Show ${agentName} on your desktop`} hint="Keeps the avatar floating above your other apps until you close it. Nothing else opens or closes it.">
+    <Row label={`Show ${agentName} on your desktop`} hint="Keeps the avatar floating above your other apps until you close it. It steps aside while World is on screen.">
       <Toggle on={open} onChange={setFloatOpen} label={`Show ${agentName} on your desktop`} />
     </Row>
   );
@@ -1599,7 +1599,7 @@ function AppearancePanel() {
   return (
     <div>
       <H1 sub="How Permagent looks while it runs alongside you.">Appearance</H1>
-      <Section title="Desktop avatar" sub="Choose when the avatar appears in a floating window.">
+      <Section title="Desktop avatar" sub="Show the avatar in a floating window above your other apps.">
         <FloatHenryPreference />
       </Section>
       <Section title="Theme" sub="System matches macOS neutral colors — silver by day, neutral graphite when your other apps go dark.">

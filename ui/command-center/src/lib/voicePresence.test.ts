@@ -35,6 +35,15 @@ describe('voice presence state machine', () => {
     expect(showPresenceOrb({ ...base, floatShown: true })).toBe(false); // the float widget stands in
     expect(showPresenceOrb({ ...base, phase: 'world_seated' })).toBe(false);
   });
+  it('never leaves a live mic without a control: widget closed, not in World, dock orb off', () => {
+    const orphan = { voiceLive: true, phase: 'world_seated' as const, worldConversation: false, chatOrbVisible: false, floatShown: false, worldPanel: false };
+    expect(showPresenceOrb(orphan)).toBe(true);
+    expect(showPresenceOrb({ ...orphan, floatShown: true })).toBe(false); // the widget has the mic button
+    expect(showPresenceOrb({ ...orphan, chatOrbVisible: true })).toBe(false); // the dock orb has it
+    expect(showPresenceOrb({ ...orphan, worldPanel: true })).toBe(false); // World's own Henry
+    expect(showPresenceOrb({ ...orphan, voiceLive: false })).toBe(false);
+    expect(showPresenceOrb({ ...orphan, phase: 'returning' })).toBe(false);
+  });
 });
 
 describe('henry departure curves', () => {

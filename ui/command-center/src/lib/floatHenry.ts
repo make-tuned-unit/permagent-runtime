@@ -72,7 +72,7 @@ export function floatWanted(open: boolean, worldVisible: boolean): boolean {
 }
 
 /** Serialize asynchronous native window transitions and reconcile stale opens. */
-export function createFloatWindowController(ops: { open: () => Promise<void>; close: () => Promise<void>; active: (v: boolean) => void; openFailed?: () => void }) {
+export function createFloatWindowController(ops: { open: (stillWanted: () => boolean) => Promise<void>; close: () => Promise<void>; active: (v: boolean) => void; openFailed?: () => void }) {
   let wanted = false;
   let opened = false;
   let queue = Promise.resolve();
@@ -86,7 +86,7 @@ export function createFloatWindowController(ops: { open: () => Promise<void>; cl
       }
       if (opened) { ops.active(true); return; }
       try {
-        await ops.open();
+        await ops.open(() => wanted);
         opened = true;
         if (wanted) ops.active(true);
         else {

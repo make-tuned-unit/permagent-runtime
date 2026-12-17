@@ -106,12 +106,12 @@ describe('World key', () => {
 
   it('exposes an accessible open/close toggle for the desktop avatar without starting voice', () => {
     render('orbit');
-    const button = container.querySelector<HTMLButtonElement>('[aria-label="Show Agent on your desktop"]')!;
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Float Agent outside World"]')!;
     expect(button).toBeTruthy();
     expect(button.getAttribute('aria-pressed')).toBe('false');
     act(() => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(getFloatOpen()).toBe(true);
-    const hide = container.querySelector<HTMLButtonElement>('[aria-label="Hide Agent"]')!;
+    const hide = container.querySelector<HTMLButtonElement>('[aria-label="Float Agent outside World"]')!;
     expect(hide.getAttribute('aria-pressed')).toBe('true');
     act(() => hide.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(getFloatOpen()).toBe(false);

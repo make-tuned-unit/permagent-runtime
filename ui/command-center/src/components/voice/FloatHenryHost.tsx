@@ -6,13 +6,14 @@
 //
 // Lifecycle: the native window is created on the first open and then only
 // hidden and shown, so reopening is instant and nothing reloads the 3D avatar.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import {
   FLOAT_LABEL, FLOAT_WINDOW, createFloatWindowController, floatWanted, loadFloatPos, placeFloatWindow, setFloatOpen, useFloatOpen,
 } from '../../lib/floatHenry';
 import { consumeFloatChat, consumeFloatClose, consumeFloatReady } from '../../lib/voiceHandoff';
-import { setFloatActive, useWorldSurfaceVisible } from '../../lib/floatHenryState';
+import { setFloatActive, useFloatActive, useWorldPanelOpen } from '../../lib/floatHenryState';
+import { toast } from '../../lib/notifications';
 
 // Distinguishes a widget created by this host from a stale native label left by
 // a crashed/reloaded main webview. The latter must be replaced and re-readied.
@@ -20,14 +21,16 @@ let mountedReadyToken: string | null = null;
 /** Resolves the close transition's wait early when the owner reopens mid-exit. */
 let cancelExit: (() => void) | null = null;
 const EXIT_MS = 190;
+const SETTLE_MS = 300;
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-async function openWidget(): Promise<void> {
+async function openWidget(stillWanted: () => boolean): Promise<void> {
   const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
   const existing = await WebviewWindow.getByLabel(FLOAT_LABEL);
   if (existing) {
     if (mountedReadyToken) {
       // Created earlier in this session: bring it back, no rebuild or reload.
+      if (!stillWanted()) return;
       const { emit } = await import('@tauri-apps/api/event');
       await emit('henry-float-enter').catch(() => undefined);
       await existing.show();
@@ -76,7 +79,17 @@ async function openWidget(): Promise<void> {
   // fallback is ready), so the owner never sees an empty window.
   const deadline = Date.now() + 8_000;
   while (Date.now() < deadline) {
-    if (consumeFloatReady(readyToken)) { mountedReadyToken = readyToken; return; }
+    if (consumeFloatReady(readyToken)) {
+      mountedReadyToken = readyToken;
+      // The widget is ready but still invisible. Reveal it only if the owner
+      // still wants it now; otherwise it stays unrevealed and the controller's
+      // pending close hides the native window, unseen.
+      if (stillWanted()) {
+        const { emit } = await import('@tauri-apps/api/event');
+        await emit('henry-float-enter').catch(() => undefined);
+      }
+      return;
+    }
     await new Promise(resolve => window.setTimeout(resolve, 75));
   }
   await win.close().catch(() => undefined);
@@ -114,7 +127,10 @@ export function FloatHenryHost() {
     controller.current = createFloatWindowController({
       open: openWidget, close: closeWidget, active: setFloatActive,
       // A failed open simply stays closed: the control un-presses.
-      openFailed: () => setFloatOpen(false),
+      openFailed: () => {
+        setFloatOpen(false);
+        toast('Henry could not open on your desktop', 'Try the desktop button again in a moment.', undefined, { tone: 'danger', force: true });
+      },
     });
   }
 
@@ -122,8 +138,18 @@ export function FloatHenryHost() {
   // own Henry, so the floating one steps aside). Never focus, blur, window
   // visibility, voice state or presence. Browser dev has no native window.
   const open = useFloatOpen();
-  const worldVisible = useWorldSurfaceVisible();
-  const wanted = floatWanted(open, worldVisible);
+  const worldPanel = useWorldPanelOpen();
+  // Hold the first open until workspaces have loaded, so we know whether the
+  // owner lands in World before anything shows (and the avatar never flashes
+  // in and out on launch). A short settle lets World report its panel.
+  const workspacesLoaded = useCommandCenter(s => s.workspacesLoaded);
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!workspacesLoaded) return;
+    const id = window.setTimeout(() => setSettled(true), SETTLE_MS);
+    return () => window.clearTimeout(id);
+  }, [workspacesLoaded]);
+  const wanted = settled && floatWanted(open, worldPanel);
   useEffect(() => {
     if (!isTauri()) return;
     if (wanted) cancelExit?.();
@@ -135,7 +161,9 @@ export function FloatHenryHost() {
   // delivers them at once where the webview supports it; the 300 ms poll is
   // the safety net, because WKWebView does not reliably deliver `storage`
   // events across separate windows (lib/voiceHandoff, 2026-07-29).
+  const widgetUp = useFloatActive();
   useEffect(() => {
+    if (!widgetUp) return;
     const drain = () => {
       if (consumeFloatClose()) setFloatOpen(false);
       if (!consumeFloatChat()) return;
@@ -151,6 +179,6 @@ export function FloatHenryHost() {
     const id = setInterval(drain, 300);
     window.addEventListener('storage', drain);
     return () => { clearInterval(id); window.removeEventListener('storage', drain); };
-  }, []);
+  }, [widgetUp]);
   return null;
 }

@@ -76,7 +76,7 @@ import { ForumAuthNotice } from './ForumAuthNotice';
 import { HeroAgentPortrait } from './HeroAgentPortrait';
 import { AgentDeskProfile } from './AgentDeskProfile';
 import { ReaderDeskPanel } from './ReaderDeskPanel';
-import { setWorldInstanceVisible } from '../../../lib/floatHenryState';
+import { setWorldInstanceVisible, setWorldPanelOpen } from '../../../lib/floatHenryState';
 import {
   acceptsAgentsKitManifestVersion,
   acceptsHeroKitManifestVersion,
@@ -360,6 +360,11 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     setWorldInstanceVisible(visibilityToken.current, active);
     return () => { setWorldInstanceVisible(visibilityToken.current, false); };
   }, [active]);
+  const panelToken = useRef(Symbol('forum-world-panel'));
+  useEffect(() => {
+    setWorldPanelOpen(panelToken.current, onPanel);
+    return () => { setWorldPanelOpen(panelToken.current, false); };
+  }, [onPanel]);
   const [stageState, setStageState] = useState<ForumStageState>('loading');
   const [stageAttempt, setStageAttempt] = useState(0);
   const [revealed, setRevealed] = useState(false);

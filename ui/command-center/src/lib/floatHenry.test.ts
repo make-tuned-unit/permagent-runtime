@@ -52,12 +52,6 @@ describe('the owner-controlled open state', () => {
     expect(floatWanted(false, false)).toBe(false);
     expect(floatWanted(false, true)).toBe(false);
   });
-  it('has no automatic visibility policy left: only the owner state decides', () => {
-    const lib = readFileSync(resolve(__dirname, 'floatHenry.ts'), 'utf8');
-    expect(lib).not.toMatch(/shouldFloat|windowHidden|observesWorld/);
-    const host = readFileSync(resolve(__dirname, '../components/voice/FloatHenryHost.tsx'), 'utf8');
-    expect(host).not.toMatch(/hasFocus|visibilitychange|addEventListener\('(focus|blur)'|voiceEngine|voicePresence/);
-  });
 });
 
 describe('the window controller', () => {
@@ -380,20 +374,6 @@ describe('the widget shows the same Henry as World', () => {
     expect(read('../components/common/Glass.tsx')).toMatch(/glassSurface\(glass\[variant\], reduceTransparency\)/);
     expect(widget).toMatch(/float-out[\s\S]*scale\(\.98\)/);
     expect(widget).toMatch(/prefers-reduced-motion: reduce[\s\S]*addEventListener/);
-  });
-  it('uses the async window controller and exit event before a native hide', () => {
-    const host = read('../components/voice/FloatHenryHost.tsx');
-    const widget = read('../FloatWidgetApp.tsx');
-    expect(host).toMatch(/createFloatWindowController/);
-    expect(host).toMatch(/emit\('henry-float-exit'\)/);
-    expect(host).toMatch(/emit\('henry-float-enter'\)/);
-    expect(host).toMatch(/EXIT_MS = 190/);
-    expect(host).toMatch(/win\.hide\(\)/);
-    expect(host).toMatch(/existing\.show\(\)/);
-    expect(host).not.toMatch(/win\??\.close\(\)\s*\}?\s*finally/);
-    expect(widget).toMatch(/listen\('henry-float-exit'/);
-    expect(widget).toMatch(/setExiting\(true\)/);
-    expect(widget).toMatch(/data-exiting=true/);
   });
 });
 

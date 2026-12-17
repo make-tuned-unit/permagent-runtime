@@ -1103,7 +1103,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           </span>
         </button>
         <button
-          aria-label="Show Agent on your desktop"
+          aria-label="Agent on desktop"
           aria-pressed="false"
           class="pa-btn pa-btn--ghost"
           data-size="legacy"
@@ -2610,7 +2610,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           </span>
         </button>
         <button
-          aria-label="Show Agent on your desktop"
+          aria-label="Agent on desktop"
           aria-pressed="false"
           class="pa-btn pa-btn--ghost"
           data-size="legacy"
@@ -4138,7 +4138,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           </span>
         </button>
         <button
-          aria-label="Show Agent on your desktop"
+          aria-label="Agent on desktop"
           aria-pressed="false"
           class="pa-btn pa-btn--ghost"
           data-size="legacy"
@@ -5666,7 +5666,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           </span>
         </button>
         <button
-          aria-label="Show Agent on your desktop"
+          aria-label="Agent on desktop"
           aria-pressed="false"
           class="pa-btn pa-btn--ghost"
           data-size="legacy"

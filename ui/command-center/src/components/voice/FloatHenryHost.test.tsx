@@ -8,9 +8,13 @@ import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requestFloatClose, requestFloatReady } from '../../lib/voiceHandoff';
+import { useCommandCenter } from '../../lib/store';
+import { toast } from '../../lib/notifications';
 
 const calls: string[] = [];
 let windowExists = false;
+let failCreate = false;
+let readyDelay = 5;
 const created: string[] = [];
 
 vi.mock('@tauri-apps/api/webviewWindow', () => {
@@ -19,15 +23,20 @@ vi.mock('@tauri-apps/api/webviewWindow', () => {
     constructor(label: string, opts: { url?: string }) {
       this.label = label;
       if (!opts.url) return; // a handle from getByLabel, not a new window
+      if (failCreate) { calls.push('create-fail'); return; }
       created.push(label);
       calls.push('create');
       windowExists = true;
       const token = new URL(opts.url ?? 'x:/?', 'http://x/').searchParams.get('readyToken');
       // The widget announces readiness once its first frame is drawn.
-      setTimeout(() => { if (token) requestFloatReady(token); }, 5);
+      setTimeout(() => { if (token) requestFloatReady(token); }, readyDelay);
     }
     static async getByLabel() { return windowExists ? new WebviewWindow('henry-float', {}) : null; }
-    async once(e: string, cb: () => void) { if (e === 'tauri://created') setTimeout(cb, 0); return () => undefined; }
+    async once(e: string, cb: (ev?: { payload: string }) => void) {
+      if (e === 'tauri://created' && !failCreate) setTimeout(cb, 0);
+      if (e === 'tauri://error' && failCreate) setTimeout(() => cb({ payload: 'boom' }), 0);
+      return () => undefined;
+    }
     async show() { calls.push('show'); }
     async hide() { calls.push('hide'); }
     async close() { calls.push('close'); windowExists = false; }
@@ -44,16 +53,11 @@ vi.mock('@tauri-apps/api/window', () => ({
   availableMonitors: async () => [], currentMonitor: async () => null,
 }));
 
-const store = vi.hoisted(() => ({
-  state: { agentName: 'Henry', voiceEngine: null as unknown, voicePresence: { phase: 'world_seated' } as unknown, voiceConversation: null, openChatDock: vi.fn() },
-}));
-vi.mock('../../lib/store', () => ({
-  useCommandCenter: Object.assign((sel: (s: typeof store.state) => unknown) => sel(store.state), { getState: () => store.state }),
-}));
+vi.mock('../../lib/notifications', () => ({ toast: vi.fn() }));
 
 import { FloatHenryHost } from './FloatHenryHost';
 import { getFloatOpen, setFloatOpen } from '../../lib/floatHenry';
-import { isFloatActive, setWorldInstanceVisible } from '../../lib/floatHenryState';
+import { isFloatActive, setWorldPanelOpen } from '../../lib/floatHenryState';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -67,53 +71,118 @@ const settle = async (ms = 400) => {
 };
 const natives = () => calls.filter(c => c === 'create' || c === 'show' || c === 'hide' || c === 'close');
 
+const loadWorkspaces = () => act(() => { useCommandCenter.setState({ workspacesLoaded: true } as never); });
+const setHidden = (hidden: boolean) => {
+  Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' });
+};
+// Each event in its own act() so a handler's state update really re-renders.
+// jsdom does not route a dispatched event to `window.onblur` / `document.onvisibilitychange`
+// style handler properties, so those are invoked directly as a browser would.
+const fire = (target: Window | Document, type: string) => act(() => {
+  target.dispatchEvent(new Event(type));
+  (target as unknown as Record<string, ((e: Event) => void) | null>)['on' + type]?.(new Event(type));
+});
+const fireEach = async () => {
+  fire(window, 'blur');
+  await settle(60);
+  setHidden(true); fire(document, 'visibilitychange');
+  await settle(60);
+  setHidden(false); fire(document, 'visibilitychange');
+  await settle(60);
+  fire(window, 'focus');
+  await settle(60);
+};
+const voice = (live: boolean) => act(() => {
+  useCommandCenter.setState({
+    voiceEngine: live ? { handsFree: true, state: 'recording' } : null,
+    voiceConversation: live ? { state: 'listening', exit: () => undefined } : null,
+  } as never);
+});
+const presence = (phase: string) => act(() => { useCommandCenter.setState({ voicePresence: { phase } } as never); });
+const worldToken = Symbol('world');
+
 beforeEach(() => {
-  calls.length = 0; created.length = 0; windowExists = false;
+  calls.length = 0; created.length = 0; windowExists = false; failCreate = false; readyDelay = 5;
+  vi.mocked(toast).mockClear();
   localStorage.clear();
+  setHidden(false);
+  useCommandCenter.setState({ workspacesLoaded: false, voiceEngine: null, voiceConversation: null, voicePresence: { phase: 'world_seated' }, agentName: 'Henry' } as never);
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
 });
 afterEach(async () => {
+  act(() => setWorldPanelOpen(worldToken, false));
   act(() => root.unmount());
   await settle(600); // the unmount's own hide finishes before the next test
   container.remove();
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 });
 
+const mount = async () => { act(() => root.render(<FloatHenryHost />)); loadWorkspaces(); await settle(500); };
+
 describe('FloatHenryHost', () => {
-  it('does nothing while the owner has Henry closed, whatever else happens', async () => {
+  it('holds the first open until workspaces have loaded', async () => {
+    setFloatOpen(true);
     act(() => root.render(<FloatHenryHost />));
-    await settle();
-    store.state.voiceEngine = { handsFree: true, state: 'recording' };
-    store.state.voicePresence = { phase: 'away' };
-    act(() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); });
-    await settle();
+    await settle(700);
+    expect(natives()).toEqual([]);
+    loadWorkspaces();
+    await settle(700);
+    expect(natives()).toEqual(['create']);
+  });
+
+  it('never creates the widget when launch lands in World with Henry left open', async () => {
+    setFloatOpen(true);
+    act(() => setWorldPanelOpen(worldToken, true));
+    await mount();
+    await settle(300);
+    expect(natives()).toEqual([]);
+    expect(calls).not.toContain('emit:henry-float-enter');
+  });
+
+  it('does nothing while the owner has Henry closed, whatever else happens', async () => {
+    await mount();
+    voice(true); presence('away');
+    await fireEach();
+    voice(false); presence('returning');
+    await fireEach();
     expect(natives()).toEqual([]);
     expect(isFloatActive()).toBe(false);
   });
 
-  it('opens once for the owner and then ignores focus, blur, voice and presence changes', async () => {
-    act(() => root.render(<FloatHenryHost />));
-    await settle();
+  it('opens once for the owner, then ignores focus, blur, page visibility, voice and presence', async () => {
+    await mount();
     act(() => setFloatOpen(true));
     await settle();
     expect(natives()).toEqual(['create']);
+    expect(calls).toContain('emit:henry-float-enter');
     expect(isFloatActive()).toBe(true);
     for (const phase of ['away', 'returning', 'world_seated']) {
-      store.state.voicePresence = { phase };
-      store.state.voiceEngine = phase === 'away' ? { handsFree: true, state: 'playing' } : null;
-      act(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
-      await settle(50);
+      presence(phase);
+      voice(phase === 'away');
+      await fireEach();
     }
     expect(natives()).toEqual(['create']);
+    expect(calls.filter(c => c.startsWith('emit'))).toEqual(['emit:henry-float-enter']);
     expect(isFloatActive()).toBe(true);
   });
 
+  it('stays hidden over World through focus, blur, page visibility, voice and presence changes', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    act(() => setWorldPanelOpen(worldToken, true)); await settle(500);
+    expect(natives()).toEqual(['create', 'hide']);
+    voice(true); presence('away');
+    await fireEach();
+    expect(natives()).toEqual(['create', 'hide']);
+    expect(isFloatActive()).toBe(false);
+  });
+
   it('hides (never destroys) on close, and shows the same window on reopen', async () => {
-    act(() => root.render(<FloatHenryHost />));
-    await settle();
+    await mount();
     act(() => setFloatOpen(true)); await settle();
     act(() => setFloatOpen(false)); await settle(500);
     expect(natives()).toEqual(['create', 'hide']);
@@ -121,50 +190,69 @@ describe('FloatHenryHost', () => {
     expect(isFloatActive()).toBe(false);
     act(() => setFloatOpen(true)); await settle();
     expect(natives()).toEqual(['create', 'hide', 'show']);
-    expect(calls).toContain('emit:henry-float-enter');
     expect(created).toHaveLength(1);
+    expect(isFloatActive()).toBe(true);
+  });
+
+  it('keeps the window when the owner reopens in the middle of the fade', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    act(() => setFloatOpen(false)); await settle(60);
+    act(() => setFloatOpen(true)); await settle(600);
+    expect(natives()).not.toContain('hide');
+    expect(natives()).not.toContain('close');
+    expect(created).toHaveLength(1);
+    expect(calls[calls.length - 1] === 'show' || calls[calls.length - 1] === 'emit:henry-float-enter').toBe(true);
     expect(isFloatActive()).toBe(true);
   });
 
   it('ends in the last choice after rapid toggles with a single window', async () => {
-    act(() => root.render(<FloatHenryHost />));
-    await settle();
+    await mount();
     act(() => { for (const v of [true, false, true, false, true]) setFloatOpen(v); });
     await settle(1500);
     expect(created).toHaveLength(1);
     expect(getFloatOpen()).toBe(true);
-    expect(natives().filter(c => c === 'close')).toEqual([]);
+    expect(natives()).not.toContain('close');
     expect(isFloatActive()).toBe(true);
-    const last = natives().filter(c => c === 'show' || c === 'hide' || c === 'create').pop();
+    const last = natives().pop();
     expect(last === 'create' || last === 'show').toBe(true);
   });
 
+  it('can be called off during the first open: never revealed, hidden unseen', async () => {
+    readyDelay = 600;
+    await mount();
+    act(() => setFloatOpen(true));
+    await settle(100);
+    act(() => setFloatOpen(false));
+    await settle(1500);
+    expect(calls).not.toContain('emit:henry-float-enter');
+    expect(natives()[0]).toBe('create');
+    expect(natives().slice(1).every(c => c === 'hide') && natives().length > 1).toBe(true);
+    expect(isFloatActive()).toBe(false);
+  });
+
   it('fades away while World is on screen and returns when the owner leaves, without a rebuild', async () => {
-    act(() => root.render(<FloatHenryHost />));
-    await settle();
+    await mount();
     act(() => setFloatOpen(true)); await settle();
-    const token = Symbol('world');
-    act(() => setWorldInstanceVisible(token, true)); await settle(500);
+    act(() => setWorldPanelOpen(worldToken, true)); await settle(500);
     expect(natives()).toEqual(['create', 'hide']);
     expect(calls).toContain('emit:henry-float-exit');
     expect(getFloatOpen()).toBe(true); // the owner's choice is untouched
-    act(() => setWorldInstanceVisible(token, false)); await settle();
+    act(() => setWorldPanelOpen(worldToken, false)); await settle();
     expect(natives()).toEqual(['create', 'hide', 'show']);
     expect(created).toHaveLength(1);
     expect(isFloatActive()).toBe(true);
   });
 
   it('does not open from World leaving while the owner has it closed', async () => {
-    act(() => root.render(<FloatHenryHost />));
-    const token = Symbol('world');
-    act(() => setWorldInstanceVisible(token, true)); await settle();
-    act(() => setWorldInstanceVisible(token, false)); await settle();
+    await mount();
+    act(() => setWorldPanelOpen(worldToken, true)); await settle();
+    act(() => setWorldPanelOpen(worldToken, false)); await settle();
     expect(natives()).toEqual([]);
   });
 
   it('closes when the widget asks to be closed, and stays closed', async () => {
-    act(() => root.render(<FloatHenryHost />));
-    await settle();
+    await mount();
     act(() => setFloatOpen(true)); await settle();
     requestFloatClose();
     await settle(1000);
@@ -173,10 +261,19 @@ describe('FloatHenryHost', () => {
     expect(isFloatActive()).toBe(false);
   });
 
+  it('a failed open stays closed, un-presses the control and tells the owner', async () => {
+    failCreate = true;
+    await mount();
+    act(() => setFloatOpen(true)); await settle(600);
+    expect(getFloatOpen()).toBe(false);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(natives()).toEqual([]);
+    expect(isFloatActive()).toBe(false);
+  });
+
   it('opens on launch when the owner left it open, using the migrated pinned mode', async () => {
     localStorage.setItem('permagent.floatHenry.mode', 'pinned');
-    act(() => root.render(<FloatHenryHost />));
-    await settle();
+    await mount();
     expect(natives()).toEqual(['create']);
   });
 });

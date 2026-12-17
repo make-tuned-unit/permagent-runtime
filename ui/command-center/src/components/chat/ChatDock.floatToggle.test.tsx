@@ -4,7 +4,7 @@ import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getFloatOpen, setFloatOpen } from '../../lib/floatHenry';
-import { setWorldInstanceVisible } from '../../lib/floatHenryState';
+import { setWorldPanelOpen } from '../../lib/floatHenryState';
 
 const { storeState } = vi.hoisted(() => ({
   storeState: {
@@ -49,25 +49,36 @@ afterEach(() => {
 });
 
 describe('chat dock Henry toggle', () => {
-  it('starts closed with a clear label and aria-pressed=false', () => {
-    const b = control('Show Henry on your desktop')!;
+  it('starts closed with one constant label and aria-pressed=false', () => {
+    const b = control('Henry on desktop')!;
     expect(b).toBeTruthy();
     expect(b.getAttribute('aria-pressed')).toBe('false');
     expect(getFloatOpen()).toBe(false);
   });
 
   it('opens and closes the avatar on click, flipping label and pressed state', () => {
-    act(() => control('Show Henry on your desktop')!.click());
+    act(() => control('Henry on desktop')!.click());
     expect(getFloatOpen()).toBe(true);
-    const hide = control('Hide Henry')!;
+    const hide = control('Henry on desktop')!;
     expect(hide.getAttribute('aria-pressed')).toBe('true');
     act(() => hide.click());
     expect(getFloatOpen()).toBe(false);
-    expect(control('Show Henry on your desktop')!.getAttribute('aria-pressed')).toBe('false');
+    expect(control('Henry on desktop')!.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('keeps the name constant and puts the state in the tooltip', () => {
+    const b = control('Henry on desktop')!;
+    act(() => b.focus());
+    expect(document.body.textContent).toContain('Show Henry on your desktop');
+    act(() => b.blur());
+    act(() => b.click());
+    act(() => control('Henry on desktop')!.focus());
+    expect(document.body.textContent).toContain('Hide Henry');
+    expect(container.querySelector('button[aria-label^="Hide"],button[aria-label^="Show"]')).toBeNull();
   });
 
   it('is a real button, reachable by keyboard focus', () => {
-    const b = control('Show Henry on your desktop')!;
+    const b = control('Henry on desktop')!;
     expect(b.tagName).toBe('BUTTON');
     expect(b.tabIndex).toBeGreaterThanOrEqual(0);
     b.focus();
@@ -76,17 +87,17 @@ describe('chat dock Henry toggle', () => {
 
   it('follows a change made elsewhere (World header, Settings, the widget)', () => {
     act(() => setFloatOpen(true));
-    expect(control('Hide Henry')!.getAttribute('aria-pressed')).toBe('true');
+    expect(control('Henry on desktop')!.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('keeps the pressed state as the owner\'s choice while World hides the avatar', () => {
     act(() => setFloatOpen(true));
     const token = Symbol('world');
-    act(() => setWorldInstanceVisible(token, true));
-    const b = control('Hide Henry')!;
+    act(() => setWorldPanelOpen(token, true));
+    const b = control('Henry on desktop')!;
     expect(b.getAttribute('aria-pressed')).toBe('true');
     act(() => { b.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); b.focus(); });
     expect(document.body.textContent).toContain('Henry is in World right now');
-    act(() => setWorldInstanceVisible(token, false));
+    act(() => setWorldPanelOpen(token, false));
   });
 });
