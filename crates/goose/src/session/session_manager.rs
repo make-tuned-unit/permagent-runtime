@@ -8,7 +8,7 @@ use crate::providers::base::{Provider, MSG_COUNT_FOR_SESSION_NAME_GENERATION};
 use crate::recipe::Recipe;
 use crate::session::extension_data::ExtensionData;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 use rmcp::model::Role;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2706,6 +2706,33 @@ impl SessionManager {
             .await
     }
 
+    /// Sessions of the default types whose `updated_at` is at or after
+    /// `since`, newest first. Answered from `idx_sessions_updated`, so it
+    /// costs in proportion to the rows returned, not to the whole table.
+    /// `with_message_counts` fills `message_count` for the returned rows only;
+    /// without it the field is 0 and no `messages` rows are touched.
+    ///
+    /// Equivalent to filtering `list_session_activity_summaries()` by
+    /// `updated_at >= since`. Callers that filter on `created_at` may also use
+    /// it: `updated_at` is only ever set to the current time after the row's
+    /// `CURRENT_TIMESTAMP` default, so it is never earlier than `created_at`.
+    pub async fn list_session_activity_since(
+        &self,
+        since: DateTime<Utc>,
+        with_message_counts: bool,
+    ) -> Result<Vec<SessionActivitySummary>> {
+        self.storage
+            .list_session_activity_since(&Self::DEFAULT_LIST_TYPES, since, with_message_counts)
+            .await
+    }
+
+    /// Number of sessions of the default types, without loading them.
+    pub async fn count_session_activity(&self) -> Result<usize> {
+        self.storage
+            .count_session_activity(&Self::DEFAULT_LIST_TYPES)
+            .await
+    }
+
     /// Delete a session and everything that exists only for it, in one
     /// transaction (see `SessionStorage::delete_session` for what each table
     /// that references a session gets). Upload files that no remaining
@@ -3169,6 +3196,42 @@ fn session_activity_query(type_count: usize) -> String {
                (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
         FROM sessions s
         WHERE s.session_type IN ({placeholders})
+        ORDER BY s.updated_at DESC
+        "#
+    )
+}
+
+/// The stored `updated_at` format: SQLite `datetime()` / `CURRENT_TIMESTAMP`,
+/// 19 characters with a space and whole seconds.
+const STORED_TIMESTAMP_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+
+/// The smallest stored timestamp text that decodes to a time `>= since`.
+/// Stored values have whole seconds, so a cutoff with a fractional part rounds
+/// up to the next second; that keeps the SQL text comparison identical to
+/// comparing decoded `DateTime`s.
+fn stored_cutoff(since: DateTime<Utc>) -> String {
+    let mut whole = since.with_nanosecond(0).unwrap_or(since);
+    if since.nanosecond() != 0 {
+        whole += chrono::Duration::seconds(1);
+    }
+    whole.format(STORED_TIMESTAMP_FORMAT).to_string()
+}
+
+fn session_activity_since_query(type_count: usize, with_message_counts: bool) -> String {
+    let placeholders = std::iter::repeat_n("?", type_count)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let count = if with_message_counts {
+        "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id)"
+    } else {
+        "0"
+    };
+    format!(
+        r#"
+        SELECT s.id, s.name, s.description, s.session_type, s.created_at, s.updated_at,
+               {count} AS message_count
+        FROM sessions s INDEXED BY idx_sessions_updated
+        WHERE s.updated_at >= ? AND s.session_type IN ({placeholders})
         ORDER BY s.updated_at DESC
         "#
     )
@@ -6041,6 +6104,42 @@ impl SessionStorage {
         q.fetch_all(pool).await.map_err(Into::into)
     }
 
+    async fn list_session_activity_since(
+        &self,
+        types: &[SessionType],
+        since: DateTime<Utc>,
+        with_message_counts: bool,
+    ) -> Result<Vec<SessionActivitySummary>> {
+        if types.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = session_activity_since_query(types.len(), with_message_counts);
+        let mut q = sqlx::query_as::<_, SessionActivitySummary>(sqlx::AssertSqlSafe(query))
+            .bind(stored_cutoff(since));
+        for session_type in types {
+            q = q.bind(session_type.to_string());
+        }
+        let pool = self.pool().await?;
+        q.fetch_all(pool).await.map_err(Into::into)
+    }
+
+    async fn count_session_activity(&self, types: &[SessionType]) -> Result<usize> {
+        if types.is_empty() {
+            return Ok(0);
+        }
+        let placeholders = std::iter::repeat_n("?", types.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query = format!("SELECT COUNT(*) FROM sessions WHERE session_type IN ({placeholders})");
+        let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query));
+        for session_type in types {
+            q = q.bind(session_type.to_string());
+        }
+        let pool = self.pool().await?;
+        let n = q.fetch_one(pool).await?;
+        Ok(n.max(0) as usize)
+    }
+
     /// Lean LIST query: selects only the cheap scalar columns the session-list
     /// UI uses, skipping the heavy JSON blobs that the full [`Session`] query
     /// drags along (extension_data / recipe_json / user_recipe_values_json /
@@ -8537,6 +8636,224 @@ mod tests {
             !details.contains("MATERIALIZE"),
             "message activity counts should not materialize a global aggregate: {details}"
         );
+    }
+
+    async fn activity_test_session(
+        sm: &SessionManager,
+        session_type: SessionType,
+        updated_at: &str,
+        messages: usize,
+    ) -> String {
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                format!("{session_type:?} {updated_at}"),
+                session_type,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let pool = sm.storage.pool().await.unwrap();
+        sqlx::query("UPDATE sessions SET updated_at = ? WHERE id = ?")
+            .bind(updated_at)
+            .bind(&session.id)
+            .execute(pool)
+            .await
+            .unwrap();
+        for _ in 0..messages {
+            sm.add_message(
+                &session.id,
+                &Message {
+                    id: None,
+                    role: Role::User,
+                    created: chrono::Utc::now().timestamp_millis(),
+                    content: vec![MessageContent::text("hi")],
+                    metadata: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        session.id
+    }
+
+    fn parse_stored(text: &str) -> DateTime<Utc> {
+        chrono::NaiveDateTime::parse_from_str(text, STORED_TIMESTAMP_FORMAT)
+            .unwrap()
+            .and_utc()
+    }
+
+    #[tokio::test]
+    async fn test_activity_since_matches_filtering_full_list() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        // Stored format: 19 chars, space, whole seconds.
+        let edge = "2026-12-17 10:00:00";
+        let times = [
+            "2026-12-17 09:59:59",
+            "2026-12-17 10:00:00",
+            "2026-12-17 10:00:01",
+            "2026-12-17 10:05:00",
+            "2026-12-16 23:59:59",
+        ];
+        let types = [
+            SessionType::User,
+            SessionType::Scheduled,
+            SessionType::SubAgent,
+            SessionType::Acp,
+        ];
+        for t in times {
+            for ty in types {
+                activity_test_session(&sm, ty, t, 2).await;
+            }
+        }
+        let all = sm.list_session_activity_summaries().await.unwrap();
+        assert_eq!(all.len(), times.len() * 2, "default types only");
+        let cutoffs = [
+            parse_stored(edge),
+            parse_stored(edge) + chrono::Duration::milliseconds(1),
+            parse_stored(edge) - chrono::Duration::milliseconds(1),
+            parse_stored(edge) + chrono::Duration::seconds(1),
+            parse_stored("2026-12-18 00:00:00"),
+            parse_stored("2026-12-01 00:00:00"),
+        ];
+        for since in cutoffs {
+            let expected: Vec<_> = all.iter().filter(|s| s.updated_at >= since).collect();
+            let got = sm.list_session_activity_since(since, true).await.unwrap();
+            let mut got_ids: Vec<_> = got.iter().map(|s| s.id.clone()).collect();
+            let mut want_ids: Vec<_> = expected.iter().map(|s| s.id.clone()).collect();
+            got_ids.sort();
+            want_ids.sort();
+            assert_eq!(got_ids, want_ids, "ids for {since}");
+            assert!(
+                got.windows(2).all(|w| w[0].updated_at >= w[1].updated_at),
+                "newest first for {since}"
+            );
+            for row in &got {
+                let full = all.iter().find(|s| s.id == row.id).unwrap();
+                assert_eq!(row.name, full.name);
+                assert_eq!(row.session_type, full.session_type);
+                assert_eq!(row.created_at, full.created_at);
+                assert_eq!(row.updated_at, full.updated_at);
+                assert_eq!(row.message_count, 2);
+            }
+            let bare = sm.list_session_activity_since(since, false).await.unwrap();
+            assert_eq!(bare.len(), got.len());
+            assert!(bare.iter().all(|s| s.message_count == 0));
+        }
+        let at_edge = sm
+            .list_session_activity_since(parse_stored(edge), false)
+            .await
+            .unwrap();
+        assert!(at_edge.iter().any(|s| s.name.ends_with(edge)));
+        let past_edge = sm
+            .list_session_activity_since(
+                parse_stored(edge) + chrono::Duration::milliseconds(1),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(!past_edge.iter().any(|s| s.name.ends_with(edge)));
+        assert_eq!(sm.count_session_activity().await.unwrap(), all.len());
+    }
+
+    #[tokio::test]
+    async fn test_activity_since_query_searches_updated_index() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let pool = sm.storage.pool().await.unwrap();
+        let plan_sql = format!(
+            "EXPLAIN QUERY PLAN {}",
+            session_activity_since_query(2, true)
+        );
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(plan_sql))
+            .bind("2026-12-17 10:00:00")
+            .bind("user")
+            .bind("scheduled")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        let details = rows
+            .iter()
+            .map(|(_, _, _, detail)| detail.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        eprintln!("EXPLAIN activity-since: {details}");
+        assert!(
+            details.contains("USING INDEX idx_sessions_updated") && details.contains("SEARCH"),
+            "expected an idx_sessions_updated search: {details}"
+        );
+        assert!(
+            !details.contains("SCAN s") && !details.contains("SCAN sessions"),
+            "must not scan sessions: {details}"
+        );
+    }
+
+    /// Before/after timing on 5,000 sessions and 100,000 messages. Run with
+    /// `cargo test -p permagent --lib bench_activity_since -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn bench_activity_since_vs_full_list() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let pool = sm.storage.pool().await.unwrap();
+        let now = Utc::now();
+        let mut tx = pool.begin().await.unwrap();
+        for i in 0..5000 {
+            let id = format!("bench-{i}");
+            let ty = if i % 2 == 0 { "user" } else { "scheduled" };
+            let age = if i < 3 { 30 } else { 600 + i as i64 * 60 };
+            let at = (now - chrono::Duration::seconds(age))
+                .format(STORED_TIMESTAMP_FORMAT)
+                .to_string();
+            sqlx::query(
+                "INSERT INTO sessions (id, name, working_dir, session_type, created_at, updated_at) VALUES (?, ?, '/tmp', ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(format!("bench {i}"))
+            .bind(ty)
+            .bind(&at)
+            .bind(&at)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            for m in 0..20 {
+                sqlx::query(
+                    "INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp) VALUES (?, ?, 'user', '[]', 0)",
+                )
+                .bind(format!("{id}-{m}"))
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+        }
+        tx.commit().await.unwrap();
+
+        let two_min_ago = now - chrono::Duration::seconds(120);
+        let runs = 20;
+        let t = std::time::Instant::now();
+        let mut before_len = 0;
+        for _ in 0..runs {
+            let all = sm.list_session_activity_summaries().await.unwrap();
+            before_len = all.iter().filter(|s| s.updated_at >= two_min_ago).count();
+        }
+        let before = t.elapsed() / runs;
+        let t = std::time::Instant::now();
+        let mut after_len = 0;
+        for _ in 0..runs {
+            after_len = sm
+                .list_session_activity_since(two_min_ago, false)
+                .await
+                .unwrap()
+                .len();
+        }
+        let after = t.elapsed() / runs;
+        eprintln!(
+            "BENCH 5000 sessions / 100000 messages: full list + filter {before:?} per call, indexed {after:?} per call ({before_len} vs {after_len} active rows)"
+        );
+        assert_eq!(before_len, after_len);
+        assert_eq!(after_len, 3);
     }
 
     #[tokio::test]
