@@ -229,10 +229,15 @@ async fn fetch_feed(url: &str) -> Result<String, String> {
     if !resp.status().is_success() {
         return Err(format!("answered {}", resp.status()));
     }
-    resp.text()
+    // Streamed with a byte cap: a feed is never allowed to fill memory.
+    let body = super::browser::read_capped(resp, FEED_BYTE_CAP)
         .await
-        .map_err(|e| format!("could not read its response ({e})"))
+        .map_err(|e| format!("could not read its response ({e})"))?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
+
+/// The most of a feed that is read.
+const FEED_BYTE_CAP: usize = 2 * 1024 * 1024;
 
 /// Format healthy items into the tool result, headed by which backend answered.
 fn format_items(topic: &str, label: &str, items: &[crate::rss::Item]) -> String {

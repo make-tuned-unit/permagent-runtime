@@ -391,13 +391,9 @@ pub async fn call(slug: &str, url: Option<&str>) -> Result<String, String> {
     )
     .await?;
     let status = resp.status();
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    let clipped = if bytes.len() > MAX_BODY {
-        &bytes[..MAX_BODY]
-    } else {
-        &bytes
-    };
-    let body = String::from_utf8_lossy(clipped);
+    // Streamed with the byte cap, not read whole and then clipped.
+    let bytes = crate::agents::platform_extensions::browser::read_capped(resp, MAX_BODY).await?;
+    let body = String::from_utf8_lossy(&bytes);
     if !status.is_success() {
         return Err(format!("{} answered {status}: {}", entry.name, body.trim()));
     }

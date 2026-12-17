@@ -572,6 +572,20 @@ fn host_of(url: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// `64:ff9b::/96`: the well-known NAT64 prefix, which carries an IPv4 address
+/// in its last 32 bits and so can reach private IPv4 hosts through a gateway.
+fn is_nat64(v6: &std::net::Ipv6Addr) -> bool {
+    let s = v6.segments();
+    s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0)
+}
+
+/// `::/96` (IPv4-compatible, deprecated): the first 96 bits zero and a non-zero
+/// IPv4 address after them. `::` and `::1` are handled as unspecified/loopback.
+fn is_v4_compatible(v6: &std::net::Ipv6Addr) -> bool {
+    let s = v6.segments();
+    s[..6].iter().all(|x| *x == 0) && (s[6] != 0 || s[7] > 1)
+}
+
 /// True for any address the hub must never connect to: loopback, RFC1918
 /// private, link-local (incl. the 169.254.169.254 cloud-metadata endpoint),
 /// CGNAT, unspecified/broadcast, and their IPv6 equivalents (ULA fc00::/7,
@@ -593,6 +607,9 @@ fn is_private_ip(ip: IpAddr) -> bool {
                 || v6.is_unspecified()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || (v6.segments()[0] & 0xffc0) == 0xfec0 // fec0::/10 site-local (deprecated)
+                || is_nat64(&v6) // 64:ff9b::/96 embeds an IPv4 address of any kind
+                || is_v4_compatible(&v6) // ::/96 with a non-zero embedded IPv4
                 || v6
                     .to_ipv4_mapped()
                     .is_some_and(|m| is_private_ip(IpAddr::V4(m)))
@@ -683,9 +700,15 @@ pub(crate) async fn guarded_get(
     bearer: Option<&str>,
 ) -> Result<(reqwest::Response, String), String> {
     let mut url = start.to_string();
-    let first_host = display_host(start).unwrap_or_default();
+    let first_origin = origin_of(start);
+    // ONE deadline for the whole chain, hops included.
+    let deadline = std::time::Instant::now() + timeout;
     let mut redirects = 0;
     loop {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "The request took too long".to_string())?;
         let guard_url = url.clone();
         let (key, addrs) = tokio::task::spawn_blocking(move || resolve_fetch_host(&guard_url))
             .await
@@ -695,12 +718,12 @@ pub(crate) async fn guarded_get(
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(&key, &addrs)
-            .timeout(timeout)
+            .timeout(remaining)
             .build()
             .map_err(|e| format!("HTTP client error: {e}"))?;
         let mut req = client.get(&url);
         if let Some(token) = bearer {
-            if display_host(&url).as_deref() == Some(first_host.as_str()) {
+            if bearer_allowed(&first_origin, &origin_of(&url)) {
                 req = req.header("Authorization", format!("Bearer {token}"));
             }
         }
@@ -726,6 +749,43 @@ pub(crate) async fn guarded_get(
             .to_string();
         redirects += 1;
     }
+}
+
+/// scheme, host and port of a URL: what must ALL match before a credential is
+/// sent to a redirect hop.
+fn origin_of(url: &str) -> Option<(String, String, u16)> {
+    let u = reqwest::Url::parse(url).ok()?;
+    Some((
+        u.scheme().to_string(),
+        u.host_str()?.to_ascii_lowercase(),
+        u.port_or_known_default()?,
+    ))
+}
+
+fn bearer_allowed(
+    first: &Option<(String, String, u16)>,
+    hop: &Option<(String, String, u16)>,
+) -> bool {
+    matches!((first, hop), (Some(a), Some(b)) if a == b)
+}
+
+/// Read a response body, at most `cap` bytes, streaming. The rest is dropped.
+pub(crate) async fn read_capped(
+    mut resp: reqwest::Response,
+    cap: usize,
+) -> Result<Vec<u8>, String> {
+    let mut body = Vec::with_capacity(resp.content_length().unwrap_or(0).min(cap as u64) as usize);
+    while body.len() < cap {
+        let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Failed reading the response body: {e}"))?
+        else {
+            break;
+        };
+        append_capped(&mut body, &chunk, cap);
+    }
+    Ok(body)
 }
 
 /// Hosts that are the user's *own* machine: `localhost`, `*.localhost`, and any
@@ -2158,6 +2218,49 @@ mod tests {
                 "{s} must be public"
             );
         }
+    }
+
+    #[test]
+    fn a_credential_goes_only_to_the_same_scheme_host_and_port() {
+        let first = origin_of("https://api.x/v1/data");
+        assert!(bearer_allowed(&first, &origin_of("https://api.x/other")));
+        assert!(bearer_allowed(
+            &first,
+            &origin_of("https://API.x:443/other")
+        ));
+        assert!(
+            !bearer_allowed(&first, &origin_of("http://api.x/v1/data")),
+            "scheme change"
+        );
+        assert!(
+            !bearer_allowed(&first, &origin_of("https://api.x:8080/v1/data")),
+            "port change"
+        );
+        assert!(
+            !bearer_allowed(&first, &origin_of("https://evil.example/")),
+            "host change"
+        );
+        assert!(!bearer_allowed(&first, &None));
+        assert!(!bearer_allowed(&None, &first));
+    }
+
+    #[test]
+    fn nat64_ipv4_compatible_and_site_local_addresses_are_private() {
+        for s in [
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "64:ff9b::808:808",
+            "::7f00:1",
+            "::a00:5",
+            "fec0::1",
+            "feff::1",
+        ] {
+            assert!(is_private_ip(s.parse().unwrap()), "{s}");
+        }
+        for s in ["2606:4700::1111", "64:ff9b:1::1", "2001:db8::1"] {
+            assert!(!is_private_ip(s.parse().unwrap()), "{s}");
+        }
+        assert!(guard_fetch_host("http://[64:ff9b::7f00:1]/").is_err());
     }
 
     #[test]

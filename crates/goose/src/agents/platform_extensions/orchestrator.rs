@@ -18869,6 +18869,15 @@ impl McpClientTrait for OrchestratorClient {
     }
 
     async fn get_moim(&self, session_id: &str) -> Option<String> {
+        let moim = self.board_moim(session_id).await;
+        taint_for_board_moim(session_id, moim.as_deref());
+        moim
+    }
+}
+
+impl OrchestratorClient {
+    /// The board summary for this turn, or None when it is not due.
+    async fn board_moim(&self, session_id: &str) -> Option<String> {
         let mut cache = self.kanban_cache.lock().await;
         cache.turn_count += 1;
         let turn = cache.turn_count;
@@ -18911,6 +18920,17 @@ impl McpClientTrait for OrchestratorClient {
         }
 
         cache.cached_summary.clone()
+    }
+}
+
+/// The board summary (card titles, assignees, project names) is the owner's
+/// private data. When it is injected into a voice turn, mark the session so any
+/// network tool in it needs a card.
+pub(crate) fn taint_for_board_moim(session_id: &str, moim: Option<&str>) {
+    if moim.is_some_and(|m| !m.trim().is_empty())
+        && crate::events::voice_origin::is_voice_turn(session_id)
+    {
+        crate::events::voice_origin::mark_tainted(session_id);
     }
 }
 
@@ -109402,5 +109422,26 @@ mod scratch_root_tests {
             &project,
             &canon_sub.to_string_lossy()
         ));
+    }
+}
+
+#[cfg(test)]
+mod board_moim_taint_tests {
+    use super::taint_for_board_moim;
+    use crate::events::voice_origin::{begin, end, is_tainted, VoiceOrigin};
+
+    #[test]
+    fn a_board_summary_on_a_voice_turn_taints_the_session() {
+        let voice = "board-moim-voice";
+        let chat = "board-moim-chat";
+        begin(voice, VoiceOrigin::resolve(Some("desktop_voice"), None));
+        taint_for_board_moim(voice, None);
+        taint_for_board_moim(voice, Some("  "));
+        assert!(!is_tainted(voice), "nothing injected, nothing private");
+        taint_for_board_moim(chat, Some("Board: 3 cards"));
+        assert!(!is_tainted(chat), "a chat turn is not a voice turn");
+        taint_for_board_moim(voice, Some("Board: 3 cards, Ana owns \"Pay invoice\""));
+        assert!(is_tainted(voice));
+        end(voice);
     }
 }
