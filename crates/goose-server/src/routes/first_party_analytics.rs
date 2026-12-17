@@ -1813,6 +1813,7 @@ where
     /// value past `max_stale`, or none, is computed with the caller waiting.
     /// `invalidate` still drops the value outright: what it covers (project
     /// configuration, deleted rows) must not be served from before the change.
+    #[cfg(test)]
     async fn get_or_compute_stale<F, Fut>(
         &self,
         key: K,
