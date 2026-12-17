@@ -579,8 +579,9 @@ enum TurnEvent {
     /// The owner answered a decision. `decisionId` is the tool request id the
     /// decision carries; only an exact match changes an approval notice.
     case approvalAnswered(decisionId: String?)
-    /// The owner pressed Stop on this phone.
-    case stopRequested
+    /// An unsent message could not go back to the composer (it holds other
+    /// text): quote it in a notice instead.
+    case unsentNotice(String)
     case finished
     case failed(String)
     /// The hub refused the message because a turn is already running.
@@ -654,7 +655,6 @@ struct ChatTurnModel {
         /// chat had before it, to tell if it ever reached the hub.
         var ownerText = ""
         var ownerRowsBefore = 0
-        var stoppedHere = false
     }
 
     private(set) var sessionId: String?
@@ -740,10 +740,8 @@ struct ChatTurnModel {
             outageEpoch += 1
             return [.stopWatch]
 
-        case .stopRequested:
-            guard var t = turn else { return [] }
-            t.stoppedHere = true
-            turn = t
+        case .unsentNotice(let text):
+            trailing.append(.notice("Not sent: “\(text)”"))
             return []
 
         case .delta(let d):
@@ -815,11 +813,13 @@ struct ChatTurnModel {
         case .connectionLost:
             guard var t = turn, !isEnding(t) else { return [] }
             if sessionId == nil {
-                // Nothing to watch or reload: the turn ends here, with a notice.
+                // The message never left the phone: nothing to watch or reload.
+                // Take it back, with a notice.
+                if !t.ownerText.isEmpty, stored.last?.role == "user" { stored.removeLast() }
                 turn = nil
                 trailing.append(.notice("⚠️ Lost the connection before the chat could be reached."))
                 outageEpoch += 1
-                return []
+                return t.ownerText.isEmpty ? [] : [.restoreDraft(t.ownerText)]
             }
             markLost(&t, now)
             if t.phase == .streaming { t.phase = .watching }
@@ -887,12 +887,16 @@ struct ChatTurnModel {
                 }
                 var shown = next
                 let ownersNow = next.filter { $0.role == "user" }.count
-                if !t.ownerText.isEmpty, ownersNow <= t.ownerRowsBefore {
-                    // The message never reached the hub: take it back.
-                    trailing.append(.notice("Not sent: the connection dropped."))
+                // The newest owner row being this message means the hub has it.
+                let landed = next.last { $0.role == "user" }
+                    .map { Self.squash($0.text) == Self.squash(t.ownerText) } ?? false
+                if !t.ownerText.isEmpty, !landed, !hubRunning, ownersNow <= t.ownerRowsBefore {
+                    // The message never reached the hub: take it back. A refusal
+                    // or error already has its own notice.
+                    trailing.append(.notice(failed ? "Not sent." : "Not sent: the connection dropped."))
                     fx.append(.restoreDraft(t.ownerText))
                 } else if !failed, shown.last?.role == "user" {
-                    shown.append(.notice(t.stoppedHere ? "Stopped." : "Done — check your desktop."))
+                    shown.append(.notice("Done — check your desktop."))
                 }
                 stored = shown
                 turn = nil
@@ -995,10 +999,12 @@ struct ChatTurnModel {
         guard var t = turn else { return [] }
         if let busy = busyNoticeId { trailing.removeAll { $0.id == busy }; busyNoticeId = nil }
         if sessionId == nil {
-            // No chat to reload from: just end.
+            // No chat to reload from, so the message never reached the hub:
+            // take it back.
+            if !t.ownerText.isEmpty, stored.last?.role == "user" { stored.removeLast() }
             turn = nil
             outageEpoch += 1
-            return []
+            return t.ownerText.isEmpty ? [] : [.restoreDraft(t.ownerText)]
         }
         t.phase = .ending(failed: failed)
         turn = t
@@ -1099,6 +1105,7 @@ final class ChatTurnRunner: ObservableObject {
     private(set) var watchStarts = 0
     private var hubReportsRunning = false
     private var checkingSend = false
+    private var restoredDuringCheck = false
     private let services: ChatTurnServices
     private var watchTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -1122,8 +1129,20 @@ final class ChatTurnRunner: ObservableObject {
     func refresh() { dispatch(.refreshRequested) }
 
     func perform(_ effects: [TurnEffect]) {
-        guard let sid = model.sessionId else { return }
         for effect in effects {
+            // Giving a message back needs no chat.
+            if case .restoreDraft(let text) = effect {
+                if checkingSend {
+                    // The owner has typed another message: do not send it over
+                    // this one; quote the unsent text instead.
+                    restoredDuringCheck = true
+                    dispatch(.unsentNotice(text))
+                } else {
+                    onRestoreDraft(text)
+                }
+                continue
+            }
+            guard let sid = model.sessionId else { continue }
             switch effect {
             case .fetch(let token, let running):
                 if fetchTasks.count > 16 { fetchTasks.removeFirst() }
@@ -1134,8 +1153,8 @@ final class ChatTurnRunner: ObservableObject {
                 watchTask?.cancel(); watchTask = nil
                 retryTask?.cancel(); retryTask = nil
                 recheckTask?.cancel(); recheckTask = nil
-            case .restoreDraft(let text):
-                onRestoreDraft(text)
+            case .restoreDraft:
+                break
             case .retryWatch(let after):
                 retryTask?.cancel()
                 retryTask = Task {
@@ -1157,6 +1176,7 @@ final class ChatTurnRunner: ObservableObject {
         // One check at a time: a second tap while one is under way is not a send.
         guard !checkingSend else { return false }
         checkingSend = true
+        restoredDuringCheck = false
         defer { checkingSend = false }
         let svc = services
         let running = await Deadline.run(Self.probeTimeout) { await svc.isRunning(sid) } ?? true
@@ -1167,7 +1187,7 @@ final class ChatTurnRunner: ObservableObject {
         }
         dispatch(.hubStatus(running: false), session: sid)
         await settle()
-        return !model.isRunning
+        return !model.isRunning && !restoredDuringCheck
     }
 
     /// Stop everything this runner started (tests, teardown).

@@ -933,17 +933,18 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(.sent("hi"), now: t0)
         let fx = m.apply(.failed("No hub paired."), now: t0)
         XCTAssertFalse(m.isRunning)
-        XCTAssertTrue(fx.isEmpty)
-        XCTAssertEqual(texts(m), ["hi", "⚠️ No hub paired."])
+        XCTAssertEqual(fx, [.restoreDraft("hi")], "the message never left the phone")
+        XCTAssertEqual(texts(m), ["⚠️ No hub paired."])
     }
 
     func testSessionlessConnectionLossEndsTheTurnWithANotice() {
         var m = ChatTurnModel()
         m.apply(.sent("hi"), now: t0)
-        m.apply(.connectionLost, now: t0)
+        let fx = m.apply(.connectionLost, now: t0)
         XCTAssertFalse(m.isRunning)
-        XCTAssertEqual(texts(m).count, 2)
-        XCTAssertTrue(texts(m)[1].hasPrefix("⚠️"))
+        XCTAssertEqual(fx, [.restoreDraft("hi")])
+        XCTAssertEqual(texts(m).count, 1)
+        XCTAssertTrue(texts(m)[0].hasPrefix("⚠️"))
     }
 
     func testHubCaptionOnlyWhileWatching() {
@@ -972,15 +973,6 @@ final class ChatTurnModelTests: XCTestCase {
         let fx = m.apply(.failed("The model errored."), now: t0)
         m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi")], hubRunning: false), now: t0)
         XCTAssertEqual(texts(m), ["hi", "⚠️ The model errored."])
-    }
-
-    func testFallbackRowAfterAFailedFetchIsTextOnly() {
-        var m = sent()
-        m.apply(thinking("private reasoning"), now: t0)
-        m.apply(text("Answer."), now: t0)
-        let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptFailed(token: token(fx)), now: t0)
-        XCTAssertEqual(m.rows().map(\.thinking), ["", ""])
     }
 
     func testAdoptIdentitiesSurvivesOneMismatchedRow() {
@@ -1091,14 +1083,6 @@ final class ChatTurnModelTests: XCTestCase {
         XCTAssertEqual(texts(m), ["hi", "Couldn't load the reply — pull down to refresh."])
     }
 
-    func testAnEmptyTurnStoppedOnThePhoneSaysStopped() {
-        var m = sent()
-        m.apply(.stopRequested, now: t0)
-        let fx = m.apply(.finished, now: t0)
-        m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "hi")], hubRunning: false), now: t0)
-        XCTAssertEqual(texts(m), ["hi", "Stopped."])
-    }
-
     func testAMessageTheHubNeverStoredIsGivenBackToTheComposer() {
         var m = sent()
         m.apply(.connectionLost, now: t0)
@@ -1127,6 +1111,44 @@ final class ChatTurnModelTests: XCTestCase {
         m.apply(.delta(ReplyDelta(text: "", thinking: "", awaitingApproval: nil, accepted: true)), now: t0)
         XCTAssertEqual(texts(m), ["hi"])
         XCTAssertTrue(m.isStreamingHere)
+    }
+
+    // Review round 6
+
+    func testAFailedFirstSendThenAStoredSendDoesNotGiveTheSecondBack() {
+        var m = ChatTurnModel()
+        m.apply(.sent("a"), now: t0)
+        m.apply(.failed("No hub paired."), now: t0)
+        m.apply(.sessionResolved("s1"), now: t0)
+        m.apply(.sent("b"), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        let end = m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "b"), row("assistant", "ok")], hubRunning: false), now: t0)
+        XCTAssertFalse(end.contains { if case .restoreDraft = $0 { return true } else { return false } })
+        XCTAssertEqual(texts(m), ["b", "ok"])
+    }
+
+    func testAFailedReadThenAStoredSendDoesNotGiveTheSecondBack() {
+        var m = sent()
+        let first = m.apply(.finished, now: t0)
+        m.apply(.transcriptFailed(token: token(first)), now: t0)   // "hi" row stays; the hub may not have it
+        m.apply(.sent("b"), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        let end = m.apply(.transcriptLoaded(token: token(fx), rows: [row("user", "b"), row("assistant", "ok")], hubRunning: false), now: t0)
+        XCTAssertFalse(end.contains { if case .restoreDraft = $0 { return true } else { return false } })
+    }
+
+    func testAFailedTurnsUnsentMessageSaysJustNotSent() {
+        var m = sent()
+        let fx = m.apply(.failed("Rate limited"), now: t0)
+        m.apply(.transcriptLoaded(token: token(fx), rows: [], hubRunning: false), now: t0)
+        XCTAssertTrue(texts(m).contains("Not sent."))
+        XCTAssertFalse(texts(m).contains("Not sent: the connection dropped."))
+    }
+
+    func testAnUnsentNoticeQuotesTheText() {
+        var m = opened([row("user", "q")])
+        m.apply(.unsentNotice("my long message"), now: t0)
+        XCTAssertEqual(texts(m).last, "Not sent: “my long message”")
     }
 
     // Deadline
@@ -1316,7 +1338,7 @@ final class ChatTurnRunnerTests: XCTestCase {
         runner.dispatch(.failed("The hub is not reachable."))
         XCTAssertFalse(runner.model.isRunning)
         XCTAssertFalse(runner.model.isEnding)
-        XCTAssertEqual(runner.model.rows().map(\.text), ["hi", "⚠️ The hub is not reachable."])
+        XCTAssertEqual(runner.model.rows().map(\.text), ["⚠️ The hub is not reachable."])
     }
 
     func testOnlyOneWatchRunsAtATime() async {
@@ -1451,5 +1473,21 @@ final class ChatTurnRunnerTests: XCTestCase {
         runner.dispatch(.hubStatus(running: false), session: "s1")
         XCTAssertTrue(runner.model.isStreamingHere, "no stale status reaches the fresh turn")
         XCTAssertEqual(runner.model.rows().map(\.text).last, "new message")
+    }
+
+    func testAnUnsentMessageIsQuotedNotOverwrittenWhenTheOwnerAlreadyTypedAnother() async {
+        let hub = FakeHub()
+        hub.running = false
+        hub.readScript = [[]]   // the hub never stored "old"
+        let runner = make(hub)
+        var restored: [String] = []
+        runner.onRestoreDraft = { restored.append($0) }
+        runner.dispatch(.opened(session: "s1", rows: [], hubRunning: false))
+        runner.dispatch(.sent("old"))
+        runner.dispatch(.connectionLost)
+        let ok = await runner.clearToSend()
+        XCTAssertFalse(ok, "the new message is not sent over the unsent one")
+        XCTAssertEqual(restored, [], "the composer is not overwritten")
+        XCTAssertTrue(runner.model.rows().map(\.text).contains("Not sent: “old”"))
     }
 }

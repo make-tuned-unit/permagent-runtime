@@ -860,7 +860,9 @@ struct ChatView: View {
         // The stored copy has landed: only now is the background grace done.
         runner.onSettled = { endBackgroundGrace() }
         // The message never reached the hub: it goes back in the composer.
-        runner.onRestoreDraft = { text in if draft.isEmpty { draft = text } }
+        runner.onRestoreDraft = { text in
+            if draft.isEmpty { draft = text } else { runner.dispatch(.unsentNotice(text)) }
+        }
     }
 
     /// Start fresh: the hub creates a new plain chat and makes it current for
