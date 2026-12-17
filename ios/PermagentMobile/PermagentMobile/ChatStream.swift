@@ -16,11 +16,28 @@ import Foundation
 
 // ── The transcript's atoms ───────────────────────────────────────────────────
 
-struct ChatBubble: Identifiable {
+struct ChatBubble: Identifiable, Equatable {
+    /// What a bubble is, for the hold rule (see `TurnHold`): `prose` is the
+    /// model's writing; `notice` is something the owner must see at once (an
+    /// approval request, an error, "still working on your last message").
+    enum Kind: Equatable { case prose, notice }
+
     let id = UUID()
     let role: String   // "user" | "assistant"
     var text: String
     var thinking: String = ""
+    var kind: Kind = .prose
+    /// The text written after the last tool call of this bubble's turn: the
+    /// only part that may be the answer while the turn is unfinished. nil =
+    /// not tracked (the whole text is the tail).
+    var tail: String?
+    /// The turn ended without finishing (error, Stop, a lost connection):
+    /// only `tail` is shown, as the desktop does.
+    var released = false
+
+    static func notice(_ text: String) -> ChatBubble {
+        ChatBubble(role: "assistant", text: text, kind: .notice)
+    }
 }
 
 /// One streamed slice of the reply: answer `text`, reasoning `thinking`,
@@ -32,6 +49,9 @@ struct ReplyDelta: Equatable {
     let thinking: String
     let awaitingApproval: AwaitingApproval?
     var segmentBreak: Bool = false
+    /// A tool was requested or answered. Carries no text; it tells the
+    /// accumulator that everything written so far was a note, not the answer.
+    var toolActivity: Bool = false
 }
 
 struct AwaitingApproval: Equatable { let toolName: String; let actionId: String? }
@@ -130,6 +150,11 @@ struct ReplyStreamParser {
     }
 
     private var segmentBreakPending = false
+    /// How many frames of tool activity have been seen. The stream reader
+    /// compares this before and after `consume` to emit a `toolActivity`
+    /// marker, so a note followed by a tool call and then silence is known to
+    /// be a note.
+    private(set) var toolActivityCount = 0
 
     mutating func consume(line: String) -> Outcome {
         guard line.hasPrefix("data: ") else { return .none }
@@ -164,12 +189,13 @@ struct ReplyStreamParser {
                     ))
                     segmentBreakPending = false
                 }
-                if hasToolActivity { segmentBreakPending = true }
+                if hasToolActivity { segmentBreakPending = true; toolActivityCount += 1 }
                 return out
             }
             if m.role == "user",
                m.content.contains(where: { $0.type == "toolResponse" }) {
                 segmentBreakPending = true
+                toolActivityCount += 1
             }
             return .none
         case "Finish":
@@ -195,17 +221,27 @@ struct ReplyStreamParser {
 struct AssistantAccumulator {
     private(set) var text = ""
     private(set) var thinking = ""
+    /// The text written after the last tool call. Everything before it was a
+    /// note introducing a tool; only this part may be the answer.
+    private(set) var tail = ""
     private var textBreakPending = false
     private var thinkingBreakPending = false
 
     mutating func apply(_ delta: ReplyDelta) {
+        if delta.toolActivity {
+            tail = ""
+            textBreakPending = true
+            thinkingBreakPending = true
+        }
         if delta.segmentBreak {
             textBreakPending = true
             thinkingBreakPending = true
+            tail = ""
         }
         if !delta.text.isEmpty {
             if textBreakPending && !text.isEmpty { text += "\n\n" }
             text += delta.text
+            tail += delta.text
             textBreakPending = false
         }
         if !delta.thinking.isEmpty {
@@ -220,6 +256,7 @@ struct AssistantAccumulator {
     mutating func reset() {
         text = ""
         thinking = ""
+        tail = ""
         textBreakPending = false
         thinkingBreakPending = false
     }
@@ -255,18 +292,155 @@ enum ChatTranscript {
     /// blocks within one stored message are distinct segments (the model
     /// spoke, used a tool, spoke again) — joined with a paragraph break,
     /// never glued.
+    ///
+    /// The last assistant bubble of the final turn also carries `tail`: the
+    /// text after the turn's last tool block, which is all a still-running
+    /// turn may show once it is released (see `TurnHold`).
     static func bubbles(from conversation: [StoredMessage]) -> [ChatBubble] {
-        conversation.compactMap { m in
-            guard m.role == "user" || m.role == "assistant" else { return nil }
+        var out: [ChatBubble] = []
+        // The final turn starts at the last user message that carries text
+        // (tool results also ride user-role messages).
+        let turnStart = conversation.lastIndex { m in
+            m.role == "user" && m.content.contains { ($0.text ?? "").isEmpty == false }
+        }
+        var turnTail: [String] = []
+        var lastAssistant: Int?
+        for (i, m) in conversation.enumerated() {
+            let inTurn = turnStart.map { i > $0 } ?? false
+            if inTurn {
+                for block in m.content {
+                    if block.type == "toolRequest" || block.type == "toolResponse"
+                        || block.type == "toolConfirmationRequest" {
+                        turnTail = []
+                    } else if let t = block.text, !t.isEmpty {
+                        turnTail.append(t)
+                    }
+                }
+            }
+            guard m.role == "user" || m.role == "assistant" else { continue }
             let text = m.content.compactMap(\.text)
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
             let thinking = m.content.compactMap(\.thinking)
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
-            guard !text.isEmpty || !thinking.isEmpty else { return nil }
-            return ChatBubble(role: m.role, text: text, thinking: thinking)
+            guard !text.isEmpty || !thinking.isEmpty else { continue }
+            out.append(ChatBubble(role: m.role, text: text, thinking: thinking))
+            if inTurn && m.role == "assistant" { lastAssistant = out.count - 1 }
         }
+        if let k = lastAssistant {
+            for j in out.indices where j > (out.lastIndex { $0.role == "user" } ?? -1) && out[j].role == "assistant" {
+                out[j].tail = ""
+            }
+            out[k].tail = turnTail.joined(separator: "\n\n")
+        }
+        return out
+    }
+
+    /// The stored transcript over what the screen already shows, for the
+    /// least visible change. Equal leading rows keep their identity; and when
+    /// the rows left over say the same thing — the live bubble of a finished
+    /// turn against the stored copy of its segments — the screen keeps what
+    /// it has, so nothing is swapped, flickers or shows twice. nil = no change.
+    static func reconcile(shown: [ChatBubble], stored: [ChatBubble]) -> [ChatBubble]? {
+        let prefix = zip(shown, stored).prefix { old, new in
+            old.role == new.role && old.text == new.text && old.thinking == new.thinking
+                && old.kind == .prose && !old.released
+        }.count
+        if prefix == shown.count && prefix == stored.count { return nil }
+        let oldRest = Array(shown[prefix...])
+        let newRest = Array(stored[prefix...])
+        if !oldRest.isEmpty, !newRest.isEmpty,
+           oldRest.allSatisfy({ $0.role == "assistant" }), newRest.allSatisfy({ $0.role == "assistant" }) {
+            func joined(_ rows: [ChatBubble]) -> String {
+                rows.map(\.text).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let live = joined(oldRest), saved = joined(newRest)
+            if live == saved { return nil }
+            // A released turn shows only its tail; the stored copy still ends with it.
+            if oldRest.allSatisfy(\.released), let t = oldRest.last?.tail,
+               !t.isEmpty, saved.hasSuffix(t.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return nil
+            }
+        }
+        return Array(shown[..<prefix]) + newRest
+    }
+}
+
+// ── The one rule for what a running turn may show ────────────────────────────
+
+/// While a reply is running the client cannot know that streamed text is the
+/// answer: "The scanner isn't running, so I'm starting it now" followed by a
+/// tool call was a note. Showing it, then losing it into the steps, made words
+/// appear and vanish. So while a turn runs NO prose and NO reasoning is shown,
+/// anywhere (chat, Watch relay). Everything is still received and kept; only
+/// what is displayed changes. Same rule as the desktop's `chatHold.ts`.
+///
+///  - Notices (approval requests, errors, busy messages) pass at once.
+///  - Finish: the identity — the whole answer appears in one piece.
+///  - Error, Stop, or a connection lost for `outageLimit`: the text written
+///    after the last tool call appears (`released`/`tail`); earlier notes stay
+///    hidden. A shorter drop shows nothing.
+///  - Voice never reads this: it has its own transport and is untouched.
+///  - Turns before the last user message are never touched.
+enum TurnHold {
+    /// How long a lost connection may last before the tail is released.
+    static let outageLimit: TimeInterval = 20
+
+    enum Mode: Equatable {
+        /// Show no prose from the running turn.
+        case hold
+        /// The outage outlasted the limit: show the text after the last tool call.
+        case tail
+        /// Nothing running (or finished): show everything.
+        case whole
+    }
+
+    static func mode(turnRunning: Bool, lostSince: Date?, now: Date) -> Mode {
+        guard turnRunning else { return .whole }
+        if let lostSince, now.timeIntervalSince(lostSince) >= outageLimit { return .tail }
+        return .hold
+    }
+
+    /// Seconds until a connection lost at `lostSince` releases the tail.
+    static func releaseDelay(lostSince: Date, now: Date) -> TimeInterval {
+        max(0, outageLimit - now.timeIntervalSince(lostSince))
+    }
+
+    /// The bubbles a screen may draw. `showWorking` keeps one empty assistant
+    /// bubble (drawn as the working dots) in place of withheld prose.
+    static func project(_ bubbles: [ChatBubble], mode: Mode, showWorking: Bool = false) -> [ChatBubble] {
+        let turnStart = (bubbles.lastIndex { $0.role == "user" } ?? -1) + 1
+        var out: [ChatBubble] = []
+        var placeholderDone = false
+        for (i, b) in bubbles.enumerated() {
+            guard i >= turnStart, b.role == "assistant", b.kind == .prose else { out.append(b); continue }
+            switch mode {
+            case .hold:
+                if showWorking && !placeholderDone {
+                    placeholderDone = true
+                    var w = b
+                    w.text = ""
+                    w.thinking = ""
+                    out.append(w)
+                }
+            case .tail:
+                var t = b
+                t.text = b.tail ?? b.text
+                if t.text.isEmpty && t.thinking.isEmpty { continue }
+                out.append(t)
+            case .whole:
+                if b.released {
+                    var t = b
+                    t.text = b.tail ?? b.text
+                    if t.text.isEmpty && t.thinking.isEmpty { continue }
+                    out.append(t)
+                } else {
+                    out.append(b)
+                }
+            }
+        }
+        return out
     }
 }
 
