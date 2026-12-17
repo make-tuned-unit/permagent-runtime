@@ -461,7 +461,7 @@ fn voice_heal_stamp() -> i64 {
     now
 }
 
-fn stuck_on_voice_model(session: &crate::session::Session) -> bool {
+pub(crate) fn stuck_on_voice_model(session: &crate::session::Session) -> bool {
     let voice = crate::config::voice_model_from_config();
     let chat = crate::config::role_model_from_config(crate::config::ModelRole::Chat);
     saved_on_voice_model(
@@ -1009,6 +1009,33 @@ mod voice_heal_tests {
             0,
             10
         ));
+    }
+
+    /// The stamp is written once, then read back unchanged.
+    #[test]
+    fn the_heal_stamp_is_written_once_and_then_stable() {
+        let first = super::voice_heal_stamp();
+        assert_ne!(first, i64::MIN, "the stamp must be recorded");
+        assert_eq!(super::voice_heal_stamp(), first);
+    }
+
+    /// Every caller (agent build, /agent/resume, restart) heals through
+    /// `restore_provider_from_session`, ahead of anything built from the stale
+    /// pair.
+    #[test]
+    fn the_heal_runs_inside_restore_provider_from_session() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let source = squash(include_str!("../agents/agent.rs"));
+        let from = source
+            .find("pubasyncfnrestore_provider_from_session(")
+            .unwrap();
+        let body = &source[from..from + 900];
+        let heal = body
+            .find("crate::execution::manager::stuck_on_voice_model(session)")
+            .unwrap();
+        let build = body.find("providers::create(").unwrap_or(usize::MAX);
+        assert!(heal < build);
+        assert!(body.contains("self.update_provider(live,&session.id).await?;"));
     }
 
     /// The heal is wired into the agent build, through the stamped check.
