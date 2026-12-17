@@ -163,7 +163,7 @@ impl EditTools {
         }
 
         let mut access = FileAccess::lock(&path, self.session.as_deref());
-        let bytes = match fs::read(&path) {
+        let bytes = match crate::icloud::read_with_download(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 if error.kind() == std::io::ErrorKind::NotFound {
@@ -246,7 +246,7 @@ impl EditTools {
         // The file already holds exactly these bytes: writing them again
         // changes nothing, so say so instead of reporting a write.
         let existing = if path.is_file() {
-            match fs::read(&path) {
+            match crate::icloud::read_with_download(&path) {
                 Ok(bytes) => Some(bytes),
                 Err(error) => {
                     return CallToolResult::error(vec![Content::text(format!(
@@ -352,7 +352,7 @@ impl EditTools {
         let path = resolve_path(&params.path, working_dir);
 
         let mut access = FileAccess::lock(&path, self.session.as_deref());
-        let content = match fs::read_to_string(&path) {
+        let content = match crate::icloud::read_to_string_with_download(&path) {
             Ok(c) => c,
             Err(error) => {
                 return CallToolResult::error(vec![Content::text(format!(
