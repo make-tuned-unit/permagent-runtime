@@ -106,8 +106,11 @@ fn invalid_params(message: impl Into<String>) -> ErrorData {
 fn read_docx_file(path: &str) -> Result<Docx, ErrorData> {
     // docx-rs inflates every entry without a limit. Read the file once,
     // check those bytes, and parse the same bytes.
-    let file = super::ooxml_guard::read_checked(std::path::Path::new(path))
-        .map_err(|e| docx_error(format!("Refusing to read DOCX file: {}", e)))?;
+    let file = super::ooxml_guard::read_checked(
+        std::path::Path::new(path),
+        super::ooxml_guard::Limits::docx(),
+    )
+    .map_err(|e| docx_error(format!("Refusing to read DOCX file: {}", e)))?;
     read_docx(&file).map_err(|e| docx_error(format!("Failed to parse DOCX file: {}", e)))
 }
 

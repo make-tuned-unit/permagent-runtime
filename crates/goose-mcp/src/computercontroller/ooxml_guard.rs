@@ -2,54 +2,133 @@
 //!
 //! Both formats are zip archives, and the libraries that read them
 //! (`docx-rs`, `umya-spreadsheet`) inflate every entry they touch into memory
-//! with no cap. A file a user downloads or is handed can be a few KiB that
-//! expands to gigabytes. This guard walks the archive with the `zip` crate
-//! first and refuses it if it has too many entries or any entry (or the whole
-//! archive) expands past a generous limit.
+//! with no cap, then build a tree far larger than the XML. A file a user
+//! downloads or is handed can be a few KiB that expands to gigabytes, or a few
+//! MiB of tiny elements that becomes gigabytes of structs. This guard walks the
+//! archive with the `zip` crate first and refuses it if it has too many
+//! entries, if any entry (or the whole archive) expands past a generous limit,
+//! or if its XML holds more elements than a parser can afford.
 //!
 //! Sizes written in the archive are attacker-controlled, so they are only used
 //! to reject early. Every entry is also inflated through a bounded reader and
-//! counted for real; nothing is ever allocated from a declared size.
+//! counted for real; nothing is ever allocated from a declared size. Limits
+//! apply to what an entry contains, never to what it is called: the only
+//! exemption (large media) goes to an entry whose bytes are not XML.
+//!
+//! Memory the parsers use, measured with `/usr/bin/time -l` on a release build
+//! (peak resident set, one process per case; macOS, 2026-12-17):
+//!
+//! | input                                        | per start tag | peak RSS         |
+//! |----------------------------------------------|---------------|------------------|
+//! | docx-rs, `<w:p/>` x 100k / 200k / 400k       | ~2.8 KB       | 0.29 / 0.56 / 1.12 GB |
+//! | docx-rs, `<w:p/>` x 1M / 3M (5 / 17 MiB XML) | ~2.8 KB       | 2.8 / 3.6 GB     |
+//! | docx-rs, `<w:p><w:pPr/></w:p>` x 100k        | ~1.5 KB       | 0.29 GB          |
+//! | docx-rs, `<w:sdt/>` x 100k                   | ~1 KB         | 0.11 GB          |
+//! | docx-rs, `<w:r/>` x 1M inside one paragraph  | ~0.9 KB       | 0.88 GB          |
+//! | docx-rs, `<a/>` (unknown) x 4M               | ~0            | 0.02 GB          |
+//! | umya, 2M `<c r=".."/>` cells                 | ~0.3 KB       | 0.60 GB          |
+//! | umya, 2M `<c><v>n</v></c>` cells (4M tags)   | ~0.15 KB      | 0.63 GB          |
+//! | umya, 1M `<row r=".."/>`                     | ~0.25 KB      | 0.25 GB          |
+//!
+//! So the worst case is an empty paragraph at about 2.8 KB per element start
+//! tag in docx-rs, and about 0.3 KB per start tag in umya. The element caps
+//! below keep the worst accepted file under about 1 GB: 300 000 start tags for
+//! a document (0.84 GB, a document of roughly 1 000 pages has fewer than 100
+//! 000), 3 000 000 for a workbook (0.9 GB).
 
 use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
     pub max_entries: usize,
     pub max_entry_bytes: u64,
-    /// Smaller cap for XML parts (`.xml`, `.rels`), which the parsers load
-    /// whole into a DOM; `reader/docx.rs` uses the same 64 MiB.
+    /// Cap for every entry whose bytes are XML, or which is not media:
+    /// parsers load such parts whole into a DOM. `reader/docx.rs` uses the
+    /// same 64 MiB.
     pub max_xml_bytes: u64,
     pub max_total_bytes: u64,
+    /// Most element start tags (`<name ...>`, not end tags, comments or
+    /// declarations) in the XML of the whole archive.
+    pub max_xml_elements: u64,
 }
 
-impl Default for Limits {
-    fn default() -> Self {
-        // Far above any real office document, far below what exhausts memory.
+impl Limits {
+    /// For `docx-rs`: about 2.8 KB of memory for every start tag at worst.
+    pub(crate) fn docx() -> Self {
         Self {
             max_entries: 20_000,
             max_entry_bytes: 256 * 1024 * 1024,
             max_xml_bytes: 64 * 1024 * 1024,
             max_total_bytes: 1024 * 1024 * 1024,
+            max_xml_elements: 300_000,
+        }
+    }
+
+    /// For `umya-spreadsheet`: about 0.3 KB of memory for every start tag at
+    /// worst.
+    pub(crate) fn xlsx() -> Self {
+        Self {
+            max_xml_elements: 3_000_000,
+            ..Self::docx()
         }
     }
 }
 
-/// Media (images, embedded files) may be large; everything else is read by a
-/// parser, so the smaller cap applies to it whatever its name ends with.
+impl Default for Limits {
+    fn default() -> Self {
+        // The stricter of the two.
+        Self::docx()
+    }
+}
+
+/// Media (images, embedded files) may be large, but only when what is inside
+/// really is not XML. By name this is only a hint; `looks_like_xml` decides.
 /// Detection is by path segment and case-insensitive.
-fn is_media_part(name_raw: &[u8]) -> bool {
+fn is_media_name(name_raw: &[u8]) -> bool {
     let lower = name_raw.to_ascii_lowercase();
     lower.starts_with(b"media/") || lower.windows(7).any(|w| w == b"/media/")
 }
 
-fn entry_limit(name_raw: &[u8], limits: &Limits) -> u64 {
-    if is_media_part(name_raw) {
-        limits.max_entry_bytes
-    } else {
-        limits.max_xml_bytes.min(limits.max_entry_bytes)
+/// Names a zip reader may treat as a folder (zip 9 does; zip 8 follows
+/// different rules but still reads such an entry by its name).
+fn is_folder_name(name_raw: &[u8]) -> bool {
+    matches!(name_raw.last(), Some(b'/' | b'\\'))
+}
+
+/// Does this entry start like XML? A byte-order mark or white space may come
+/// first; UTF-16 text is recognised by its mark.
+fn looks_like_xml(head: &[u8]) -> bool {
+    if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
+        return true;
+    }
+    let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    head.iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b == b'<')
+}
+
+/// Counts element start tags in a stream of chunks.
+#[derive(Default)]
+struct ElementCounter {
+    after_lt: bool,
+    count: u64,
+}
+
+impl ElementCounter {
+    fn feed(&mut self, chunk: &[u8]) {
+        let Some(&first) = chunk.first() else {
+            return;
+        };
+        if self.after_lt && !matches!(first, b'/' | b'?' | b'!') {
+            self.count += 1;
+        }
+        self.count += chunk
+            .windows(2)
+            .filter(|pair| pair[0] == b'<' && !matches!(pair[1], b'/' | b'?' | b'!'))
+            .count() as u64;
+        self.after_lt = chunk.last() == Some(&b'<');
     }
 }
 
@@ -60,11 +139,11 @@ fn entry_limit(name_raw: &[u8], limits: &Limits) -> u64 {
 /// central directory from the one this guard used (a file can carry two), so
 /// the original bytes could be parsed as a different archive from the one
 /// checked. The rebuilt archive has exactly one directory.
-pub(crate) fn read_checked(path: &Path) -> Result<Vec<u8>, String> {
-    read_checked_with(path, Limits::default())
-}
-
-fn read_checked_with(path: &Path, limits: Limits) -> Result<Vec<u8>, String> {
+///
+/// The file is read into memory first so the bytes checked are the bytes
+/// rebuilt even if the file changes meanwhile; the original is dropped as soon
+/// as the rebuild is done.
+pub(crate) fn read_checked(path: &Path, limits: Limits) -> Result<Vec<u8>, String> {
     let file = File::open(path).map_err(|e| format!("could not open file: {e}"))?;
     let mut bytes = Vec::new();
     // The archive itself cannot be bigger than what it may inflate to.
@@ -83,6 +162,15 @@ fn read_checked_with(path: &Path, limits: Limits) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 pub(crate) fn check_ooxml<R: Read + Seek>(reader: R, limits: Limits) -> Result<(), String> {
     check_and_rebuild(reader, limits).map(|_| ())
+}
+
+/// The cap that applies to an entry once its first bytes are known.
+fn content_limit(name_raw: &[u8], head: &[u8], limits: &Limits) -> (u64, bool) {
+    if is_media_name(name_raw) && !looks_like_xml(head) {
+        (limits.max_entry_bytes, false)
+    } else {
+        (limits.max_xml_bytes.min(limits.max_entry_bytes), true)
+    }
 }
 
 /// Check the archive, then copy each checked entry (still compressed) into a
@@ -108,7 +196,8 @@ pub(crate) fn check_and_rebuild<R: Read + Seek>(
         return Err("refusing archive with duplicate entry names".to_string());
     }
 
-    // Pass 1: declared sizes and encryption, without inflating anything.
+    // Pass 1: declared sizes and encryption, without inflating anything. The
+    // name only decides how early a lie is caught; pass 2 measures for real.
     let mut declared_total: u64 = 0;
     for index in 0..archive.len() {
         let entry = archive
@@ -117,7 +206,11 @@ pub(crate) fn check_and_rebuild<R: Read + Seek>(
         if entry.encrypted() {
             return Err(format!("refusing encrypted archive entry {index}"));
         }
-        let cap = entry_limit(entry.name_raw(), &limits);
+        let cap = if is_media_name(entry.name_raw()) {
+            limits.max_entry_bytes
+        } else {
+            limits.max_xml_bytes.min(limits.max_entry_bytes)
+        };
         if entry.size() > cap {
             return Err(format!(
                 "archive entry {index} declares {} bytes (limit {cap})",
@@ -133,22 +226,57 @@ pub(crate) fn check_and_rebuild<R: Read + Seek>(
         }
     }
 
-    // Pass 2: what the entries really inflate to.
+    // Pass 2: what the entries really inflate to. EVERY entry is inflated,
+    // whatever it is called: a name ending in `/` is a folder to zip 9 but an
+    // ordinary file to the zip 8 the parsers use. Folders carry no data.
     let mut actual_total: u64 = 0;
-    for index in 0..archive.len() {
-        let entry = archive
+    let mut elements = ElementCounter::default();
+    let mut folders = vec![false; archive.len()];
+    let mut buf = vec![0u8; 64 * 1024];
+    for (index, is_folder) in folders.iter_mut().enumerate() {
+        let mut entry = archive
             .by_index(index)
             .map_err(|e| format!("unreadable archive entry {index}: {e}"))?;
-        if entry.is_dir() {
-            continue;
+        let folder = entry.is_dir() || is_folder_name(entry.name_raw());
+        let name_raw = entry.name_raw().to_vec();
+        let corrupt = |e: io::Error| format!("corrupt archive entry {index}: {e}");
+        // The first bytes decide how the entry is treated.
+        let mut have = 0;
+        while have < 512 {
+            let n = entry.read(&mut buf[have..]).map_err(corrupt)?;
+            if n == 0 {
+                break;
+            }
+            have += n;
         }
-        let cap = entry_limit(entry.name_raw(), &limits);
-        let copied = io::copy(&mut entry.take(cap + 1), &mut io::sink())
-            .map_err(|e| format!("corrupt archive entry {index}: {e}"))?;
-        if copied > cap {
-            return Err(format!("archive entry {index} inflates past {cap} bytes"));
+        if folder && have > 0 {
+            return Err(format!("refusing folder entry {index} that carries data"));
         }
-        actual_total = actual_total.saturating_add(copied);
+        let (cap, is_xml) = content_limit(&name_raw, &buf[..have], &limits);
+        elements.after_lt = false;
+        let mut seen = have as u64;
+        let mut chunk = have;
+        loop {
+            if seen > cap {
+                return Err(format!("archive entry {index} inflates past {cap} bytes"));
+            }
+            if is_xml {
+                elements.feed(&buf[..chunk]);
+                if elements.count > limits.max_xml_elements {
+                    return Err(format!(
+                        "archive holds more than {} XML elements",
+                        limits.max_xml_elements
+                    ));
+                }
+            }
+            chunk = entry.read(&mut buf).map_err(corrupt)?;
+            if chunk == 0 {
+                break;
+            }
+            seen += chunk as u64;
+        }
+        *is_folder = folder;
+        actual_total = actual_total.saturating_add(seen);
         if actual_total > limits.max_total_bytes {
             return Err(format!(
                 "archive inflates past {} bytes in total",
@@ -157,9 +285,12 @@ pub(crate) fn check_and_rebuild<R: Read + Seek>(
         }
     }
 
-    // Pass 3: rebuild from this view of the archive.
+    // Pass 3: rebuild from this view of the archive, leaving folders out.
     let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-    for index in 0..archive.len() {
+    for (index, folder) in folders.iter().enumerate() {
+        if *folder {
+            continue;
+        }
         let entry = archive
             .by_index_raw(index)
             .map_err(|e| format!("unreadable archive entry {index}: {e}"))?;
@@ -225,6 +356,7 @@ mod tests {
             max_entry_bytes: 1024,
             max_xml_bytes: 512,
             max_total_bytes: 2048,
+            max_xml_elements: 100,
         }
     }
 
@@ -305,8 +437,9 @@ mod tests {
 
     #[test]
     fn the_total_is_bounded_not_just_each_entry() {
-        let entries: Vec<(String, Vec<u8>)> =
-            (0..3).map(|i| (format!("media/f{i}"), vec![0u8; 900])).collect();
+        let entries: Vec<(String, Vec<u8>)> = (0..3)
+            .map(|i| (format!("media/f{i}"), vec![0u8; 900]))
+            .collect();
         let refs: Vec<(&str, Vec<u8>)> = entries
             .iter()
             .map(|(n, d)| (n.as_str(), d.clone()))
@@ -341,7 +474,7 @@ mod tests {
         let path = dir.path().join("ok.docx");
         std::fs::write(&path, &bytes).unwrap();
         // The rebuilt archive holds the same entries with the same contents.
-        let rebuilt = read_checked(&path).unwrap();
+        let rebuilt = read_checked(&path, Limits::default()).unwrap();
         let mut archive = zip::ZipArchive::new(Cursor::new(rebuilt)).unwrap();
         assert_eq!(archive.len(), 1);
         let mut text = String::new();
@@ -353,7 +486,7 @@ mod tests {
         assert_eq!(text, "<a/>");
         let big = dir.path().join("big.bin");
         std::fs::write(&big, vec![0u8; 4096]).unwrap();
-        assert!(read_checked_with(&big, small())
+        assert!(read_checked(&big, small())
             .unwrap_err()
             .contains("larger than"));
     }
@@ -397,9 +530,176 @@ mod tests {
             assert!(check(&bytes, small()).is_err(), "{name} escaped the cap");
         }
         for name in ["word/MEDIA/image1.PNG", "xl/media/x.bin", "media/y.xml"] {
+            // Not XML inside: the media cap applies.
             let bytes = build(&[(name, vec![b'a'; 800])], CompressionMethod::Deflated);
             check(&bytes, small()).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
+    }
+
+    #[test]
+    fn a_media_name_does_not_exempt_xml() {
+        // 800 bytes of XML: over the XML cap, under the media cap.
+        let xml = [b"<w:p/>".as_slice(), &[b' '; 794]].concat();
+        for name in [
+            "word/media/document.xml",
+            "media/document.xml",
+            "word/MEDIA/styles.xml",
+        ] {
+            let bytes = build(&[(name, xml.clone())], CompressionMethod::Deflated);
+            let err = check(&bytes, small()).expect_err(name);
+            assert!(err.contains("inflates"), "{name}: {err}");
+        }
+        // Leading white space, a UTF-8 mark and UTF-16 marks do not hide it.
+        for lead in [
+            b"  \n".to_vec(),
+            vec![0xEF, 0xBB, 0xBF],
+            vec![0xFF, 0xFE],
+            vec![0xFE, 0xFF],
+        ] {
+            let mut data = lead.clone();
+            data.extend_from_slice(&xml);
+            let bytes = build(&[("word/media/x.xml", data)], CompressionMethod::Deflated);
+            assert!(check(&bytes, small()).is_err(), "lead {lead:?}");
+        }
+    }
+
+    #[test]
+    fn xml_with_too_many_elements_is_refused_whatever_it_is_called() {
+        // 150 empty elements in 900 bytes: under every size cap, over the
+        // element cap of 100.
+        let mut limits = small();
+        limits.max_xml_bytes = 1024;
+        let xml = b"<w:p/>".repeat(150);
+        for name in ["word/document.xml", "word/media/document.xml", "x.bin"] {
+            let bytes = build(&[(name, xml.clone())], CompressionMethod::Deflated);
+            let err = check(&bytes, limits).expect_err(name);
+            assert!(err.contains("XML elements"), "{name}: {err}");
+        }
+        // End tags, declarations and comments are not elements.
+        let calm = [
+            b"<?xml version=\"1.0\"?>".to_vec(),
+            b"<!-- c -->".repeat(60),
+            b"<a>".to_vec(),
+            b"</a>".repeat(60),
+        ]
+        .concat();
+        let bytes = build(&[("word/document.xml", calm)], CompressionMethod::Deflated);
+        check(&bytes, limits).unwrap();
+    }
+
+    #[test]
+    fn element_counting_survives_chunk_boundaries() {
+        let mut one = ElementCounter::default();
+        one.feed(b"<a/><b/></c><?d?><!e>");
+        let mut split = ElementCounter::default();
+        for byte in b"<a/><b/></c><?d?><!e>" {
+            split.feed(&[*byte]);
+        }
+        assert_eq!(one.count, 2);
+        assert_eq!(split.count, 2);
+    }
+
+    #[test]
+    fn the_default_limits_are_pinned() {
+        // These numbers come from measured parser memory (see the module
+        // comment). Changing one is a decision about memory, not a tidy-up.
+        assert_eq!(
+            Limits::docx(),
+            Limits {
+                max_entries: 20_000,
+                max_entry_bytes: 256 * 1024 * 1024,
+                max_xml_bytes: 64 * 1024 * 1024,
+                max_total_bytes: 1024 * 1024 * 1024,
+                max_xml_elements: 300_000,
+            }
+        );
+        assert_eq!(
+            Limits::xlsx(),
+            Limits {
+                max_xml_elements: 3_000_000,
+                ..Limits::docx()
+            }
+        );
+        assert_eq!(Limits::default(), Limits::docx());
+    }
+
+    #[test]
+    fn real_documents_stay_far_below_the_element_cap() {
+        // 5 000 paragraphs of ordinary text is a long document.
+        let paragraph = b"<w:p><w:pPr><w:pStyle w:val=\"A\"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>text</w:t></w:r></w:p>";
+        let mut counter = ElementCounter::default();
+        for _ in 0..5_000 {
+            counter.feed(paragraph);
+        }
+        assert!(counter.count < Limits::docx().max_xml_elements / 4);
+    }
+
+    /// A folder-named entry that carries data: to zip 9 a folder, so it was
+    /// never inflated, but zip 8.6 (docx-rs, umya) reads it by name as a file.
+    fn archive_with_folder_named_entry(name: &str, data: &[u8]) -> Vec<u8> {
+        build(
+            &[
+                ("[Content_Types].xml", b"<Types/>".to_vec()),
+                (name, data.to_vec()),
+            ],
+            CompressionMethod::Deflated,
+        )
+    }
+
+    #[test]
+    fn a_folder_named_entry_with_data_is_refused() {
+        for name in ["docProps/custom.xml/", "docProps\\custom.xml\\", "x/"] {
+            // Small enough for every cap: only the folder rule can refuse it.
+            let bytes = archive_with_folder_named_entry(name, b"<a/>");
+            let err = check(&bytes, small()).expect_err(name);
+            assert!(err.contains("folder"), "{name}: {err}");
+            // And a big one is refused too, never inflated unbounded.
+            let bytes = archive_with_folder_named_entry(name, &vec![0u8; 1 << 20]);
+            assert!(check(&bytes, small()).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn folder_entries_are_left_out_of_the_rebuilt_archive() {
+        let bytes = build(
+            &[
+                ("word/", Vec::new()),
+                ("docProps/custom.xml/", Vec::new()),
+                ("word/document.xml", b"<w:document/>".to_vec()),
+            ],
+            CompressionMethod::Stored,
+        );
+        let rebuilt = check_and_rebuild(Cursor::new(&bytes[..]), small()).unwrap();
+        // Read the way docx-rs and umya do, with zip 8.6: nothing is there
+        // under the folder names, so nothing can be inflated through them.
+        let mut parser_view = zip8::ZipArchive::new(Cursor::new(&rebuilt[..])).unwrap();
+        assert_eq!(parser_view.len(), 1);
+        assert!(parser_view.by_name("docProps/custom.xml/").is_err());
+        assert!(parser_view.by_name("word/").is_err());
+        assert!(parser_view.by_name("word/document.xml").is_ok());
+    }
+
+    #[test]
+    fn nothing_the_guard_passes_inflates_past_its_limits_under_zip_8() {
+        // Whatever the guard lets through, read every entry of the rebuilt
+        // archive with zip 8.6 and the limits hold.
+        let limits = small();
+        let bytes = build(
+            &[
+                ("word/document.xml", b"<w:document/>".to_vec()),
+                ("word/media/a.png", vec![7u8; 900]),
+                ("empty/", Vec::new()),
+            ],
+            CompressionMethod::Deflated,
+        );
+        let rebuilt = check_and_rebuild(Cursor::new(&bytes[..]), limits).unwrap();
+        let mut view = zip8::ZipArchive::new(Cursor::new(&rebuilt[..])).unwrap();
+        let mut total = 0;
+        for index in 0..view.len() {
+            let mut entry = view.by_index(index).unwrap();
+            total += io::copy(&mut entry, &mut io::sink()).unwrap();
+        }
+        assert!(total <= limits.max_total_bytes);
     }
 
     /// (local headers + data, central directory) of a single-disk archive
@@ -474,6 +774,10 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_an_error_not_a_panic() {
-        assert!(read_checked(Path::new("/nonexistent/definitely-not-here.docx")).is_err());
+        assert!(read_checked(
+            Path::new("/nonexistent/definitely-not-here.docx"),
+            Limits::default()
+        )
+        .is_err());
     }
 }

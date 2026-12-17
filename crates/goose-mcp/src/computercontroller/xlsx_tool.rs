@@ -35,8 +35,9 @@ impl XlsxTool {
     pub fn new<P: AsRef<Path>>(path: P) -> Result<Self> {
         // umya-spreadsheet inflates every entry without a limit. Read the
         // file once, check those bytes, and parse the same bytes.
-        let bytes = super::ooxml_guard::read_checked(path.as_ref())
-            .map_err(|e| anyhow::anyhow!("Refusing to read Excel file: {e}"))?;
+        let bytes =
+            super::ooxml_guard::read_checked(path.as_ref(), super::ooxml_guard::Limits::xlsx())
+                .map_err(|e| anyhow::anyhow!("Refusing to read Excel file: {e}"))?;
         let workbook =
             umya_spreadsheet::reader::xlsx::read_reader(std::io::Cursor::new(bytes), true)
                 .context("Failed to read Excel file")?;
