@@ -422,6 +422,60 @@ fn default_route_from(
     Some((provider, model))
 }
 
+/// Config key holding when this build first started (unix seconds). Only chats
+/// last changed BEFORE it can have been left on the voice model by an older
+/// build, so the heal never fires for a choice made afterwards.
+const VOICE_HEAL_STAMP_KEY: &str = "voice_heal_stamp";
+
+/// True when the saved provider and model are exactly the voice route, the
+/// chat route is "the session's model" (not set), and the chat was last changed
+/// before this build's first start. Kept this narrow.
+pub fn saved_on_voice_model(
+    saved_provider: Option<&str>,
+    saved_model: Option<&str>,
+    voice: Option<(&str, &str)>,
+    chat_route_configured: bool,
+    updated_at_secs: i64,
+    stamp_secs: i64,
+) -> bool {
+    let Some((voice_provider, voice_model)) = voice else {
+        return false;
+    };
+    !chat_route_configured
+        && updated_at_secs < stamp_secs
+        && saved_provider == Some(voice_provider)
+        && saved_model == Some(voice_model)
+}
+
+/// This build's first-start stamp: read, or written now the first time.
+fn voice_heal_stamp() -> i64 {
+    let config = crate::config::Config::global();
+    if let Ok(stamp) = config.get_param::<i64>(VOICE_HEAL_STAMP_KEY) {
+        return stamp;
+    }
+    let now = chrono::Utc::now().timestamp();
+    if config.set_param(VOICE_HEAL_STAMP_KEY, now).is_err() {
+        // Could not record it: heal nothing rather than heal every start.
+        return i64::MIN;
+    }
+    now
+}
+
+fn stuck_on_voice_model(session: &crate::session::Session) -> bool {
+    let voice = crate::config::voice_model_from_config();
+    let chat = crate::config::role_model_from_config(crate::config::ModelRole::Chat);
+    saved_on_voice_model(
+        session.provider_name.as_deref(),
+        session.model_config.as_ref().map(|m| m.model_name.as_str()),
+        voice
+            .as_ref()
+            .map(|(route, _)| (route.provider.as_str(), route.model.as_str())),
+        chat.route.is_some(),
+        session.updated_at.timestamp(),
+        voice_heal_stamp(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -896,36 +950,6 @@ mod tests {
     }
 }
 
-/// True when the saved provider and model are exactly the voice route and the
-/// chat route is "the session's model" (not set), which is how a chat looked
-/// after a build that saved the voice model into it. Kept this narrow.
-pub fn saved_on_voice_model(
-    saved_provider: Option<&str>,
-    saved_model: Option<&str>,
-    voice: Option<(&str, &str)>,
-    chat_route_configured: bool,
-) -> bool {
-    let Some((voice_provider, voice_model)) = voice else {
-        return false;
-    };
-    !chat_route_configured
-        && saved_provider == Some(voice_provider)
-        && saved_model == Some(voice_model)
-}
-
-fn stuck_on_voice_model(session: &crate::session::Session) -> bool {
-    let voice = crate::config::voice_model_from_config();
-    let chat = crate::config::role_model_from_config(crate::config::ModelRole::Chat);
-    saved_on_voice_model(
-        session.provider_name.as_deref(),
-        session.model_config.as_ref().map(|m| m.model_name.as_str()),
-        voice
-            .as_ref()
-            .map(|(route, _)| (route.provider.as_str(), route.model.as_str())),
-        chat.route.is_some(),
-    )
-}
-
 #[cfg(test)]
 mod voice_heal_tests {
     use super::saved_on_voice_model;
@@ -937,34 +961,66 @@ mod voice_heal_tests {
             Some("custom_anthropic_x"),
             Some("claude-sonnet-5-5"),
             voice,
-            false
+            false,
+            0,
+            10
         ));
         // The owner set a chat route: leave the chat alone.
         assert!(!saved_on_voice_model(
             Some("custom_anthropic_x"),
             Some("claude-sonnet-5-5"),
             voice,
-            true
+            true,
+            0,
+            10
         ));
         // A different model, a different provider, or no voice route.
         assert!(!saved_on_voice_model(
             Some("custom_anthropic_x"),
             Some("claude-opus-5-5"),
             voice,
-            false
+            false,
+            0,
+            10
         ));
         assert!(!saved_on_voice_model(
             Some("anthropic"),
             Some("claude-sonnet-5-5"),
             voice,
-            false
+            false,
+            0,
+            10
         ));
-        assert!(!saved_on_voice_model(None, None, voice, false));
+        assert!(!saved_on_voice_model(None, None, voice, false, 0, 10));
+        // Changed after this build first started: the owner's own choice.
+        assert!(!saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-sonnet-5-5"),
+            voice,
+            false,
+            10,
+            10
+        ));
         assert!(!saved_on_voice_model(
             Some("custom_anthropic_x"),
             Some("claude-sonnet-5-5"),
             None,
-            false
+            false,
+            0,
+            10
         ));
+    }
+
+    /// The heal is wired into the agent build, through the stamped check.
+    #[test]
+    fn the_agent_build_heals_through_the_stamped_check() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let source = squash(include_str!("manager.rs"));
+        let cut = source.find("modvoice_heal_tests").unwrap();
+        let production = &source[..cut];
+        assert!(production.contains("ifstuck_on_voice_model(&session){"));
+        assert!(production.contains("session.updated_at.timestamp(),voice_heal_stamp(),"));
+        // Healing skips the restore from the session, never writes to it.
+        assert_eq!(production.matches("fnvoice_heal_stamp()").count(), 1);
     }
 }
