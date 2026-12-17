@@ -2216,6 +2216,7 @@ impl AppPerceptionClient {
     /// [`crate::analytics_explain`] for the method and the freshness rules.
     async fn handle_explain_change(
         &self,
+        session_id: &str,
         arguments: Option<JsonObject>,
     ) -> std::result::Result<CallToolResult, String> {
         let args: crate::analytics_explain::ExplainChangeArgs = arguments
@@ -2233,9 +2234,23 @@ impl AppPerceptionClient {
             .await
             .map_err(|e| format!("Could not open the local app database: {e}"))?;
         let project = resolve_project(&pool, args.project.trim()).await?;
+        // A pull wakes the site's database, so only an owner who is present in
+        // chat or voice may trigger one; subagents, schedules and background
+        // sessions read the cache. Unknown session: no pull.
+        let may_pull = match self
+            .context
+            .session_manager
+            .get_session(session_id, false)
+            .await
+        {
+            Ok(session) => session.session_type.is_interactive(),
+            Err(_) => false,
+        };
         let ctx = crate::analytics_explain::ExplainContext {
             now: chrono::Utc::now(),
             instant: std::time::Instant::now(),
+            tz: *chrono::Local::now().offset(),
+            may_pull,
             service: crate::analytics_explain::global_drain_service(),
             gate: crate::analytics_explain::global_gate(),
             drain_wait: crate::analytics_explain::DRAIN_WAIT,
@@ -2313,26 +2328,30 @@ impl AppPerceptionClient {
              from the user's own first-party analytics on this machine. Use it for any question \
              about traffic, visitors, pageviews, signups or conversions, and for \"why did X drop\", \
              \"why is X up\" or \"what changed\". It refreshes stale data itself (a pull is \
-             capped at once per five minutes per project), finds the day the level shifted, \
-             compares the 7 days before with the days after, and reports the daily series, the \
-             change and when it started, the biggest movers by source (search engines, direct, \
+             capped at once per 15 minutes per project, and only on a live owner turn), compares the \
+             last 7 complete local days with the 7 before (and 28 with 28), says whether the change \
+             is outside normal week-to-week variation or there is too little data to call it, \
+             and reports the 14-day daily series, today so far against the same hours last week, \
+             and the biggest movers by source (search engines, direct, \
              social, AI assistants, other sites, campaigns), site section, country and page, \
              and whether bots moved too. Humans only; bots are reported separately. Read-only; \
              about 1.5 KB of plain text, safe to read aloud. Do NOT say analytics are \
              unavailable or search memory for traffic notes before calling this. \
              `project` is a name, slug or id. `metric` is pageviews (default), visitors, or an \
-             exact event name such as signup. Give the four period dates (UTC, YYYY-MM-DD) only \
-             when the user names the periods to compare. For plain totals or top pages over a \
+             exact event name such as signup. It shows where traffic changed, not why; say so. \
+             For plain totals or top pages over a \
              window use observe_app surface analytics instead."
                 .to_string(),
             schema::<crate::analytics_explain::ExplainChangeArgs>(),
         );
         tool.annotations = Some(rmcp::model::ToolAnnotations::from_raw(
             Some("Explain a traffic change".to_string()),
+            // Read-only: a pull only fills the local cache, nothing user-visible
+            // changes. Open world: it can call the site's relay.
             Some(true),
             Some(false),
             Some(true),
-            Some(false),
+            Some(true),
         ));
         tool
     }
@@ -2406,14 +2425,16 @@ impl McpClientTrait for AppPerceptionClient {
 
     async fn call_tool(
         &self,
-        _ctx: &ToolCallContext,
+        ctx: &ToolCallContext,
         name: &str,
         arguments: Option<JsonObject>,
         _cancel_token: CancellationToken,
     ) -> std::result::Result<CallToolResult, Error> {
         let result = match name {
             "observe_app" => self.handle_observe(arguments).await,
-            "analytics_explain_change" => self.handle_explain_change(arguments).await,
+            "analytics_explain_change" => {
+                self.handle_explain_change(&ctx.session_id, arguments).await
+            }
             _ => Err(format!("Unknown tool: {name}")),
         };
         match result {

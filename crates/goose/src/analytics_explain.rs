@@ -1,30 +1,31 @@
 //! "How is traffic, and why did it change?" from the local analytics store.
 //!
-//! One read-only call that does what an analyst would do by hand: find the day
-//! the level of human traffic shifted, compare the days before and after, and
-//! say which source, site section, country and page carried the change. The
-//! answer is plain compact text (about 1.5 KB) so it works in chat and aloud.
+//! One read-only call that gives an owner the facts an analyst would pull by
+//! hand: the last 7 complete days against the 7 before (and 28 against 28),
+//! a 14-day table with weekday names, the biggest movers by source, section,
+//! country and page, today against the same hours last week, and the bot
+//! trend. It also makes a calibrated call on whether the 7-day change is
+//! outside normal week-to-week variation, and says "too little data" instead
+//! of guessing when it cannot. It never names a "start date": it does not
+//! know why traffic moved, and says so.
 //!
-//! Cost shape. Human rows are read through the `(project_id, is_bot,
-//! created_at)` index range once, for the last 35 days, and aggregated in Rust
-//! (a scan per breakdown would multiply the table lookups that reading `kind`
-//! needs). Bots are counted separately from the index alone. Both reads take
-//! the shared analytics read permit, so this never starves the Grow panel.
+//! Honest horizon. Data arrives by a pull from the site's relay, and a pull
+//! can stop early (a page cap, an error). So "complete through" is the newest
+//! stored human event, or the last pull's time only when the relay's newest id
+//! equals our cursor. A day that contains the horizon is partial and is never
+//! counted as complete. Days are the Mac's local days, and the answer says so.
 //!
-//! Freshness. Data arrives by a once-a-day drain (see the daemon's
-//! `analytics_drain`), which keeps the site's own database awake only when
-//! asked. So when the stored data is older than 15 minutes this asks the
-//! daemon for one pull first, waits up to 20 s, and answers from what is
-//! stored if the pull fails. A project is never pulled more than once per five
-//! minutes by this tool. The goose crate cannot reach the daemon directly, so
-//! the pull goes through [`AnalyticsDrainService`], registered at start-up.
+//! Cost. A model-driven pull wakes the site's database, so it only happens on
+//! an interactive owner turn (chat or voice), at most once per project per 15
+//! minutes whatever happened last time, and never when a Refresh or the daily
+//! pass ran within 15 minutes. Reads take the shared analytics read permit.
 //!
 //! Output carries counts only: no visitor hashes, IPs, referrer URLs or rows.
 
 use crate::app_views::analytics_read_permits;
 use crate::projects::{self, Project};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Timelike, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, NaiveDate, NaiveDateTime, Utc};
 use futures::TryStreamExt;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -34,31 +35,31 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Stored data older than this is refreshed before answering.
+/// Stored data older than this is refreshed before answering, and a project is
+/// never pulled by this tool more often than this (the Refresh limiter's span).
 pub const STALE_AFTER: ChronoDuration = ChronoDuration::minutes(15);
+pub const DRAIN_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 /// How long one tool call waits for a pull.
 pub const DRAIN_WAIT: Duration = Duration::from_secs(20);
-/// At most one tool-triggered pull per project in this window.
-pub const DRAIN_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 /// Most text the answer may hold.
 pub const MAX_OUTPUT_BYTES: usize = 1500;
-/// Longest the reads may take, the wait for a permit included.
-const READ_LIMIT: Duration = Duration::from_secs(30);
 
-/// Days the change point is searched over, and days of history kept before
-/// them so the earliest candidates still have a full comparison week.
-const DETECT_DAYS: i64 = 28;
-const BEFORE_DAYS: i64 = 7;
-const SCAN_DAYS: i64 = DETECT_DAYS + BEFORE_DAYS;
-/// Longest explicit period or span the tool will scan.
-const MAX_SPAN_DAYS: i64 = 120;
+/// Days shown, and the windows compared (7 against 7; 28 against 28).
+const TABLE_DAYS: usize = 14;
+const HISTORY_DAYS: usize = 70;
+/// A change must beat this many standard deviations of past week-over-week
+/// changes (calibrated against a simulation, see the tests) and 10 %.
+const NOISE_SD_MULT: f64 = 2.5;
+/// Fewer events than this in a week: too little data to call.
+const MIN_WEEK_EVENTS: f64 = 50.0;
+const MIN_HISTORY_PAIRS: usize = 4;
 /// Distinct pages tracked; the rest fold into "(other pages)".
 const MAX_PAGE_KEYS: usize = 20_000;
 
 // ── The daemon hook ─────────────────────────────────────────────────────────
 
 /// The one daemon capability this tool needs: pull a project's relay now.
-/// `Ok(None)` means there is nothing to pull (no relay configured).
+/// `Ok(None)` means nothing was pulled (no key, or the egress guard refused).
 #[async_trait]
 pub trait AnalyticsDrainService: Send + Sync {
     async fn drain(&self, pool: Pool<Sqlite>, project: Project) -> Result<Option<usize>, String>;
@@ -82,9 +83,8 @@ pub struct DrainGate {
 }
 
 impl DrainGate {
-    /// True when `project_id` may be pulled at `now`; records the attempt.
-    /// The attempt is stamped when it starts, so a pull that times out (and
-    /// keeps running in the background) still holds the cooldown.
+    /// True when `project_id` may be pulled at `now`; records the attempt
+    /// whatever its outcome, so a failure is not retried inside the window.
     pub fn claim(&self, project_id: &str, now: Instant) -> bool {
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(prev) = last.get(project_id) {
@@ -108,22 +108,11 @@ pub fn global_gate() -> &'static DrainGate {
 pub struct ExplainChangeArgs {
     /// Project name, slug or id.
     pub project: String,
-    /// What to count: "pageviews" (default; human visitors only, bots excluded),
-    /// "visitors" (distinct people per day), or the exact name of a tracked
-    /// event such as "signup".
+    /// What to count: "pageviews" (default; human visitors only, bots
+    /// excluded), "visitors" (distinct people per day), or the exact name of
+    /// a tracked event such as "signup".
     #[serde(default)]
     pub metric: Option<String>,
-    /// Optional explicit comparison, as UTC dates YYYY-MM-DD, both ends
-    /// inclusive. Give all four or none. With none, the change day is detected
-    /// from the last 28 days.
-    #[serde(default)]
-    pub before_start: Option<String>,
-    #[serde(default)]
-    pub before_end: Option<String>,
-    #[serde(default)]
-    pub after_start: Option<String>,
-    #[serde(default)]
-    pub after_end: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,8 +136,15 @@ impl Metric {
     fn label(&self) -> String {
         match self {
             Metric::Pageviews => "human pageviews".to_string(),
-            Metric::Visitors => "human visitors".to_string(),
+            Metric::Visitors => "human visitors per day".to_string(),
             Metric::Event(name) => format!("\"{}\" events", clean(name, 40)),
+        }
+    }
+
+    fn kind_name(&self) -> (&'static str, Option<&str>) {
+        match self {
+            Metric::Pageviews | Metric::Visitors => ("pageview", None),
+            Metric::Event(name) => ("event", Some(name.as_str())),
         }
     }
 }
@@ -159,23 +155,23 @@ impl Metric {
 pub struct ExplainContext<'a> {
     pub now: DateTime<Utc>,
     pub instant: Instant,
+    /// The Mac's UTC offset: days are local days.
+    pub tz: FixedOffset,
     pub service: Option<Arc<dyn AnalyticsDrainService>>,
     pub gate: &'a DrainGate,
     pub drain_wait: Duration,
+    /// True only on an interactive owner turn (chat or voice).
+    pub may_pull: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Freshness {
     /// The last pull was recent enough; nothing was asked.
     Recent,
-    /// This call pulled and it worked.
-    Pulled,
-    /// No relay is configured, so there is nothing to refresh.
-    NoRelay,
-    /// A pull by this tool already ran in the last five minutes.
-    CoolingDown,
-    /// No daemon service here (a headless process).
-    Unavailable,
+    /// This call pulled `n` events.
+    Pulled(usize),
+    /// Nothing was refreshed, and why.
+    NotRefreshed(&'static str),
     Failed,
     TimedOut,
 }
@@ -184,21 +180,34 @@ fn drain_cfg(project: &Project) -> Option<&serde_json::Value> {
     project.metadata_json.get("first_party_analytics")
 }
 
+fn cfg_str<'a>(project: &'a Project, snake: &str, camel: &str) -> Option<&'a str> {
+    let c = drain_cfg(project)?;
+    c.get(camel).or_else(|| c.get(snake))?.as_str()
+}
+
 fn has_relay(project: &Project) -> bool {
-    drain_cfg(project)
-        .and_then(|c| c.get("drain_url").or_else(|| c.get("drainUrl")))
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| !s.trim().is_empty())
+    cfg_str(project, "drain_url", "drainUrl").is_some_and(|s| !s.trim().is_empty())
 }
 
 fn last_drain_at(project: &Project) -> Option<DateTime<Utc>> {
-    let raw = drain_cfg(project)?
-        .get("last_drain_at")
-        .or_else(|| drain_cfg(project)?.get("lastDrainAt"))?
-        .as_str()?;
-    DateTime::parse_from_rfc3339(raw)
+    DateTime::parse_from_rfc3339(cfg_str(project, "last_drain_at", "lastDrainAt")?)
         .ok()
         .map(|d| d.with_timezone(&Utc))
+}
+
+/// Events the relay holds that this hub has not pulled yet, when both ids are
+/// known; the same arithmetic as the Grow panel's drain lag.
+fn drain_lag(project: &Project) -> Option<i64> {
+    let latest: i64 = cfg_str(project, "relay_latest_id", "relayLatestId")?
+        .parse()
+        .ok()?;
+    let cursor: i64 = cfg_str(project, "cursor", "cursor")?.parse().ok()?;
+    Some((latest - cursor).max(0))
+}
+
+fn last_error(project: &Project) -> Option<String> {
+    let e = cfg_str(project, "last_error", "lastError")?.trim();
+    (!e.is_empty()).then(|| clean(e, 80))
 }
 
 /// Pull first when the last pull is stale. Returns the project as it is after
@@ -209,18 +218,34 @@ async fn refresh(
     ctx: &ExplainContext<'_>,
 ) -> (Project, Freshness) {
     if !has_relay(&project) {
-        return (project, Freshness::NoRelay);
+        return (project, Freshness::NotRefreshed("no relay is configured"));
     }
-    let fresh_enough = last_drain_at(&project).is_some_and(|t| ctx.now - t <= STALE_AFTER);
-    if fresh_enough {
+    if last_drain_at(&project).is_some_and(|t| ctx.now - t <= STALE_AFTER) {
         return (project, Freshness::Recent);
     }
+    if !ctx.may_pull {
+        return (
+            project,
+            Freshness::NotRefreshed("a refresh only starts from an owner chat or voice turn"),
+        );
+    }
     let Some(service) = ctx.service.clone() else {
-        return (project, Freshness::Unavailable);
+        return (
+            project,
+            Freshness::NotRefreshed("no daemon service is available here"),
+        );
     };
     if !ctx.gate.claim(&project.id, ctx.instant) {
-        return (project, Freshness::CoolingDown);
+        return (
+            project,
+            Freshness::NotRefreshed("a refresh was already started in the last 15 min"),
+        );
     }
+    tracing::info!(
+        target: "analytics_explain",
+        project = %project.name,
+        "pulling analytics: stored data older than 15 min, owner asked about traffic"
+    );
     // Run it detached: when the wait runs out the pull carries on and still
     // saves its cursor, instead of being dropped half-way and redone.
     let handle = {
@@ -229,7 +254,10 @@ async fn refresh(
         tokio::spawn(async move { service.drain(pool, project).await })
     };
     let outcome = match tokio::time::timeout(ctx.drain_wait, handle).await {
-        Ok(Ok(Ok(_))) => Freshness::Pulled,
+        Ok(Ok(Ok(Some(n)))) => Freshness::Pulled(n),
+        Ok(Ok(Ok(None))) => {
+            Freshness::NotRefreshed("the relay has no key or the network guard refused it")
+        }
         Ok(_) => Freshness::Failed,
         Err(_) => Freshness::TimedOut,
     };
@@ -405,17 +433,17 @@ fn path_and_section(raw: &str) -> (String, String) {
     (clean(&p, 48), clean(&section, 24))
 }
 
-// ── The scan ────────────────────────────────────────────────────────────────
+// ── The reads ───────────────────────────────────────────────────────────────
 
 const DIM_SOURCE: usize = 0;
 const DIM_SECTION: usize = 1;
 const DIM_COUNTRY: usize = 2;
 const DIM_PAGE: usize = 3;
-const DIM_NAMES: [&str; 4] = ["Source", "Section", "Country", "Pages"];
+const DIM_NAMES: [&str; 4] = ["Sources", "Sections", "Countries", "Pages"];
 
-/// Human rows of one kind in a time range. The `is_bot = 0` equality plus the
-/// range is what the `(project_id, is_bot, created_at)` index serves; `kind`
-/// is filtered after it. A test pins the plan.
+/// Human rows of one kind in a time range, the kind filtered in SQL. The
+/// `is_bot = 0` equality plus the range is what the `(project_id, is_bot,
+/// created_at)` index serves. A test pins the plan.
 const SCAN_SQL: &str =
     "SELECT created_at, path, referrer, utm_source, utm_medium, country, visitor_hash \
      FROM analytics_events \
@@ -425,17 +453,44 @@ const SCAN_SQL_NAMED: &str =
     "SELECT created_at, path, referrer, utm_source, utm_medium, country, visitor_hash \
      FROM analytics_events \
      WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
-       AND kind = ?4 AND name = ?5 COLLATE NOCASE";
+       AND kind = ?4 AND name = ?5";
+/// Counts per UTC hour, for the older history (no row leaves the database).
+const HOURLY_SQL: &str = "SELECT substr(created_at, 1, 13), COUNT(*) FROM analytics_events \
+     WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
+       AND kind = ?4 GROUP BY 1";
+const HOURLY_SQL_NAMED: &str = "SELECT substr(created_at, 1, 13), COUNT(*) FROM analytics_events \
+     WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
+       AND kind = ?4 AND name = ?5 GROUP BY 1";
+/// Bot events per UTC hour, from the covering index alone.
+const BOT_SQL: &str = "SELECT substr(created_at, 1, 13), COUNT(*) FROM analytics_events \
+     WHERE project_id = ?1 AND is_bot = 1 AND created_at >= ?2 AND created_at < ?3 GROUP BY 1";
 
-struct Scan {
-    total: Vec<u32>,
-    dims: [HashMap<String, Vec<u32>>; 4],
-    bots: Vec<u32>,
-    rows: u64,
+struct RawRow {
+    created: String,
+    path: String,
+    referrer: Option<String>,
+    utm_source: Option<String>,
+    utm_medium: Option<String>,
+    country: Option<String>,
+    visitor: String,
 }
 
-fn iso_start(d: NaiveDate) -> String {
-    format!("{}T00:00:00", d.format("%Y-%m-%d"))
+struct Agg {
+    total: Vec<u32>,
+    dims: [HashMap<String, Vec<u32>>; 4],
+}
+
+fn naive_midnight(d: NaiveDate) -> NaiveDateTime {
+    d.and_hms_opt(0, 0, 0).expect("midnight exists")
+}
+
+/// The UTC instant a local day starts.
+fn local_midnight_utc(d: NaiveDate, tz: FixedOffset) -> DateTime<Utc> {
+    (naive_midnight(d) - ChronoDuration::seconds(tz.local_minus_utc() as i64)).and_utc()
+}
+
+fn iso(t: DateTime<Utc>) -> String {
+    t.format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
 fn visitor_key(dim: usize, key: &str, day: usize, visitor: &str) -> u64 {
@@ -444,92 +499,50 @@ fn visitor_key(dim: usize, key: &str, day: usize, visitor: &str) -> u64 {
     h.finish()
 }
 
-fn metric_sql(metric: &Metric) -> (&'static str, Option<&str>) {
-    match metric {
-        Metric::Pageviews | Metric::Visitors => ("pageview", None),
-        Metric::Event(name) => ("event", Some(name.as_str())),
-    }
-}
-
-/// Human rows for `[start, start + days)` and bot events per day, one pass each.
-async fn scan(
-    pool: &Pool<Sqlite>,
-    project: &Project,
-    metric: &Metric,
-    start: NaiveDate,
-    days: usize,
-) -> Result<Scan, String> {
-    let end = start + ChronoDuration::days(days as i64);
-    let (lo, hi) = (iso_start(start), iso_start(end));
-    let (kind, name) = metric_sql(metric);
-    let own = own_host(project);
-    let mut out = Scan {
+/// Group the rows into per-day counts by local day, per dimension. Runs on a
+/// blocking thread: it is CPU work over up to a few hundred thousand rows.
+fn aggregate(
+    rows: Vec<RawRow>,
+    first: NaiveDate,
+    tz: FixedOffset,
+    distinct: bool,
+    own: Option<String>,
+) -> Agg {
+    let days = TABLE_DAYS;
+    let mut out = Agg {
         total: vec![0; days],
         dims: Default::default(),
-        bots: vec![0; days],
-        rows: 0,
     };
-    let sql = if name.is_some() {
-        SCAN_SQL_NAMED
-    } else {
-        SCAN_SQL
-    };
-    let mut q = sqlx::query(sql)
-        .bind(&project.id)
-        .bind(&lo)
-        .bind(&hi)
-        .bind(kind);
-    if let Some(n) = name {
-        q = q.bind(n);
-    }
-    let distinct = *metric == Metric::Visitors;
     let mut seen: HashSet<u64> = HashSet::new();
-    let mut last_day: (String, usize) = (String::new(), 0);
-    let mut rows = q.fetch(pool);
-    while let Some(row) = rows.try_next().await.map_err(|e| e.to_string())? {
-        let created: String = row.try_get(0).map_err(|e| e.to_string())?;
-        let Some(prefix) = created.get(..10) else {
+    for r in rows {
+        // `created_at` is ISO 8601 with Z or an offset; the local day comes from
+        // the instant, not from the text.
+        let Ok(t) = DateTime::parse_from_rfc3339(&r.created) else {
             continue;
         };
-        let day = if last_day.0 == prefix {
-            last_day.1
-        } else {
-            let Ok(d) = NaiveDate::parse_from_str(prefix, "%Y-%m-%d") else {
-                continue;
-            };
-            let idx = (d - start).num_days();
-            if idx < 0 || idx as usize >= days {
-                continue;
-            }
-            last_day = (prefix.to_string(), idx as usize);
-            idx as usize
-        };
-        let path: Option<String> = row.try_get(1).ok();
-        let referrer: Option<String> = row.try_get(2).ok().flatten();
-        let utm_source: Option<String> = row.try_get(3).ok().flatten();
-        let utm_medium: Option<String> = row.try_get(4).ok().flatten();
-        let country: Option<String> = row.try_get(5).ok().flatten();
-        let visitor: Option<String> = row.try_get(6).ok().flatten();
-        let visitor = visitor.unwrap_or_default();
-        out.rows += 1;
-
-        let (page, section) = path_and_section(path.as_deref().unwrap_or("/"));
+        let idx = (t.with_timezone(&tz).date_naive() - first).num_days();
+        if !(0..days as i64).contains(&idx) {
+            continue;
+        }
+        let day = idx as usize;
+        let (page, section) = path_and_section(&r.path);
         let group = GROUPS[source_group(
-            referrer.as_deref(),
-            utm_source.as_deref(),
-            utm_medium.as_deref(),
+            r.referrer.as_deref(),
+            r.utm_source.as_deref(),
+            r.utm_medium.as_deref(),
             own.as_deref(),
         )]
         .to_string();
-        let country = country
+        let country = r
+            .country
             .map(|c| clean(&c, 3).to_ascii_uppercase())
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| "unknown".to_string());
-
-        let counted = |dim: usize, key: &str, seen: &mut HashSet<u64>| -> bool {
-            !distinct || (!visitor.is_empty() && seen.insert(visitor_key(dim, key, day, &visitor)))
+        let mut counted = |dim: usize, key: &str| -> bool {
+            !distinct
+                || (!r.visitor.is_empty() && seen.insert(visitor_key(dim, key, day, &r.visitor)))
         };
-        if counted(4, "", &mut seen) {
+        if counted(4, "") {
             out.total[day] += 1;
         }
         for (dim, key) in [
@@ -538,7 +551,7 @@ async fn scan(
             (DIM_COUNTRY, country),
             (DIM_PAGE, page),
         ] {
-            if !counted(dim, &key, &mut seen) {
+            if !counted(dim, &key) {
                 continue;
             }
             let map = &mut out.dims[dim];
@@ -550,60 +563,130 @@ async fn scan(
             map.entry(key).or_insert_with(|| vec![0; days])[day] += 1;
         }
     }
-    drop(rows);
+    out
+}
 
-    // Bots: every kind, straight off the covering index.
-    let bot_rows = sqlx::query(
-        "SELECT substr(created_at, 1, 10), COUNT(*) FROM analytics_events \
-         WHERE project_id = ?1 AND is_bot = 1 AND created_at >= ?2 AND created_at < ?3 \
-         GROUP BY 1",
-    )
-    .bind(&project.id)
-    .bind(&lo)
-    .bind(&hi)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    for row in bot_rows {
-        let d: String = row.try_get(0).map_err(|e| e.to_string())?;
-        let n: i64 = row.try_get(1).map_err(|e| e.to_string())?;
-        if let Ok(d) = NaiveDate::parse_from_str(&d, "%Y-%m-%d") {
-            let idx = (d - start).num_days();
-            if (0..days as i64).contains(&idx) {
-                out.bots[idx as usize] = n.max(0) as u32;
-            }
-        }
+async fn fetch_rows(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    metric: &Metric,
+    lo: DateTime<Utc>,
+    hi: DateTime<Utc>,
+) -> Result<Vec<RawRow>, String> {
+    let (kind, name) = metric.kind_name();
+    let sql = if name.is_some() {
+        SCAN_SQL_NAMED
+    } else {
+        SCAN_SQL
+    };
+    // A day of margin each side: stored text with a non-UTC offset sorts as
+    // its own clock, and the exact local day is decided per row afterwards.
+    let (lo, hi) = (
+        iso(lo - ChronoDuration::days(1)),
+        iso(hi + ChronoDuration::days(1)),
+    );
+    let q = sqlx::query(sql)
+        .bind(project_id)
+        .bind(&lo)
+        .bind(&hi)
+        .bind(kind);
+    let mut rows = match name {
+        Some(n) => q.bind(n).fetch(pool),
+        None => q.fetch(pool),
+    };
+    let mut out = Vec::new();
+    while let Some(row) = rows.try_next().await.map_err(|e| e.to_string())? {
+        out.push(RawRow {
+            created: row.try_get(0).map_err(|e| e.to_string())?,
+            path: row
+                .try_get::<Option<String>, _>(1)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "/".into()),
+            referrer: row.try_get(2).ok().flatten(),
+            utm_source: row.try_get(3).ok().flatten(),
+            utm_medium: row.try_get(4).ok().flatten(),
+            country: row.try_get(5).ok().flatten(),
+            visitor: row
+                .try_get::<Option<String>, _>(6)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        });
     }
     Ok(out)
 }
 
-/// What the partial day holds so far, for the pace line.
-async fn partial_count(
-    pool: &Pool<Sqlite>,
-    project: &Project,
-    metric: &Metric,
-    day: NaiveDate,
-) -> Option<i64> {
-    let (kind, name) = metric_sql(metric);
-    let distinct = *metric == Metric::Visitors;
-    let select = if distinct {
-        "COUNT(DISTINCT visitor_hash)"
-    } else {
-        "COUNT(*)"
-    };
-    let sql = format!(
-        "SELECT {select} FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 \
-         AND created_at >= ?2 AND created_at < ?3 AND kind = ?4{}",
-        if name.is_some() {
-            " AND name = ?5 COLLATE NOCASE"
-        } else {
-            ""
+/// UTC-hour counts folded into local days of `[first, first + days)`.
+fn fold_hours(
+    rows: Vec<(String, i64)>,
+    first: NaiveDate,
+    days: usize,
+    tz: FixedOffset,
+) -> Vec<u32> {
+    let mut out = vec![0u32; days];
+    for (hour, n) in rows {
+        let Ok(t) = NaiveDateTime::parse_from_str(&format!("{hour}:00:00"), "%Y-%m-%dT%H:%M:%S")
+        else {
+            continue;
+        };
+        let local = t.and_utc().with_timezone(&tz).date_naive();
+        let idx = (local - first).num_days();
+        if (0..days as i64).contains(&idx) {
+            out[idx as usize] = out[idx as usize].saturating_add(n.max(0) as u32);
         }
-    );
-    let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-        .bind(&project.id)
-        .bind(iso_start(day))
-        .bind(iso_start(day + ChronoDuration::days(1)))
+    }
+    out
+}
+
+async fn hourly(
+    pool: &Pool<Sqlite>,
+    sql: &str,
+    project_id: &str,
+    lo: DateTime<Utc>,
+    hi: DateTime<Utc>,
+    kind: &str,
+    name: Option<&str>,
+) -> Result<Vec<(String, i64)>, String> {
+    let (lo, hi) = (iso(lo), iso(hi));
+    let q = sqlx::query(sql).bind(project_id).bind(&lo).bind(&hi);
+    let rows = if sql == BOT_SQL {
+        q.fetch_all(pool).await
+    } else {
+        let q = q.bind(kind);
+        match name {
+            Some(n) => q.bind(n).fetch_all(pool).await,
+            None => q.fetch_all(pool).await,
+        }
+    }
+    .map_err(|e| e.to_string())?;
+    rows.iter()
+        .map(|r| {
+            Ok((
+                r.try_get::<String, _>(0).map_err(|e| e.to_string())?,
+                r.try_get::<i64, _>(1).map_err(|e| e.to_string())?,
+            ))
+        })
+        .collect()
+}
+
+async fn count_between(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    metric: &Metric,
+    lo: DateTime<Utc>,
+    hi: DateTime<Utc>,
+) -> Option<i64> {
+    let (kind, name) = metric.kind_name();
+    let sql = match (*metric == Metric::Visitors, name.is_some()) {
+        (true, _) => "SELECT COUNT(DISTINCT visitor_hash) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at <= ?3 AND kind = ?4",
+        (false, false) => "SELECT COUNT(*) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at <= ?3 AND kind = ?4",
+        (false, true) => "SELECT COUNT(*) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at <= ?3 AND kind = ?4 AND name = ?5",
+    };
+    let mut q = sqlx::query_scalar::<_, i64>(sql)
+        .bind(project_id)
+        .bind(iso(lo))
+        .bind(iso(hi))
         .bind(kind);
     if let Some(n) = name {
         q = q.bind(n);
@@ -611,8 +694,8 @@ async fn partial_count(
     q.fetch_one(pool).await.ok()
 }
 
-/// Newest stored human event time.
-async fn data_through(pool: &Pool<Sqlite>, project_id: &str) -> Option<DateTime<Utc>> {
+/// Newest stored human event.
+async fn newest_event(pool: &Pool<Sqlite>, project_id: &str) -> Option<DateTime<Utc>> {
     let raw: Option<String> = sqlx::query_scalar(
         "SELECT MAX(created_at) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0",
     )
@@ -626,120 +709,130 @@ async fn data_through(pool: &Pool<Sqlite>, project_id: &str) -> Option<DateTime<
         .map(|d| d.with_timezone(&Utc))
 }
 
-// ── Change detection ────────────────────────────────────────────────────────
+/// The event names actually present, for a metric that matched nothing.
+async fn present_event_names(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    since: DateTime<Utc>,
+) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT name FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 \
+         AND kind = 'event' AND name IS NOT NULL GROUP BY name ORDER BY COUNT(*) DESC LIMIT 8",
+    )
+    .bind(project_id)
+    .bind(iso(since))
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|n| clean(&n, 30))
+    .collect()
+}
 
-/// Index of the first "after" day that best splits `vals` into two flat
-/// levels (least squared error), with at least `min_before` days before and
-/// `min_after` after it.
-pub fn detect_change_point(vals: &[f64], min_before: usize, min_after: usize) -> Option<usize> {
-    let n = vals.len();
-    if n < min_before + min_after {
-        return None;
-    }
-    let sse = |s: &[f64]| -> f64 {
-        let m = s.iter().sum::<f64>() / s.len() as f64;
-        s.iter().map(|v| (v - m) * (v - m)).sum()
-    };
-    (min_before..=n - min_after)
-        .map(|k| (k, sse(&vals[..k]) + sse(&vals[k..])))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(k, _)| k)
+// ── The call ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Call {
+    /// Beyond normal week-to-week variation.
+    Outside,
+    Within,
+    TooLittle,
 }
 
 fn mean(s: &[f64]) -> f64 {
-    if s.is_empty() {
-        0.0
-    } else {
-        s.iter().sum::<f64>() / s.len() as f64
-    }
+    s.iter().sum::<f64>() / s.len().max(1) as f64
 }
 
-fn std_dev(s: &[f64]) -> f64 {
+fn sd(s: &[f64]) -> f64 {
     let m = mean(s);
     (s.iter().map(|v| (v - m) * (v - m)).sum::<f64>() / s.len().max(1) as f64).sqrt()
 }
 
-/// A shift counts only when it clears both 10 % of the old level and 1.5
-/// standard deviations of the week before it; otherwise it is ordinary noise.
-fn is_clear_shift(before: &[f64], after: &[f64]) -> bool {
-    let (b, a) = (mean(before), mean(after));
-    let delta = (a - b).abs();
-    b > 0.0 && delta >= 0.10 * b && delta >= 1.5 * std_dev(before)
+/// Is the last week different from the week before, beyond what this series'
+/// own weeks do? `daily` is oldest first and ends on the last complete day.
+///
+/// Rule (calibrated in the tests): |change| must beat max(10 %, 2.5 x the sd
+/// of up to 8 earlier week-over-week % changes) AND a Poisson |z| >= 3 on the
+/// two weekly counts. Fewer than 4 earlier pairs, or a week under 50 events,
+/// is "too little data".
+pub fn assess(daily: &[f64]) -> Call {
+    let mut padded = vec![0.0; HISTORY_DAYS.saturating_sub(daily.len())];
+    padded.extend_from_slice(daily);
+    let d = &padded[padded.len() - HISTORY_DAYS..];
+    let week = |i: usize| -> f64 {
+        d[HISTORY_DAYS - 7 * (i + 1)..HISTORY_DAYS - 7 * i]
+            .iter()
+            .sum()
+    };
+    let (a, b) = (week(0), week(1));
+    let pcts: Vec<f64> = (1..9)
+        .filter(|i| week(*i) > 0.0 && week(i + 1) > 0.0)
+        .map(|i| (week(i) - week(i + 1)) / week(i + 1))
+        .collect();
+    if pcts.len() < MIN_HISTORY_PAIRS || a < MIN_WEEK_EVENTS || b < MIN_WEEK_EVENTS {
+        return Call::TooLittle;
+    }
+    let change = (a - b) / b;
+    let z = (a - b).abs() / (a + b).sqrt();
+    if change.abs() > f64::max(0.10, NOISE_SD_MULT * sd(&pcts)) && z >= 3.0 {
+        Call::Outside
+    } else {
+        Call::Within
+    }
 }
 
 // ── Report ──────────────────────────────────────────────────────────────────
 
 struct Mover {
     key: String,
-    before: f64,
-    after: f64,
+    before: u32,
+    after: u32,
 }
 
 struct Report {
     project_name: String,
     metric: String,
-    /// Complete days, oldest first, ending the day before the partial one.
-    series_start: NaiveDate,
-    series: Vec<u32>,
-    change_day: Option<NaiveDate>,
-    explicit: bool,
-    steady: bool,
-    before_days: usize,
-    after_days: usize,
-    before_avg: f64,
-    after_avg: f64,
-    movers: [Vec<Mover>; 4],
-    bot_before: f64,
-    bot_after: f64,
-    partial: Option<(NaiveDate, f64, i64)>,
-    through: Option<DateTime<Utc>>,
+    tz: FixedOffset,
+    horizon: Option<DateTime<Utc>>,
+    behind: Option<i64>,
+    last_error: Option<String>,
     freshness: Freshness,
     age: Option<ChronoDuration>,
+    days: Vec<(NaiveDate, u32)>,
+    week_a: u32,
+    week_b: u32,
+    month: Option<(u64, u64)>,
+    call: Call,
+    movers: [Vec<Mover>; 4],
+    bots: (u32, u32),
+    /// (local time label, weekday label, today so far, same hours last week)
+    today: Option<(String, String, i64, i64)>,
     caveats: Vec<String>,
     as_of: DateTime<Utc>,
 }
 
-fn avg_range(v: &[u32], r: &std::ops::Range<usize>) -> f64 {
-    if r.is_empty() {
-        return 0.0;
-    }
-    v[r.clone()].iter().map(|x| *x as f64).sum::<f64>() / r.len() as f64
-}
-
-fn movers_for(
-    map: &HashMap<String, Vec<u32>>,
-    before: &std::ops::Range<usize>,
-    after: &std::ops::Range<usize>,
-    keep: usize,
-) -> Vec<Mover> {
+fn movers_for(map: &HashMap<String, Vec<u32>>, keep: usize) -> Vec<Mover> {
+    let sum = |v: &[u32]| v.iter().sum::<u32>();
     let mut all: Vec<Mover> = map
         .iter()
         .map(|(k, v)| Mover {
             key: k.clone(),
-            before: avg_range(v, before),
-            after: avg_range(v, after),
+            before: sum(&v[..7]),
+            after: sum(&v[7..]),
         })
-        .filter(|m| m.before > 0.0 || m.after > 0.0)
+        .filter(|m| m.before > 0 || m.after > 0)
         .collect();
     all.sort_by(|a, b| {
-        (b.after - b.before)
+        (b.after as i64 - b.before as i64)
             .abs()
-            .total_cmp(&(a.after - a.before).abs())
+            .cmp(&(a.after as i64 - a.before as i64).abs())
             .then_with(|| a.key.cmp(&b.key))
     });
     all.truncate(keep);
     all
 }
 
-fn parse_date(label: &str, raw: &Option<String>) -> Result<NaiveDate, String> {
-    let raw = raw.as_deref().ok_or(
-        "Give all four period dates (before_start, before_end, after_start, after_end) or none.",
-    )?;
-    NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d")
-        .map_err(|_| format!("{label} must be a date like 2026-12-01 (UTC)."))
-}
-
-/// Answer for one project. `project_ref` has already been resolved to `project`.
+/// Answer for one project. `project` has already been resolved.
 pub async fn explain_change(
     pool: &Pool<Sqlite>,
     project: Project,
@@ -747,288 +840,197 @@ pub async fn explain_change(
     ctx: &ExplainContext<'_>,
 ) -> Result<String, String> {
     let metric = Metric::parse(args.metric.as_deref());
-    let explicit = [
-        &args.before_start,
-        &args.before_end,
-        &args.after_start,
-        &args.after_end,
-    ]
-    .iter()
-    .any(|v| v.is_some());
-    let periods = if explicit {
-        let p = (
-            parse_date("before_start", &args.before_start)?,
-            parse_date("before_end", &args.before_end)?,
-            parse_date("after_start", &args.after_start)?,
-            parse_date("after_end", &args.after_end)?,
-        );
-        if p.0 > p.1 || p.2 > p.3 {
-            return Err("A period's start must not be after its end.".into());
-        }
-        if (p.1 - p.0).num_days() >= MAX_SPAN_DAYS || (p.3 - p.2).num_days() >= MAX_SPAN_DAYS {
-            return Err(format!(
-                "Each period may span at most {MAX_SPAN_DAYS} days."
-            ));
-        }
-        Some(p)
-    } else {
-        None
-    };
-
     let (project, freshness) = refresh(pool, project, ctx).await;
-
-    // Everything that reads the events table shares one permit with the Grow panel.
+    // Shares the two read permits with the Grow panel; waits for one rather
+    // than giving up, bounded by the shared analytics read limit.
     let work = async {
         let _permit = analytics_read_permits()
             .acquire()
             .await
             .map_err(|e| e.to_string())?;
-        build_report(pool, &project, &metric, periods, freshness, ctx).await
+        build_report(pool, &project, &metric, freshness, ctx).await
     };
-    let report = match tokio::time::timeout(READ_LIMIT, work).await {
-        Ok(r) => r?,
-        Err(_) => {
-            return Err("The analytics store was too busy to answer; try again shortly.".into())
-        }
-    };
-    Ok(render(&report))
+    match tokio::time::timeout(crate::app_views::ANALYTICS_READ_LIMIT, work).await {
+        Ok(r) => Ok(render(&r?)),
+        Err(_) => Err("The analytics store was too busy to answer; try again shortly.".into()),
+    }
 }
 
 async fn build_report(
     pool: &Pool<Sqlite>,
     project: &Project,
     metric: &Metric,
-    periods: Option<(NaiveDate, NaiveDate, NaiveDate, NaiveDate)>,
     freshness: Freshness,
     ctx: &ExplainContext<'_>,
 ) -> Result<Report, String> {
-    let through = data_through(pool, &project.id).await;
+    let tz = ctx.tz;
+    let newest = newest_event(pool, &project.id).await;
+    let lag = drain_lag(project);
     let drained = last_drain_at(project);
-    // Events up to this moment are all in the store (the pull saw everything
-    // the relay held when it ran), so it is the honest end of the data.
-    let covered = [through, drained]
-        .into_iter()
-        .flatten()
-        .max()
-        .map(|t| t.min(ctx.now));
-    let mut caveats: Vec<String> = Vec::new();
-    let Some(covered) = covered else {
-        return Ok(empty_report(
-            project,
-            metric,
-            freshness,
-            "no human traffic is stored for this project yet",
-        ));
+    // The horizon: everything up to here is stored. The newest stored event is
+    // always safe. The last pull's time counts only when the relay's newest id
+    // equals our cursor (a pull that stopped at a page cap stamps its time too).
+    let horizon = match (lag, drained, newest) {
+        (Some(0), Some(d), n) => Some(n.map_or(d, |n| n.max(d)).min(ctx.now)),
+        (_, _, n) => n,
     };
-    let partial_day = covered.date_naive();
-    let last_complete = partial_day - ChronoDuration::days(1);
-
-    // The span to read.
-    let (scan_start, scan_end) = match periods {
-        Some((bs, be, as_, ae)) => (bs.min(as_), be.max(ae).min(last_complete)),
-        None => (
-            last_complete - ChronoDuration::days(SCAN_DAYS - 1),
-            last_complete,
-        ),
-    };
-    if (scan_end - scan_start).num_days() >= 150 {
-        return Err(
-            "Those two periods are too far apart; keep them within 150 days of each other.".into(),
-        );
-    }
-    if scan_end < scan_start {
-        return Ok(empty_report(
-            project,
-            metric,
-            freshness,
-            "no complete day of data in the requested periods",
-        ));
-    }
-    let days = ((scan_end - scan_start).num_days() + 1) as usize;
-    let data = scan(pool, project, metric, scan_start, days).await?;
-    let partial_total = partial_count(pool, project, metric, partial_day).await;
-
-    let idx = |d: NaiveDate| ((d - scan_start).num_days()).clamp(0, days as i64 - 1) as usize;
-    let totals: Vec<f64> = data.total.iter().map(|v| *v as f64).collect();
-
-    let (before, after, change_day, steady) = if let Some((bs, be, as_, ae)) = periods {
-        if ae > last_complete {
-            caveats.push(format!(
-                "the after period was cut at {} (the last complete day)",
-                last_complete.format("%Y-%m-%d")
-            ));
-        }
-        let ae = ae.min(last_complete);
-        if as_ > ae {
-            return Err(format!(
-                "The after period starts after the last complete day of data ({}).",
-                last_complete.format("%Y-%m-%d")
-            ));
-        }
-        (
-            idx(bs)..idx(be) + 1,
-            idx(as_)..idx(ae) + 1,
-            Some(as_),
-            false,
-        )
-    } else {
-        // Days before the first recorded one are "no collector yet", not a
-        // drop from zero, so the search starts at the first day with data.
-        let off = (SCAN_DAYS - DETECT_DAYS) as usize;
-        let first = totals.iter().position(|v| *v > 0.0).unwrap_or(0);
-        let off = off.max(first).min(totals.len());
-        let cp = detect_change_point(&totals[off..], 3, 2).map(|k| k + off);
-        match cp {
-            Some(k) => {
-                let b0 = k.saturating_sub(BEFORE_DAYS as usize).max(first);
-                let (b, a) = (&totals[b0..k], &totals[k..]);
-                if is_clear_shift(b, a) {
-                    (
-                        b0..k,
-                        k..totals.len(),
-                        Some(scan_start + ChronoDuration::days(k as i64)),
-                        false,
-                    )
-                } else {
-                    // No step: compare the latest week with the one before it.
-                    let n = totals.len();
-                    (n - 14..n - 7, n - 7..n, None, true)
-                }
-            }
-            None => {
-                let n = totals.len();
-                if n >= 14 {
-                    (n - 14..n - 7, n - 7..n, None, true)
-                } else {
-                    (0..n / 2, n / 2..n, None, true)
-                }
-            }
-        }
-    };
-
-    let before_avg = avg_range(&data.total, &before);
-    let after_avg = avg_range(&data.total, &after);
-    let movers = [
-        movers_for(&data.dims[DIM_SOURCE], &before, &after, 4),
-        movers_for(&data.dims[DIM_SECTION], &before, &after, 4),
-        movers_for(&data.dims[DIM_COUNTRY], &before, &after, 4),
-        movers_for(&data.dims[DIM_PAGE], &before, &after, 4),
-    ];
-
-    // Series: the last 28 complete days (or the whole explicit span).
-    let shown = (DETECT_DAYS as usize).min(days);
-    let series_start = scan_start + ChronoDuration::days((days - shown) as i64);
-    let series = data.total[days - shown..].to_vec();
-
-    // Honest caveats.
-    let observed_days = data.total.iter().filter(|v| **v > 0).count();
-    if observed_days < 14 && periods.is_none() {
-        caveats.push(format!(
-            "only {observed_days} days of data are stored, so this is a rough read"
-        ));
-    }
-    if before_avg < 30.0 && after_avg < 30.0 && data.rows > 0 {
-        caveats.push("small numbers, so day-to-day swings are large".into());
-    }
-    if after.len() < 7 && !steady {
-        caveats.push(format!(
-            "only {} day{} since the change; weekday mix may differ",
-            after.len(),
-            if after.len() == 1 { "" } else { "s" }
-        ));
-    }
-    if data.rows == 0 {
-        if let Metric::Event(name) = metric {
-            caveats.push(format!(
-                "no human events named \"{}\" in this range; names must match exactly",
-                clean(name, 40)
-            ));
-        }
-    }
-    // The partial day: scaled by hours covered, or left out when too early.
-    let hours = covered.time().num_seconds_from_midnight() as f64 / 3600.0;
-    let partial = match partial_total {
-        Some(n) if hours >= 3.0 && n > 0 => {
-            let pace = n as f64 * 24.0 / hours;
-            Some((partial_day, pace, n))
-        }
-        _ => None,
-    };
-    let stale_day = partial_day < ctx.now.date_naive();
-    if stale_day {
-        caveats.push(format!(
-            "stored data stops at {} UTC; that day and later are left out, not counted as zero",
-            covered.format("%Y-%m-%d %H:%M")
-        ));
-    } else if partial.is_none() {
-        caveats.push(if hours < 3.0 {
-            "today is too early to read and is left out".to_string()
-        } else {
-            "today has no counts yet and is left out".to_string()
-        });
-    }
-
-    let bot_before = avg_range(&data.bots, &before);
-    let bot_after = avg_range(&data.bots, &after);
-
-    Ok(Report {
+    let mut report = Report {
         project_name: project.name.clone(),
         metric: metric.label(),
-        series_start,
-        series,
-        change_day,
-        explicit: periods.is_some(),
-        steady,
-        before_days: before.len(),
-        after_days: after.len(),
-        before_avg,
-        after_avg,
-        movers,
-        bot_before,
-        bot_after,
-        partial: partial.filter(|_| !stale_day),
-        through,
+        tz,
+        horizon,
+        behind: lag.filter(|l| *l > 0),
+        last_error: last_error(project),
         freshness,
         age: drained.map(|t| ctx.now - t),
-        caveats,
-        as_of: ctx.now,
-    })
-}
-
-fn empty_report(project: &Project, metric: &Metric, freshness: Freshness, why: &str) -> Report {
-    Report {
-        project_name: project.name.clone(),
-        metric: metric.label(),
-        series_start: Utc::now().date_naive(),
-        series: Vec::new(),
-        change_day: None,
-        explicit: false,
-        steady: true,
-        before_days: 0,
-        after_days: 0,
-        before_avg: 0.0,
-        after_avg: 0.0,
+        days: Vec::new(),
+        week_a: 0,
+        week_b: 0,
+        month: None,
+        call: Call::TooLittle,
         movers: Default::default(),
-        bot_before: 0.0,
-        bot_after: 0.0,
-        partial: None,
-        through: None,
-        freshness,
-        age: None,
-        caveats: vec![why.to_string()],
-        as_of: Utc::now(),
+        bots: (0, 0),
+        today: None,
+        caveats: Vec::new(),
+        as_of: ctx.now,
+    };
+    let Some(horizon) = horizon else {
+        report
+            .caveats
+            .push("no human traffic is stored for this project yet".into());
+        return Ok(report);
+    };
+    // The day holding the horizon is partial; the complete days end before it.
+    let partial_day = horizon.with_timezone(&tz).date_naive();
+    let last_complete = partial_day - ChronoDuration::days(1);
+    let first_table = last_complete - ChronoDuration::days(TABLE_DAYS as i64 - 1);
+    let first_history = last_complete - ChronoDuration::days(HISTORY_DAYS as i64 - 1);
+    let table_lo = local_midnight_utc(first_table, tz);
+    let table_hi = local_midnight_utc(partial_day, tz);
+
+    let rows = fetch_rows(pool, &project.id, metric, table_lo, table_hi).await?;
+    let distinct = *metric == Metric::Visitors;
+    let own = own_host(project);
+    let agg = tokio::task::spawn_blocking(move || aggregate(rows, first_table, tz, distinct, own))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Older history by UTC hour, folded into local days. Visitors cannot be
+    // summed across hours, so they get no history (and no call).
+    let mut daily = vec![0u32; HISTORY_DAYS - TABLE_DAYS];
+    let has_history = !distinct;
+    if has_history {
+        let (kind, name) = metric.kind_name();
+        let sql = if name.is_some() {
+            HOURLY_SQL_NAMED
+        } else {
+            HOURLY_SQL
+        };
+        let hours = hourly(
+            pool,
+            sql,
+            &project.id,
+            local_midnight_utc(first_history, tz),
+            table_lo,
+            kind,
+            name,
+        )
+        .await?;
+        daily = fold_hours(hours, first_history, HISTORY_DAYS - TABLE_DAYS, tz);
     }
+    daily.extend_from_slice(&agg.total);
+    let series: Vec<f64> = daily.iter().map(|v| *v as f64).collect();
+
+    report.days = (0..TABLE_DAYS)
+        .map(|i| (first_table + ChronoDuration::days(i as i64), agg.total[i]))
+        .collect();
+    report.week_b = agg.total[..7].iter().sum();
+    report.week_a = agg.total[7..].iter().sum();
+    report.call = if has_history {
+        assess(&series)
+    } else {
+        Call::TooLittle
+    };
+    if daily.iter().filter(|v| **v > 0).count() >= 56 {
+        let tail = |r: std::ops::Range<usize>| series[r].iter().sum::<f64>() as u64;
+        let n = series.len();
+        report.month = Some((tail(n - 56..n - 28), tail(n - 28..n)));
+    }
+    report.movers = [
+        movers_for(&agg.dims[DIM_SOURCE], 3),
+        movers_for(&agg.dims[DIM_SECTION], 3),
+        movers_for(&agg.dims[DIM_COUNTRY], 3),
+        movers_for(&agg.dims[DIM_PAGE], 4),
+    ];
+
+    // Bots, from the index alone.
+    let bots = hourly(pool, BOT_SQL, &project.id, table_lo, table_hi, "", None).await?;
+    let bot_days = fold_hours(bots, first_table, TABLE_DAYS, tz);
+    report.bots = (bot_days[..7].iter().sum(), bot_days[7..].iter().sum());
+
+    // Today so far, against the same hours on the same weekday last week.
+    let (cut_h, cut_m) = {
+        let l = horizon.with_timezone(&tz);
+        (l.format("%H").to_string(), l.format("%M").to_string())
+    };
+    if let (Some(now_n), Some(then_n)) = (
+        count_between(
+            pool,
+            &project.id,
+            metric,
+            local_midnight_utc(partial_day, tz),
+            horizon,
+        )
+        .await,
+        count_between(
+            pool,
+            &project.id,
+            metric,
+            local_midnight_utc(partial_day - ChronoDuration::days(7), tz),
+            horizon - ChronoDuration::days(7),
+        )
+        .await,
+    ) {
+        report.today = Some((
+            format!("{cut_h}:{cut_m}"),
+            partial_day.format("%A").to_string(),
+            now_n,
+            then_n,
+        ));
+    }
+
+    // Stated unknowns.
+    let zero_days = report.days.iter().filter(|(_, n)| *n == 0).count();
+    if zero_days > 0 {
+        report.caveats.push(format!(
+            "{zero_days} of the last {TABLE_DAYS} days had no events, so the collector may have been down (newest event {})",
+            newest.map_or("unknown".into(), |n| n.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string())
+        ));
+    }
+    if agg.total.iter().all(|v| *v == 0) {
+        if let Metric::Event(name) = metric {
+            let present =
+                present_event_names(pool, &project.id, table_lo - ChronoDuration::days(30)).await;
+            report.caveats.push(format!(
+                "no events named \"{}\" (names match exactly); names present: {}",
+                clean(name, 40),
+                if present.is_empty() {
+                    "none".to_string()
+                } else {
+                    present.join(", ")
+                }
+            ));
+        }
+    }
+    if report.call == Call::TooLittle {
+        report
+            .caveats
+            .push("too little history or volume for a firm call".into());
+    }
+    Ok(report)
 }
 
 // ── Rendering ───────────────────────────────────────────────────────────────
-
-fn num(v: f64) -> String {
-    if v >= 10.0 || (v - v.round()).abs() < 0.05 {
-        format!("{}", v.round() as i64)
-    } else {
-        format!("{v:.1}")
-    }
-}
 
 fn pct(before: f64, after: f64) -> String {
     if before <= 0.0 {
@@ -1056,22 +1058,27 @@ fn age_text(age: ChronoDuration) -> String {
 }
 
 fn freshness_text(r: &Report) -> String {
-    let age = r.age.map(age_text);
-    let stored = || match &age {
-        Some(a) => format!("stored data was last refreshed {a}"),
-        None => "the age of the stored data is unknown".to_string(),
+    let stored = match r.age {
+        Some(a) => format!("last pull {}", age_text(a)),
+        None => "last pull time unknown".to_string(),
     };
-    match r.freshness {
-        Freshness::Pulled => "refreshed just now".into(),
-        Freshness::Recent => format!("refreshed {}", age.unwrap_or_else(|| "recently".into())),
-        Freshness::NoRelay => "no relay to refresh, stored events only".into(),
-        Freshness::CoolingDown => {
-            format!("not refreshed, asked within the last 5 min; {}", stored())
-        }
-        Freshness::Unavailable => format!("could not refresh here; {}", stored()),
-        Freshness::Failed => format!("refresh failed; {}", stored()),
-        Freshness::TimedOut => format!("refresh timed out; {}", stored()),
+    match &r.freshness {
+        Freshness::Pulled(n) => format!("refreshed just now ({n} events pulled)"),
+        Freshness::Recent => format!("not refreshed, the {stored} is recent"),
+        Freshness::NotRefreshed(why) => format!("not refreshed: {why}; {stored}"),
+        Freshness::Failed => format!("refresh failed; {stored}"),
+        Freshness::TimedOut => format!("refresh timed out and may still finish; {stored}"),
     }
+}
+
+fn tz_label(tz: FixedOffset) -> String {
+    let s = tz.local_minus_utc();
+    format!(
+        "UTC{}{:02}:{:02}",
+        if s < 0 { "-" } else { "+" },
+        s.abs() / 3600,
+        s.abs() % 3600 / 60
+    )
 }
 
 /// One answer under `MAX_OUTPUT_BYTES`: drop optional rows whole, then shrink
@@ -1100,137 +1107,104 @@ fn render(r: &Report) -> String {
 }
 
 fn render_with(r: &Report, top: usize, with_country: bool, with_pages: bool) -> String {
-    let mut out = String::new();
-    let up = r.after_avg >= r.before_avg;
-    let fmt_day = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
-
-    if r.series.is_empty() {
-        out.push_str(&format!(
-            "{}: no {} found.\n",
-            clean(&r.project_name, 40),
-            r.metric
-        ));
-    } else if r.steady {
-        out.push_str(&format!(
-            "{}: {} are steady, no clear step change. Last {} days {}/day vs the {} before {}/day ({}).\n",
-            clean(&r.project_name, 40),
-            r.metric,
-            r.after_days,
-            num(r.after_avg),
-            r.before_days,
-            num(r.before_avg),
-            pct(r.before_avg, r.after_avg)
-        ));
-    } else {
-        let when = r.change_day.map(fmt_day).unwrap_or_default();
-        let verb = if up { "rose" } else { "fell" };
-        let how = if r.explicit {
-            format!("From {when}")
-        } else {
-            format!("{} started {when}", if up { "Growth" } else { "The drop" })
-        };
-        out.push_str(&format!(
-            "{}: {} {} {}. {how}: {}/day before ({}d), {}/day after ({}d), {}/day.\n",
-            clean(&r.project_name, 40),
-            r.metric,
-            verb,
-            pct(r.before_avg, r.after_avg).trim_start_matches(['+', '-']),
-            num(r.before_avg),
-            r.before_days,
-            num(r.after_avg),
-            r.after_days,
-            {
-                let d = r.after_avg - r.before_avg;
-                format!("{}{}", if d >= 0.0 { "+" } else { "-" }, num(d.abs()))
-            },
-        ));
-    }
-
-    if !r.series.is_empty() {
-        let vals: Vec<String> = r.series.iter().map(|v| v.to_string()).collect();
-        out.push_str(&format!(
-            "Daily from {}: {}\n",
-            r.series_start.format("%m-%d"),
-            vals.join(" ")
-        ));
-        if let Some((day, pace, n)) = r.partial {
-            out.push_str(&format!(
-                "Today ({}) so far {n}, pace about {}/day.\n",
-                day.format("%m-%d"),
-                num(pace)
-            ));
-        }
-    }
-
-    let delta = r.after_avg - r.before_avg;
-    if r.before_avg > 0.0 || r.after_avg > 0.0 {
-        let dims: Vec<usize> = [
-            Some(DIM_SOURCE),
-            Some(DIM_SECTION),
-            with_country.then_some(DIM_COUNTRY),
-            with_pages.then_some(DIM_PAGE),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        for d in dims {
-            let items: Vec<String> = r.movers[d]
-                .iter()
-                .take(top)
-                .map(|m| {
-                    let share = if delta.abs() >= 1.0 {
-                        format!(
-                            ", {}% of change",
-                            ((m.after - m.before) / delta * 100.0).round() as i64
-                        )
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        "{} {}->{} ({}{}{})",
-                        m.key,
-                        num(m.before),
-                        num(m.after),
-                        if m.after >= m.before { "+" } else { "-" },
-                        num((m.after - m.before).abs()),
-                        share
-                    )
-                })
-                .collect();
-            if !items.is_empty() {
-                out.push_str(&format!("{}: {}\n", DIM_NAMES[d], items.join("; ")));
+    let local = |t: DateTime<Utc>| {
+        t.with_timezone(&r.tz)
+            .format("%a %Y-%m-%d %H:%M")
+            .to_string()
+    };
+    let mut out = format!(
+        "{}: {}. Days are local time ({}).",
+        clean(&r.project_name, 40),
+        r.metric,
+        tz_label(r.tz)
+    );
+    match r.horizon {
+        Some(h) => {
+            out.push_str(&format!(" Complete through {}", local(h)));
+            if let Some(n) = r.behind {
+                out.push_str(&format!(", {n} events not yet pulled"));
             }
+            out.push_str(".\n");
         }
-        if r.bot_before > 0.0 || r.bot_after > 0.0 {
-            let trend = if r.bot_before <= 0.0 {
-                "appeared".to_string()
-            } else {
-                let p = (r.bot_after - r.bot_before) / r.bot_before * 100.0;
-                if p.abs() < 10.0 {
-                    "steady".to_string()
-                } else if p < 0.0 {
-                    format!("fell {}%", p.abs().round() as i64)
-                } else {
-                    format!("rose {}%", p.round() as i64)
-                }
-            };
+        None => {
+            out.push_str("\nNo human events stored.\n");
+        }
+    }
+    if r.days.is_empty() {
+        out.push_str(&format!("As of {}; {}.", local(r.as_of), freshness_text(r)));
+        if !r.caveats.is_empty() {
+            out.push_str(&format!("\nCaveats: {}.", r.caveats.join("; ")));
+        }
+        return out;
+    }
+    let call = match r.call {
+        Call::Outside => "outside normal variation",
+        Call::Within => "within normal variation",
+        Call::TooLittle => "too little data to call it",
+    };
+    out.push_str(&format!(
+        "Last 7 complete days {} vs the 7 before {} ({}): {call}.",
+        r.week_a,
+        r.week_b,
+        pct(r.week_b as f64, r.week_a as f64)
+    ));
+    if let Some((b, a)) = r.month {
+        out.push_str(&format!(
+            " 28 days {a} vs the 28 before {b} ({}).",
+            pct(b as f64, a as f64)
+        ));
+    }
+    out.push('\n');
+    let table: Vec<String> = r
+        .days
+        .iter()
+        .map(|(d, n)| format!("{} {n}", d.format("%a %m-%d")))
+        .collect();
+    out.push_str(&format!("Daily: {}\n", table.join(", ")));
+    if let Some((time, weekday, now_n, then_n)) = &r.today {
+        out.push_str(&format!(
+            "Today so far (to {time}, partial) {now_n} vs {then_n} by the same time last {weekday} ({}).\n",
+            pct(*then_n as f64, *now_n as f64)
+        ));
+    }
+    let dims: Vec<usize> = [
+        Some(DIM_SOURCE),
+        Some(DIM_SECTION),
+        with_country.then_some(DIM_COUNTRY),
+        with_pages.then_some(DIM_PAGE),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut any = false;
+    for d in dims {
+        let items: Vec<String> = r.movers[d]
+            .iter()
+            .take(top)
+            .map(|m| format!("{} {}->{}", m.key, m.before, m.after))
+            .collect();
+        if !items.is_empty() {
+            any = true;
             out.push_str(&format!(
-                "Bots (not in the numbers above): {}->{} events/day, {trend}.\n",
-                num(r.bot_before),
-                num(r.bot_after)
+                "{} (7 before -> last 7): {}\n",
+                DIM_NAMES[d],
+                items.join("; ")
             ));
         }
     }
-
-    let through = r
-        .through
-        .map(|t| format!("; newest event {}", t.format("%Y-%m-%d %H:%MZ")))
-        .unwrap_or_default();
-    out.push_str(&format!(
-        "As of {}; {}{through}.",
-        r.as_of.format("%Y-%m-%d %H:%MZ"),
-        freshness_text(r)
-    ));
+    if any {
+        out.push_str("These show where it changed, not why.\n");
+    }
+    if r.bots.0 > 0 || r.bots.1 > 0 {
+        out.push_str(&format!(
+            "Bots, not counted above: {}->{} events.\n",
+            r.bots.0, r.bots.1
+        ));
+    }
+    out.push_str(&format!("As of {}; {}.", local(r.as_of), freshness_text(r)));
+    if let Some(e) = &r.last_error {
+        out.push_str(&format!("\nLast pull error: {e}."));
+    }
     if !r.caveats.is_empty() {
         out.push_str(&format!("\nCaveats: {}.", r.caveats.join("; ")));
     }
@@ -1260,11 +1234,40 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    async fn project(
-        pool: &Pool<Sqlite>,
-        name: &str,
-        relay_last: Option<DateTime<Utc>>,
-    ) -> Project {
+    fn date(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[derive(Clone, Default)]
+    struct Meta {
+        last_drain: Option<DateTime<Utc>>,
+        /// (cursor, relay latest id)
+        ids: Option<(i64, i64)>,
+        error: Option<&'static str>,
+    }
+
+    async fn set_meta(pool: &Pool<Sqlite>, id: &str, m: &Meta) {
+        let mut cfg = serde_json::json!({"drainUrl": "https://relay.example.test/drain"});
+        if let Some(t) = m.last_drain {
+            cfg["lastDrainAt"] = t.to_rfc3339().into();
+        }
+        if let Some((c, l)) = m.ids {
+            cfg["cursor"] = c.to_string().into();
+            cfg["relayLatestId"] = l.to_string().into();
+        }
+        if let Some(e) = m.error {
+            cfg["lastError"] = e.into();
+        }
+        let meta = serde_json::json!({ "first_party_analytics": cfg });
+        sqlx::query("UPDATE projects SET metadata_json = ?1 WHERE id = ?2")
+            .bind(meta.to_string())
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn project(pool: &Pool<Sqlite>, name: &str, meta: Option<Meta>) -> Project {
         let p = projects::create_project(
             pool,
             CreateProject {
@@ -1280,23 +1283,10 @@ mod tests {
         )
         .await
         .unwrap();
-        if let Some(last) = relay_last {
-            set_last_drain(pool, &p.id, last).await;
+        if let Some(m) = meta {
+            set_meta(pool, &p.id, &m).await;
         }
         projects::get_project(pool, &p.id).await.unwrap().unwrap()
-    }
-
-    async fn set_last_drain(pool: &Pool<Sqlite>, id: &str, at: DateTime<Utc>) {
-        let meta = serde_json::json!({"first_party_analytics": {
-            "drain_url": "https://relay.example.test/drain",
-            "last_drain_at": at.to_rfc3339(),
-        }});
-        sqlx::query("UPDATE projects SET metadata_json = ?1 WHERE id = ?2")
-            .bind(meta.to_string())
-            .bind(id)
-            .execute(pool)
-            .await
-            .unwrap();
     }
 
     #[derive(Clone)]
@@ -1347,9 +1337,10 @@ mod tests {
         tx.commit().await.unwrap();
     }
 
-    /// `days` complete days ending `last_day` (inclusive): 100 search visits to
+    /// Complete days from `first` for `days` days: 100 search visits to
     /// /events, 60 direct to /plans, 40 reddit to /category, plus bots; from
-    /// `drop_from` the search visits fall to `search_after`.
+    /// `drop_from` the search visits fall to `search_after`. Timestamps rotate
+    /// through `Z`, `+00:00` and fractional forms, all inside the UTC day.
     fn planted(first: NaiveDate, days: i64, drop_from: NaiveDate, search_after: usize) -> Vec<Row> {
         let mut rows = Vec::new();
         for d in 0..days {
@@ -1359,7 +1350,6 @@ mod tests {
             let mut n = 0usize;
             let ts = |n: &mut usize| {
                 *n += 1;
-                // Alternate the two stored formats and sometimes carry fractions.
                 let t = format!(
                     "{}T{:02}:{:02}:{:02}",
                     day.format("%Y-%m-%d"),
@@ -1407,30 +1397,36 @@ mod tests {
         ExplainContext {
             now,
             instant: Instant::now(),
+            tz: FixedOffset::east_opt(0).unwrap(),
             service,
             gate,
             drain_wait: Duration::from_millis(400),
+            may_pull: true,
         }
     }
 
     fn args(name: &str) -> ExplainChangeArgs {
         ExplainChangeArgs {
             project: name.to_string(),
-            ..Default::default()
+            metric: None,
         }
     }
 
-    fn date(s: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    fn recent(now: DateTime<Utc>) -> Meta {
+        Meta {
+            last_drain: Some(now - ChronoDuration::minutes(5)),
+            ids: Some((100, 100)),
+            error: None,
+        }
     }
 
-    /// Stored today at 14:00, last pulled five minutes ago.
+    /// 70 days to 12-16 at 200/day (search falls to 33 from 12-10), today a
+    /// partial day, pulled five minutes ago and fully caught up.
     async fn planted_world() -> (Pool<Sqlite>, Project, DateTime<Utc>) {
         let pool = test_pool().await;
         let now = at("2026-12-17", "14:05:00");
-        let p = project(&pool, "Acme Shop", Some(now - ChronoDuration::minutes(5))).await;
-        let mut rows = planted(date("2026-11-12"), 35, date("2026-12-03"), 33);
-        // Today, a partial day at the new level: 9 hours' worth by 09:00.
+        let p = project(&pool, "Acme Shop", Some(recent(now))).await;
+        let mut rows = planted(date("2026-10-08"), 70, date("2026-12-10"), 33);
         for i in 0..40 {
             rows.push(row(
                 format!("2026-12-17T{:02}:{:02}:00Z", 5 + i / 10, i % 10),
@@ -1442,40 +1438,60 @@ mod tests {
         (pool, p, now)
     }
 
+    async fn ask(pool: &Pool<Sqlite>, p: &Project, ctx: &ExplainContext<'_>) -> String {
+        explain_change(pool, p.clone(), &args(&p.name), ctx)
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
-    async fn a_planted_drop_names_its_source_and_section_with_exact_numbers() {
+    async fn a_planted_drop_shows_its_source_section_and_numbers_without_a_cause() {
         let (pool, p, now) = planted_world().await;
         let gate = DrainGate::default();
-        let out = explain_change(&pool, p, &args("Acme Shop"), &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
-        // 200/day -> 133/day from 2026-12-03, all of it search to /events.
+        let out = ask(&pool, &p, &ctx_with(now, &gate, None)).await;
         assert!(
-            out.contains("fell 34%") || out.contains("fell 33%"),
+            out.contains(
+                "Last 7 complete days 931 vs the 7 before 1400 (-34%): outside normal variation."
+            ),
             "{out}"
         );
-        assert!(out.contains("started 2026-12-03"), "{out}");
+        assert!(out.contains("28 days "), "{out}");
         assert!(
-            out.contains("200/day before (7d), 133/day after (14d), -67/day"),
-            "{out}"
-        );
-        assert!(
-            out.contains("Source: search engines 100->33 (-67, 100% of change)"),
+            out.contains("Sources (7 before -> last 7): search engines 700->231"),
             "{out}"
         );
         assert!(
-            out.contains("Section: /events 100->33 (-67, 100% of change)"),
+            out.contains("Sections (7 before -> last 7): /events 700->231"),
             "{out}"
         );
-        assert!(out.contains("Country: US 200->133"), "{out}");
-        assert!(out.contains("Pages: /events/spring 100->33"), "{out}");
         assert!(
-            out.contains("Bots (not in the numbers above): 50->30 events/day, fell 40%"),
+            out.contains("Pages (7 before -> last 7): /events/spring 700->231"),
             "{out}"
         );
-        assert!(out.contains("Daily from 11-19: 200 200"), "{out}");
+        assert!(
+            out.contains("These show where it changed, not why."),
+            "{out}"
+        );
+        assert!(
+            out.contains("Bots, not counted above: 350->210 events."),
+            "{out}"
+        );
+        assert!(out.contains("12-16 133"), "{out}");
+        assert!(
+            out.contains(
+                "Today so far (to 14:00, partial) 40 vs 133 by the same time last Thursday"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("Complete through Thu 2026-12-17 14:00"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("started") && !out.contains("The drop"),
+            "no start date is claimed: {out}"
+        );
         assert!(out.len() <= MAX_OUTPUT_BYTES, "{} bytes", out.len());
-        // Counts only: nothing a visitor or a URL could identify.
         assert!(
             !out.contains("google.com") && !out.contains("reddit.com") && !out.contains("v1"),
             "{out}"
@@ -1484,152 +1500,107 @@ mod tests {
 
     #[tokio::test]
     async fn timestamps_with_z_offsets_and_fractions_land_on_the_same_days() {
-        // `planted` already mixes `...Z`, `...+00:00` and `...123Z`; every day
-        // must still carry exactly its 200 human rows.
         let (pool, p, now) = planted_world().await;
         let gate = DrainGate::default();
-        let out = explain_change(&pool, p, &args("Acme Shop"), &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
-        let series = out.lines().find(|l| l.starts_with("Daily from")).unwrap();
-        let vals: Vec<&str> = series.split(": ").nth(1).unwrap().split(' ').collect();
-        assert_eq!(vals.len(), 28);
-        assert!(vals[..14].iter().all(|v| *v == "200"), "{series}");
-        assert!(vals[14..].iter().all(|v| *v == "133"), "{series}");
-    }
-
-    #[tokio::test]
-    async fn an_explicit_period_is_compared_as_given() {
-        let (pool, p, now) = planted_world().await;
-        let gate = DrainGate::default();
-        let mut a = args("Acme Shop");
-        a.before_start = Some("2026-11-20".into());
-        a.before_end = Some("2026-11-26".into());
-        a.after_start = Some("2026-12-05".into());
-        a.after_end = Some("2026-12-11".into());
-        let out = explain_change(&pool, p, &a, &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
-        assert!(out.contains("From 2026-12-05"), "{out}");
-        assert!(
-            out.contains("200/day before (7d), 133/day after (7d)"),
-            "{out}"
-        );
-        assert!(out.contains("Source: search engines 100->33"), "{out}");
-    }
-
-    #[test]
-    fn change_point_on_a_clean_step() {
-        let mut v = vec![100.0; 15];
-        v.extend(vec![60.0; 13]);
-        assert_eq!(detect_change_point(&v, 3, 2), Some(15));
-        assert!(is_clear_shift(&v[8..15], &v[15..]));
-    }
-
-    fn noise(i: usize) -> f64 {
-        // Deterministic wobble in [-8, 8].
-        let x = (i as u64)
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((x >> 33) % 17) as f64 - 8.0
-    }
-
-    #[test]
-    fn change_point_on_a_noisy_series_and_noise_alone_is_not_a_change() {
-        let stepped: Vec<f64> = (0..28)
-            .map(|i| if i < 12 { 100.0 } else { 60.0 } + noise(i))
+        let out = ask(&pool, &p, &ctx_with(now, &gate, None)).await;
+        let daily = out.lines().find(|l| l.starts_with("Daily:")).unwrap();
+        let vals: Vec<&str> = daily[7..]
+            .split(", ")
+            .map(|d| d.rsplit(' ').next().unwrap())
             .collect();
-        let k = detect_change_point(&stepped, 3, 2).unwrap();
-        assert!((11..=13).contains(&k), "found {k}");
-        assert!(is_clear_shift(&stepped[k - 7..k], &stepped[k..]));
+        assert_eq!(vals.len(), 14, "{daily}");
+        assert!(vals[..7].iter().all(|v| *v == "200"), "{daily}");
+        assert!(vals[7..].iter().all(|v| *v == "133"), "{daily}");
+    }
 
-        let flat: Vec<f64> = (0..28).map(|i| 100.0 + noise(i + 100)).collect();
-        let k = detect_change_point(&flat, 3, 2).unwrap();
-        assert!(
-            !is_clear_shift(&flat[k.saturating_sub(7)..k], &flat[k..]),
-            "noise read as a change at {k}"
-        );
+    #[test]
+    fn local_days_and_non_utc_offsets_are_decided_by_the_instant() {
+        let tz = FixedOffset::west_opt(4 * 3600).unwrap();
+        let mk = |created: &str| RawRow {
+            created: created.to_string(),
+            path: "/".into(),
+            referrer: None,
+            utm_source: None,
+            utm_medium: None,
+            country: None,
+            visitor: String::new(),
+        };
+        // First local day 12-15. 01:30Z on the 16th is 21:30 on the 15th; the
+        // -04:00 stamp on the 15th at 22:30 is the same local day; 05:00 +00:00
+        // on the 16th is 01:00 local on the 16th; 03:30Z on the 15th is the 14th.
+        let rows = vec![
+            mk("2026-12-16T01:30:00Z"),
+            mk("2026-12-15T22:30:00-04:00"),
+            mk("2026-12-16T05:00:00+00:00"),
+            mk("2026-12-15T03:30:00Z"),
+            mk("2026-12-15T10:00:00.250+02:00"),
+        ];
+        let agg = aggregate(rows, date("2026-12-15"), tz, false, None);
+        assert_eq!(agg.total[0], 3, "{:?}", agg.total); // 12-15 local: first, second, fifth (06:00 local)
+        assert_eq!(agg.total[1], 1, "{:?}", agg.total);
+        assert_eq!(agg.total.iter().sum::<u32>(), 4);
     }
 
     #[tokio::test]
-    async fn steady_traffic_says_so() {
+    async fn local_time_decides_which_day_an_evening_visit_belongs_to() {
         let pool = test_pool().await;
-        let now = at("2026-12-17", "12:00:00");
-        let p = project(&pool, "Steady", Some(now - ChronoDuration::minutes(1))).await;
-        let rows = planted(date("2026-11-12"), 35, date("2027-01-01"), 100);
-        insert(&pool, &p.id, &rows).await;
-        let gate = DrainGate::default();
-        let out = explain_change(&pool, p, &args("Steady"), &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
-        assert!(out.contains("steady, no clear step change"), "{out}");
-    }
-
-    #[tokio::test]
-    async fn today_is_scaled_by_hours_covered_and_left_out_of_the_comparison() {
-        let (pool, p, now) = planted_world().await;
-        // The planted today has 40 rows, the newest at 06:09; the pull at
-        // 14:00 says everything up to then is in, so 14 hours are covered.
-        let gate = DrainGate::default();
-        let out = explain_change(&pool, p, &args("Acme Shop"), &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
-        assert!(out.contains("Today (12-17) so far 40, pace about"), "{out}");
-        // 14.0 hours covered by the drain stamp: 40 * 24 / 14
-        assert!(out.contains("pace about 69/day"), "{out}");
-    }
-
-    #[tokio::test]
-    async fn early_in_the_day_the_partial_day_is_left_out_and_said() {
-        let pool = test_pool().await;
-        let now = at("2026-12-17", "01:30:00");
-        let p = project(&pool, "Early", Some(now - ChronoDuration::minutes(2))).await;
-        insert(
-            &pool,
-            &p.id,
-            &planted(date("2026-11-12"), 35, date("2027-01-01"), 100),
-        )
-        .await;
-        let gate = DrainGate::default();
-        let out = explain_change(&pool, p, &args("Early"), &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
-        assert!(
-            out.contains("today is too early to read and is left out"),
-            "{out}"
-        );
-        assert!(!out.contains("Today ("), "{out}");
-    }
-
-    #[tokio::test]
-    async fn stored_data_that_stops_early_is_not_a_phantom_crash() {
-        // The relay is down: data ends 2026-12-15 at 14:00, now is the 17th.
-        // 12-15 is half a day and 12-16 is absent; neither is a drop.
-        let pool = test_pool().await;
-        let now = at("2026-12-17", "10:00:00");
-        let p = project(&pool, "Stale Site", Some(at("2026-12-15", "14:00:00"))).await;
-        let mut rows = planted(date("2026-11-11"), 34, date("2027-01-01"), 100);
-        let day = date("2026-12-15");
-        for i in 0..100 {
+        let now = at("2026-12-17", "16:00:00");
+        let p = project(&pool, "Evening", Some(recent(now))).await;
+        let mut rows = planted(date("2026-10-08"), 70, date("2027-01-01"), 100);
+        // 60 extra visits at 22:00 local (-04:00) on 12-15 = 02:00Z on 12-16.
+        for i in 0..60 {
             rows.push(row(
-                format!("{}T{:02}:{:02}:00Z", day, i / 10 + 2, i % 10),
+                format!("2026-12-16T02:{:02}:00Z", i % 60),
                 "/plans/basic",
                 None,
             ));
         }
         insert(&pool, &p.id, &rows).await;
         let gate = DrainGate::default();
-        let out = explain_change(&pool, p, &args("Stale Site"), &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
-        assert!(!out.contains("fell") && !out.contains("The drop"), "{out}");
+        let mut ctx = ctx_with(now, &gate, None);
+        ctx.tz = FixedOffset::west_opt(4 * 3600).unwrap();
+        let out = ask(&pool, &p, &ctx).await;
+        assert!(out.contains("Days are local time (UTC-04:00)"), "{out}");
+        let daily = out.lines().find(|l| l.starts_with("Daily:")).unwrap();
+        assert!(daily.contains("Tue 12-15 260"), "{daily}");
+    }
+
+    #[tokio::test]
+    async fn a_pull_that_is_behind_says_so_and_never_invents_a_drop() {
+        // Stored data stops 12-15 11:00 while the relay holds 5000 more events.
+        // The last pull stamped its time recently, but that is not "complete".
+        let pool = test_pool().await;
+        let now = at("2026-12-17", "10:00:00");
+        let meta = Meta {
+            last_drain: Some(now - ChronoDuration::minutes(3)),
+            ids: Some((100, 5100)),
+            error: Some("page cap reached"),
+        };
+        let p = project(&pool, "Behind", Some(meta)).await;
+        let mut rows = planted(date("2026-10-08"), 68, date("2027-01-01"), 100);
+        for i in 0..60 {
+            rows.push(row(
+                format!("2026-12-15T{:02}:{:02}:00Z", 2 + i / 10, i % 10),
+                "/plans/basic",
+                None,
+            ));
+        }
+        insert(&pool, &p.id, &rows).await;
+        let gate = DrainGate::default();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, None)).await;
         assert!(
-            out.contains("stored data stops at 2026-12-15 14:00 UTC"),
+            out.contains("Complete through Tue 2026-12-15 07:09"),
+            "{out}"
+        );
+        assert!(out.contains("5000 events not yet pulled"), "{out}");
+        assert!(out.contains("Last pull error: page cap reached."), "{out}");
+        assert!(
+            out.contains("(+0%)") && out.contains("within normal variation"),
             "{out}"
         );
         assert!(
-            out.contains("refresh") && out.contains("could not refresh here"),
-            "{out}"
+            !out.contains("12-15 60"),
+            "a partial day is not in the table as complete: {out}"
         );
     }
 
@@ -1637,8 +1608,10 @@ mod tests {
 
     struct FakeDrain {
         calls: AtomicUsize,
-        fail: bool,
+        result: Result<Option<usize>, String>,
         delay: Duration,
+        /// Rows to add and the stamp to write when the pull "works".
+        add_day: Option<NaiveDate>,
         stamp: Option<DateTime<Utc>>,
     }
 
@@ -1651,126 +1624,156 @@ mod tests {
         ) -> Result<Option<usize>, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(self.delay).await;
-            if self.fail {
-                return Err("relay unreachable".into());
+            if self.result.is_ok() {
+                if let Some(day) = self.add_day {
+                    let rows: Vec<Row> = (0..200)
+                        .map(|i| {
+                            row(
+                                format!("{day}T{:02}:{:02}:00Z", i / 60, i % 60),
+                                "/plans/basic",
+                                None,
+                            )
+                        })
+                        .collect();
+                    insert(&pool, &project.id, &rows).await;
+                }
+                if let Some(at) = self.stamp {
+                    set_meta(
+                        &pool,
+                        &project.id,
+                        &Meta {
+                            last_drain: Some(at),
+                            ids: Some((200, 200)),
+                            error: None,
+                        },
+                    )
+                    .await;
+                }
             }
-            if let Some(at) = self.stamp {
-                set_last_drain(&pool, &project.id, at).await;
-            }
-            Ok(Some(3))
+            self.result.clone()
         }
     }
 
-    fn fake(fail: bool, delay_ms: u64, stamp: Option<DateTime<Utc>>) -> Arc<FakeDrain> {
+    fn fake(result: Result<Option<usize>, String>, delay_ms: u64) -> Arc<FakeDrain> {
         Arc::new(FakeDrain {
             calls: AtomicUsize::new(0),
-            fail,
+            result,
             delay: Duration::from_millis(delay_ms),
-            stamp,
+            add_day: None,
+            stamp: None,
         })
     }
 
     async fn stale_world() -> (Pool<Sqlite>, Project, DateTime<Utc>) {
         let pool = test_pool().await;
         let now = at("2026-12-17", "14:05:00");
-        let p = project(&pool, "Acme Shop", Some(now - ChronoDuration::hours(5))).await;
+        let meta = Meta {
+            last_drain: Some(now - ChronoDuration::hours(5)),
+            ids: Some((100, 100)),
+            error: None,
+        };
+        let p = project(&pool, "Acme Shop", Some(meta)).await;
         insert(
             &pool,
             &p.id,
-            &planted(date("2026-11-12"), 35, date("2026-12-03"), 33),
+            &planted(date("2026-10-08"), 68, date("2026-12-10"), 33),
         )
         .await;
         (pool, p, now)
     }
 
     #[tokio::test]
-    async fn stale_data_triggers_one_pull_then_the_cooldown_holds() {
-        let (pool, p, now) = stale_world().await;
-        let svc = fake(false, 0, None); // pulls but leaves the stamp stale
+    async fn a_pull_that_adds_rows_shows_them_in_the_answer() {
+        let (pool, p, now) = stale_world().await; // data to 12-14, pulled 5 h ago
+        let svc = Arc::new(FakeDrain {
+            calls: AtomicUsize::new(0),
+            result: Ok(Some(200)),
+            delay: Duration::ZERO,
+            add_day: Some(date("2026-12-15")),
+            stamp: Some(now),
+        });
         let gate = DrainGate::default();
-        let ctx = ctx_with(now, &gate, Some(svc.clone()));
-        let out = explain_change(&pool, p.clone(), &args("Acme Shop"), &ctx)
-            .await
-            .unwrap();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, Some(svc.clone()))).await;
         assert_eq!(svc.calls.load(Ordering::SeqCst), 1);
-        assert!(out.contains("refreshed just now"), "{out}");
-
-        // Still stale by the stamp, one minute later: no second pull.
-        let mut ctx2 = ctx_with(now + ChronoDuration::minutes(1), &gate, Some(svc.clone()));
-        ctx2.instant = ctx.instant + Duration::from_secs(60);
-        let out = explain_change(&pool, p.clone(), &args("Acme Shop"), &ctx2)
-            .await
-            .unwrap();
-        assert_eq!(svc.calls.load(Ordering::SeqCst), 1, "cooldown ignored");
         assert!(
-            out.contains("not refreshed, asked within the last 5 min"),
+            out.contains("refreshed just now (200 events pulled)"),
             "{out}"
         );
+        assert!(out.contains("12-15 200"), "{out}");
+    }
 
-        // Six minutes on, it may pull again.
-        let mut ctx3 = ctx_with(now + ChronoDuration::minutes(6), &gate, Some(svc.clone()));
-        ctx3.instant = ctx.instant + Duration::from_secs(6 * 60);
-        explain_change(&pool, p, &args("Acme Shop"), &ctx3)
-            .await
-            .unwrap();
+    #[tokio::test]
+    async fn a_pull_that_pulled_nothing_is_not_called_a_refresh() {
+        let (pool, p, now) = stale_world().await;
+        let svc = fake(Ok(None), 0);
+        let gate = DrainGate::default();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, Some(svc.clone()))).await;
+        assert_eq!(svc.calls.load(Ordering::SeqCst), 1);
+        assert!(!out.contains("refreshed just now"), "{out}");
+        assert!(out.contains("not refreshed: the relay has no key or the network guard refused it; last pull 5 h ago"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn pulls_are_spaced_fifteen_minutes_whatever_happened_last_time() {
+        let (pool, p, now) = stale_world().await;
+        let svc = fake(Err("relay unreachable".into()), 0);
+        let gate = DrainGate::default();
+        let ctx = ctx_with(now, &gate, Some(svc.clone()));
+        let out = ask(&pool, &p, &ctx).await;
+        assert!(out.contains("refresh failed; last pull 5 h ago"), "{out}");
+        assert!(!out.contains("unreachable"), "raw error leaked: {out}");
+
+        let mut ctx2 = ctx_with(now + ChronoDuration::minutes(6), &gate, Some(svc.clone()));
+        ctx2.instant = ctx.instant + Duration::from_secs(6 * 60);
+        let out = ask(&pool, &p, &ctx2).await;
+        assert_eq!(
+            svc.calls.load(Ordering::SeqCst),
+            1,
+            "a failed pull was retried inside 15 min"
+        );
+        assert!(out.contains("already started in the last 15 min"), "{out}");
+
+        let mut ctx3 = ctx_with(now + ChronoDuration::minutes(16), &gate, Some(svc.clone()));
+        ctx3.instant = ctx.instant + Duration::from_secs(16 * 60);
+        ask(&pool, &p, &ctx3).await;
         assert_eq!(svc.calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
-    async fn recent_data_skips_the_pull() {
+    async fn recent_data_and_non_owner_turns_do_not_pull() {
         let (pool, p, now) = planted_world().await; // pulled five minutes ago
-        let svc = fake(false, 0, None);
+        let svc = fake(Ok(Some(1)), 0);
         let gate = DrainGate::default();
-        let out = explain_change(
-            &pool,
-            p,
-            &args("Acme Shop"),
-            &ctx_with(now, &gate, Some(svc.clone())),
-        )
-        .await
-        .unwrap();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, Some(svc.clone()))).await;
         assert_eq!(svc.calls.load(Ordering::SeqCst), 0);
-        assert!(out.contains("refreshed 5 min ago"), "{out}");
-    }
-
-    #[tokio::test]
-    async fn a_failed_pull_answers_from_stored_data_and_says_how_old_it_is() {
-        let (pool, p, now) = stale_world().await;
-        let svc = fake(true, 0, None);
-        let gate = DrainGate::default();
-        let out = explain_change(
-            &pool,
-            p,
-            &args("Acme Shop"),
-            &ctx_with(now, &gate, Some(svc.clone())),
-        )
-        .await
-        .unwrap();
-        assert_eq!(svc.calls.load(Ordering::SeqCst), 1);
         assert!(
-            out.contains("refresh failed; stored data was last refreshed 5 h ago"),
+            out.contains("not refreshed, the last pull 5 min ago is recent"),
             "{out}"
         );
-        assert!(!out.contains("unreachable"), "raw error leaked: {out}");
-        assert!(out.contains("Source: search engines 100->33"), "{out}");
+
+        let (pool, p, now) = stale_world().await;
+        let mut ctx = ctx_with(now, &gate, Some(svc.clone()));
+        ctx.may_pull = false;
+        let out = ask(&pool, &p, &ctx).await;
+        assert_eq!(svc.calls.load(Ordering::SeqCst), 0);
+        assert!(
+            out.contains("a refresh only starts from an owner chat or voice turn"),
+            "{out}"
+        );
     }
 
     #[tokio::test]
     async fn a_pull_that_outlasts_the_wait_times_out_and_still_answers() {
         let (pool, p, now) = stale_world().await;
-        let svc = fake(false, 5_000, None);
+        let svc = fake(Ok(Some(1)), 5_000);
         let gate = DrainGate::default();
         let started = Instant::now();
-        let out = explain_change(
-            &pool,
-            p,
-            &args("Acme Shop"),
-            &ctx_with(now, &gate, Some(svc)),
-        )
-        .await
-        .unwrap();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, Some(svc))).await;
         assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(out.contains("refresh timed out"), "{out}");
+        assert!(
+            out.contains("refresh timed out and may still finish"),
+            "{out}"
+        );
     }
 
     #[tokio::test]
@@ -1781,21 +1784,107 @@ mod tests {
         insert(
             &pool,
             &p.id,
-            &planted(date("2026-11-12"), 35, date("2026-12-03"), 33),
+            &planted(date("2026-10-08"), 68, date("2027-01-01"), 100),
         )
         .await;
-        let svc = fake(false, 0, None);
+        let svc = fake(Ok(Some(1)), 0);
         let gate = DrainGate::default();
-        let out = explain_change(
-            &pool,
-            p,
-            &args("Local Only"),
-            &ctx_with(now, &gate, Some(svc.clone())),
-        )
-        .await
-        .unwrap();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, Some(svc.clone()))).await;
         assert_eq!(svc.calls.load(Ordering::SeqCst), 0);
-        assert!(out.contains("no relay to refresh"), "{out}");
+        assert!(
+            out.contains("not refreshed: no relay is configured"),
+            "{out}"
+        );
+    }
+
+    // ── the call ───────────────────────────────────────────────────────────
+
+    /// Deterministic generator: weekly seasonality, daily overdispersion
+    /// (lognormal with the given CV) and Poisson counts.
+    struct Rng(u64);
+    impl Rng {
+        fn unit(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        }
+        fn gauss(&mut self) -> f64 {
+            (-2.0 * self.unit().ln()).sqrt() * (2.0 * std::f64::consts::PI * self.unit()).cos()
+        }
+        fn poisson(&mut self, l: f64) -> f64 {
+            if l > 60.0 {
+                return (l + l.sqrt() * self.gauss()).round().max(0.0);
+            }
+            let (limit, mut k, mut p) = ((-l).exp(), 0.0, 1.0);
+            loop {
+                p *= self.unit();
+                if p <= limit {
+                    return k;
+                }
+                k += 1.0;
+            }
+        }
+    }
+
+    fn series(rng: &mut Rng, base: f64, cv: f64, drop: f64) -> Vec<f64> {
+        let wk = [1.0, 1.0, 1.0, 1.0, 1.0, 0.45, 0.4];
+        (0..HISTORY_DAYS)
+            .map(|i| {
+                let noise = (cv * rng.gauss() - cv * cv / 2.0).exp();
+                let cut = if i >= HISTORY_DAYS - 7 {
+                    1.0 - drop
+                } else {
+                    1.0
+                };
+                rng.poisson(base * wk[i % 7] * noise * cut)
+            })
+            .collect()
+    }
+
+    fn rate(base: f64, cv: f64, drop: f64, want: Call) -> f64 {
+        let mut rng = Rng(0x5eed);
+        let runs = 200;
+        (0..runs)
+            .filter(|_| assess(&series(&mut rng, base, cv, drop)) == want)
+            .count() as f64
+            / runs as f64
+    }
+
+    /// The measured rates behind the noise rule (the same rule was calibrated
+    /// in a Python simulation of 2000 runs per case; these are 200 seeded runs).
+    #[test]
+    fn unchanged_traffic_is_rarely_flagged_and_a_real_drop_usually_is() {
+        for base in [10.0, 100.0, 1000.0, 7000.0] {
+            for cv in [0.10, 0.15, 0.20] {
+                let fp = rate(base, cv, 0.0, Call::Outside);
+                println!("unchanged base {base} cv {cv}: outside {fp:.3}");
+                assert!(fp <= 0.07, "false alarm rate {fp} at {base}/day, cv {cv}");
+            }
+        }
+        for (base, cv, floor) in [
+            (100.0, 0.10, 0.75),
+            (1000.0, 0.10, 0.90),
+            (7000.0, 0.10, 0.90),
+            (1000.0, 0.15, 0.75),
+        ] {
+            let power = rate(base, cv, 0.30, Call::Outside);
+            println!("-30% base {base} cv {cv}: outside {power:.3}");
+            assert!(power >= floor, "power {power} at {base}/day, cv {cv}");
+        }
+    }
+
+    #[test]
+    fn too_little_data_is_not_called() {
+        assert_eq!(assess(&[3.0; 70]), Call::TooLittle); // 21 events a week
+        assert_eq!(assess(&[500.0; 20]), Call::TooLittle); // 2 earlier pairs only
+        assert_eq!(assess(&[500.0; 70]), Call::Within);
+        let mut dropped = vec![500.0; 70];
+        for v in dropped.iter_mut().skip(63) {
+            *v = 300.0;
+        }
+        assert_eq!(assess(&dropped), Call::Outside);
     }
 
     // ── matching, size, other metrics ──────────────────────────────────────
@@ -1806,7 +1895,7 @@ mod tests {
         let pool = test_pool().await;
         let a = project(&pool, "Acme Shop", None).await;
         project(&pool, "Twin", None).await;
-        let twin2 = project(&pool, "TWIN", None).await;
+        project(&pool, "TWIN", None).await;
         assert_eq!(resolve_project(&pool, "acme shop").await.unwrap().id, a.id);
         assert_eq!(resolve_project(&pool, &a.slug).await.unwrap().id, a.id);
         assert_eq!(resolve_project(&pool, &a.id).await.unwrap().id, a.id);
@@ -1816,18 +1905,17 @@ mod tests {
             .contains("No project named"));
         let amb = resolve_project(&pool, "tWiN").await.unwrap_err();
         assert!(amb.contains("More than one project"), "{amb}");
-        let _ = twin2;
     }
 
     #[tokio::test]
     async fn the_answer_stays_under_the_cap_whatever_the_visitors_typed() {
         let pool = test_pool().await;
         let now = at("2026-12-17", "12:00:00");
-        let p = project(&pool, "Cap Test", Some(now - ChronoDuration::minutes(1))).await;
+        let p = project(&pool, "Cap Test", Some(recent(now))).await;
         let mut rows = Vec::new();
-        for d in 0..35 {
-            let day = date("2026-11-12") + ChronoDuration::days(d);
-            let n = if d < 22 { 400 } else { 40 };
+        for d in 0..70 {
+            let day = date("2026-10-08") + ChronoDuration::days(d);
+            let n = if d < 63 { 400 } else { 40 };
             for i in 0..n {
                 let section = format!("/s{}-{}\n{}", i % 50, "x".repeat(60), "y".repeat(10));
                 let mut r = row(
@@ -1841,27 +1929,25 @@ mod tests {
         }
         insert(&pool, &p.id, &rows).await;
         let gate = DrainGate::default();
-        let out = explain_change(&pool, p, &args("Cap Test"), &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, None)).await;
         assert!(out.len() <= MAX_OUTPUT_BYTES, "{} bytes\n{out}", out.len());
         assert!(!out.contains("secret"), "query string leaked: {out}");
-        assert!(out.contains("Source:") && out.contains("Section:"), "{out}");
+        assert!(out.contains("Sources") && out.contains("Sections"), "{out}");
         assert!(
-            out.lines().count() <= 9,
+            out.lines().count() <= 12,
             "a path's newline split a line:\n{out}"
         );
     }
 
     #[tokio::test]
-    async fn a_named_event_and_distinct_visitors_are_counted_on_their_own_terms() {
+    async fn a_named_event_matches_exactly_and_a_miss_lists_the_names_present() {
         let pool = test_pool().await;
         let now = at("2026-12-17", "12:00:00");
-        let p = project(&pool, "Signups", Some(now - ChronoDuration::minutes(1))).await;
+        let p = project(&pool, "Signups", Some(recent(now))).await;
         let mut rows = Vec::new();
-        for d in 0..35 {
-            let day = date("2026-11-12") + ChronoDuration::days(d);
-            let signups = if d < 22 { 10 } else { 4 };
+        for d in 0..70 {
+            let day = date("2026-10-08") + ChronoDuration::days(d);
+            let signups = if d < 63 { 10 } else { 4 };
             for i in 0..signups {
                 let mut r = row(
                     format!("{day}T10:{i:02}:00Z"),
@@ -1872,7 +1958,6 @@ mod tests {
                 r.name = Some("signup");
                 rows.push(r);
             }
-            // 50 pageviews from only 5 distinct visitors a day.
             for i in 0..50 {
                 let mut r = row(format!("{day}T11:{:02}:00Z", i % 60), "/", None);
                 r.visitor = format!("p{}", i % 5);
@@ -1882,30 +1967,57 @@ mod tests {
         insert(&pool, &p.id, &rows).await;
         let gate = DrainGate::default();
         let mut a = args("Signups");
+        a.metric = Some("signup".into());
+        let out = explain_change(&pool, p.clone(), &a, &ctx_with(now, &gate, None))
+            .await
+            .unwrap();
+        assert!(out.contains("\"signup\" events"), "{out}");
+        assert!(
+            out.contains("Last 7 complete days 28 vs the 7 before 70 (-60%)"),
+            "{out}"
+        );
         a.metric = Some("Signup".into());
         let out = explain_change(&pool, p.clone(), &a, &ctx_with(now, &gate, None))
             .await
             .unwrap();
-        assert!(out.contains("\"Signup\" events fell 60%"), "{out}");
         assert!(
-            out.contains("10/day before (7d), 4/day after (13d), -6/day"),
+            out.contains("names match exactly") && out.contains("names present: signup"),
             "{out}"
         );
-        let mut a = args("Signups");
         a.metric = Some("visitors".into());
-        let out = explain_change(&pool, p.clone(), &a, &ctx_with(now, &gate, None))
-            .await
-            .unwrap();
-        assert!(
-            out.contains("human visitors are steady") || out.contains("5/day"),
-            "{out}"
-        );
-        let mut a = args("Signups");
-        a.metric = Some("nonexistent".into());
         let out = explain_change(&pool, p, &a, &ctx_with(now, &gate, None))
             .await
             .unwrap();
-        assert!(out.contains("names must match exactly"), "{out}");
+        assert!(
+            out.contains("human visitors per day") && out.contains("12-16 5"),
+            "{out}"
+        );
+        assert!(
+            out.contains("too little data to call it"),
+            "visitors have no history: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn zero_event_days_name_the_newest_event_time() {
+        let pool = test_pool().await;
+        let now = at("2026-12-17", "12:00:00");
+        let p = project(&pool, "Quiet", Some(recent(now))).await;
+        // Traffic stops after 12-10; the pull says it is caught up.
+        insert(
+            &pool,
+            &p.id,
+            &planted(date("2026-10-08"), 64, date("2027-01-01"), 100),
+        )
+        .await;
+        let gate = DrainGate::default();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, None)).await;
+        assert!(
+            out.contains(
+                "had no events, so the collector may have been down (newest event 2026-12-10"
+            ),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1956,34 +2068,33 @@ mod tests {
     #[tokio::test]
     async fn the_scan_uses_the_human_index_range() {
         let pool = test_pool().await;
-        let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "EXPLAIN QUERY PLAN {SCAN_SQL}"
-        )))
-        .bind("p")
-        .bind("2026-01-01T00:00:00")
-        .bind("2026-02-01T00:00:00")
-        .bind("pageview")
-        .fetch_all(&pool)
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| sqlx::Row::get::<String, _>(r, "detail"))
-        .collect();
-        assert!(
-            plan.iter()
-                .any(|d| d.contains("idx_analytics_events_project_bot_time")),
-            "{plan:?}"
-        );
-        let plan: Vec<String> = sqlx::query("EXPLAIN QUERY PLAN SELECT substr(created_at, 1, 10), COUNT(*) FROM analytics_events WHERE project_id = ?1 AND is_bot = 1 AND created_at >= ?2 AND created_at < ?3 GROUP BY 1")
-            .bind("p")
-            .bind("2026-01-01T00:00:00")
-            .bind("2026-02-01T00:00:00")
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| sqlx::Row::get::<String, _>(r, "detail"))
-            .collect();
+        let explain = |sql: String, binds: usize| {
+            let pool = pool.clone();
+            async move {
+                let mut q = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                    .bind("p")
+                    .bind("2026-01-01T00:00:00")
+                    .bind("2026-02-01T00:00:00");
+                if binds > 3 {
+                    q = q.bind("pageview");
+                }
+                q.fetch_all(&pool)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|r| sqlx::Row::get::<String, _>(r, "detail"))
+                    .collect::<Vec<_>>()
+            }
+        };
+        for sql in [SCAN_SQL, HOURLY_SQL] {
+            let plan = explain(sql.to_string(), 4).await;
+            assert!(
+                plan.iter()
+                    .any(|d| d.contains("idx_analytics_events_project_bot_time")),
+                "{plan:?}"
+            );
+        }
+        let plan = explain(BOT_SQL.to_string(), 3).await;
         assert!(
             plan.iter()
                 .any(|d| d.contains("COVERING INDEX idx_analytics_events_project_bot_time")),
@@ -1991,9 +2102,30 @@ mod tests {
         );
     }
 
-    /// 2 M rows shaped like the biggest real project: 40 to 100 K events a day,
-    /// 15 to 40 % bots, and only about 7 K human pageviews (the rest are other
-    /// kinds). Run: `cargo test -p permagent --lib analytics_explain -- --ignored --nocapture`
+    #[test]
+    fn the_tool_is_registered_and_open_to_voice() {
+        use crate::agents::platform_extensions::app_perception::AppPerceptionClient;
+        let tool = AppPerceptionClient::explain_change_tool();
+        assert_eq!(tool.name.as_ref(), "analytics_explain_change");
+        let ann = tool.annotations.expect("annotated");
+        assert_eq!(ann.read_only_hint, Some(true));
+        assert_eq!(ann.open_world_hint, Some(true));
+        assert!(AppPerceptionClient::get_tools()
+            .iter()
+            .any(|t| t.name.as_ref() == "analytics_explain_change"));
+        assert!(crate::events::voice_origin::voice_slim_tool_allowed(
+            "analytics_explain_change"
+        ));
+        assert!(crate::events::voice_origin::voice_slim_tool_allowed(
+            "app_perception__analytics_explain_change"
+        ));
+        assert!(crate::agents::tool_tiering::DEFAULT_TEXT_CHAT_TOOLS
+            .contains(&"analytics_explain_change"));
+    }
+
+    /// 2 M rows shaped like the biggest real project: ~45 K events a day for
+    /// 45 days, 30 % bots, ~15 K human pageviews and the rest other kinds.
+    /// Run: `cargo test -p permagent --lib timing_on_two_million_rows -- --ignored --nocapture`
     #[tokio::test]
     #[ignore = "builds a 2 M row database; run on demand"]
     async fn timing_on_two_million_rows() {
@@ -2013,7 +2145,7 @@ mod tests {
             .await
             .unwrap();
         let now = at("2026-12-17", "14:05:00");
-        let p = project(&pool, "Big Site", Some(now - ChronoDuration::minutes(1))).await;
+        let p = project(&pool, "Big Site", Some(recent(now))).await;
         let t0 = Instant::now();
         let mut tx = pool.begin().await.unwrap();
         let mut total = 0u64;
@@ -2024,16 +2156,14 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             (seed >> 33) as usize
         };
-        let first = date("2026-11-12");
-        // ~45 K events a day for 45 days = ~2 M rows.
+        let first = date("2026-11-03");
         for d in 0..45 {
             let day = first + ChronoDuration::days(d);
-            let drop = day >= date("2026-12-03");
             for i in 0..45_000usize {
                 let r = next() % 100;
                 let (bot, kind, path, referrer) = if r < 30 {
                     (1, "event", "/bot".to_string(), None)
-                } else if r < 30 + 15 && !(drop && next() % 3 != 0) {
+                } else if r < 45 {
                     (
                         0,
                         "pageview",
@@ -2045,7 +2175,7 @@ mod tests {
                 } else {
                     (
                         0,
-                        "pageview",
+                        "event",
                         format!("/category/{}", next() % 100),
                         Some("https://t.co/x"),
                     )
@@ -2070,14 +2200,7 @@ mod tests {
         let gate = DrainGate::default();
         for run in 0..3 {
             let started = Instant::now();
-            let out = explain_change(
-                &pool,
-                p.clone(),
-                &args("Big Site"),
-                &ctx_with(now, &gate, None),
-            )
-            .await
-            .unwrap();
+            let out = ask(&pool, &p, &ctx_with(now, &gate, None)).await;
             println!("run {run}: {:?}, {} bytes", started.elapsed(), out.len());
             if run == 0 {
                 println!("{out}");
