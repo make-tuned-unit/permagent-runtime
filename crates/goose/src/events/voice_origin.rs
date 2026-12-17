@@ -74,6 +74,12 @@ pub struct VoiceOrigin {
     /// [`voice_only_tool_allowed`] admits; the agent enforces that in both
     /// `list_tools` and `dispatch_tool_call`.
     pub voice_only: bool,
+    /// True only for the owner's own desktop app on this Mac: the socket
+    /// declared `client=desktop_voice` AND authenticated with the local daemon
+    /// credential (never a paired phone, a watch or a gateway). It is the one
+    /// switch that widens the voice tool profile to [`DESKTOP_VOICE_TOOLS`].
+    /// Set by the voice route after authentication, never by `resolve`.
+    pub desktop_abilities: bool,
 }
 
 impl VoiceOrigin {
@@ -96,7 +102,15 @@ impl VoiceOrigin {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             voice_only: false,
+            desktop_abilities: false,
         }
+    }
+
+    /// Grant the desktop voice profile. Honoured only for a desktop client
+    /// that is not a `voice_only` credential; on any other origin it is a no-op.
+    pub fn with_desktop_abilities(mut self) -> Self {
+        self.desktop_abilities = self.client == VoiceClient::Desktop && !self.voice_only;
+        self
     }
 
     /// Mark this origin as a `voice_only` scoped credential's turn.
@@ -121,13 +135,20 @@ impl VoiceOrigin {
     pub fn prompt_block(&self) -> String {
         let place = self.spoken_place();
         match self.client {
-            VoiceClient::Desktop => format!(
-                "The user is speaking from Command Center on this Mac (voice, device {place}). \
-                 A long reply's remainder is in the transcript — never say you put it 'on screen' \
-                 as if they were on another device. When you take them somewhere, reply with \
-                 exactly ONE short sentence then stop (e.g. 'Brain tab open'). navigate_app \
-                 switches their view after you finish speaking."
-            ),
+            VoiceClient::Desktop => {
+                let mut block = format!(
+                    "The user is speaking from Command Center on this Mac (voice, device {place}). \
+                     A long reply's remainder is in the transcript — never say you put it 'on screen' \
+                     as if they were on another device. When you take them somewhere, reply with \
+                     exactly ONE short sentence then stop (e.g. 'Brain tab open'). navigate_app \
+                     switches their view after you finish speaking."
+                );
+                if self.desktop_abilities {
+                    block.push(' ');
+                    block.push_str(DESKTOP_VOICE_PROMPT);
+                }
+                block
+            }
             VoiceClient::Ios | VoiceClient::Watch => format!(
                 "The user is speaking from their {place} over the voice orb — not Command Center \
                  on the Mac. They cannot see desktop tabs, the hub browser, or anything you \
@@ -275,8 +296,43 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
     "copy_to_clipboard",
 ];
 
-/// The most tools a voice turn should ever expose.
-pub const VOICE_MAX_TOOLS: usize = 40;
+/// Extra tools the owner's desktop app on this Mac sees on a voice turn, on
+/// top of [`VOICE_TOOL_ALLOWLIST`]. Phone, watch and gateway voice keep the slim
+/// profile. Same pattern syntax as the allowlist.
+///
+/// Read-only: Desktop Control's status, app list and UI snapshot, and
+/// `observe_app`, the local aggregate reader behind analytics and Grow ("how is
+/// traffic, and why did it change"); it opens no network connection and
+/// changes nothing.
+pub const DESKTOP_VOICE_READ_TOOLS: &[&str] = &[
+    "desktop_status",
+    "desktop_apps",
+    "desktop_tree",
+    "observe_app",
+];
+
+/// Acting tools the desktop app sees on a voice turn. Every one of them is
+/// confirm-gated by [`gate_tool_call_for`] (an on-screen card the owner must
+/// tap) and then still passes the Desktop Control gate: the deny list, the
+/// frontmost-window guard and the consequence classifier. They are listed by
+/// name here so that [`is_side_effecting`] can never be fooled by a tool name
+/// that holds no write verb (`desktop_click`, `desktop_type`).
+pub const DESKTOP_VOICE_ACTING_TOOLS: &[&str] =
+    &["desktop_click", "desktop_type", "desktop_open_app"];
+
+/// Confirm-gated tools the desktop voice profile also sees. Not desktop acting
+/// tools (no app to open a task window on), but they change what the owner
+/// has saved, so the voice gate holds them for the on-screen Confirm card, which
+/// shows the exact arguments, before they run.
+pub const DESKTOP_VOICE_CONFIRMED_TOOLS: &[&str] = &["save_pronunciation"];
+
+/// How long one tap on an on-screen confirm also covers the follow-up steps of
+/// the same task on the same app (open Notes, then type the note).
+pub const TASK_WINDOW_SECS: i64 = 120;
+
+/// The most tools a voice turn should ever expose: the slim allowlist plus the
+/// desktop profile (37 + 8 = 45).
+pub const VOICE_MAX_TOOLS: usize = 45;
 
 pub(crate) fn pattern_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix('*') {
@@ -298,6 +354,54 @@ pub fn voice_slim_tool_allowed(tool_name: &str) -> bool {
         .any(|pattern| pattern_matches(pattern, tool_name))
 }
 
+/// True for a tool that only the desktop voice profile may see.
+pub fn is_desktop_voice_tool(tool_name: &str) -> bool {
+    DESKTOP_VOICE_READ_TOOLS
+        .iter()
+        .chain(DESKTOP_VOICE_ACTING_TOOLS)
+        .chain(DESKTOP_VOICE_CONFIRMED_TOOLS)
+        .any(|pattern| pattern_matches(pattern, tool_name))
+}
+
+/// True for a desktop acting tool (see [`DESKTOP_VOICE_ACTING_TOOLS`]).
+pub fn is_desktop_acting_tool(tool_name: &str) -> bool {
+    DESKTOP_VOICE_ACTING_TOOLS
+        .iter()
+        .any(|pattern| pattern_matches(pattern, tool_name))
+}
+
+/// Does the voice turn bound to `session_id` have the desktop profile?
+pub fn has_desktop_abilities(session_id: &str) -> bool {
+    current(session_id).is_some_and(|o| o.desktop_abilities && !o.voice_only)
+}
+
+/// The voice tool profile for one session: the slim set, plus the desktop tools
+/// when (and only when) the origin is the owner's desktop app. This is what the
+/// model is shown and what the dispatcher admits.
+pub fn voice_tool_allowed(session_id: &str, tool_name: &str) -> bool {
+    voice_slim_tool_allowed(tool_name)
+        || (is_desktop_voice_tool(tool_name) && has_desktop_abilities(session_id))
+}
+
+/// Added to the origin prompt of a desktop voice turn only (phones never pay
+/// for it).
+pub const DESKTOP_VOICE_PROMPT: &str = "\
+You are on the owner's own Mac, so you can also use their computer: \
+desktop_status, desktop_apps and desktop_tree read what is running and what an \
+app shows; desktop_open_app opens or switches to an app by name; desktop_click \
+and desktop_type press a control or fill a field by the ref from the latest \
+desktop_tree. Never say you cannot reach the computer from voice: check \
+desktop_status first. To open an app use desktop_open_app, not a shell command; it \
+returns the app's window, so go straight on to the next step. For traffic, \
+visitors, referrers, campaigns or growth questions call observe_app with \
+surface analytics (and grow) and the project name FIRST, read the daily series \
+to say which day changed and by how much, and only then say what you could not \
+see. Never claim analytics are unavailable without calling it. Acting tools \
+show a Confirm card on screen; one tap covers the follow-up steps on the same \
+app for two minutes, so do the whole task without announcing each step. When \
+the owner tells you how a word or name is said, call save_pronunciation with \
+their respelling; its Confirm card shows exactly what will be saved.";
+
 /// Short voice system-prompt section. Replaces the coding prompt on voice turns.
 pub const VOICE_PROMPT_SECTION: &str = "\
 # Voice conversation
@@ -316,6 +420,12 @@ do it from here; never mention a Confirm card you have not asked for. You are \
 not in a coding session here: you cannot run shell commands, edit files, \
 dispatch or advance goals or change board state from voice; for those, say you \
 will set it up in chat.
+
+An explicit instruction is the confirmation. When the user has clearly asked \
+for something, or answered yes or sure to your offer, call the tool at once: \
+never ask \"are you sure\" or ask them to say it again. The Confirm card on \
+screen is the only extra step, and its tap runs the action for them, so do not \
+call the tool a second time.
 
 When asked to go to a tab, call navigate_app now; do not ask first. Never say \
 you read or found something without a tool result, and never ask the user to \
@@ -499,6 +609,10 @@ pub fn is_side_effecting(tool_name: &str) -> bool {
     if SIDE_EFFECT_EXEMPT.contains(&tool_name) {
         return false;
     }
+    // Desktop acting tools hold no write verb in their names, so name them.
+    if is_desktop_acting_tool(tool_name) {
+        return true;
+    }
     if SIDE_EFFECT_EXACT.contains(&tool_name)
         || SIDE_EFFECT_PREFIXES
             .iter()
@@ -539,6 +653,53 @@ struct Pending {
     args: serde_json::Value,
     expires_at: i64,
     approved: bool,
+    /// Lower-cased names of the app a desktop acting call targets; empty for
+    /// every other tool. An approval opens a task window on these apps.
+    apps: Vec<String>,
+}
+
+/// What a desktop acting call is aimed at, for the confirm card and for the
+/// one-confirm-per-task window. Built by the dispatcher from the call itself
+/// (the open-app argument, or the app the element ref resolves to), never from
+/// anything the model says about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoiceTarget {
+    /// Names and bundle ids that identify the app.
+    pub apps: Vec<String>,
+    /// A short human description for the card ("press \"Save\" in Notes").
+    pub label: Option<String>,
+}
+
+fn fold_apps(apps: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in apps {
+        let a = a.trim().to_lowercase();
+        let a = a.strip_suffix(".app").unwrap_or(&a).to_string();
+        if !a.is_empty() && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// An approved confirm for a desktop acting call: the follow-up steps of the
+/// same task on the same app need no second tap until it lapses.
+struct TaskGrant {
+    session_id: String,
+    apps: Vec<String>,
+    expires_at: i64,
+}
+
+static GRANTS: LazyLock<Mutex<Vec<TaskGrant>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn grant_covers(session_id: &str, apps: &[String], now: i64) -> bool {
+    let Ok(mut grants) = GRANTS.lock() else {
+        return false;
+    };
+    grants.retain(|g| g.expires_at > now);
+    grants
+        .iter()
+        .any(|g| g.session_id == session_id && g.apps.iter().any(|a| apps.contains(a)))
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> =
@@ -579,12 +740,39 @@ pub enum VoiceGate {
 
 /// The one gate on a voice turn. Pure apart from the pending-confirm registry.
 pub fn gate_tool_call(session_id: &str, tool_name: &str, args: &serde_json::Value) -> VoiceGate {
+    gate_tool_call_for(session_id, tool_name, args, None)
+}
+
+/// [`gate_tool_call`] with the target of a desktop acting call. For those
+/// tools only:
+/// - a session without the desktop profile never reaches them (`Unavailable`),
+///   even though they are side-effecting;
+/// - a call aimed at an app the owner approved within [`TASK_WINDOW_SECS`] runs
+///   without a second card. Nothing else is skipped: the deny list, the
+///   frontmost-window guard and the consequence classifier still apply at
+///   dispatch, and the window covers only the same session and the same app.
+pub fn gate_tool_call_for(
+    session_id: &str,
+    tool_name: &str,
+    args: &serde_json::Value,
+    target: Option<&VoiceTarget>,
+) -> VoiceGate {
     if !is_voice_turn(session_id) {
         return VoiceGate::Allow;
+    }
+    if is_desktop_voice_tool(tool_name) && !has_desktop_abilities(session_id) {
+        return VoiceGate::Unavailable;
     }
     if is_side_effecting(tool_name) {
         let key = args_key(args);
         let now = now_secs();
+        let apps = target.map(|t| fold_apps(&t.apps)).unwrap_or_default();
+        if is_desktop_acting_tool(tool_name)
+            && !apps.is_empty()
+            && grant_covers(session_id, &apps, now)
+        {
+            return VoiceGate::Allow;
+        }
         if let Ok(mut pending) = PENDING.lock() {
             pending.retain(|_, p| p.expires_at > now);
             // An approved confirm for this exact call is consumed once.
@@ -625,6 +813,11 @@ pub fn gate_tool_call(session_id: &str, tool_name: &str, args: &serde_json::Valu
                             args: args.clone(),
                             expires_at,
                             approved: false,
+                            apps: if is_desktop_acting_tool(tool_name) {
+                                apps.clone()
+                            } else {
+                                Vec::new()
+                            },
                         },
                     );
                     (id, expires_at)
@@ -634,7 +827,7 @@ pub fn gate_tool_call(session_id: &str, tool_name: &str, args: &serde_json::Valu
                 confirm_id,
                 session_id: session_id.to_string(),
                 tool: tool_name.to_string(),
-                summary: confirm_summary(tool_name),
+                summary: confirm_summary_for(tool_name, target),
                 args_preview: preview(args),
                 expires_at,
             });
@@ -660,6 +853,16 @@ pub fn approve_confirmation(session_id: &str, confirm_id: &str) -> bool {
     match pending.get_mut(confirm_id) {
         Some(p) if p.session_id == session_id && p.expires_at > now => {
             p.approved = true;
+            if !p.apps.is_empty() {
+                if let Ok(mut grants) = GRANTS.lock() {
+                    grants.retain(|g| g.expires_at > now);
+                    grants.push(TaskGrant {
+                        session_id: session_id.to_string(),
+                        apps: p.apps.clone(),
+                        expires_at: now + TASK_WINDOW_SECS,
+                    });
+                }
+            }
             true
         }
         _ => false,
@@ -697,6 +900,26 @@ pub fn deny_confirmation(session_id: &str, confirm_id: &str) -> bool {
         return true;
     }
     false
+}
+
+/// [`confirm_summary`] for a desktop call with a known target: "Allow press
+/// "Save" in Notes from voice?". The label is text from another app, so it is
+/// flattened to one short line.
+pub fn confirm_summary_for(tool_name: &str, target: Option<&VoiceTarget>) -> String {
+    let Some(label) = target.and_then(|t| t.label.as_deref()) else {
+        return confirm_summary(tool_name);
+    };
+    let label: String = label
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    if label.is_empty() {
+        confirm_summary(tool_name)
+    } else {
+        format!("Allow {label} from voice?")
+    }
 }
 
 /// Plain words for the confirm card: `people__create_person` becomes
@@ -1197,5 +1420,296 @@ mod tests {
         assert!(!VOICE_PROMPT_SECTION
             .to_ascii_lowercase()
             .contains("worktree"));
+    }
+
+    // ---- desktop voice profile (2026-12-17) ----
+
+    fn bind_desktop_profile(sid: &str) {
+        end(sid);
+        begin(
+            sid,
+            VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities(),
+        );
+    }
+
+    fn target(app: &str, label: &str) -> VoiceTarget {
+        VoiceTarget {
+            apps: vec![app.to_string()],
+            label: Some(label.to_string()),
+        }
+    }
+
+    #[test]
+    fn only_the_desktop_profile_sees_the_desktop_tools() {
+        let desktop = "profile-desktop";
+        let slim = "profile-slim";
+        let phone = "profile-phone";
+        let watch_only = "profile-voice-only";
+        bind_desktop_profile(desktop);
+        end(slim);
+        begin(slim, VoiceOrigin::resolve(Some("desktop_voice"), None));
+        end(phone);
+        begin(
+            phone,
+            VoiceOrigin::resolve(Some("ios_voice"), None).with_desktop_abilities(),
+        );
+        end(watch_only);
+        begin(
+            watch_only,
+            VoiceOrigin::resolve(Some("desktop_voice"), None)
+                .with_voice_only()
+                .with_desktop_abilities(),
+        );
+        for tool in DESKTOP_VOICE_READ_TOOLS
+            .iter()
+            .chain(DESKTOP_VOICE_ACTING_TOOLS)
+            .chain(DESKTOP_VOICE_CONFIRMED_TOOLS)
+        {
+            assert!(
+                voice_tool_allowed(desktop, tool),
+                "{tool} hidden on desktop"
+            );
+            for other in [slim, phone, watch_only] {
+                assert!(!voice_tool_allowed(other, tool), "{tool} leaked to {other}");
+            }
+        }
+        // The slim set is unchanged for everyone.
+        for sid in [desktop, slim, phone] {
+            assert!(voice_tool_allowed(sid, "chatrecall__chatrecall"));
+            assert!(!voice_tool_allowed(sid, "developer__shell"));
+        }
+        // A phone cannot claim the profile, and prefixed names match too.
+        assert!(!has_desktop_abilities(phone));
+        assert!(voice_tool_allowed(desktop, "desktop__desktop_tree"));
+        for sid in [desktop, slim, phone, watch_only] {
+            end(sid);
+        }
+    }
+
+    #[test]
+    fn the_full_desktop_profile_fits_the_tool_cap() {
+        let all = VOICE_TOOL_ALLOWLIST.len()
+            + DESKTOP_VOICE_READ_TOOLS.len()
+            + DESKTOP_VOICE_ACTING_TOOLS.len()
+            + DESKTOP_VOICE_CONFIRMED_TOOLS.len();
+        assert!(all <= VOICE_MAX_TOOLS, "{all} tools");
+    }
+
+    #[test]
+    fn reads_run_on_the_desktop_profile_and_are_unavailable_elsewhere() {
+        let sid = "profile-reads";
+        bind_desktop_profile(sid);
+        let args = serde_json::json!({});
+        for tool in DESKTOP_VOICE_READ_TOOLS {
+            assert_eq!(gate_tool_call(sid, tool, &args), VoiceGate::Allow, "{tool}");
+        }
+        end(sid);
+        begin(sid, VoiceOrigin::resolve(Some("ios_voice"), None));
+        for tool in DESKTOP_VOICE_READ_TOOLS
+            .iter()
+            .chain(DESKTOP_VOICE_ACTING_TOOLS)
+            .chain(DESKTOP_VOICE_CONFIRMED_TOOLS)
+        {
+            assert_eq!(
+                gate_tool_call(sid, tool, &args),
+                VoiceGate::Unavailable,
+                "{tool} must not even ask a card on a phone"
+            );
+        }
+        end(sid);
+    }
+
+    #[test]
+    fn every_acting_tool_needs_the_on_screen_confirm_even_without_a_write_verb() {
+        let sid = "profile-acting";
+        bind_desktop_profile(sid);
+        for (tool, args) in [
+            ("desktop_click", serde_json::json!({"element_id": "e1"})),
+            (
+                "desktop_type",
+                serde_json::json!({"element_id": "e1", "text": "hi"}),
+            ),
+            ("desktop_open_app", serde_json::json!({"app": "Notes"})),
+            (
+                "desktop__desktop_click",
+                serde_json::json!({"element_id": "e2"}),
+            ),
+            (
+                "save_pronunciation",
+                serde_json::json!({"word": "w", "sounds_like": "s"}),
+            ),
+        ] {
+            assert!(is_side_effecting(tool), "{tool}");
+            match gate_tool_call(sid, tool, &args) {
+                VoiceGate::NeedsConfirmation(req) => assert_eq!(req.tool, tool),
+                other => panic!("{tool} must need a confirm, got {other:?}"),
+            }
+        }
+        end(sid);
+    }
+
+    #[test]
+    fn one_confirm_covers_the_follow_up_steps_on_the_same_app_for_a_short_window() {
+        let sid = "profile-window";
+        let other_session = "profile-window-other";
+        bind_desktop_profile(sid);
+        bind_desktop_profile(other_session);
+        let open = serde_json::json!({"app": "Notes"});
+        let open_target = target("Notes", "open Notes");
+        let req = match gate_tool_call_for(sid, "desktop_open_app", &open, Some(&open_target)) {
+            VoiceGate::NeedsConfirmation(r) => r,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(req.summary, "Allow open Notes from voice?");
+        // Before the tap nothing is covered.
+        let click = serde_json::json!({"element_id": "e3"});
+        let click_target = target("Notes", "press \"New Note\" in \"Notes\"");
+        assert!(matches!(
+            gate_tool_call_for(sid, "desktop_click", &click, Some(&click_target)),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        assert!(approve_confirmation(sid, &req.confirm_id));
+        // After it: the same app, same session, any acting tool, no new card.
+        let type_args = serde_json::json!({"element_id": "e4", "text": "buy milk"});
+        for (tool, args) in [("desktop_click", &click), ("desktop_type", &type_args)] {
+            assert_eq!(
+                gate_tool_call_for(sid, tool, args, Some(&click_target)),
+                VoiceGate::Allow,
+                "{tool}"
+            );
+        }
+        // A different app, a different session, or a call whose target could
+        // not be resolved still asks.
+        let mail = target("Mail", "press \"Send\" in \"Mail\"");
+        assert!(matches!(
+            gate_tool_call_for(sid, "desktop_click", &click, Some(&mail)),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        assert!(matches!(
+            gate_tool_call_for(other_session, "desktop_click", &click, Some(&click_target)),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        assert!(matches!(
+            gate_tool_call_for(sid, "desktop_click", &click, None),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        // The window never extends to non-desktop writes.
+        assert!(matches!(
+            gate_tool_call_for(sid, "people__create_person", &click, Some(&click_target)),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        // And it lapses.
+        if let Ok(mut grants) = GRANTS.lock() {
+            for g in grants.iter_mut().filter(|g| g.session_id == sid) {
+                g.expires_at = now_secs() - 1;
+            }
+        }
+        assert!(matches!(
+            gate_tool_call_for(sid, "desktop_click", &click, Some(&click_target)),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        end(sid);
+        end(other_session);
+    }
+
+    #[test]
+    fn a_dismissed_confirm_opens_no_window_and_bundle_ids_match_by_alias() {
+        let sid = "profile-window-deny";
+        bind_desktop_profile(sid);
+        let open = serde_json::json!({"app": "Notes"});
+        let t = VoiceTarget {
+            apps: vec!["Notes".to_string(), "com.apple.Notes".to_string()],
+            label: None,
+        };
+        let req = match gate_tool_call_for(sid, "desktop_open_app", &open, Some(&t)) {
+            VoiceGate::NeedsConfirmation(r) => r,
+            other => panic!("{other:?}"),
+        };
+        assert!(deny_confirmation(sid, &req.confirm_id));
+        let click = serde_json::json!({"element_id": "e1"});
+        assert!(matches!(
+            gate_tool_call_for(sid, "desktop_click", &click, Some(&t)),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        // Approve a bundle-id open: a click whose app is known by name or by
+        // bundle id is covered.
+        let by_id = serde_json::json!({"app": "com.apple.Notes"});
+        let by_id_target = target("com.apple.Notes", "open com.apple.Notes");
+        let req = match gate_tool_call_for(sid, "desktop_open_app", &by_id, Some(&by_id_target)) {
+            VoiceGate::NeedsConfirmation(r) => r,
+            other => panic!("{other:?}"),
+        };
+        assert!(approve_confirmation(sid, &req.confirm_id));
+        assert_eq!(
+            gate_tool_call_for(sid, "desktop_click", &click, Some(&t)),
+            VoiceGate::Allow
+        );
+        end(sid);
+    }
+
+    #[test]
+    fn the_confirm_card_label_is_one_clean_line() {
+        let t = target("Notes", "press \"Save\"\n\u{202e}in Notes");
+        let s = confirm_summary_for("desktop_click", Some(&t));
+        assert!(!s.contains('\n') && !s.contains('\u{202e}'), "{s}");
+        assert_eq!(
+            confirm_summary_for("desktop_click", None),
+            "Allow desktop click from voice?"
+        );
+    }
+
+    #[test]
+    fn the_desktop_prompt_is_only_added_for_the_desktop_profile() {
+        let plain = VoiceOrigin::resolve(Some("desktop_voice"), None).prompt_block();
+        let rich = VoiceOrigin::resolve(Some("desktop_voice"), None)
+            .with_desktop_abilities()
+            .prompt_block();
+        assert!(!plain.contains("desktop_open_app"));
+        for needle in [
+            "desktop_open_app",
+            "observe_app",
+            "Never say you cannot reach",
+        ] {
+            assert!(rich.contains(needle), "{needle}");
+        }
+        let phone = VoiceOrigin::resolve(Some("ios_voice"), None)
+            .with_desktop_abilities()
+            .prompt_block();
+        assert!(!phone.contains("desktop_open_app"));
+    }
+
+    #[test]
+    fn explicit_instruction_is_the_confirmation_in_every_prompted_place() {
+        assert!(VOICE_PROMPT_SECTION.contains("An explicit instruction is the confirmation"));
+        assert!(DESKTOP_VOICE_PROMPT.contains("one tap covers"));
+    }
+
+    /// Measures what the desktop profile adds to a voice request. The slim
+    /// baseline is not a fixed number (it depends on which extensions the
+    /// owner enabled), so the added tools are measured exactly and bounded.
+    #[test]
+    fn desktop_profile_tool_json_stays_small() {
+        use crate::agents::platform_extensions::{
+            app_perception::AppPerceptionClient, desktop::DesktopClient,
+            pronunciation::PronunciationClient,
+        };
+        let added: Vec<rmcp::model::Tool> = DesktopClient::get_tools()
+            .into_iter()
+            .chain(AppPerceptionClient::get_tools())
+            .chain(PronunciationClient::get_tools())
+            .filter(|t| is_desktop_voice_tool(&t.name))
+            .collect();
+        assert_eq!(
+            added.len(),
+            DESKTOP_VOICE_READ_TOOLS.len()
+                + DESKTOP_VOICE_ACTING_TOOLS.len()
+                + DESKTOP_VOICE_CONFIRMED_TOOLS.len()
+        );
+        let bytes = serde_json::to_string(&added).unwrap().len();
+        eprintln!(
+            "desktop voice profile adds {} tools, {bytes} bytes of tool JSON",
+            added.len()
+        );
+        assert!(bytes < 12_000, "{bytes} bytes");
     }
 }

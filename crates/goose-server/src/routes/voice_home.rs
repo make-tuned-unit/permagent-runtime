@@ -291,6 +291,7 @@ struct ConfirmResponse {
 async fn run_approved_call(
     state: &AppState,
     session_id: &str,
+    confirm_id: &str,
     tool: String,
     args: serde_json::Value,
 ) -> (bool, Option<String>, bool) {
@@ -308,7 +309,22 @@ async fn run_approved_call(
     if let serde_json::Value::Object(map) = args {
         params = params.with_arguments(map);
     }
-    let ctx = permagent::agents::ToolCallContext::new(session_id.to_string(), None, None);
+    // A desktop press or type waits (bounded) for its target app to be in front
+    // again: the owner just tapped Confirm inside Permagent's own window, which
+    // is what the Desktop Control focus guard would otherwise refuse. Same
+    // mechanism as chat's Allow; the deny list and the focus guard still apply.
+    let desktop_action = matches!(
+        tool.rsplit("__").next().unwrap_or(&tool),
+        "desktop_click" | "desktop_type"
+    );
+    let request_id = desktop_action.then(|| format!("voice-confirm-{confirm_id}"));
+    if let Some(id) = &request_id {
+        permagent::agents::platform_extensions::desktop::gate::note_approval_delivered(
+            session_id, id,
+        );
+    }
+    let ctx =
+        permagent::agents::ToolCallContext::new(session_id.to_string(), None, request_id.clone());
     let dispatched = agent
         .extension_manager
         .dispatch_tool_call(&ctx, params, tokio_util::sync::CancellationToken::default())
@@ -317,6 +333,11 @@ async fn run_approved_call(
         Ok(call) => call.result.await,
         Err(e) => {
             tracing::warn!(target: "permagentd::voice", tool = %tool, "confirmed voice call not dispatched: {e}");
+            if let Some(id) = &request_id {
+                permagent::agents::platform_extensions::desktop::gate::forget_approval(
+                    session_id, id,
+                );
+            }
             return (false, Some(format!("{tool} could not be started.")), true);
         }
     };
@@ -364,7 +385,7 @@ async fn resolve_confirm(
     let (ran, detail, is_error) =
         match permagent::events::voice_origin::take_approved_call(&body.session_id, &confirm_id) {
             Some((tool, args)) if outcome == "approved" => {
-                run_approved_call(&state, &body.session_id, tool, args).await
+                run_approved_call(&state, &body.session_id, &confirm_id, tool, args).await
             }
             _ => (false, None, false),
         };

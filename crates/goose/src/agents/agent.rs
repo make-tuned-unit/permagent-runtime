@@ -2747,10 +2747,16 @@ impl Agent {
                 .as_ref()
                 .map(|a| Value::Object(a.clone()))
                 .unwrap_or(Value::Null);
-            match crate::events::voice_origin::gate_tool_call(
+            let voice_target = crate::agents::platform_extensions::desktop::gate::voice_target(
+                &session.id,
+                &tool_call.name,
+                Some(&args_json),
+            );
+            match crate::events::voice_origin::gate_tool_call_for(
                 &session.id,
                 &tool_call.name,
                 &args_json,
+                voice_target.as_ref(),
             ) {
                 crate::events::voice_origin::VoiceGate::Allow => {}
                 crate::events::voice_origin::VoiceGate::Unavailable => {
@@ -2766,11 +2772,12 @@ impl Agent {
                 crate::events::voice_origin::VoiceGate::NeedsConfirmation(confirm) => {
                     crate::events::emit(crate::events::voice_confirm_requested(&confirm));
                     let text = format!(
-                        "NOT RUN: '{}' changes things, and voice turns need on-screen confirmation \
-                         first. A Confirm card (id {}) is now on the user's screen. Tell the user \
-                         in one short sentence to tap Confirm; do not say it is done. Only if they \
-                         explicitly asked for this and confirm it, call the same tool again with \
-                         the same arguments.",
+                        "NOT RUN YET: '{}' changes things, and voice turns need an on-screen \
+                         Confirm first. A Confirm card (id {}) is now on the user's screen. Tell \
+                         the user in one short sentence to tap Confirm; do not say it is done. \
+                         Their tap runs this exact call for them: do not call the tool again, and \
+                         do not ask them to say yes as well. If they already asked for this, that \
+                         instruction is their confirmation and the tap is the only step left.",
                         tool_call.name, confirm.confirm_id
                     );
                     let mut result = CallToolResult::success(vec![Content::text(text)]);
@@ -3514,8 +3521,9 @@ impl Agent {
         // V-13: a voice turn sees the slim voice tool set, never the coding
         // surface (data-driven: `voice_origin::VOICE_TOOL_ALLOWLIST`).
         if crate::events::voice_origin::is_voice_turn(session_id) {
-            prefixed_tools
-                .retain(|tool| crate::events::voice_origin::voice_slim_tool_allowed(&tool.name));
+            prefixed_tools.retain(|tool| {
+                crate::events::voice_origin::voice_tool_allowed(session_id, &tool.name)
+            });
         }
 
         prefixed_tools

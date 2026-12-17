@@ -999,6 +999,7 @@ fn voice_origin_from_query(
     state: &AppState,
     query: &VoiceQuery,
     principal: &crate::middleware::auth::StreamPrincipal,
+    local_direct: bool,
 ) -> permagent::events::voice_origin::VoiceOrigin {
     use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
     let device_name = match principal {
@@ -1007,10 +1008,43 @@ fn voice_origin_from_query(
         }
         _ => None,
     };
-    permagent::events::voice_origin::VoiceOrigin::resolve(
+    let origin = permagent::events::voice_origin::VoiceOrigin::resolve(
         query.client.as_deref(),
         device_name.as_deref(),
-    )
+    );
+    if desktop_profile_admitted(query.client.as_deref(), principal, local_direct) {
+        origin.with_desktop_abilities()
+    } else {
+        origin
+    }
+}
+
+/// The desktop voice profile (Desktop Control, analytics reads, the acting
+/// tools behind an on-screen confirm) is for the owner's own desktop app only:
+/// the socket must DECLARE `client=desktop_voice` (an undeclared client is
+/// merely treated as a desktop for prompts, it gets no extra tools) AND have
+/// authenticated with the local daemon credential or a stream token minted from
+/// it. A paired device (phone, watch, anything with its own token) never gets
+/// it, whatever it declares. The socket must also be on this machine: a
+/// loopback peer, a loopback Host and no proxy or tunnel headers (a remote
+/// client reaching the daemon through a local reverse proxy still arrives from
+/// 127.0.0.1, so the peer alone is not enough). A `voice_only` credential takes its own path in
+/// `voice_gateway` and never reaches this function.
+fn desktop_profile_admitted(
+    declared: Option<&str>,
+    principal: &crate::middleware::auth::StreamPrincipal,
+    local_direct: bool,
+) -> bool {
+    use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
+    let declared_desktop = declared
+        .map(|d| d.trim().eq_ignore_ascii_case("desktop_voice"))
+        .unwrap_or(false);
+    local_direct
+        && declared_desktop
+        && matches!(
+            principal,
+            StreamPrincipal::Long(AuthPrincipal::Master) | StreamPrincipal::Scoped
+        )
 }
 
 async fn voice_ws_handler(
@@ -1018,7 +1052,17 @@ async fn voice_ws_handler(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
     Query(query): Query<VoiceQuery>,
+    request: axum::extract::Request,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
+    let local_direct = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|peer| peer.0.ip().is_loopback())
+        && crate::middleware::loopback::check_direct_local_request(
+            &headers,
+            request.uri().authority().map(|a| a.as_str()),
+        )
+        .is_ok();
     // Standalone watch: `Authorization: Bearer <voice_only credential>`. A
     // bearer that is NOT a voice credential falls through to the ordinary
     // path below (master / device token via header-less query, unchanged).
@@ -1052,7 +1096,7 @@ async fn voice_ws_handler(
         query.token.as_deref(),
         query.token.as_deref(),
     )?;
-    let origin = voice_origin_from_query(&state, &query, &principal);
+    let origin = voice_origin_from_query(&state, &query, &principal, local_direct);
     let session_id = query.session_id;
     Ok(ws.on_upgrade(move |socket| handle_voice_socket(socket, state, session_id, origin, None)))
 }
@@ -6834,6 +6878,47 @@ fn period_is_mid_sentence_initialism(text: &str, period_at: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_a_local_desktop_app_on_the_owner_credential_gets_the_desktop_profile() {
+        use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
+        let master = StreamPrincipal::Long(AuthPrincipal::Master);
+        let device = StreamPrincipal::Long(AuthPrincipal::Device("d1".to_string()));
+        // The app on this Mac, either credential it may hold.
+        assert!(desktop_profile_admitted(
+            Some("desktop_voice"),
+            &master,
+            true
+        ));
+        assert!(desktop_profile_admitted(
+            Some(" Desktop_Voice "),
+            &StreamPrincipal::Scoped,
+            true
+        ));
+        // Not declared, declared as something else, a paired device, or not local.
+        assert!(!desktop_profile_admitted(None, &master, true));
+        assert!(!desktop_profile_admitted(Some("ios_voice"), &master, true));
+        assert!(!desktop_profile_admitted(
+            Some("watch_voice"),
+            &master,
+            true
+        ));
+        assert!(!desktop_profile_admitted(
+            Some("desktop_voice"),
+            &device,
+            true
+        ));
+        assert!(!desktop_profile_admitted(
+            Some("desktop_voice"),
+            &master,
+            false
+        ));
+        assert!(!desktop_profile_admitted(
+            Some("desktop_voice"),
+            &StreamPrincipal::Scoped,
+            false
+        ));
+    }
     async fn voice_session_fixture() -> (
         tempfile::TempDir,
         permagent::session::SessionManager,

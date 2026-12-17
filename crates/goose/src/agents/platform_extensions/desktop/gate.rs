@@ -772,6 +772,44 @@ fn real_frontmost() -> Result<(String, Option<String>), String> {
     Err("frontmost app probe is macOS only".to_string())
 }
 
+/// What a desktop acting call is aimed at, for the voice confirm card and the
+/// voice one-confirm-per-task window. Read from the call and the session's own
+/// snapshot (the app the element ref resolves to), never from model prose.
+/// `None` for anything that is not a desktop acting call, or whose element
+/// cannot be resolved (the voice gate then asks every time).
+pub fn voice_target(
+    session_id: &str,
+    tool_name: &str,
+    args: Option<&Value>,
+) -> Option<crate::events::voice_origin::VoiceTarget> {
+    let tool = base_name(tool_name);
+    let arg = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_str);
+    match tool {
+        "desktop_open_app" => {
+            let app = arg("app")?.trim();
+            Some(crate::events::voice_origin::VoiceTarget {
+                apps: vec![app.to_string()],
+                label: Some(format!("open {}", cap_chars(app, DESCRIBE_LABEL_MAX))),
+            })
+        }
+        "desktop_click" | "desktop_type" => {
+            let target = resolve(session_id, arg("element_id")?).ok()?;
+            let mut apps = vec![target.app_name.clone()];
+            apps.extend(target.bundle_id.clone());
+            let verb = if tool == "desktop_click" {
+                "press"
+            } else {
+                "type into"
+            };
+            Some(crate::events::voice_origin::VoiceTarget {
+                apps,
+                label: Some(format!("{verb} {}", describe_locator(&target))),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Judge one tool call. Records a "judged" ticket for desktop element actions.
 /// `None` = not consequential (or not a computer-use tool).
 pub fn judge_call(session_id: &str, tool_name: &str, args: Option<&Value>) -> Option<Consequence> {
@@ -1254,6 +1292,26 @@ impl ToolInspector for DesktopGateInspector {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn voice_target_names_the_app_from_the_snapshot_not_from_the_model() {
+        let open = voice_target(
+            "vt-none",
+            "desktop_open_app",
+            Some(&json!({"app": "Notes"})),
+        )
+        .unwrap();
+        assert_eq!(open.apps, vec!["Notes".to_string()]);
+        assert_eq!(open.label.as_deref(), Some("open Notes"));
+        // No snapshot, no target (the voice gate then asks every time).
+        assert!(voice_target(
+            "vt-none",
+            "desktop_click",
+            Some(&json!({"element_id": "e1"}))
+        )
+        .is_none());
+        assert!(voice_target("vt-none", "shell", Some(&json!({"command": "ls"}))).is_none());
+    }
     use super::*;
     use crate::config::permission::PermissionLevel;
     use crate::config::PermissionManager;
