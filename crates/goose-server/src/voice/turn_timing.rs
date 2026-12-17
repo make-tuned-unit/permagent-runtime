@@ -27,9 +27,13 @@ pub enum Stage {
     FirstAudioSent,
     /// The model asked for a tool before saying anything.
     FirstToolRequest,
+    /// The acknowledgement phrase's audio reached the socket. Kept apart from
+    /// `FirstAudioSent`, which is the first audio of the ANSWER, so a tool turn
+    /// does not look fast because "One moment." played early.
+    AckAudioSent,
 }
 
-const STAGES: [(Stage, &str); 7] = [
+const STAGES: [(Stage, &str); 8] = [
     (Stage::SttDone, "stt_done_ms"),
     (Stage::LlmCallStarted, "llm_call_started_ms"),
     (Stage::FirstToken, "first_token_ms"),
@@ -37,12 +41,13 @@ const STAGES: [(Stage, &str); 7] = [
     (Stage::FirstTtsChunk, "first_tts_chunk_ms"),
     (Stage::FirstAudioSent, "first_audio_sent_ms"),
     (Stage::FirstToolRequest, "first_tool_request_ms"),
+    (Stage::AckAudioSent, "ack_audio_sent_ms"),
 ];
 
 #[derive(Debug, Clone)]
 pub struct TurnTiming {
     speech_end: Instant,
-    marks: [Option<u64>; 7],
+    marks: [Option<u64>; 8],
     /// The pre-synthesized acknowledgement played before a tool call, if any.
     pub ack_phrase: Option<&'static str>,
     /// Words in the first spoken chunk.
@@ -56,7 +61,7 @@ impl TurnTiming {
     pub fn new(speech_end: Instant) -> Self {
         Self {
             speech_end,
-            marks: [None; 7],
+            marks: [None; 8],
             ack_phrase: None,
             first_chunk_words: None,
             thinking: None,
@@ -128,6 +133,7 @@ impl TurnTiming {
             first_tts_chunk_ms = self.get(Stage::FirstTtsChunk),
             first_audio_sent_ms = self.get(Stage::FirstAudioSent),
             first_tool_request_ms = self.get(Stage::FirstToolRequest),
+            ack_audio_sent_ms = self.get(Stage::AckAudioSent),
             ack_phrase = self.ack_phrase.unwrap_or("none"),
             first_chunk_words = self.first_chunk_words,
             thinking = self.thinking.as_deref().unwrap_or("unknown"),

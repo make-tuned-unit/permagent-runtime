@@ -34,8 +34,11 @@ const BLOCK_TAGS: [&str; 10] = [
 
 /// A tag candidate longer than this is plain text, not a tag.
 const MAX_TAG_CHARS: usize = 300;
-/// A JSON candidate longer than this is plain text.
+/// A JSON candidate longer than this is plain text...
 const MAX_JSON_CHARS: usize = 8_000;
+/// ...unless it already shows the `"name"` key of a tool call, which may be
+/// followed by a long input. A stray `{` in prose is released after this many.
+const PROSE_JSON_CHARS: usize = 200;
 
 #[derive(Debug, Default)]
 pub struct ToolSyntaxFilter {
@@ -79,6 +82,26 @@ fn starts_like_tag(rest: &str) -> bool {
         rest.chars().nth(1),
         Some(c) if c.is_ascii_alphabetic() || c == '/' || c == '!'
     )
+}
+
+/// A tag candidate that reads as prose, not markup: a word, then another word
+/// with no `=` ("<Enter to continue"). Real tags carry `name="x"` attributes.
+fn tag_reads_as_prose(pending: &str) -> bool {
+    let mut words = pending.trim_start_matches('<').split_whitespace();
+    let (Some(_), Some(second)) = (words.next(), words.next()) else {
+        return false;
+    };
+    !second.contains('=') && second != "/" && !second.starts_with('/')
+}
+
+/// A `{` candidate that cannot be JSON: the first non-space after it is not a
+/// quote or a closing brace ("{a set}").
+fn json_reads_as_prose(pending: &str) -> bool {
+    pending
+        .chars()
+        .skip(1)
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| c != '"' && c != '}')
 }
 
 fn looks_like_tool_json(object: &str) -> bool {
@@ -143,9 +166,14 @@ impl ToolSyntaxFilter {
         match self.mode {
             Mode::Text => {}
             Mode::Tag => {
-                // An unterminated tag-looking tail is never spoken.
-                if !pending.is_empty() {
+                // An unterminated tail that is a tool or reasoning tag, or has
+                // attributes, is never spoken; one that reads as words
+                // ("Press <Enter to continue.") is spoken in full.
+                let (_, name) = tag_name(&pending);
+                if !pending.is_empty() && (is_block_name(&name) || !tag_reads_as_prose(&pending)) {
                     self.dropped += 1;
+                } else {
+                    out.push_str(&pending);
                 }
             }
             Mode::Json => {
@@ -182,6 +210,10 @@ impl ToolSyntaxFilter {
                     // `a < b`: not a tag.
                     out.push_str(&std::mem::take(&mut self.pending));
                     self.mode = Mode::Text;
+                } else if c.is_whitespace() && c != '>' && tag_reads_as_prose(&self.pending) {
+                    // `Press <Enter to continue`: words, not markup. Speak it.
+                    out.push_str(&std::mem::take(&mut self.pending));
+                    self.mode = Mode::Text;
                 } else if c == '>' {
                     let tag = std::mem::take(&mut self.pending);
                     self.mode = Mode::Text;
@@ -197,7 +229,10 @@ impl ToolSyntaxFilter {
             }
             Mode::Json => {
                 self.pending.push(c);
-                if let Some(end) = balanced_object_end(&self.pending) {
+                if self.pending.chars().count() >= 2 && json_reads_as_prose(&self.pending) {
+                    out.push_str(&std::mem::take(&mut self.pending));
+                    self.mode = Mode::Text;
+                } else if let Some(end) = balanced_object_end(&self.pending) {
                     let object = std::mem::take(&mut self.pending);
                     self.mode = Mode::Text;
                     if looks_like_tool_json(&object[..end]) {
@@ -205,6 +240,13 @@ impl ToolSyntaxFilter {
                     } else {
                         out.push_str(&object);
                     }
+                } else if self.pending.len() > PROSE_JSON_CHARS
+                    && !self.pending.contains("\"name\"")
+                {
+                    // A stray brace in speech: release it instead of holding
+                    // the reply back.
+                    out.push_str(&std::mem::take(&mut self.pending));
+                    self.mode = Mode::Text;
                 } else if self.pending.len() > MAX_JSON_CHARS {
                     out.push_str(&std::mem::take(&mut self.pending));
                     self.mode = Mode::Text;
@@ -335,5 +377,30 @@ mod tests {
         let (out, _) = run(&["Go. {\"na", "me\":\"t\",\"inp", "ut\":{}} Ok."]);
         assert_eq!(out.trim(), "Go.  Ok.".trim());
         assert!(!out.contains("name"));
+    }
+
+    #[test]
+    fn a_prose_tail_that_looks_like_a_tag_is_spoken_in_full() {
+        let (out, dropped) = run(&["Press <Enter to continue."]);
+        assert_eq!(out, "Press <Enter to continue.");
+        assert_eq!(dropped, 0);
+        // An unterminated tool tag is still never spoken.
+        let (out, _) = run(&["Sure. <invoke name=\"x\""]);
+        assert_eq!(out, "Sure. ");
+    }
+
+    #[test]
+    fn a_stray_brace_does_not_hold_speech_back() {
+        let mut filter = ToolSyntaxFilter::new();
+        let mut spoken = filter.push("The set {1, 2, 3} is small and ");
+        spoken.push_str(&filter.push(&"word ".repeat(60)));
+        assert!(
+            spoken.contains("small") && spoken.contains("word"),
+            "{spoken}"
+        );
+        // A long prose run after a quote-led brace is released too.
+        let mut filter = ToolSyntaxFilter::new();
+        let spoken = filter.push(&format!("{{\"quoted\" {}", "word ".repeat(60)));
+        assert!(spoken.contains("word"), "{spoken}");
     }
 }

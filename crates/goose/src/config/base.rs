@@ -660,6 +660,14 @@ impl Config {
     /// binaries can pin too — see [`pin_config_to_temp_root_for_tests`].
     #[doc(hidden)]
     pub fn init_for_tests(root: &Path) -> bool {
+        // Create the file up front. A plain read of a missing file creates it
+        // (`{}`) outside the write guard, so a reader at binary start could
+        // overwrite a value another test had just set.
+        let path = root.join(CONFIG_YAML_NAME);
+        if !path.exists() {
+            let _ = std::fs::create_dir_all(root);
+            let _ = std::fs::write(&path, "{}\n");
+        }
         let config =
             Config::new_with_file_secrets(root.join(CONFIG_YAML_NAME), root.join("secrets.yaml"))
                 .expect("file-backed test config");
