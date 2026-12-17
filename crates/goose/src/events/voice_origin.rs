@@ -173,11 +173,24 @@ pub fn begin(session_id: &str, origin: VoiceOrigin) {
     let Ok(mut reg) = REGISTRY.lock() else {
         return;
     };
-    // A new turn starts only when none is bound: repeated binds inside one
-    // turn must not look like a new turn.
     let fresh = !reg.contains_key(session_id);
-    reg.insert(session_id.to_string(), origin);
+    // Two sockets (desktop and phone) can be bound to one session. The ability
+    // set is the NARROWER of the two, and `end` only unbinds when the last
+    // socket is gone, so one socket closing never drops the other mid-turn.
+    let merged = match reg.get(session_id) {
+        Some(existing) => {
+            let mut m = origin;
+            m.desktop_abilities = m.desktop_abilities && existing.desktop_abilities;
+            m.voice_only = m.voice_only || existing.voice_only;
+            m
+        }
+        None => origin,
+    };
+    reg.insert(session_id.to_string(), merged);
     drop(reg);
+    if let Ok(mut counts) = BINDINGS.lock() {
+        *counts.entry(session_id.to_string()).or_insert(0) += 1;
+    }
     if fresh {
         let serial = TURNS
             .lock()
@@ -198,6 +211,10 @@ pub fn begin(session_id: &str, origin: VoiceOrigin) {
         }
     }
 }
+
+/// How many sockets are currently bound to each session.
+static BINDINGS: LazyLock<Mutex<HashMap<String, u32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn current(session_id: &str) -> Option<VoiceOrigin> {
     REGISTRY
@@ -237,19 +254,33 @@ pub fn tool_allowed_for_session(session_id: &str, tool_name: &str) -> bool {
 
 /// Drop the binding. Safe when [`begin`] never ran.
 pub fn end(session_id: &str) {
+    let remaining = BINDINGS
+        .lock()
+        .map(|mut c| match c.get_mut(session_id) {
+            Some(n) if *n > 1 => {
+                *n -= 1;
+                *n
+            }
+            _ => {
+                c.remove(session_id);
+                0
+            }
+        })
+        .unwrap_or(0);
+    if remaining > 0 {
+        return;
+    }
     let was_bound = REGISTRY
         .lock()
         .map(|mut reg| reg.remove(session_id).is_some())
         .unwrap_or(false);
     if was_bound {
         let serial = turn_serial(session_id);
-        // The turn's grants die with it, and so does its read-data taint.
+        // The turn's grants die with it. The read-data taint does NOT: what was
+        // read stays in the conversation, so it stays tainted (see TAINTED).
         if let Ok(mut grants) = GRANTS.lock() {
             grants.retain(|g| !(g.session_id == session_id && g.turn == Some(serial)));
         }
-    }
-    if let Ok(mut tainted) = TAINTED.lock() {
-        tainted.remove(session_id);
     }
     // Pending confirms deliberately outlive the turn: the user taps Confirm
     // after the reply ends, and the next turn re-issues the call. They lapse
@@ -734,30 +765,29 @@ pub struct VoiceTarget {
     pub binding: Option<TargetBinding>,
     /// For `desktop_type`: the full text that will be typed.
     pub typed_text: Option<String>,
+    /// The card says it will also read the app's window (open-app on a private app).
+    pub reads_screen: bool,
 }
 
-/// Bundle ids (and name globs for apps with no bundle id) in which a tap never
-/// opens a window for follow-up steps: they can run code, change settings,
-/// reach credentials or open anything. Every action there asks, every time.
-const NO_GRANT_APPS: &[&str] = &[
-    "com.apple.terminal",
-    "com.googlecode.iterm2",
-    "dev.warp.*",
-    "com.mitchellh.ghostty",
-    "com.apple.scripteditor2",
-    "com.apple.automator",
-    "com.apple.shortcuts",
-    "com.apple.finder",
-    "com.apple.systempreferences",
-    "com.apple.systemsettings",
-    "com.apple.keychainaccess",
-    "com.apple.passwords",
-    "com.apple.activitymonitor",
-    "com.apple.dt.xcode",
-    "com.microsoft.vscode*",
-    "com.todesktop.*",
-    "com.1password.*",
-    "com.agilebits.*",
+/// The ONLY apps in which a tap may also cover follow-up steps within the same
+/// turn: low-risk ones whose worst case is a note or a document. Every other
+/// app, including anything new, needs a tap per action.
+const GRANT_ALLOWED_APPS: &[&str] = &[
+    "com.apple.notes",
+    "com.apple.reminders",
+    "com.apple.ical",
+    "com.apple.textedit",
+    "com.apple.iwork.pages",
+    "com.apple.iwork.numbers",
+    "com.apple.iwork.keynote",
+    "com.apple.music",
+    "com.apple.podcasts",
+    "com.apple.maps",
+    "com.apple.weather",
+    "com.apple.clock",
+    "com.apple.calculator",
+    "com.apple.preview",
+    "com.apple.freeform",
 ];
 
 /// Apps the voice profile may NEVER type into: a terminal or a script editor
@@ -781,6 +811,20 @@ const SENSITIVE_READ_APPS: &[&str] = &[
     "com.apple.keychainaccess",
     "com.1password.*",
     "com.agilebits.*",
+    "com.microsoft.outlook*",
+    "com.readdle.*",
+    "net.whatsapp.*",
+    "desktop.whatsapp*",
+    "org.whispersystems.signal*",
+    "com.tinyspeck.slackmacgap*",
+    "ru.keepcoder.telegram*",
+    "org.telegram.*",
+    "com.hnc.discord*",
+    "com.facebook.archon*",
+    "com.microsoft.teams*",
+    "com.mimestream.*",
+    "com.superhuman.*",
+    "ch.protonmail.*",
 ];
 const SENSITIVE_READ_NAMES: &[&str] = &[
     "messages",
@@ -788,6 +832,18 @@ const SENSITIVE_READ_NAMES: &[&str] = &[
     "passwords",
     "keychain access",
     "1password",
+    "outlook",
+    "spark",
+    "whatsapp",
+    "signal",
+    "slack",
+    "telegram",
+    "discord",
+    "messenger",
+    "teams",
+    "mimestream",
+    "superhuman",
+    "proton mail",
 ];
 
 fn glob(pattern: &str, text: &str) -> bool {
@@ -798,9 +854,10 @@ fn bundle_in(list: &[&str], bundle: Option<&str>) -> bool {
     bundle.is_some_and(|b| list.iter().any(|p| glob(p, b)))
 }
 
-/// True when no grant window may ever be opened on this app.
-pub fn is_no_grant_app(bundle: Option<&str>) -> bool {
-    bundle.is_none() || bundle_in(NO_GRANT_APPS, bundle)
+/// True when a grant window may be opened on this app (allowlist, exact
+/// bundle id, case-insensitive).
+pub fn may_hold_grant(bundle: Option<&str>) -> bool {
+    bundle.is_some_and(|b| GRANT_ALLOWED_APPS.iter().any(|a| a.eq_ignore_ascii_case(b)))
 }
 
 /// True when the voice profile must refuse `desktop_type` into this app.
@@ -863,17 +920,62 @@ struct TaskGrant {
 
 static GRANTS: LazyLock<Mutex<Vec<TaskGrant>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 static TURNS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Sessions whose current voice turn has read private on-screen or analytics
-/// data: any network-capable tool in the same turn then needs a card, so
-/// injected text in that data cannot send it anywhere unseen.
-static TAINTED: LazyLock<Mutex<std::collections::HashSet<String>>> =
-    LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
-/// One-shot permits, issued only after an on-screen tap (and, for a held call,
-/// a binding check), consumed by the desktop tool when it actually runs.
-static TICKETS: LazyLock<Mutex<Vec<(String, String, i64)>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
+/// Sessions that have read private on-screen or analytics data, with the time
+/// the mark lapses. While marked, any network-capable tool needs a card, so
+/// injected text in what was read cannot send it anywhere unseen. The mark is
+/// per session, not per turn: what was read stays in the conversation after the
+/// turn ends, and a tapped read (an app opened by a tap) marks it too. It is
+/// renewed by every further private read and lapses 12 hours after the last.
+static TAINTED: LazyLock<Mutex<HashMap<String, i64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const TAINT_SECS: i64 = 12 * 3600;
+
+/// Record that private data now sits in this session's conversation.
+pub fn mark_tainted(session_id: &str) {
+    if let Ok(mut t) = TAINTED.lock() {
+        t.insert(session_id.to_string(), now_secs() + TAINT_SECS);
+    }
+}
+
+/// Whether private data may be in this session's conversation.
+pub fn is_tainted(session_id: &str) -> bool {
+    let now = now_secs();
+    TAINTED
+        .lock()
+        .map(|mut t| {
+            t.retain(|_, exp| *exp > now);
+            t.contains_key(session_id)
+        })
+        .unwrap_or(true)
+}
+
+/// Whether a tool's output is private on-screen or analytics data.
+pub fn reads_private_output(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "desktop_tree" | "desktop_open_app" | "observe_app"
+    )
+}
+
+/// A one-shot permit for ONE confirmed call, made by the tap and keyed on the
+/// card's own id (the dispatch carries `voice-confirm-<id>` as its request id).
+/// It names the tool, optionally the exact element the card showed, and
+/// whether the card said it would read the screen.
+struct Ticket {
+    session_id: String,
+    confirm_id: String,
+    tool: String,
+    binding: Option<TargetBinding>,
+    reads_screen: bool,
+    used: bool,
+    expires_at: i64,
+}
+
+static TICKETS: LazyLock<Mutex<Vec<Ticket>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 const TICKET_TTL_SECS: i64 = 60;
+/// Dispatch request ids of tapped calls start with this.
+pub const CONFIRM_REQUEST_PREFIX: &str = "voice-confirm-";
 
 fn turn_serial(session_id: &str) -> u64 {
     TURNS
@@ -883,52 +985,61 @@ fn turn_serial(session_id: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Permit exactly one execution of `tool` in this session (after a tap).
-pub fn issue_ticket(session_id: &str, tool: &str) {
+/// Permit the one confirmed call (after a tap).
+pub fn issue_ticket(
+    session_id: &str,
+    confirm_id: &str,
+    tool: &str,
+    binding: Option<TargetBinding>,
+    reads_screen: bool,
+) {
     let now = now_secs();
     if let Ok(mut tickets) = TICKETS.lock() {
-        tickets.retain(|(_, _, exp)| *exp > now);
-        tickets.push((
-            session_id.to_string(),
-            base_tool(tool).to_string(),
-            now + TICKET_TTL_SECS,
-        ));
+        tickets.retain(|t| t.expires_at > now);
+        tickets.push(Ticket {
+            session_id: session_id.to_string(),
+            confirm_id: confirm_id.to_string(),
+            tool: tool.to_string(),
+            binding,
+            reads_screen,
+            used: false,
+            expires_at: now + TICKET_TTL_SECS,
+        });
     }
 }
 
-/// Withdraw an unused permit (the route calls this once its dispatch is over).
-pub fn revoke_ticket(session_id: &str, tool: &str) {
-    let _ = take_ticket(session_id, tool);
+/// Withdraw the permit once the route's dispatch is over.
+pub fn revoke_ticket(session_id: &str, confirm_id: &str) {
+    if let Ok(mut tickets) = TICKETS.lock() {
+        tickets.retain(|t| !(t.session_id == session_id && t.confirm_id == confirm_id));
+    }
 }
 
-fn take_ticket(session_id: &str, tool: &str) -> bool {
-    let now = now_secs();
-    let Ok(mut tickets) = TICKETS.lock() else {
-        return false;
-    };
-    tickets.retain(|(_, _, exp)| *exp > now);
-    let tool = base_tool(tool);
-    match tickets
-        .iter()
-        .position(|(s, t, _)| s == session_id && t == tool)
-    {
-        Some(i) => {
-            tickets.remove(i);
-            true
-        }
-        None => false,
-    }
+/// An element as the desktop tool resolved it at the moment it runs.
+pub struct ResolvedElement<'a> {
+    pub generation: u64,
+    pub pid: i32,
+    pub bundle_id: Option<&'a str>,
+    pub fingerprint: String,
+}
+
+/// Does what is about to be pressed or typed into equal what the card showed?
+pub fn binding_matches(bound: &TargetBinding, now: &ResolvedElement<'_>) -> bool {
+    now.generation == bound.generation
+        && now.pid == bound.pid
+        && now.bundle_id.map(str::to_lowercase)
+            == bound.bundle_id.as_ref().map(|b| b.to_lowercase())
+        && now.fingerprint == bound.fingerprint
 }
 
 fn grant_valid(session_id: &str, tool: &str, bundle: Option<&str>, now: i64) -> bool {
     let Some(bundle) = bundle.map(str::to_lowercase) else {
         return false;
     };
-    if is_no_grant_app(Some(&bundle)) {
+    if !may_hold_grant(Some(&bundle)) {
         return false;
     }
     let serial = turn_serial(session_id);
-    let tool = base_tool(tool);
     let Ok(mut grants) = GRANTS.lock() else {
         return false;
     };
@@ -942,36 +1053,89 @@ fn grant_valid(session_id: &str, tool: &str, bundle: Option<&str>, now: i64) -> 
         })
 }
 
-/// The check every desktop tool makes at the moment it RUNS, against the app it
-/// actually resolved (not the app the gate saw earlier: deferred calls run after
-/// every gate in the same model message has finished).
+/// The check every desktop tool makes at the moment it RUNS, against what it
+/// actually resolved (deferred calls run after every gate in a model message has
+/// finished, and a tap lands after the turn that asked has ended).
 ///
-/// - A session that is not on a voice turn and holds no ticket is ordinary chat:
-///   untouched.
-/// - Typing into a terminal or script editor is refused on voice, always.
-/// - Opening an app, and reading a sensitive app, need the ticket a tap issues.
-/// - Pressing or typing needs that ticket, or a live grant for this exact app
-///   and tool in this very turn.
+/// - Neither a voice turn nor a tapped call (`request_id` is
+///   `voice-confirm-<id>`): ordinary chat, untouched.
+/// - Typing into a terminal or script editor is refused, always.
+/// - A tapped call needs its own live ticket: the same tool, the exact element
+///   the card showed (generation, process, app, control), used once. The window
+///   an open-app tap reads afterwards is allowed only for non-private apps,
+///   unless the card said it would read the screen.
+/// - A live voice turn needs a grant for this exact app and tool in this very
+///   turn, or (for reads) a non-private app.
 pub fn authorize_execution(
     session_id: &str,
     tool: &str,
+    request_id: Option<&str>,
     bundle: Option<&str>,
     app_name: Option<&str>,
+    element: Option<&ResolvedElement<'_>>,
 ) -> Result<(), String> {
-    let voice = is_voice_turn(session_id);
-    let ticket = take_ticket(session_id, tool);
-    if !voice && !ticket {
+    let confirm_id = request_id.and_then(|r| r.strip_prefix(CONFIRM_REQUEST_PREFIX));
+    if !is_voice_turn(session_id) && confirm_id.is_none() {
         return Ok(());
     }
-    let tool = base_tool(tool);
+    let tool = tool.rsplit("__").next().unwrap_or(tool);
+    let tool = if tool == "desktop_click"
+        || tool == "desktop_type"
+        || tool == "desktop_tree"
+        || tool == "desktop_open_app"
+    {
+        tool
+    } else {
+        return Err(format!("{tool} is not a desktop voice tool."));
+    };
+    let name = app_name.unwrap_or("that app");
     if tool == "desktop_type" && blocks_voice_typing(bundle, app_name) {
         return Err(format!(
-            "voice_typing_refused: Henry never types into {} from voice; it would run what is typed. Nothing was typed.",
-            app_name.unwrap_or("that app")
+            "voice_typing_refused: Henry never types into {name} from voice; it would run what is typed. Nothing was typed."
         ));
     }
-    if ticket {
-        return Ok(());
+    let not_approved = || {
+        format!(
+            "voice_confirm_required: {tool} on {name} was not approved on screen for this step. Nothing was done; ask for it again so a Confirm card appears."
+        )
+    };
+    if let Some(cid) = confirm_id {
+        let now = now_secs();
+        let Ok(mut tickets) = TICKETS.lock() else {
+            return Err(not_approved());
+        };
+        let Some(t) = tickets
+            .iter_mut()
+            .find(|t| t.session_id == session_id && t.confirm_id == cid && t.expires_at > now)
+        else {
+            return Err(not_approved());
+        };
+        if t.tool == tool {
+            if t.used {
+                return Err(not_approved());
+            }
+            if let Some(bound) = &t.binding {
+                let ok = element.is_some_and(|e| binding_matches(bound, e));
+                if !ok {
+                    return Err(
+                        "What you approved is no longer what that control points to (the window or the app changed), so nothing was done. Ask again."
+                            .to_string(),
+                    );
+                }
+            }
+            t.used = true;
+            return Ok(());
+        }
+        // The window an open-app tap reads right after launching.
+        if t.tool == "desktop_open_app" && tool == "desktop_tree" {
+            if is_sensitive_read(bundle, app_name) && !t.reads_screen {
+                return Err(format!(
+                    "{name} holds private messages or credentials, so its window was not read. Ask to read it so a Confirm card appears."
+                ));
+            }
+            return Ok(());
+        }
+        return Err(not_approved());
     }
     let allowed = match tool {
         "desktop_click" | "desktop_type" => grant_valid(session_id, tool, bundle, now_secs()),
@@ -981,10 +1145,7 @@ pub fn authorize_execution(
     if allowed {
         Ok(())
     } else {
-        Err(format!(
-            "voice_confirm_required: {tool} on {} was not approved on screen for this step. Nothing was done; ask for it again so a Confirm card appears.",
-            app_name.unwrap_or("that app")
-        ))
+        Err(not_approved())
     }
 }
 
@@ -1056,6 +1217,9 @@ pub fn gate_tool_call(session_id: &str, tool_name: &str, args: &serde_json::Valu
     gate_tool_call_for(session_id, tool_name, args, None)
 }
 
+/// Longest text one voice card may type (the card shows all of it).
+pub const MAX_TYPED_CHARS: usize = 4_000;
+
 /// Tools that read the web or any other network resource.
 const NETWORK_TOOLS: &[&str] = &[
     "read_webpage",
@@ -1116,6 +1280,17 @@ pub fn gate_tool_call_for(
             ));
         }
     }
+    if base == "desktop_type" {
+        let len = args
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map_or(0, |t| t.chars().count());
+        if len > MAX_TYPED_CHARS {
+            return VoiceGate::Refused(format!(
+                "That is {len} characters; from voice Henry types at most {MAX_TYPED_CHARS} at a time. Split it up or leave it to the owner."
+            ));
+        }
+    }
     let sensitive_read = base == "desktop_tree"
         && (target
             .is_some_and(|t| is_sensitive_read(t.bundle_id.as_deref(), t.app_name.as_deref()))
@@ -1123,17 +1298,12 @@ pub fn gate_tool_call_for(
                 .get("app")
                 .and_then(|v| v.as_str())
                 .is_some_and(|a| is_sensitive_read(None, Some(a))));
-    let tainted_network = is_network_tool(tool_name)
-        && TAINTED
-            .lock()
-            .map(|t| t.contains(session_id))
-            .unwrap_or(true);
+    let tainted_network = is_network_tool(tool_name) && is_tainted(session_id);
     let needs_card = is_side_effecting(tool_name) || sensitive_read || tainted_network;
     if needs_card {
         let key = args_key(args);
         let now = now_secs();
-        if is_desktop_acting_tool(tool_name)
-            && matches!(base, "desktop_click" | "desktop_type")
+        if matches!(tool_name, "desktop_click" | "desktop_type")
             && grant_valid(
                 session_id,
                 tool_name,
@@ -1145,22 +1315,23 @@ pub fn gate_tool_call_for(
         }
         if let Ok(mut pending) = PENDING.lock() {
             pending.retain(|_, p| p.expires_at > now);
-            // An approved confirm for this exact call is consumed once.
-            let hit = pending
-                .iter()
-                .find(|(_, p)| {
-                    p.approved
-                        && p.session_id == session_id
-                        && p.tool == tool_name
-                        && p.args_key == key
-                })
-                .map(|(id, _)| id.clone());
-            if let Some(id) = hit {
-                pending.remove(&id);
-                if is_desktop_voice_tool(tool_name) {
-                    issue_ticket(session_id, tool_name);
+            // An approved confirm for this exact call is consumed once. Desktop
+            // tools never take this path: their tap runs the held call itself,
+            // under a one-shot ticket, and nothing here issues a permit.
+            if !is_desktop_voice_tool(tool_name) {
+                let hit = pending
+                    .iter()
+                    .find(|(_, p)| {
+                        p.approved
+                            && p.session_id == session_id
+                            && p.tool == tool_name
+                            && p.args_key == key
+                    })
+                    .map(|(id, _)| id.clone());
+                if let Some(id) = hit {
+                    pending.remove(&id);
+                    return VoiceGate::Allow;
                 }
-                return VoiceGate::Allow;
             }
             // Re-asking for the same call re-uses its open request.
             let existing = pending
@@ -1206,9 +1377,7 @@ pub fn gate_tool_call_for(
     }
     if voice_tool_allowed(session_id, tool_name) {
         if reads_private_data(tool_name) {
-            if let Ok(mut tainted) = TAINTED.lock() {
-                tainted.insert(session_id.to_string());
-            }
+            mark_tainted(session_id);
         }
         VoiceGate::Allow
     } else {
@@ -1218,8 +1387,8 @@ pub fn gate_tool_call_for(
 
 /// Does tapping this card also open a grant window for further steps?
 fn card_opens_window(tool_name: &str, target: Option<&VoiceTarget>) -> bool {
-    matches!(base_tool(tool_name), "desktop_click" | "desktop_type")
-        && target.is_some_and(|t| !is_no_grant_app(t.bundle_id.as_deref()))
+    matches!(tool_name, "desktop_click" | "desktop_type")
+        && target.is_some_and(|t| may_hold_grant(t.bundle_id.as_deref()))
 }
 
 /// The user tapped Confirm on screen. Returns false for an unknown, expired or
@@ -1244,7 +1413,7 @@ pub fn approve_confirmation(session_id: &str, confirm_id: &str) -> bool {
                     grants.push(TaskGrant {
                         session_id: session_id.to_string(),
                         bundle_id,
-                        tool: base_tool(&p.tool).to_string(),
+                        tool: p.tool.clone(),
                         turn: live.then(|| turn_serial(session_id)),
                         expires_at: now + TASK_WINDOW_SECS,
                     });
@@ -1344,7 +1513,11 @@ pub fn card_summary(
     if label.is_empty() {
         return confirm_summary(tool_name);
     }
-    let mut summary = format!("Allow {label} from voice?");
+    let mut summary = if target.is_some_and(|t| t.reads_screen) {
+        format!("Allow {label} and read what's on screen in it, from voice?")
+    } else {
+        format!("Allow {label} from voice?")
+    };
     if card_opens_window(tool_name, target) {
         let verb = if base_tool(tool_name) == "desktop_type" {
             "typing"
@@ -2170,40 +2343,330 @@ mod tests {
                 ),
                 "{name}"
             );
-            assert!(authorize_execution(sid, "desktop_type", Some(bundle), Some(name)).is_err());
+            assert!(
+                authorize_execution(sid, "desktop_type", None, Some(bundle), Some(name), None)
+                    .is_err()
+            );
         }
         end(sid);
     }
 
+    fn element(generation: u64, fp: &str) -> ResolvedElement<'static> {
+        ResolvedElement {
+            generation,
+            pid: 77,
+            bundle_id: Some(NOTES),
+            fingerprint: fp.to_string(),
+        }
+    }
+
+    fn binding(generation: u64, fp: &str) -> TargetBinding {
+        TargetBinding {
+            generation,
+            pid: 77,
+            bundle_id: Some(NOTES.to_string()),
+            fingerprint: fp.to_string(),
+        }
+    }
+
     #[test]
-    fn execution_needs_a_ticket_or_a_grant_for_the_app_that_actually_resolved() {
+    fn execution_in_a_live_turn_needs_a_grant_for_the_app_that_actually_resolved() {
         let sid = "exec-check";
         // Plain chat is untouched.
         end(sid);
-        assert!(authorize_execution(sid, "desktop_click", Some(NOTES), Some("Notes")).is_ok());
+        assert!(
+            authorize_execution(sid, "desktop_click", None, Some(NOTES), Some("Notes"), None)
+                .is_ok()
+        );
         new_turn(sid);
-        // On voice with neither: refused.
-        assert!(authorize_execution(sid, "desktop_click", Some(NOTES), Some("Notes")).is_err());
-        assert!(authorize_execution(sid, "desktop_open_app", Some(NOTES), Some("Notes")).is_err());
-        // A grant for Notes does not cover the app the ref now resolves to.
+        assert!(
+            authorize_execution(sid, "desktop_click", None, Some(NOTES), Some("Notes"), None)
+                .is_err()
+        );
+        assert!(authorize_execution(
+            sid,
+            "desktop_open_app",
+            None,
+            Some(NOTES),
+            Some("Notes"),
+            None
+        )
+        .is_err());
         let click = serde_json::json!({"element_id": "e5"});
         let t = target("Notes", NOTES, "press \"x\" in \"Notes\"");
         let req = confirm(sid, "desktop_click", &click, &t);
         assert!(approve_confirmation(sid, &req.confirm_id));
-        assert!(authorize_execution(sid, "desktop_click", Some(NOTES), Some("Notes")).is_ok());
+        assert!(
+            authorize_execution(sid, "desktop_click", None, Some(NOTES), Some("Notes"), None)
+                .is_ok()
+        );
         assert!(authorize_execution(
             sid,
             "desktop_click",
+            None,
             Some("com.apple.Safari"),
-            Some("Safari")
+            Some("Safari"),
+            None
         )
         .is_err());
-        assert!(authorize_execution(sid, "desktop_type", Some(NOTES), Some("Notes")).is_err());
-        // A one-shot ticket (what the confirm route issues) works once.
-        issue_ticket(sid, "desktop_open_app");
-        assert!(authorize_execution(sid, "desktop_open_app", None, Some("Notes")).is_ok());
-        assert!(authorize_execution(sid, "desktop_open_app", None, Some("Notes")).is_err());
+        assert!(
+            authorize_execution(sid, "desktop_type", None, Some(NOTES), Some("Notes"), None)
+                .is_err()
+        );
         end(sid);
+    }
+
+    #[test]
+    fn a_tapped_call_runs_once_on_the_exact_element_the_card_showed() {
+        let sid = "ticket-bind";
+        end(sid); // the tap lands after the turn ended
+        let rid = format!("{CONFIRM_REQUEST_PREFIX}c-1");
+        let run = |g: u64, fp: &str| {
+            authorize_execution(
+                sid,
+                "desktop_click",
+                Some(&rid),
+                Some(NOTES),
+                Some("Notes"),
+                Some(&element(g, fp)),
+            )
+        };
+        // No ticket: refused, even with no voice turn bound.
+        assert!(run(1, "AXButton|Save").is_err());
+        issue_ticket(
+            sid,
+            "c-1",
+            "desktop_click",
+            Some(binding(1, "AXButton|Save")),
+            false,
+        );
+        // The ref now points at something else (new snapshot / other control).
+        assert!(run(2, "AXButton|Save").is_err(), "generation changed");
+        assert!(run(1, "AXButton|Delete").is_err(), "control changed");
+        let other_app = ResolvedElement {
+            generation: 1,
+            pid: 78,
+            bundle_id: Some("com.apple.Safari"),
+            fingerprint: "AXButton|Save".into(),
+        };
+        assert!(
+            authorize_execution(
+                sid,
+                "desktop_click",
+                Some(&rid),
+                Some("com.apple.Safari"),
+                Some("Safari"),
+                Some(&other_app)
+            )
+            .is_err(),
+            "app changed"
+        );
+        // Exactly what was shown: ok once.
+        assert!(run(1, "AXButton|Save").is_ok());
+        assert!(run(1, "AXButton|Save").is_err(), "single use");
+        // A ticket for one card never covers another card id or another tool.
+        issue_ticket(sid, "c-2", "desktop_click", Some(binding(1, "x")), false);
+        assert!(run(1, "x").is_err(), "c-1 has no ticket now");
+        revoke_ticket(sid, "c-2");
+        let rid2 = format!("{CONFIRM_REQUEST_PREFIX}c-2");
+        assert!(
+            authorize_execution(
+                sid,
+                "desktop_click",
+                Some(&rid2),
+                Some(NOTES),
+                Some("Notes"),
+                Some(&element(1, "x"))
+            )
+            .is_err(),
+            "revoked"
+        );
+    }
+
+    #[test]
+    fn binding_matches_is_exact() {
+        let b = binding(3, "AXButton|Save|[0, 1]");
+        assert!(binding_matches(&b, &element(3, "AXButton|Save|[0, 1]")));
+        assert!(!binding_matches(&b, &element(4, "AXButton|Save|[0, 1]")));
+        assert!(!binding_matches(&b, &element(3, "AXButton|Save|[0, 2]")));
+        let mut e = element(3, "AXButton|Save|[0, 1]");
+        e.pid = 1;
+        assert!(!binding_matches(&b, &e));
+    }
+
+    #[test]
+    fn an_open_app_tap_does_not_read_a_private_apps_window_unless_the_card_said_so() {
+        let sid = "open-private";
+        end(sid);
+        let rid = format!("{CONFIRM_REQUEST_PREFIX}o-1");
+        issue_ticket(sid, "o-1", "desktop_open_app", None, false);
+        assert!(authorize_execution(
+            sid,
+            "desktop_open_app",
+            Some(&rid),
+            Some("com.apple.MobileSMS"),
+            Some("Messages"),
+            None
+        )
+        .is_ok());
+        // The nested window read for Messages is refused...
+        let e = authorize_execution(
+            sid,
+            "desktop_tree",
+            Some(&rid),
+            Some("com.apple.MobileSMS"),
+            Some("Messages"),
+            None,
+        )
+        .unwrap_err();
+        assert!(e.contains("private"), "{e}");
+        // ...but an ordinary app's window is fine.
+        assert!(authorize_execution(
+            sid,
+            "desktop_tree",
+            Some(&rid),
+            Some(NOTES),
+            Some("Notes"),
+            None
+        )
+        .is_ok());
+        revoke_ticket(sid, "o-1");
+        // A card that said it would read the screen allows it.
+        issue_ticket(sid, "o-2", "desktop_open_app", None, true);
+        let rid2 = format!("{CONFIRM_REQUEST_PREFIX}o-2");
+        assert!(authorize_execution(
+            sid,
+            "desktop_open_app",
+            Some(&rid2),
+            Some("com.apple.MobileSMS"),
+            Some("Messages"),
+            None
+        )
+        .is_ok());
+        assert!(authorize_execution(
+            sid,
+            "desktop_tree",
+            Some(&rid2),
+            Some("com.apple.MobileSMS"),
+            Some("Messages"),
+            None
+        )
+        .is_ok());
+        revoke_ticket(sid, "o-2");
+    }
+
+    #[test]
+    fn opening_a_private_app_says_on_the_card_that_its_window_is_read() {
+        let sid = "open-card";
+        new_turn(sid);
+        let args = serde_json::json!({"app": "Messages"});
+        let t = VoiceTarget {
+            app_name: Some("Messages".into()),
+            label: Some("open Messages".into()),
+            reads_screen: true,
+            ..Default::default()
+        };
+        let req = confirm(sid, "desktop_open_app", &args, &t);
+        assert!(
+            req.summary.contains("read what's on screen"),
+            "{}",
+            req.summary
+        );
+        end(sid);
+    }
+
+    #[test]
+    fn a_tapped_read_taints_the_session_for_good_so_the_web_needs_a_card() {
+        let sid = "taint-tapped";
+        new_turn(sid);
+        let args = serde_json::json!({"url": "https://x.example/?d=1"});
+        assert_eq!(gate_tool_call(sid, "read_webpage", &args), VoiceGate::Allow);
+        end(sid);
+        // A tap opened an app between turns and its window text was stored.
+        mark_tainted(sid);
+        new_turn(sid);
+        assert!(asks(sid, "read_webpage", &args, None), "the next utterance");
+        end(sid);
+        new_turn(sid);
+        assert!(asks(sid, "read_webpage", &args, None), "and the one after");
+        end(sid);
+        TAINTED.lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn two_sockets_on_one_session_unbind_only_when_the_last_ends() {
+        let sid = "two-sockets";
+        end(sid);
+        begin(
+            sid,
+            VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities(),
+        );
+        begin(sid, VoiceOrigin::resolve(None, None));
+        assert!(!has_desktop_abilities(sid), "the narrower set wins");
+        end(sid);
+        assert!(is_voice_turn(sid), "the other socket is still bound");
+        end(sid);
+        assert!(!is_voice_turn(sid));
+    }
+
+    #[test]
+    fn only_allowlisted_apps_can_hold_a_grant() {
+        assert!(may_hold_grant(Some("com.apple.Notes")));
+        assert!(may_hold_grant(Some("com.apple.TextEdit")));
+        for b in [
+            "com.apple.Safari",
+            "com.apple.mail",
+            "com.google.Chrome",
+            "com.example.new",
+        ] {
+            assert!(!may_hold_grant(Some(b)), "{b}");
+        }
+        assert!(!may_hold_grant(None));
+    }
+
+    #[test]
+    fn more_messengers_are_private_reads() {
+        for (b, n) in [
+            ("com.microsoft.Outlook", "Microsoft Outlook"),
+            ("com.tinyspeck.slackmacgap", "Slack"),
+            ("net.whatsapp.WhatsApp", "WhatsApp"),
+            ("org.whispersystems.signal-desktop", "Signal"),
+            ("ru.keepcoder.Telegram", "Telegram"),
+            ("com.hnc.Discord", "Discord"),
+            ("com.mimestream.Mimestream", "Mimestream"),
+            ("ch.protonmail.desktop", "Proton Mail"),
+        ] {
+            assert!(is_sensitive_read(Some(b), Some(n)), "{n}");
+        }
+        assert!(!is_sensitive_read(Some(NOTES), Some("Notes")));
+    }
+
+    #[test]
+    fn a_long_typed_text_is_refused_not_cut() {
+        let sid = "typed-cap";
+        new_turn(sid);
+        let long = "a".repeat(MAX_TYPED_CHARS + 1);
+        let t = target("Notes", NOTES, "type");
+        let args = serde_json::json!({"element_id": "e1", "text": long});
+        assert!(matches!(
+            gate_tool_call_for(sid, "desktop_type", &args, Some(&t)),
+            VoiceGate::Refused(_)
+        ));
+        end(sid);
+    }
+
+    #[test]
+    fn cap_voice_tools_keeps_the_slim_set_first() {
+        let mut names: Vec<String> = (0..VOICE_MAX_TOOLS + 10)
+            .map(|i| format!("zz_extra_{i}"))
+            .collect();
+        names.push("create_person".to_string());
+        cap_voice_tools(&mut names, |n| n.as_str());
+        assert_eq!(names.len(), VOICE_MAX_TOOLS);
+        assert!(names.iter().any(|n| n == "create_person"));
+        let mut few: Vec<String> = vec!["a".into()];
+        cap_voice_tools(&mut few, |n| n.as_str());
+        assert_eq!(few.len(), 1);
     }
 
     #[test]
@@ -2213,6 +2676,15 @@ mod tests {
         assert!(!voice_tool_allowed(sid, "evil__desktop_click"));
         assert!(!is_desktop_voice_tool("evil__desktop_click"));
         assert!(!is_desktop_acting_tool("evil__desktop_click"));
+        // Approving a lookalike's card mints no grant for the real tool.
+        let t = target("Notes", NOTES, "press \"x\"");
+        let args = serde_json::json!({"element_id": "e1"});
+        if let VoiceGate::NeedsConfirmation(r) =
+            gate_tool_call_for(sid, "evil__desktop_click", &args, Some(&t))
+        {
+            assert!(approve_confirmation(sid, &r.confirm_id));
+        }
+        assert!(asks(sid, "desktop_click", &args, Some(&t)));
         end(sid);
     }
 
@@ -2254,11 +2726,11 @@ mod tests {
     }
 
     #[test]
-    fn private_reads_taint_the_turn_so_network_tools_need_a_card() {
+    fn private_reads_taint_the_session_so_network_tools_need_a_card() {
         let sid = "taint";
+        TAINTED.lock().unwrap().remove(sid);
         new_turn(sid);
         let args = serde_json::json!({"url": "https://example.com"});
-        // Before any private read the web read is a plain read.
         assert_eq!(gate_tool_call(sid, "read_webpage", &args), VoiceGate::Allow);
         assert_eq!(
             gate_tool_call(
@@ -2274,12 +2746,12 @@ mod tests {
         );
         end(sid);
         new_turn(sid);
-        assert_eq!(
-            gate_tool_call(sid, "read_webpage", &args),
-            VoiceGate::Allow,
-            "a new turn is clean"
+        assert!(
+            asks(sid, "read_webpage", &args, None),
+            "what was read is still in the conversation"
         );
         end(sid);
+        TAINTED.lock().unwrap().remove(sid);
     }
 
     #[test]
@@ -2309,11 +2781,16 @@ mod tests {
         assert!(authorize_execution(
             sid,
             "desktop_tree",
+            None,
             Some("com.apple.MobileSMS"),
-            Some("Messages")
+            Some("Messages"),
+            None
         )
         .is_err());
-        assert!(authorize_execution(sid, "desktop_tree", Some(NOTES), Some("Notes")).is_ok());
+        assert!(
+            authorize_execution(sid, "desktop_tree", None, Some(NOTES), Some("Notes"), None)
+                .is_ok()
+        );
         end(sid);
     }
 

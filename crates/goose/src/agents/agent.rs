@@ -2769,6 +2769,12 @@ impl Agent {
                         )),
                     );
                 }
+                crate::events::voice_origin::VoiceGate::Refused(why) => {
+                    // The refusal reason goes back to the model as the tool result.
+                    let result =
+                        CallToolResult::error(vec![Content::text(format!("NOT RUN: {why}"))]);
+                    return (request_id, Ok(ToolCallResult::from(Ok(result))));
+                }
                 crate::events::voice_origin::VoiceGate::NeedsConfirmation(confirm) => {
                     crate::events::emit(crate::events::voice_confirm_requested(&confirm));
                     let text = format!(
@@ -3524,6 +3530,7 @@ impl Agent {
             prefixed_tools.retain(|tool| {
                 crate::events::voice_origin::voice_tool_allowed(session_id, &tool.name)
             });
+            crate::events::voice_origin::cap_voice_tools(&mut prefixed_tools, |t| t.name.as_ref());
         }
 
         prefixed_tools

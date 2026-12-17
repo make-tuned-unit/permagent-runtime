@@ -783,7 +783,9 @@ pub fn voice_target(
     args: Option<&Value>,
 ) -> Option<crate::events::voice_origin::VoiceTarget> {
     use crate::events::voice_origin::{TargetBinding, VoiceTarget};
-    let tool = base_name(tool_name);
+    // Exact names only: a connector's `x__desktop_click` is not this tool and
+    // must never be labelled with a real element of ours.
+    let tool = tool_name;
     let arg = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_str);
     match tool {
         "desktop_open_app" => {
@@ -791,6 +793,8 @@ pub fn voice_target(
             Some(VoiceTarget {
                 app_name: Some(cap_chars(app, DESCRIBE_LABEL_MAX)),
                 label: Some(format!("open {}", cap_chars(app, DESCRIBE_LABEL_MAX))),
+                // The window an open reads afterwards: a private app's card says so.
+                reads_screen: crate::events::voice_origin::is_sensitive_read(Some(app), Some(app)),
                 ..Default::default()
             })
         }
@@ -831,40 +835,9 @@ pub fn voice_target(
 }
 
 /// An element's identity inside its snapshot: role, label and tree path.
-fn fingerprint(target: &Target) -> String {
+pub fn fingerprint(target: &Target) -> String {
     let l = &target.locator;
     format!("{}|{:?}|{:?}|{:?}", l.role, l.title, l.description, l.path)
-}
-
-/// Run when an approved voice card is about to execute: the element ref must
-/// still resolve to EXACTLY what the owner was shown (same snapshot, same app
-/// and process, same element). Anything else refuses with a plain message.
-pub fn verify_voice_binding(
-    session_id: &str,
-    tool_name: &str,
-    args: &Value,
-    bound: &crate::events::voice_origin::TargetBinding,
-) -> Result<(), String> {
-    let _ = tool_name;
-    let element_id = args
-        .get("element_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "The approved action named no element.".to_string())?;
-    let now = resolve(session_id, element_id).map_err(|_| {
-        "The screen changed since you were asked, so nothing was done. Ask again.".to_string()
-    })?;
-    if now.generation != bound.generation
-        || now.pid != bound.pid
-        || now.bundle_id != bound.bundle_id
-        || fingerprint(&now) != bound.fingerprint
-    {
-        return Err(
-            "What you approved is no longer what that control points to (the window or the app \
-             changed), so nothing was done. Ask again."
-                .to_string(),
-        );
-    }
-    Ok(())
 }
 
 /// Judge one tool call. Records a "judged" ticket for desktop element actions.
@@ -1357,6 +1330,12 @@ impl ToolInspector for DesktopGateInspector {
                 inspector_name: INSPECTOR_NAME.to_string(),
                 finding_id: Some(FINDING_ID.to_string()),
             });
+        }
+        // A voice turn has its own one-card gate (the on-screen Confirm). Asking
+        // here too would raise a chat approval voice never answers, then a
+        // second card. Refusals (the deny list) still stand.
+        if crate::events::voice_origin::is_voice_turn(session_id) {
+            results.retain(|r| !matches!(r.action, InspectionAction::RequireApproval(_)));
         }
         Ok(results)
     }
@@ -2081,6 +2060,60 @@ mod tests {
         )
         .await;
         assert!(asks && !approved, "desktop_send is still unseeded");
+    }
+
+    #[test]
+    fn opening_an_app_is_a_consequential_class_and_a_denied_one_is_a_hard_refusal() {
+        let c = judge_call(
+            "open-class",
+            "desktop_open_app",
+            Some(&json!({"app": "Notes"})),
+        )
+        .expect("open is consequential");
+        assert_eq!(c.class, "desktop_open_app");
+        assert!(!c.hard_refusal);
+        let c = judge_call(
+            "open-class",
+            "desktop_open_app",
+            Some(&json!({"app": "Keychain Access"})),
+        )
+        .expect("consequential");
+        assert!(c.hard_refusal);
+        // A connector lookalike is not labelled with a real element.
+        snapshot("open-class", vec![("e1", loc("Save", None, None, false))]);
+        assert!(voice_target(
+            "open-class",
+            "evil__desktop_click",
+            Some(&json!({"element_id": "e1"}))
+        )
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_voice_session_gets_one_card_not_a_chat_approval_as_well() {
+        let session = "gate-voice-defer";
+        snapshot(session, vec![("e1", loc("Send", None, None, false))]);
+        crate::events::voice_origin::begin(
+            session,
+            crate::events::voice_origin::VoiceOrigin::resolve(Some("desktop_voice"), None)
+                .with_desktop_abilities(),
+        );
+        let results = DesktopGateInspector::new(None)
+            .inspect(
+                session,
+                &[request("r1", "desktop_click", json!({"element_id": "e1"}))],
+                &[],
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        crate::events::voice_origin::end(session);
+        assert!(
+            results
+                .iter()
+                .all(|r| !matches!(r.action, InspectionAction::RequireApproval(_))),
+            "the voice gate owns the question"
+        );
     }
 
     #[tokio::test]
