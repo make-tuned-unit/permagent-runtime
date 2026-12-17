@@ -1744,6 +1744,34 @@ mod tests {
         assert_eq!(usage.cache_write_1h_input_tokens, Some(7500));
     }
 
+    /// A stream whose usage arrives only in `message_delta` yields a zero-token
+    /// prompt, and a `message_start` with cache writes but no `cache_creation`
+    /// object has no TTL split. Neither may settle as exact.
+    #[tokio::test]
+    async fn partial_streamed_usage_is_not_settled_exactly() {
+        use crate::providers::canonical::published_prices::published_exact_settlement;
+        let only_delta = concat!(
+            r#"data: {"type":"message_start","message":{"id":"m","role":"assistant","content":[],"model":"claude-haiku-5-5"}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+        let usage = collect_stream(only_delta).await.usage.unwrap().usage;
+        assert!(published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).is_none());
+
+        let no_split = concat!(
+            r#"data: {"type":"message_start","message":{"id":"m","role":"assistant","content":[],"model":"claude-haiku-5-5","usage":{"input_tokens":7,"output_tokens":0,"cache_creation_input_tokens":10000,"cache_read_input_tokens":0}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+        let usage = collect_stream(no_split).await.usage.unwrap().usage;
+        assert_eq!(usage.cache_write_input_tokens, Some(10000));
+        assert!(published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).is_none());
+    }
+
     /// The raw API's `input_tokens` excludes cache reads and writes; the tier
     /// must see their sum. 10 fresh tokens + 100,000 cache-read tokens is a
     /// 100,010-token prompt, so Haiku 5.5 bills the long tier.
