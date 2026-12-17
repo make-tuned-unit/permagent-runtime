@@ -8653,13 +8653,6 @@ mod tests {
             )
             .await
             .unwrap();
-        let pool = sm.storage.pool().await.unwrap();
-        sqlx::query("UPDATE sessions SET updated_at = ? WHERE id = ?")
-            .bind(updated_at)
-            .bind(&session.id)
-            .execute(pool)
-            .await
-            .unwrap();
         for _ in 0..messages {
             sm.add_message(
                 &session.id,
@@ -8674,6 +8667,14 @@ mod tests {
             .await
             .unwrap();
         }
+        // add_message stamps updated_at with now, so pin the fixture time last.
+        let pool = sm.storage.pool().await.unwrap();
+        sqlx::query("UPDATE sessions SET updated_at = ? WHERE id = ?")
+            .bind(updated_at)
+            .bind(&session.id)
+            .execute(pool)
+            .await
+            .unwrap();
         session.id
     }
 
@@ -8702,13 +8703,33 @@ mod tests {
             SessionType::SubAgent,
             SessionType::Acp,
         ];
+        let mut n = 0;
         for t in times {
             for ty in types {
-                activity_test_session(&sm, ty, t, 2).await;
+                activity_test_session(&sm, ty, t, [0, 1, 3][n % 3]).await;
+                n += 1;
             }
         }
         let all = sm.list_session_activity_summaries().await.unwrap();
         assert_eq!(all.len(), times.len() * 2, "default types only");
+        // The fixture must really carry the pinned times and varied counts,
+        // or the comparison below would prove nothing.
+        for t in times {
+            assert!(
+                all.iter().any(|s| s.updated_at == parse_stored(t)),
+                "fixture lost its pinned updated_at {t}"
+            );
+        }
+        let counts: std::collections::BTreeSet<_> = all.iter().map(|s| s.message_count).collect();
+        assert!(counts.len() >= 2, "message counts must vary: {counts:?}");
+        assert!(
+            sm.list_session_activity_since(parse_stored(edge), false)
+                .await
+                .unwrap()
+                .len()
+                < all.len(),
+            "a window must exclude something"
+        );
         let cutoffs = [
             parse_stored(edge),
             parse_stored(edge) + chrono::Duration::milliseconds(1),
@@ -8735,7 +8756,7 @@ mod tests {
                 assert_eq!(row.session_type, full.session_type);
                 assert_eq!(row.created_at, full.created_at);
                 assert_eq!(row.updated_at, full.updated_at);
-                assert_eq!(row.message_count, 2);
+                assert_eq!(row.message_count, full.message_count);
             }
             let bare = sm.list_session_activity_since(since, false).await.unwrap();
             assert_eq!(bare.len(), got.len());
@@ -8791,6 +8812,51 @@ mod tests {
             !details.contains("TEMP B-TREE"),
             "newest-first must come from the index, no sort: {details}"
         );
+    }
+
+    /// Four dashboard callers fetch by `updated_at` but filter on `created_at`,
+    /// which is only equivalent while no write leaves `updated_at < created_at`.
+    #[tokio::test]
+    async fn test_production_writes_keep_updated_at_at_or_after_created_at() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                "Original".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        sm.add_message(
+            &session.id,
+            &Message {
+                id: None,
+                role: Role::User,
+                created: chrono::Utc::now().timestamp_millis(),
+                content: vec![MessageContent::text("hello")],
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+        let copy = sm
+            .copy_session(&session.id, "Copy".to_string())
+            .await
+            .unwrap();
+        let exported = sm.export_session(&session.id).await.unwrap();
+        let imported = sm.import_session(&exported, None).await.unwrap();
+        let all = sm.list_session_activity_summaries().await.unwrap();
+        for id in [&session.id, &copy.id, &imported.id] {
+            let row = all.iter().find(|s| &s.id == id).expect("listed");
+            assert!(
+                row.updated_at >= row.created_at,
+                "{id}: updated_at {} before created_at {}",
+                row.updated_at,
+                row.created_at
+            );
+        }
     }
 
     #[tokio::test]
