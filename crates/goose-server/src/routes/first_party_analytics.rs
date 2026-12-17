@@ -1592,7 +1592,7 @@ async fn first_party_stats(
     // million-row window, and on a busy daemon the UI's own retries used to
     // stack dozens of them (see `SingleFlight`).
     STATS_FLIGHT
-        .get_or_compute(key, stats_cache_ttl(), move || {
+        .get_or_compute_stale(key, stats_cache_ttl(), stats_max_stale(), move || {
             compute_first_party_stats(pool, project, days, including_bots)
         })
         .await
@@ -1609,6 +1609,18 @@ fn stats_cache_ttl() -> std::time::Duration {
         std::time::Duration::ZERO
     } else {
         std::time::Duration::from_secs(60)
+    }
+}
+
+/// How old a computed result may be and still be served at once while a
+/// refresh runs behind it. The stats read costs seconds on a project holding
+/// a million rows; the figures are daily aggregates and `computedAt` states
+/// the age, so showing the last result immediately beats a spinner.
+fn stats_max_stale() -> std::time::Duration {
+    if cfg!(test) {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_secs(6 * 60 * 60)
     }
 }
 
@@ -1712,13 +1724,36 @@ where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
     {
+        self.get_or_compute_stale(key, ttl, ttl, compute).await
+    }
+
+    /// [`Self::get_or_compute`], but a cached value older than `ttl` and
+    /// younger than `max_stale` is returned at once while one run refreshes it
+    /// in the background (shared by every caller that arrives meanwhile). A
+    /// value past `max_stale`, or none, is computed with the caller waiting.
+    /// `invalidate` still drops the value outright: what it covers (project
+    /// configuration, deleted rows) must not be served from before the change.
+    async fn get_or_compute_stale<F, Fut>(
+        &self,
+        key: K,
+        ttl: std::time::Duration,
+        max_stale: std::time::Duration,
+        compute: F,
+    ) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             if slots.len() > SLOT_PRUNE_ABOVE {
                 slots.retain(|_, slot| {
                     let st = slot.lock().unwrap_or_else(|e| e.into_inner());
                     st.running.is_some()
-                        || st.cached.as_ref().is_some_and(|(at, _)| at.elapsed() < ttl)
+                        || st
+                            .cached
+                            .as_ref()
+                            .is_some_and(|(at, _)| at.elapsed() < ttl.max(max_stale))
                 });
             }
             slots
@@ -1736,12 +1771,17 @@ where
 
         let mut rx = {
             let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stale = None;
             if let Some((at, v)) = &st.cached {
-                if at.elapsed() < ttl {
+                let age = at.elapsed();
+                if age < ttl {
                     return Ok(v.clone());
                 }
+                if age < max_stale {
+                    stale = Some(v.clone());
+                }
             }
-            match &st.running {
+            let rx = match &st.running {
                 Some(r) if r.epoch == st.epoch => r.rx.clone(),
                 _ => {
                     let (tx, rx) = tokio::sync::watch::channel(None);
@@ -1772,7 +1812,11 @@ where
                     });
                     rx
                 }
+            };
+            if let Some(v) = stale {
+                return Ok(v);
             }
+            rx
         };
         let outcome = rx.wait_for(|o| o.is_some()).await.map(|o| o.clone());
         match outcome {
@@ -4890,6 +4934,64 @@ mod tests {
         }
     }
 
+    /// Times the stats computation on the synthetic database that
+    /// `permagent growth::pooled::tests::synthetic_volume_bench` builds at
+    /// `$PMG_BENCH_DB`, then the same request served stale.
+    #[tokio::test]
+    #[ignore]
+    async fn synthetic_volume_stats_bench() {
+        use sqlx::sqlite::SqliteConnectOptions;
+        let path = std::env::var("PMG_BENCH_DB").expect("set PMG_BENCH_DB");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .unwrap();
+        let id: String = sqlx::query_scalar("SELECT id FROM projects WHERE name = 'Bench busy'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let project = projects::get_project_by_id_or_slug(&pool, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let t = std::time::Instant::now();
+        let stats = compute_first_party_stats(pool.clone(), project.clone(), 30, false)
+            .await
+            .unwrap();
+        println!(
+            "stats cold compute: {:.2?} (pageviews {})",
+            t.elapsed(),
+            stats.pageviews
+        );
+        let flight = SingleFlight::<u32, FirstPartyStats, StatusCode>::new(
+            Arc::new(tokio::sync::Semaphore::new(2)),
+            Duration::from_secs(600),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+        let hour = Duration::from_secs(3600);
+        let (p2, pr2) = (pool.clone(), project.clone());
+        let t = std::time::Instant::now();
+        flight
+            .get_or_compute_stale(1, hour, hour, move || {
+                compute_first_party_stats(p2, pr2, 30, false)
+            })
+            .await
+            .unwrap();
+        println!("flight first call: {:.2?}", t.elapsed());
+        let (p3, pr3) = (pool.clone(), project.clone());
+        let t = std::time::Instant::now();
+        flight
+            .get_or_compute_stale(1, Duration::ZERO, hour, move || {
+                compute_first_party_stats(p3, pr3, 30, false)
+            })
+            .await
+            .unwrap();
+        println!("expired result served stale: {:.2?}", t.elapsed());
+        // Let the background refresh finish before the pool drops.
+        tokio::time::sleep(Duration::from_secs(120)).await;
+    }
+
     // ── SingleFlight ────────────────────────────────────────────────────────
 
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4938,6 +5040,39 @@ mod tests {
             assert_eq!(caller.await.unwrap(), Ok(7));
         }
         assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_expired_result_is_served_at_once_and_refreshed_once_in_the_background() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        let first = flight
+            .get_or_compute_stale("k", hour, hour, counted(&runs, 1, 1))
+            .await;
+        assert_eq!(first, Ok(1));
+        // Expired (ttl zero) but inside the stale allowance: the old value
+        // comes back without waiting for the 150 ms refresh, however many ask.
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            let got = flight
+                .get_or_compute_stale("k", Duration::ZERO, hour, counted(&runs, 150, 2))
+                .await;
+            assert_eq!(got, Ok(1));
+        }
+        assert!(started.elapsed() < Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "one refresh, shared");
+        let after = flight
+            .get_or_compute_stale("k", hour, hour, counted(&runs, 1, 3))
+            .await;
+        assert_eq!(after, Ok(2));
+        // An invalidation drops the value rather than serving it stale.
+        flight.invalidate(|k| *k == "k");
+        let fresh = flight
+            .get_or_compute_stale("k", Duration::ZERO, hour, counted(&runs, 1, 4))
+            .await;
+        assert_eq!(fresh, Ok(4));
     }
 
     #[tokio::test]

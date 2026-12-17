@@ -1347,7 +1347,11 @@ async fn outcome_views(pool: &Pool<Sqlite>, action_id: &str) -> Vec<OutcomeView>
 /// anywhere — which is the state of every install until the first 7-day window
 /// closes — the pooled path would otherwise segment every active project on
 /// every panel open to compute nothing.
-async fn transfer_notes(pool: &Pool<Sqlite>, project_id: &str) -> HashMap<String, TransferNote> {
+async fn transfer_notes(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    reuse: Option<pooled::SegmentReuse>,
+) -> HashMap<String, TransferNote> {
     let outcomes: i64 = sqlx::query_scalar("SELECT count(*) FROM growth_action_outcomes")
         .fetch_one(pool)
         .await
@@ -1356,9 +1360,12 @@ async fn transfer_notes(pool: &Pool<Sqlite>, project_id: &str) -> HashMap<String
         return HashMap::new();
     }
     let now = chrono::Utc::now();
-    let segment = pooled::segment_for(pool, project_id, now).await;
+    let segment = match reuse {
+        Some(reuse) => pooled::segment_for_cached(pool, project_id, now, reuse).await,
+        None => pooled::segment_for(pool, project_id, now).await,
+    };
     let label = segment.label();
-    pooled::pool_by_category(pool, project_id, &segment, now)
+    pooled::pool_by_category_with(pool, project_id, &segment, now, reuse)
         .await
         .unwrap_or_default()
         .into_iter()
@@ -1435,10 +1442,37 @@ fn is_tracked(status: &str) -> bool {
     )
 }
 
+/// How long the board reuses figures that cost a scan of a busy project's
+/// analytics (its traffic segment, the events it sent lately).
+///
+/// `None` under test, so every test reads its own fresh rows; the reuse is
+/// tested directly through [`render_board_with`].
+fn board_reuse() -> Option<pooled::SegmentReuse> {
+    if cfg!(test) {
+        None
+    } else {
+        Some(pooled::SegmentReuse {
+            fresh: Duration::from_secs(10 * 60),
+            // A day: the figures are slow-moving classifications, and a
+            // refresh is always running behind a stale answer.
+            max_stale: Duration::from_secs(24 * 60 * 60),
+        })
+    }
+}
+
 async fn render_board(
     pool: &Pool<Sqlite>,
     project_id: &str,
     cache: &ActionsCache,
+) -> RenderedBoard {
+    render_board_with(pool, project_id, cache, None).await
+}
+
+async fn render_board_with(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    cache: &ActionsCache,
+    reuse: Option<pooled::SegmentReuse>,
 ) -> RenderedBoard {
     let rows = match growth_store::list_for_project(pool, project_id).await {
         Ok(rows) => rows,
@@ -1460,7 +1494,7 @@ async fn render_board(
         .enumerate()
         .map(|(rank, prose)| (prose.fingerprint.as_str(), (prose, rank)))
         .collect();
-    let transfers = transfer_notes(pool, project_id).await;
+    let transfers = transfer_notes(pool, project_id, reuse).await;
     // Every review this project has recorded, read once: each card's data
     // window comes from the review that minted it, and each superseded group
     // is named by the review that replaced it.
@@ -1500,7 +1534,7 @@ async fn render_board(
         .iter()
         .any(|row| row.status == growth_store::STATUS_SUGGESTED)
     {
-        if let Some(sent) = sent_events(pool, project_id).await {
+        if let Some(sent) = sent_events_reused(pool, project_id, reuse).await {
             hints = Some((sent, project_goal_event(pool, project_id).await));
         }
     }
@@ -1641,6 +1675,31 @@ async fn sent_events(pool: &Pool<Sqlite>, project_id: &str) -> Option<BTreeSet<S
     .await
     .ok()
     .map(|names| names.into_iter().collect())
+}
+
+static SENT_EVENTS: std::sync::LazyLock<Arc<permagent::growth::swr::StaleCache<BTreeSet<String>>>> =
+    std::sync::LazyLock::new(|| Arc::new(permagent::growth::swr::StaleCache::new()));
+
+/// [`sent_events`], reused for a few minutes when `reuse` is given. The window
+/// is 28 whole days ending yesterday, so a few minutes of new rows change it
+/// only by an event name that first appeared in them, and never at all for the
+/// days already closed.
+async fn sent_events_reused(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    reuse: Option<pooled::SegmentReuse>,
+) -> Option<BTreeSet<String>> {
+    let Some(reuse) = reuse else {
+        return sent_events(pool, project_id).await;
+    };
+    let key = project_id.to_string();
+    let work_pool = pool.clone();
+    let id = project_id.to_string();
+    SENT_EVENTS
+        .get(&key, reuse.fresh, reuse.max_stale, move || async move {
+            sent_events(&work_pool, &id).await
+        })
+        .await
 }
 
 /// The site's goal event, for a conversion plan that names none.
@@ -2466,7 +2525,7 @@ async fn assemble(
     project: &Project,
     cache: &ActionsCache,
 ) -> GrowthActionsData {
-    let board = render_board(pool, &project.id, cache).await;
+    let board = render_board_with(pool, &project.id, cache, board_reuse()).await;
     let started_at = review_started_at(&project.id);
     let last_review = growth_store::last_finished_review(pool, &project.id)
         .await
@@ -7159,6 +7218,61 @@ mod tests {
                 .expect("the note has to say where the result came from");
             assert_eq!(example.project_name, "EventFinder");
             assert_eq!(example.verdict, "helped");
+        }
+
+        /// The panel reuses the traffic segment of every contributing project
+        /// instead of rescanning its analytics on each open, and what it shows
+        /// must be what the uncached read shows for the same data.
+        #[tokio::test]
+        async fn a_board_reusing_segments_shows_the_same_transfer_note() {
+            let pool = pool().await;
+            let target = project(&pool, "GrocerySaver").await;
+            let elsewhere = project(&pool, "EventFinder").await;
+            sqlx::query(
+                "INSERT INTO analytics_events (project_id, kind, path, is_bot, created_at)
+                 VALUES (?1, 'pageview', '/blog/a', 0, ?2)",
+            )
+            .bind(&elsewhere.id)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&pool)
+            .await
+            .unwrap();
+            measured(
+                &pool,
+                &elsewhere.id,
+                "Add FAQPage schema",
+                "aeo",
+                "helped",
+                0.42,
+            )
+            .await;
+            let action = GrowthAction {
+                category: "aeo".into(),
+                ..targeted("Add FAQ schema", Some("sessions"), Some("up"))
+            };
+            persist(&pool, &target.id, std::slice::from_ref(&action)).await;
+            let reuse = pooled::SegmentReuse {
+                fresh: Duration::from_secs(3600),
+                max_stale: Duration::from_secs(3600),
+            };
+            let cache = ActionsCache::default();
+            let plain = render_board(&pool, &target.id, &cache).await.active;
+            let first = render_board_with(&pool, &target.id, &cache, Some(reuse))
+                .await
+                .active;
+            // Now the traffic is gone; the reused board still answers from what
+            // it read, without touching the events table.
+            sqlx::query("DELETE FROM analytics_events")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let second = render_board_with(&pool, &target.id, &cache, Some(reuse))
+                .await
+                .active;
+            let note = |board: &[GrowthAction]| serde_json::to_value(&board[0].transfer).unwrap();
+            assert!(!note(&plain).is_null());
+            assert_eq!(note(&plain), note(&first));
+            assert_eq!(note(&first), note(&second));
         }
 
         /// A badge that says nothing is worse than no badge, and until the first
