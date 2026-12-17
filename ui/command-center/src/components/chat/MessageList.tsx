@@ -139,6 +139,9 @@ export function MessageList() {
   // Where our own last scroll write landed, so the scroll event it provokes is
   // not mistaken for the reader scrolling away. Null ⇒ the next event is theirs.
   const selfScrollTop = useRef<number | null>(null);
+  // Where our own last pin left the scroller. A browser delivers the reader's
+  // scroll event a frame late, so a reveal must also read the live position.
+  const lastPinTop = useRef<number | null>(null);
   const pinFrame = useRef<number | null>(null);
   // The session whose reader was placed at the start of a long answer.
   const engagedFor = useRef<string | null>(null);
@@ -156,6 +159,7 @@ export function MessageList() {
     if (!el) return;
     el.scrollTop = el.scrollHeight - el.clientHeight;
     selfScrollTop.current = el.scrollTop; // read back: the assignment clamps
+    lastPinTop.current = el.scrollTop;
     pinnedSize.current = { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
   }, []);
 
@@ -307,14 +311,28 @@ export function MessageList() {
       .find(node => fresh.includes(node.dataset.messageId ?? ''));
     if (!target) return;
     const rect = target.getBoundingClientRect();
+    const scrollerTop = el.getBoundingClientRect().top;
+    // The reader may have scrolled up and the Finish landed before their scroll
+    // event did (browsers deliver it a frame late). Above our last pin AND the
+    // answer starting well below the visible area is the reader. A scrollTop
+    // pulled down by the browser when the range shrank leaves the answer starting
+    // at the bottom edge, just below the fold, so it is not mistaken for them.
+    const pinned = lastPinTop.current;
+    if (pinned !== null && el.scrollTop < pinned - 1 && rect.top - scrollerTop > el.clientHeight + BOTTOM_SLACK_PX) {
+      autoScrollRef.current = false;
+      setAutoScroll(false);
+      setShowJump(true);
+      return;
+    }
     const top = answerRevealTop({
       scrollTop: el.scrollTop, clientHeight: el.clientHeight,
-      scrollerTop: el.getBoundingClientRect().top, answerTop: rect.top, answerHeight: rect.height,
+      scrollerTop, answerTop: rect.top, answerHeight: rect.height,
     });
     if (top === null) return;
     if (pinFrame.current !== null) { cancelAnimationFrame(pinFrame.current); pinFrame.current = null; }
     el.scrollTop = top;
     selfScrollTop.current = el.scrollTop;
+    lastPinTop.current = el.scrollTop;
     pinnedSize.current = null;
     autoScrollRef.current = false;
     setAutoScroll(false);

@@ -209,6 +209,17 @@ describe('scrolling when the answer arrives', () => {
     };
     return { el, sc, restore: () => { HTMLElement.prototype.getBoundingClientRect = proto; } };
   }
+  // Animation frames run only when the test says so: no timer, no load dependence.
+  let frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  beforeEach(() => {
+    frames = new Map();
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.set(++frameId, cb); return frameId; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+  });
+  const flushFrames = () => act(async () => {
+    while (frames.size) { const [id, cb] = [...frames][0]; frames.delete(id); cb(0); }
+  });
   const finishTurn = () => act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); });
   const rehydrate = () => act(async () => { store.setState({ chatHistoryLoaded: false }); });
   const rehydrated = () => act(async () => { store.setState({ chatHistoryLoaded: true }); });
@@ -221,7 +232,7 @@ describe('scrolling when the answer arrives', () => {
       expect(sc.writes[sc.writes.length - 1]).toBe(1200 + (800 - 100) - space.sm);
       const placed = sc.top;
       await rehydrate(); await rehydrated();
-      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      await flushFrames();
       expect(sc.top).toBe(placed);
     } finally { restore(); }
   });
@@ -230,7 +241,7 @@ describe('scrolling when the answer arrives', () => {
     await mount([toolTurn()[0]], false);
     const { el, sc, restore } = layout(200);
     try {
-      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      await flushFrames();
       sc.top = 100;
       await act(async () => { el.dispatchEvent(new Event('scroll')); });
       sc.writes.length = 0;
@@ -240,7 +251,7 @@ describe('scrolling when the answer arrives', () => {
       vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: ['req-elsewhere'] });
       await act(async () => { await syncOpenSessionOnce(); });
       expect(store.getState().isStreaming).toBe(true);
-      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      await flushFrames();
       expect(sc.writes).toEqual([]);
       expect(sc.top).toBe(100);
     } finally { restore(); }
@@ -251,7 +262,7 @@ describe('scrolling when the answer arrives', () => {
     const { sc, restore } = layout(120);
     try {
       await finishTurn();
-      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      await flushFrames();
       expect(sc.writes[sc.writes.length - 1]).toBe(3000 - 500);
     } finally { restore(); }
   });
@@ -260,17 +271,85 @@ describe('scrolling when the answer arrives', () => {
     await mount(toolTurn());
     const { el, sc, restore } = layout(1400);
     try {
-      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
-      sc.top = 100; // the reader's own scroll, far from the end
-      await act(async () => { el.dispatchEvent(new Event('scroll')); });
+      await flushFrames();
+      await act(async () => { sc.top = 100; el.dispatchEvent(new Event('scroll')); }); // the reader's own scroll, far from the end
       sc.writes.length = 0;
       await finishTurn();
       // ...and the reload that follows Finish does not pull them down either.
       await rehydrate(); await rehydrated();
-      await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      await flushFrames();
       expect(sc.writes).toEqual([]);
       expect(sc.top).toBe(100);
     } finally { restore(); }
+  });
+});
+
+describe('the reveal reads the live scroll position', () => {
+  // A browser delivers the reader's scroll event a frame after they moved, and
+  // pulls scrollTop itself when the scroll range shrinks. Neither may be confused
+  // with the other when the answer lands before our next pin.
+  const pill = () => container.textContent?.includes('Jump to latest') ?? false;
+  async function scene(opts: { answerHeight: number; after: { scrollHeight: number; clientHeight: number; scrollTop: number } }) {
+    const frames = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.set(++id, cb); return id; });
+    vi.stubGlobal('cancelAnimationFrame', (n: number) => { frames.delete(n); });
+    await mount(toolTurn());
+    const el = container.querySelector('[data-testid="message-scroller"]') as HTMLElement;
+    const box = { top: 1200, scrollHeight: 3000, clientHeight: 500, writes: [] as number[] };
+    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => box.top, set: (v: number) => { box.top = v; box.writes.push(v); } });
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => box.scrollHeight });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => box.clientHeight });
+    el.getBoundingClientRect = () => ({ top: 100, height: box.clientHeight } as DOMRect);
+    const proto = HTMLElement.prototype.getBoundingClientRect;
+    // The answer starts 700 below the scroller's top, or just inside the box once it has shrunk.
+    let answerTop = 800;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return this.getAttribute('data-message-id') === 'live' ? ({ top: answerTop, height: opts.answerHeight } as DOMRect) : proto.call(this);
+    };
+    const flush = () => act(async () => { while (frames.size) { const [k, cb] = [...frames][0]; frames.delete(k); cb(0); } });
+    await flush(); // our own pin
+    expect(box.top).toBe(3000 - 500);
+    box.writes.length = 0;
+    return {
+      el, box, flush, restore: () => { HTMLElement.prototype.getBoundingClientRect = proto; },
+      change: (top: number) => { Object.assign(box, opts.after, { top: opts.after.scrollTop }); answerTop = top; },
+      finish: () => act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); }),
+    };
+  }
+
+  it('a reader who moved up, scroll event not yet delivered, is not moved by the reveal', async () => {
+    const t = await scene({ answerHeight: 1400, after: { scrollHeight: 3000, clientHeight: 500, scrollTop: 100 } });
+    try {
+      t.change(800); // the answer is far below the visible area
+      await t.finish();
+      expect(t.box.writes).toEqual([]);
+      expect(t.box.top).toBe(100);
+      expect(container.textContent).toContain('first scan is queued');
+      await act(async () => { t.el.dispatchEvent(new Event('scroll')); }); // the late event agrees
+      expect(t.box.writes).toEqual([]);
+    } finally { t.restore(); }
+  });
+
+  it('content that got 200px shorter pulls scrollTop down: a short answer is still pinned into view, no pill', async () => {
+    const t = await scene({ answerHeight: 120, after: { scrollHeight: 2920, clientHeight: 500, scrollTop: 2300 } }); // 200px shorter, plus the 120px answer
+    try {
+      t.change(100 + 500 + 8); // starts at the bottom edge plus the gap between rows: just below the fold
+      await t.finish();
+      await t.flush();
+      expect(pill()).toBe(false);
+      expect(t.box.top).toBe(2920 - 500); // pinned to the new bottom
+    } finally { t.restore(); }
+  });
+
+  it('a scroller 100px taller pulls scrollTop down: a tall answer is still shown from its beginning', async () => {
+    const t = await scene({ answerHeight: 1400, after: { scrollHeight: 4400, clientHeight: 600, scrollTop: 2400 } }); // taller box, plus the 1400px answer
+    try {
+      t.change(100 + 600 + 8); // just below the fold of the taller box
+      await t.finish();
+      expect(t.box.writes.length).toBeGreaterThan(0); // the reveal ran
+      expect(t.box.top).toBe(2400 + (100 + 600 + 8 - 100) - space.sm);
+    } finally { t.restore(); }
   });
 });
 
@@ -308,6 +387,11 @@ describe('Stop', () => {
   const announcer = () => container.querySelector('[data-testid="reply-announcer"]')?.textContent ?? '';
   const bubbles = () => [...container.querySelectorAll('[data-message-role="assistant"]')].map(n => n.textContent ?? '');
 
+  /** Wait for a condition, not a duration: yields to pending promises and timers until it holds. */
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 2000 && !cond(); i++) await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    expect(cond()).toBe(true);
+  };
   /** Own turn, stopped by the owner; the hub stored `stored` and the read that follows Finish answers on `release`. */
   async function stopped(phase: 'answer' | 'tool', sid: string) {
     const { api } = await import('../../lib/api');
@@ -327,7 +411,9 @@ describe('Stop', () => {
     const stored = phase === 'answer' ? [dm('su', 'user', [{ type: 'text', text: 'start the scanner' }], 1), STEP]
       : [dm('su', 'user', [{ type: 'text', text: 'start the scanner' }], 1)];
     let release!: () => void;
+    let readStarted = false;
     vi.spyOn(api, 'getSession').mockImplementation(() => new Promise(resolve => {
+      readStarted = true;
       release = () => resolve({ id: sid, updated_at: new Date().toISOString(), conversation: stored, active_request_ids: [] } as never);
     }));
     vi.spyOn(api, 'getSessionActivity').mockResolvedValue({ active_request_ids: ['req-stop-' + sid] });
@@ -338,8 +424,11 @@ describe('Stop', () => {
     await act(async () => { es.onopen?.(); });
     await act(async () => { await store.getState().stopStreaming(); });
     await act(async () => { es.emit({ type: 'Finish', reason: 'stop', token_state: {}, request_id: 'req-stop-' + sid }); });
-    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
-    return { release: () => act(async () => { release(); await new Promise(r => setTimeout(r, 20)); }) };
+    await until(() => readStarted); // the read that follows Finish is in flight
+    return { release: async () => {
+      await act(async () => { release(); });
+      await until(() => store.getState().chatHistoryLoaded); // ...and has been applied
+    } };
   }
 
   it('the words the hub never stored are not released: no fragment, nothing announced, before or after the read', async () => {
