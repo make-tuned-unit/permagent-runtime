@@ -37,21 +37,29 @@ impl Default for Limits {
     }
 }
 
-fn is_xml_part(name_raw: &[u8]) -> bool {
-    name_raw.ends_with(b".xml") || name_raw.ends_with(b".rels")
+/// Media (images, embedded files) may be large; everything else is read by a
+/// parser, so the smaller cap applies to it whatever its name ends with.
+/// Detection is by path segment and case-insensitive.
+fn is_media_part(name_raw: &[u8]) -> bool {
+    let lower = name_raw.to_ascii_lowercase();
+    lower.starts_with(b"media/") || lower.windows(7).any(|w| w == b"/media/")
 }
 
 fn entry_limit(name_raw: &[u8], limits: &Limits) -> u64 {
-    if is_xml_part(name_raw) {
-        limits.max_xml_bytes.min(limits.max_entry_bytes)
-    } else {
+    if is_media_part(name_raw) {
         limits.max_entry_bytes
+    } else {
+        limits.max_xml_bytes.min(limits.max_entry_bytes)
     }
 }
 
-/// Read the file once and check those bytes. The caller hands the same bytes
-/// to the parser, so what was checked is exactly what gets parsed (nothing
-/// can swap the file in between).
+/// Read the file once, check it, and return a rebuilt archive made only of the
+/// entries the check saw. The caller hands the rebuilt bytes to the parser.
+///
+/// Rebuilding matters: the zip crate the parsers use may pick a different
+/// central directory from the one this guard used (a file can carry two), so
+/// the original bytes could be parsed as a different archive from the one
+/// checked. The rebuilt archive has exactly one directory.
 pub(crate) fn read_checked(path: &Path) -> Result<Vec<u8>, String> {
     read_checked_with(path, Limits::default())
 }
@@ -69,11 +77,20 @@ fn read_checked_with(path: &Path, limits: Limits) -> Result<Vec<u8>, String> {
             limits.max_total_bytes
         ));
     }
-    check_ooxml(io::Cursor::new(&bytes[..]), limits)?;
-    Ok(bytes)
+    check_and_rebuild(io::Cursor::new(&bytes[..]), limits)
 }
 
+#[cfg(test)]
 pub(crate) fn check_ooxml<R: Read + Seek>(reader: R, limits: Limits) -> Result<(), String> {
+    check_and_rebuild(reader, limits).map(|_| ())
+}
+
+/// Check the archive, then copy each checked entry (still compressed) into a
+/// fresh archive and return its bytes.
+pub(crate) fn check_and_rebuild<R: Read + Seek>(
+    reader: R,
+    limits: Limits,
+) -> Result<Vec<u8>, String> {
     let mut archive = zip::ZipArchive::new(reader)
         .map_err(|e| format!("not a valid Office document (zip open failed): {e}"))?;
     if archive.len() > limits.max_entries {
@@ -139,7 +156,22 @@ pub(crate) fn check_ooxml<R: Read + Seek>(reader: R, limits: Limits) -> Result<(
             ));
         }
     }
-    Ok(())
+
+    // Pass 3: rebuild from this view of the archive.
+    let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index_raw(index)
+            .map_err(|e| format!("unreadable archive entry {index}: {e}"))?;
+        writer
+            .raw_copy_file(entry)
+            .map_err(|e| format!("could not rebuild archive entry {index}: {e}"))?;
+    }
+    let rebuilt = writer
+        .finish()
+        .map_err(|e| format!("could not rebuild archive: {e}"))?
+        .into_inner();
+    Ok(rebuilt)
 }
 
 /// A tiny archive whose central directory claims a 4 GiB entry. Tests of the
@@ -274,7 +306,7 @@ mod tests {
     #[test]
     fn the_total_is_bounded_not_just_each_entry() {
         let entries: Vec<(String, Vec<u8>)> =
-            (0..3).map(|i| (format!("f{i}"), vec![0u8; 900])).collect();
+            (0..3).map(|i| (format!("media/f{i}"), vec![0u8; 900])).collect();
         let refs: Vec<(&str, Vec<u8>)> = entries
             .iter()
             .map(|(n, d)| (n.as_str(), d.clone()))
@@ -308,7 +340,17 @@ mod tests {
         let bytes = build(&[("a.xml", b"<a/>".to_vec())], CompressionMethod::Stored);
         let path = dir.path().join("ok.docx");
         std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(read_checked(&path).unwrap(), bytes);
+        // The rebuilt archive holds the same entries with the same contents.
+        let rebuilt = read_checked(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(rebuilt)).unwrap();
+        assert_eq!(archive.len(), 1);
+        let mut text = String::new();
+        archive
+            .by_name("a.xml")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "<a/>");
         let big = dir.path().join("big.bin");
         std::fs::write(&big, vec![0u8; 4096]).unwrap();
         assert!(read_checked_with(&big, small())
@@ -340,6 +382,94 @@ mod tests {
         patch_central(&mut bytes, 8, &[1, 0]);
         let err = check(&bytes, small()).unwrap_err();
         assert!(err.contains("encrypted"), "{err}");
+    }
+
+    #[test]
+    fn xml_cap_applies_to_everything_that_is_not_media() {
+        // 800 bytes: over the 512 byte XML cap, under the 1024 byte cap.
+        for name in [
+            "word/document.bin",
+            "word/document.XML",
+            "word/document.Rels",
+            "customXml/item1",
+        ] {
+            let bytes = build(&[(name, vec![b'a'; 800])], CompressionMethod::Deflated);
+            assert!(check(&bytes, small()).is_err(), "{name} escaped the cap");
+        }
+        for name in ["word/MEDIA/image1.PNG", "xl/media/x.bin", "media/y.xml"] {
+            let bytes = build(&[(name, vec![b'a'; 800])], CompressionMethod::Deflated);
+            check(&bytes, small()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+
+    /// (local headers + data, central directory) of a single-disk archive
+    /// without a comment.
+    fn split(b: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let e = &b[b.len() - 22..];
+        assert_eq!(&e[..4], b"PK\x05\x06");
+        let size = u32::from_le_bytes(e[12..16].try_into().unwrap()) as usize;
+        let off = u32::from_le_bytes(e[16..20].try_into().unwrap()) as usize;
+        (b[..off].to_vec(), b[off..off + size].to_vec())
+    }
+
+    /// `[bomb entry][directory A][harmless entry][directory B][EOCD]`, with the
+    /// EOCD pointing at directory A. zip 8 follows the EOCD's offset and sees
+    /// the bomb; zip 9 prefers the directory right before the EOCD and sees
+    /// only the harmless entry.
+    fn two_directory_archive(name: &str, bomb: &[u8]) -> Vec<u8> {
+        let a = build(&[(name, bomb.to_vec())], CompressionMethod::Deflated);
+        let b = build(
+            &[(name, b"<w:document/>".to_vec())],
+            CompressionMethod::Stored,
+        );
+        let (data_a, cd_a) = split(&a);
+        let (data_b, mut cd_b) = split(&b);
+        let p1 = data_a.len();
+        let start_b = p1 + cd_a.len() + data_b.len();
+        // The offset zip 9 infers for the second part is relative to it.
+        let shift = start_b - p1;
+        let lfh_b = p1 + cd_a.len();
+        cd_b[42..46].copy_from_slice(&((lfh_b - shift) as u32).to_le_bytes());
+        let mut out = Vec::new();
+        out.extend_from_slice(&data_a);
+        out.extend_from_slice(&cd_a);
+        out.extend_from_slice(&data_b);
+        out.extend_from_slice(&cd_b);
+        out.extend_from_slice(b"PK\x05\x06");
+        for v in [0u16, 0, 1, 1] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&(cd_b.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(p1 as u32).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn two_directories_cannot_show_the_guard_one_archive_and_the_parser_another() {
+        let name = "[Content_Types].xml";
+        let bytes = two_directory_archive(name, &vec![0u8; 1 << 20]);
+
+        // The construction works: the zip version the parsers use reads the
+        // bomb out of the original file, and the guard's version does not.
+        let mut parser_view = zip8::ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+        assert_eq!(parser_view.by_name(name).unwrap().size(), 1 << 20);
+        let mut guard_view = zip::ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+        assert_eq!(guard_view.by_name(name).unwrap().size(), 13);
+
+        // The guard passes it (it saw the harmless entry) ...
+        let rebuilt = check_and_rebuild(Cursor::new(&bytes[..]), small()).unwrap();
+
+        // ... and what the parser gets is the archive the guard saw.
+        let mut parser_view = zip8::ZipArchive::new(Cursor::new(&rebuilt[..])).unwrap();
+        assert_eq!(parser_view.len(), 1);
+        let mut text = String::new();
+        parser_view
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "<w:document/>");
     }
 
     #[test]

@@ -7805,6 +7805,7 @@ dependencies = [
  "tracing-subscriber",
  "umya-spreadsheet",
  "url",
+ "zip 8.6.0",
  "zip 9.9.0",
 ]
 
