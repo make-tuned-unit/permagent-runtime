@@ -137,7 +137,18 @@ impl<V: Clone + Send + Sync + 'static> StaleCache<V> {
                 .ok();
             // Its own task so a panic in the work still clears `inflight`.
             let started = Instant::now();
-            let computed = tokio::spawn(compute()).await.ok().flatten();
+            // Bounded like the stats endpoint's reads: a refresh that hangs
+            // must not hold a permit (and block every later refresh) forever.
+            let work = tokio::spawn(compute());
+            let abort = work.abort_handle();
+            let computed =
+                match tokio::time::timeout(crate::app_views::ANALYTICS_READ_LIMIT, work).await {
+                    Ok(joined) => joined.ok().flatten(),
+                    Err(_) => {
+                        abort.abort();
+                        None
+                    }
+                };
             drop(permit);
             {
                 let mut cells = this.cells.lock().unwrap_or_else(|e| e.into_inner());

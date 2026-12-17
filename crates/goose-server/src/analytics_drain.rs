@@ -584,6 +584,11 @@ pub async fn drain_now(
 async fn sweep_behavioural_bots(pool: &Pool<Sqlite>, projects: &[projects::Project]) {
     match analytics_behaviour::flag_behavioural_bots(pool, analytics_behaviour::WINDOW_DAYS).await {
         Ok(sweep) if !sweep.is_empty() => {
+            // Rows were reclassified as automated: every figure that counted
+            // them as people is out of date.
+            for id in &sweep.projects {
+                crate::routes::first_party_analytics::mark_stats_stale(id);
+            }
             // Project names where we have them; a sweep can touch a project
             // that is no longer active, and an id is better than nothing.
             let named = sweep
@@ -629,7 +634,7 @@ async fn prune_old_events(pool: &Pool<Sqlite>) {
         .await
     {
         Ok(r) if r.rows_affected() > 0 => {
-            crate::routes::first_party_analytics::invalidate_all_stats_caches();
+            crate::routes::first_party_analytics::mark_all_stats_stale();
             crate::routes::growth_actions::mark_figures_stale();
             tracing::info!(
                 target: "analytics_drain",
@@ -762,6 +767,46 @@ fn numeric_id_gt(a: &str, b: &str) -> bool {
     }
 }
 
+/// A relay's event time as the canonical RFC 3339 UTC text every reader of
+/// `analytics_events.created_at` expects.
+///
+/// Valid RFC 3339 (`…Z`, `…+00:00`, any offset) is kept exactly as sent: the
+/// column has always held it verbatim and the day windows read it through
+/// `date()`. What a relay may also send — a space for the `T`
+/// (`2026-12-17 08:00:00`, as a database prints it) or a bare `+00` offset —
+/// sorts and parses differently from every other row, so it is rewritten to
+/// `…T…Z`. Anything else is kept as it came.
+fn normalize_event_time(raw: &str) -> String {
+    let raw = raw.trim();
+    if chrono::DateTime::parse_from_rfc3339(raw).is_ok() {
+        return raw.to_string();
+    }
+    let mut text = raw.replacen(' ', "T", 1);
+    // `+00` / `-05`: add the minutes RFC 3339 requires.
+    if let Some(split) = text.len().checked_sub(3) {
+        let tail = &text[split..];
+        if text.is_char_boundary(split)
+            && (tail.starts_with('+') || tail.starts_with('-'))
+            && tail[1..].chars().all(|c| c.is_ascii_digit())
+            && text[..split].contains(':')
+        {
+            text.push_str(":00");
+        }
+    }
+    if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&text) {
+        return at
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    }
+    // No offset at all: the relay's clock is UTC.
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M:%S%.f") {
+        return naive
+            .and_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    }
+    raw.to_string()
+}
+
 async fn insert_event(
     pool: &Pool<Sqlite>,
     project_id: &str,
@@ -776,7 +821,8 @@ async fn insert_event(
     };
     let created_at = ev
         .at
-        .clone()
+        .as_deref()
+        .map(normalize_event_time)
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
 
     // INSERT OR IGNORE against UNIQUE(project_id, source_event_id): re-draining
@@ -1775,5 +1821,34 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(n_again, 2, "already caught up — nothing to re-roll");
+    }
+
+    #[test]
+    fn relay_event_times_become_canonical_utc_and_valid_ones_are_untouched() {
+        for same in [
+            "2026-12-17T08:00:00Z",
+            "2026-12-17T08:00:00.123Z",
+            "2026-12-17T08:00:00+00:00",
+            "2026-12-17T10:00:00+02:00",
+        ] {
+            assert_eq!(normalize_event_time(same), same);
+        }
+        assert_eq!(
+            normalize_event_time("2026-12-17 08:00:00"),
+            "2026-12-17T08:00:00.000Z"
+        );
+        assert_eq!(
+            normalize_event_time("2026-12-17 08:00:00.250"),
+            "2026-12-17T08:00:00.250Z"
+        );
+        assert_eq!(
+            normalize_event_time("2026-12-17 08:00:00+00"),
+            "2026-12-17T08:00:00.000Z"
+        );
+        assert_eq!(
+            normalize_event_time("2026-12-17 10:00:00+02"),
+            "2026-12-17T08:00:00.000Z"
+        );
+        assert_eq!(normalize_event_time("not a time"), "not a time");
     }
 }

@@ -219,7 +219,11 @@ pub async fn persist_drain_state(
         Some(current) => current,
         None => config.clone(),
     };
-    write_config(pool, base, &merged)
+    // Not `write_config`: a drain pass changes only the drain fields, which
+    // are read live on every stats request. Dropping the cached aggregates
+    // here threw away the boot prewarm, and the first view then waited for a
+    // full recompute. (A pass that ingests rows marks the cache stale instead.)
+    write_config_quiet(pool, base, &merged)
         .await
         .map(|_| ())
         .map_err(|c| format!("metadata write failed: {c}"))
@@ -336,10 +340,14 @@ struct FirstPartyStats {
     /// `None` exactly when `signed_up_users` is `None`.
     signup_event_name: Option<String>,
     /// Events in the last 5 minutes — the "live" indicator.
-    events_last_5m: i64,
+    /// `None` when the live read failed: unknown, never a stale or zero count.
+    events_last_5m: Option<i64>,
     /// True when an older computation was served while a newer one runs; the
     /// aggregates will move, and the panel says so and asks again.
     refreshing: bool,
+    /// When the last background refresh failed (RFC 3339), set only while an
+    /// older computation is being served because of it.
+    refresh_error: Option<String>,
     /// How many rows the bot filter removed from every figure above. Surfaced
     /// so a filtered number is never mistaken for a quiet day.
     bots_excluded: i64,
@@ -937,7 +945,7 @@ async fn previous_period_stats(
     previous_start: chrono::DateTime<chrono::Utc>,
     previous_end: chrono::DateTime<chrono::Utc>,
     including_bots: bool,
-) -> Option<PreviousPeriod> {
+) -> Result<Option<PreviousPeriod>, sqlx::Error> {
     // Fixed fragment chosen from two literals, never user input — same
     // pattern as `bot_filter` throughout this file.
     let bot_filter = if including_bots {
@@ -954,10 +962,9 @@ async fn previous_period_stats(
     .bind(project_id)
     .bind(previous_end.to_rfc3339())
     .fetch_one(&mut *conn)
-    .await
-    .unwrap_or(false);
+    .await?;
     if !has_prior_history {
-        return None;
+        return Ok(None);
     }
 
     let (pageviews, device_signatures): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -970,11 +977,21 @@ async fn previous_period_stats(
     .bind(previous_start.to_rfc3339())
     .bind(previous_end.to_rfc3339())
     .fetch_one(&mut *conn)
-    .await
-    .unwrap_or((0, 0));
-    Some(PreviousPeriod {
+    .await?;
+    Ok(Some(PreviousPeriod {
         pageviews,
         device_signatures,
+    }))
+}
+
+/// A read inside the cached computation that must not be swallowed: a failed
+/// sub-query made a zero or an empty list look like an answer, and the whole
+/// result was then cached as a success. The computation fails instead, and
+/// nothing is stored.
+fn strict<T>(read: Result<T, sqlx::Error>, what: &str) -> Result<T, StatusCode> {
+    read.map_err(|e| {
+        tracing::warn!("first-party analytics {what} failed: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
     })
 }
 
@@ -1205,6 +1222,18 @@ async fn write_config(
     project: Project,
     config: &FirstPartyConfig,
 ) -> Result<Project, StatusCode> {
+    let id = project.id.clone();
+    let written = write_config_quiet(pool, project, config).await?;
+    invalidate_stats_cache(&id);
+    Ok(written)
+}
+
+/// [`write_config`] without dropping the project's cached stats.
+async fn write_config_quiet(
+    pool: &Pool<Sqlite>,
+    project: Project,
+    config: &FirstPartyConfig,
+) -> Result<Project, StatusCode> {
     let mut metadata = if project.metadata_json.is_object() {
         project.metadata_json.clone()
     } else {
@@ -1226,7 +1255,6 @@ async fn write_config(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .unwrap_or(project);
-    invalidate_stats_cache(&id);
     Ok(written)
 }
 
@@ -1588,20 +1616,21 @@ async fn first_party_funnel(
 /// `…+00:00`, with a `T`), while SQLite's `datetime()` writes a space. Compared
 /// as text, `'T'` sorts above `' '`, so every row from earlier the same UTC day
 /// counted as "in the last 5 minutes". The raw-column bound below is a
-/// superset (it allows for any UTC offset, so it can only let extra rows in)
-/// that the `(project_id, created_at)` index can range over; the exact test is
-/// on the parsed instant.
+/// superset that the `(project_id, created_at)` index can range over: a bare
+/// date sorts below every timestamp on that date, whichever separator (`T` or
+/// the space the drain stores verbatim from a relay) the row uses, and 14 hours
+/// of margin covers any UTC offset. The exact test is on the parsed instant.
 const EVENTS_LAST_5M_SQL: &str = "SELECT count(*) FROM analytics_events
      WHERE project_id = ?1
-       AND created_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-5 minutes', '-14 hours')
+       AND created_at >= date('now', '-5 minutes', '-14 hours')
        AND julianday(created_at) >= julianday('now', '-5 minutes')";
 
-async fn count_events_last_5m(conn: &mut sqlx::SqliteConnection, project_id: &str) -> i64 {
+async fn count_events_last_5m(conn: &mut sqlx::SqliteConnection, project_id: &str) -> Option<i64> {
     sqlx::query_scalar(EVENTS_LAST_5M_SQL)
         .bind(project_id)
         .fetch_one(conn)
         .await
-        .unwrap_or(0)
+        .ok()
 }
 
 /// Put the figures that must never be old onto a (possibly cached) result:
@@ -1613,9 +1642,13 @@ async fn overlay_live_fields(pool: &Pool<Sqlite>, project: &Project, stats: &mut
     stats.enabled = config.is_some();
     stats.last_drain_at = config.as_ref().and_then(|c| c.last_drain_at.clone());
     stats.drain_lag_events = config.as_ref().and_then(drain_lag_events);
-    if let Ok(mut conn) = pool.acquire().await {
-        stats.events_last_5m = count_events_last_5m(&mut conn, &project.id).await;
-        stats.receiving = stats.pageviews > 0 || has_any_events(&mut *conn, &project.id).await;
+    match pool.acquire().await {
+        Ok(mut conn) => {
+            stats.events_last_5m = count_events_last_5m(&mut conn, &project.id).await;
+            stats.receiving = stats.pageviews > 0 || has_any_events(&mut *conn, &project.id).await;
+        }
+        // Not read: unknown, rather than the cached count presented as live.
+        Err(_) => stats.events_last_5m = None,
     }
 }
 
@@ -1641,18 +1674,30 @@ async fn first_party_stats(
     //
     // The aggregates may be served from an earlier computation (and say so in
     // `refreshing`); what is live is read on every request.
-    let (ttl, max_stale) = if fresh {
-        (std::time::Duration::ZERO, std::time::Duration::ZERO)
+    let failure_key = key.clone();
+    let (mut stats, refreshing) = if fresh {
+        // The Refresh button: computed now, never from the cache, and never
+        // by joining a run that began before the latest drain marked it stale.
+        let stats = STATS_FLIGHT
+            .get_or_compute_current(key, move || {
+                compute_first_party_stats(pool, project, days, including_bots)
+            })
+            .await?;
+        (stats, false)
     } else {
-        (stats_cache_ttl(), stats_max_stale())
+        STATS_FLIGHT
+            .get_or_compute_marked(key, stats_cache_ttl(), stats_max_stale(), move || {
+                compute_first_party_stats(pool, project, days, including_bots)
+            })
+            .await?
     };
-    let (mut stats, refreshing) = STATS_FLIGHT
-        .get_or_compute_marked(key, ttl, max_stale, move || {
-            compute_first_party_stats(pool, project, days, including_bots)
-        })
-        .await?;
     overlay_live_fields(&live_pool, &live_project, &mut stats).await;
     stats.refreshing = refreshing;
+    stats.refresh_error = if refreshing {
+        STATS_FLIGHT.last_refresh_failure(&failure_key)
+    } else {
+        None
+    };
     Ok(Json(stats))
 }
 
@@ -1674,6 +1719,10 @@ pub async fn prewarm_stats(pool: Pool<Sqlite>, project: Project, days: u32, incl
 /// states the age. Zero under test so each test reads its own fresh rows (the
 /// single-flight behaviour is tested directly).
 fn stats_cache_ttl() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some((ttl, _)) = *test_windows().lock().unwrap_or_else(|e| e.into_inner()) {
+        return ttl;
+    }
     if cfg!(test) {
         std::time::Duration::ZERO
     } else {
@@ -1686,11 +1735,25 @@ fn stats_cache_ttl() -> std::time::Duration {
 /// a million rows; the figures are daily aggregates and `computedAt` states
 /// the age, so showing the last result immediately beats a spinner.
 fn stats_max_stale() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some((_, max_stale)) = *test_windows().lock().unwrap_or_else(|e| e.into_inner()) {
+        return max_stale;
+    }
     if cfg!(test) {
         std::time::Duration::ZERO
     } else {
         std::time::Duration::from_secs(6 * 60 * 60)
     }
+}
+
+/// Test-only override of the two windows above, so the stale path the
+/// handler takes in production can be exercised. Tests that set it are
+/// `#[serial]` and clear it afterwards.
+#[cfg(test)]
+fn test_windows() -> &'static std::sync::Mutex<Option<(std::time::Duration, std::time::Duration)>> {
+    static WINDOWS: std::sync::Mutex<Option<(std::time::Duration, std::time::Duration)>> =
+        std::sync::Mutex::new(None);
+    &WINDOWS
 }
 
 /// Longest one stats computation may run before the callers waiting on it get
@@ -1723,9 +1786,10 @@ pub fn mark_stats_stale(project_id: &str) {
     STATS_FLIGHT.mark_stale(|key| key.0 == project_id);
 }
 
-/// Drop every cached stats result (analytics rows were deleted).
-pub fn invalidate_all_stats_caches() {
-    STATS_FLIGHT.invalidate(|_| true);
+/// Analytics rows were deleted (the retention prune): keep every cached result
+/// but have each refreshed on its next view.
+pub fn mark_all_stats_stale() {
+    STATS_FLIGHT.mark_stale(|_| true);
 }
 
 /// Single-flight computation with a short result cache, keyed by `K`.
@@ -1756,6 +1820,9 @@ type SharedSlot<V, E> = Arc<std::sync::Mutex<Slot<V, E>>>;
 struct Running<V, E> {
     run: u64,
     epoch: u64,
+    /// The slot's `marks` when this run began: a run that began before the
+    /// latest `mark_stale` may have read rows from before the drain.
+    marks: u64,
     rx: tokio::sync::watch::Receiver<Outcome<V, E>>,
 }
 
@@ -1766,10 +1833,23 @@ struct Slot<V, E> {
     /// Bumped by `mark_stale`: a value read before it is still served (and
     /// refreshed) but no longer counts as fresh.
     marks: u64,
+    /// When the last run failed (and the wall-clock time, for the response),
+    /// until one succeeds. A stale value is not refreshed again for
+    /// [`REFRESH_RETRY_AFTER`] after a failure.
+    failed: Option<(std::time::Instant, String)>,
     running: Option<Running<V, E>>,
     epoch: u64,
     next_run: u64,
 }
+
+/// After a failed refresh, how long a stale value is served before another
+/// background refresh is tried.
+const REFRESH_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long an idle slot's cached value is kept when slots are pruned. A
+/// fixed figure, not the calling request's windows: a `fresh=1` call passes
+/// zero and would otherwise evict every other project's cache.
+const SLOT_KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// Slots kept before idle ones (nothing running, cache expired) are pruned.
 const SLOT_PRUNE_ABOVE: usize = 64;
@@ -1843,6 +1923,48 @@ where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
     {
+        self.lookup(key, ttl, max_stale, false, compute).await
+    }
+
+    /// A value computed now: never the cache, and never a run that began
+    /// before the latest `mark_stale` or `invalidate` (the Refresh button).
+    async fn get_or_compute_current<F, Fut>(&self, key: K, compute: F) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
+        self.lookup(
+            key,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            true,
+            compute,
+        )
+        .await
+        .map(|(value, _)| value)
+    }
+
+    /// When the last background refresh of `key` failed (RFC 3339), if it did
+    /// and none has succeeded since.
+    fn last_refresh_failure(&self, key: &K) -> Option<String> {
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = slots.get(key)?;
+        let st = slot.lock().unwrap_or_else(|e| e.into_inner());
+        st.failed.as_ref().map(|(_, at)| at.clone())
+    }
+
+    async fn lookup<F, Fut>(
+        &self,
+        key: K,
+        ttl: std::time::Duration,
+        max_stale: std::time::Duration,
+        current_only: bool,
+        compute: F,
+    ) -> Result<(V, bool), E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             if slots.len() > SLOT_PRUNE_ABOVE {
@@ -1852,7 +1974,7 @@ where
                         || st
                             .cached
                             .as_ref()
-                            .is_some_and(|(at, _, _)| at.elapsed() < ttl.max(max_stale))
+                            .is_some_and(|(at, _, _)| at.elapsed() < SLOT_KEEP)
                 });
             }
             slots
@@ -1861,6 +1983,7 @@ where
                     Arc::new(std::sync::Mutex::new(Slot {
                         cached: None,
                         marks: 0,
+                        failed: None,
                         running: None,
                         epoch: 0,
                         next_run: 0,
@@ -1881,16 +2004,31 @@ where
                     stale = Some(v.clone());
                 }
             }
+            // A stale value is not refreshed again right after a refresh failed.
+            let backing_off = stale.is_some()
+                && st
+                    .failed
+                    .as_ref()
+                    .is_some_and(|(at, _)| at.elapsed() < REFRESH_RETRY_AFTER);
+            if backing_off {
+                if let Some(v) = stale {
+                    return Ok((v, true));
+                }
+            }
             let rx = match &st.running {
-                Some(r) if r.epoch == st.epoch => r.rx.clone(),
+                Some(r) if r.epoch == st.epoch && (!current_only || r.marks == st.marks) => {
+                    r.rx.clone()
+                }
                 _ => {
                     let (tx, rx) = tokio::sync::watch::channel(None);
                     let run = st.next_run;
                     st.next_run += 1;
                     let epoch = st.epoch;
+                    let marks = st.marks;
                     st.running = Some(Running {
                         run,
                         epoch,
+                        marks,
                         rx: rx.clone(),
                     });
                     let (permits, limit, on_failure) =
@@ -1943,10 +2081,20 @@ where
     {
         let finish = |outcome: &Result<V, E>, read_at: Option<(std::time::Instant, u64)>| {
             let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
-            if let (Ok(v), Some((at, marks))) = (outcome, read_at) {
-                if st.epoch == epoch {
-                    st.cached = Some((at, v.clone(), marks));
+            match (outcome, read_at) {
+                (Ok(v), Some((at, marks))) => {
+                    // An older run finishing after a newer one must not put
+                    // older data back.
+                    let older = st.cached.as_ref().is_some_and(|(_, _, m)| *m > marks);
+                    if st.epoch == epoch && !older {
+                        st.cached = Some((at, v.clone(), marks));
+                        st.failed = None;
+                    }
                 }
+                (Err(_), _) if st.epoch == epoch => {
+                    st.failed = Some((std::time::Instant::now(), chrono::Utc::now().to_rfc3339()));
+                }
+                _ => {}
             }
             // Only the run that is still current clears the marker; a newer
             // run (started after an invalidate) keeps its own.
@@ -2026,6 +2174,7 @@ where
             let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
             st.epoch += 1;
             st.cached = None;
+            st.failed = None;
             // A run in progress began before this change: callers from now on
             // start their own (see `Running`).
         }
@@ -2181,7 +2330,7 @@ async fn first_party_stats_on_window(
     // counted, rather than being invented as one-page sessions.
     // `bot_filter` is a fixed fragment chosen from two literals above; no
     // external data reaches this SQL text.
-    let (sessions, session_pageviews, bounced): (i64, i64, i64) =
+    let sessions_read: Result<(i64, i64, i64), sqlx::Error> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT count(*), coalesce(sum(views), 0), coalesce(sum(views = 1), 0) FROM (
            SELECT session_id, count(*) AS views
@@ -2191,8 +2340,8 @@ async fn first_party_stats_on_window(
          )"
         )))
         .fetch_one(&mut *conn)
-        .await
-        .unwrap_or((0, 0, 0));
+        .await;
+    let (sessions, session_pageviews, bounced) = strict(sessions_read, "sessions")?;
     let bounce_rate = (sessions > 0).then(|| bounced as f64 / sessions as f64);
     let pages_per_session = (sessions > 0).then(|| session_pageviews as f64 / sessions as f64);
 
@@ -2226,11 +2375,13 @@ async fn first_party_stats_on_window(
         .await;
         match indexed {
             Ok(row) => row,
-            Err(_) => sqlx::query_as(sqlx::AssertSqlSafe(IDENTITY_EVER.replace("{INDEX}", "")))
-                .bind(&project.id)
-                .fetch_optional(&mut *conn)
-                .await
-                .unwrap_or(None),
+            Err(_) => strict(
+                sqlx::query_as(sqlx::AssertSqlSafe(IDENTITY_EVER.replace("{INDEX}", "")))
+                    .bind(&project.id)
+                    .fetch_optional(&mut *conn)
+                    .await,
+                "identity",
+            )?,
         }
     };
 
@@ -2240,7 +2391,7 @@ async fn first_party_stats_on_window(
             // Step 2: distinct people in THIS window, across every event that
             // carries a user_id — one person who fires two events, or the same
             // event twice, counts once.
-            let users: i64 = sqlx::query_scalar(
+            let users_read: Result<i64, sqlx::Error> = sqlx::query_scalar(
                 "SELECT count(DISTINCT json_extract(properties, '$.user_id'))
                  FROM analytics_events
                  WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0
@@ -2250,13 +2401,13 @@ async fn first_party_stats_on_window(
             .bind(&project.id)
             .bind(&since)
             .fetch_one(&mut *conn)
-            .await
-            .unwrap_or(0);
+            .await;
+            let users = strict(users_read, "signed-up users")?;
 
             // Step 3: name the source event — the one carrying the most
             // distinct user_ids in the window, falling back to the all-time
             // winner so an empty window still names what it would have counted.
-            let windowed_name: Option<String> = sqlx::query_scalar(
+            let windowed_read: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
                 "SELECT coalesce(name, '(unnamed)') AS event_name
                  FROM analytics_events
                  WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0
@@ -2270,8 +2421,8 @@ async fn first_party_stats_on_window(
             .bind(&project.id)
             .bind(&since)
             .fetch_optional(&mut *conn)
-            .await
-            .unwrap_or(None);
+            .await;
+            let windowed_name = strict(windowed_read, "signup event")?;
 
             (Some(users), Some(windowed_name.unwrap_or(ever_name)))
         }
@@ -2280,16 +2431,15 @@ async fn first_party_stats_on_window(
     times.mark("identity");
     let events_last_5m = count_events_last_5m(&mut *conn, &project.id).await;
 
-    let by_day: Vec<DayCount> =
-        sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(format!(
-            "SELECT date(created_at), count(*), count(DISTINCT visitor_hash)
+    let by_day_read = sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(format!(
+        "SELECT date(created_at), count(*), count(DISTINCT visitor_hash)
          FROM {WINDOW}
          WHERE kind = 'pageview'{bot_filter}
          GROUP BY date(created_at) ORDER BY date(created_at)"
-        )))
-        .fetch_all(&mut *conn)
-        .await
-        .unwrap_or_default()
+    )))
+    .fetch_all(&mut *conn)
+    .await;
+    let by_day: Vec<DayCount> = strict(by_day_read, "daily series")?
         .into_iter()
         .map(|(day, pageviews, visitors)| DayCount {
             day,
@@ -2318,15 +2468,17 @@ async fn first_party_stats_on_window(
     // deep links from one site are one source, not a hundred. Existing rows
     // may predate write-time normalization, so display links are sanitized
     // again below before they reach Grow.
-    let referrer_rows = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
-        "SELECT referrer, count(*) FROM {WINDOW}
+    let referrer_rows = strict(
+        sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
+            "SELECT referrer, count(*) FROM {WINDOW}
          WHERE kind = 'pageview' AND referrer IS NOT NULL
            AND referrer <> ''{bot_filter}
          GROUP BY referrer ORDER BY count(*) DESC LIMIT 200"
-    )))
-    .fetch_all(&mut *conn)
-    .await
-    .unwrap_or_default();
+        )))
+        .fetch_all(&mut *conn)
+        .await,
+        "referrers",
+    )?;
 
     // Self-referrals are internal navigation, not a traffic source. On an SPA
     // document.referrer still holds the ORIGINAL external referrer after a
@@ -2397,7 +2549,7 @@ async fn first_party_stats_on_window(
 
     // Entry pages: the first pageview of each session. Feeds the funnel view
     // and answers "where do people land?".
-    let top_entry_pages = named(
+    let top_entry_pages = named(strict(
         sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT path, count(*) FROM (
                SELECT session_id, path,
@@ -2408,15 +2560,15 @@ async fn first_party_stats_on_window(
              GROUP BY path ORDER BY count(*) DESC LIMIT 10"
         )))
         .fetch_all(&mut *conn)
-        .await
-        .unwrap_or_default(),
-    );
+        .await,
+        "entry pages",
+    )?);
 
     // The site's own events. Snippet v3's telemetry (one engagement and one
     // web_vitals event per page) would otherwise fill the whole list; Grow's
     // diagnosis reads it instead.
     let telemetry = telemetry_names_sql();
-    let top_events = named(
+    let top_events = named(strict(
         sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT coalesce(name, '(unnamed)'), count(*) FROM {WINDOW}
              WHERE kind = 'event'
@@ -2424,9 +2576,9 @@ async fn first_party_stats_on_window(
              GROUP BY name ORDER BY count(*) DESC LIMIT 10"
         )))
         .fetch_all(&mut *conn)
-        .await
-        .unwrap_or_default(),
-    );
+        .await,
+        "events",
+    )?);
 
     times.mark("attribution_and_tops");
     let receiving = pageviews > 0 || has_any_events(&mut *conn, &project.id).await;
@@ -2441,14 +2593,17 @@ async fn first_party_stats_on_window(
     // own length — never a second, differently-shaped query, and never
     // fabricated when there is nothing to shift back into.
     times.mark("receiving");
-    let previous_period = previous_period_stats(
-        &mut *conn,
-        &project.id,
-        previous_start,
-        previous_end,
-        including_bots,
-    )
-    .await;
+    let previous_period = strict(
+        previous_period_stats(
+            &mut *conn,
+            &project.id,
+            previous_start,
+            previous_end,
+            including_bots,
+        )
+        .await,
+        "previous period",
+    )?;
     times.mark("previous_period");
     let period = PeriodMeta {
         start: period_start.to_rfc3339(),
@@ -2466,6 +2621,7 @@ async fn first_party_stats_on_window(
         signup_event_name,
         events_last_5m,
         refreshing: false,
+        refresh_error: None,
         bots_excluded,
         including_bots,
         last_drain_at,
@@ -4036,9 +4192,18 @@ mod tests {
             }
         };
         let rows = [
-            // 3 minutes old, in both stored styles: the two that count.
+            // 3 minutes old, in both RFC 3339 styles: two of the three that count.
             at(chrono::Duration::minutes(3), false),
             at(chrono::Duration::minutes(3), true),
+            // The drain stores a relay's time verbatim, space and all.
+            (now - chrono::Duration::minutes(3))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+            // 10 minutes old: the row that, unlike the 2-hour ones (the
+            // previous date between 00:00 and 02:00 UTC), is on today's date
+            // at every hour the test can run, so it catches a text compare.
+            at(chrono::Duration::minutes(10), false),
+            at(chrono::Duration::minutes(10), true),
             // 2 hours old and yesterday: must not.
             at(chrono::Duration::hours(2), false),
             at(chrono::Duration::hours(2), true),
@@ -4057,7 +4222,7 @@ mod tests {
             .unwrap();
         }
         let mut conn = pool.acquire().await.unwrap();
-        assert_eq!(count_events_last_5m(&mut conn, &project.id).await, 2);
+        assert_eq!(count_events_last_5m(&mut conn, &project.id).await, Some(3));
         drop(conn);
 
         // And the endpoint reports the same, with the live fields on it.
@@ -4069,7 +4234,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(stats["eventsLast5m"], serde_json::json!(2));
+        assert_eq!(stats["eventsLast5m"], serde_json::json!(3));
         assert_eq!(stats["refreshing"], serde_json::json!(false));
         assert_eq!(stats["receiving"], serde_json::json!(true));
         // `fresh=1` computes now and answers the same.
@@ -4084,8 +4249,232 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(fresh["eventsLast5m"], serde_json::json!(2));
+        assert_eq!(fresh["eventsLast5m"], serde_json::json!(3));
         assert_eq!(fresh["refreshing"], serde_json::json!(false));
+    }
+
+    async fn insert_recent_pageviews(pool: &Pool<Sqlite>, project_id: &str, n: usize) {
+        for i in 0..n {
+            sqlx::query(
+                "INSERT INTO analytics_events
+                   (project_id, kind, path, is_bot, visitor_hash, session_id, created_at)
+                 VALUES (?1, 'pageview', '/', 0, ?2, ?3, ?4)",
+            )
+            .bind(project_id)
+            .bind(format!("v{i}"))
+            .bind(format!("s{i}"))
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn stats_json(app: &Router, project_id: &str, query: &str) -> serde_json::Value {
+        let (status, stats) = request(
+            app,
+            "GET",
+            &format!("/api/projects/{project_id}/analytics/first_party/stats{query}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        stats
+    }
+
+    /// Wait until the stats endpoint reports `pageviews` (a background refresh
+    /// landed), without the call that checks it starting a refresh of its own
+    /// that is not needed.
+    async fn wait_for_pageviews(
+        app: &Router,
+        project_id: &str,
+        pageviews: i64,
+        and_current: bool,
+    ) -> serde_json::Value {
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let stats = stats_json(app, project_id, "").await;
+            if stats["pageviews"] == serde_json::json!(pageviews)
+                && (!and_current || stats["refreshing"] == false)
+            {
+                return stats;
+            }
+        }
+        panic!("the background refresh never landed");
+    }
+
+    /// The stale path the handler takes in production: an older computation is
+    /// served at once and says so, the live figures are read per request, and
+    /// the refresh lands behind it. `?fresh=1` never answers stale.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_stale_result_is_served_as_refreshing_with_live_fields_read_now() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, _collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-stale-served").await;
+        *test_windows().lock().unwrap() = Some((Duration::ZERO, Duration::from_secs(3600)));
+        insert_recent_pageviews(&pool, &project.id, 4).await;
+
+        let first = stats_json(&app, &project.id, "").await;
+        assert_eq!(first["pageviews"], serde_json::json!(4));
+        assert_eq!(first["refreshing"], serde_json::json!(false));
+
+        insert_recent_pageviews(&pool, &project.id, 3).await;
+        let second = stats_json(&app, &project.id, "").await;
+        assert_eq!(second["refreshing"], serde_json::json!(true));
+        assert_eq!(
+            second["pageviews"],
+            serde_json::json!(4),
+            "the aggregates are the older computation"
+        );
+        assert_eq!(
+            second["eventsLast5m"],
+            serde_json::json!(7),
+            "the live counter is read on this request"
+        );
+        assert_eq!(second["refreshError"], serde_json::json!(null));
+
+        let landed = wait_for_pageviews(&app, &project.id, 7, false).await;
+        assert_eq!(landed["pageviews"], serde_json::json!(7));
+
+        insert_recent_pageviews(&pool, &project.id, 2).await;
+        let fresh = stats_json(&app, &project.id, "?fresh=1").await;
+        assert_eq!(fresh["pageviews"], serde_json::json!(9));
+        assert_eq!(fresh["refreshing"], serde_json::json!(false));
+        *test_windows().lock().unwrap() = None;
+    }
+
+    /// A drain pass writes its cursor and time through `persist_drain_state`;
+    /// that must not drop the cached aggregates (it threw away the boot
+    /// prewarm). Only a pass that ingests rows marks them stale, and the old
+    /// value is then served while one refresh runs.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_drain_keeps_the_cached_stats_and_marks_them_stale_only_when_it_ingests() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, _collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-drain-keeps-cache").await;
+        let mut config = lag_config(Some("1"), Some("1"));
+        config.drain_url = Some("https://example.org/api/permagent-analytics/drain".into());
+        write_config(&pool, project.clone(), &config).await.unwrap();
+        *test_windows().lock().unwrap() =
+            Some((Duration::from_secs(3600), Duration::from_secs(6 * 3600)));
+        insert_recent_pageviews(&pool, &project.id, 4).await;
+
+        let warmed = stats_json(&app, &project.id, "").await;
+        assert_eq!(warmed["pageviews"], serde_json::json!(4));
+
+        // The boot drain: rows arrive, the pass records its progress.
+        insert_recent_pageviews(&pool, &project.id, 3).await;
+        config.last_drain_at = Some("2026-12-17T08:00:00Z".into());
+        persist_drain_state(&pool, &project, &config).await.unwrap();
+        let after_persist = stats_json(&app, &project.id, "").await;
+        assert_eq!(after_persist["refreshing"], serde_json::json!(false));
+        assert_eq!(
+            after_persist["pageviews"],
+            serde_json::json!(4),
+            "persisting the drain state did not drop the cached aggregates"
+        );
+        assert_eq!(
+            after_persist["lastDrainAt"],
+            serde_json::json!("2026-12-17T08:00:00Z"),
+            "the drain fields are live"
+        );
+
+        // The pass ingested rows: stale but served, refreshed behind it.
+        mark_stats_stale(&project.id);
+        let stale = stats_json(&app, &project.id, "").await;
+        assert_eq!(stale["refreshing"], serde_json::json!(true));
+        assert_eq!(stale["pageviews"], serde_json::json!(4));
+        let refreshed = wait_for_pageviews(&app, &project.id, 7, true).await;
+        assert_eq!(refreshed["refreshing"], serde_json::json!(false));
+        *test_windows().lock().unwrap() = None;
+    }
+
+    #[test]
+    fn a_failed_sub_query_fails_the_computation_instead_of_becoming_an_answer() {
+        assert_eq!(strict(Ok::<_, sqlx::Error>(5), "x"), Ok(5));
+        assert_eq!(
+            strict(Err::<i64, _>(sqlx::Error::PoolTimedOut), "x"),
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_caller_never_joins_a_run_that_began_before_the_latest_mark() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        // A slow run starts, then a drain marks the slot stale.
+        let slow = {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute_marked("k", hour, hour, counted(&runs, 200, 1))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        flight.mark_stale(|k| *k == "k");
+        // The Refresh button must not wait on the run that read before the
+        // drain: it starts its own.
+        let current = flight
+            .get_or_compute_current("k", counted(&runs, 1, 2))
+            .await;
+        assert_eq!(current, Ok(2));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(slow.await.unwrap(), Ok((1, false)));
+        // The older run finishing last did not put its older data back.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let held = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 3))
+            .await;
+        assert_eq!(held, Ok((2, false)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_is_reported_and_not_retried_at_once() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 1))
+            .await
+            .unwrap();
+        flight.mark_stale(|k| *k == "k");
+        let failing = |runs: &Arc<AtomicUsize>| {
+            let runs = runs.clone();
+            move || async move {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Err::<u32, &'static str>("boom")
+            }
+        };
+        let served = flight
+            .get_or_compute_marked("k", hour, hour, failing(&runs))
+            .await;
+        assert_eq!(served, Ok((1, true)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(flight.last_refresh_failure(&"k").is_some());
+        let again = flight
+            .get_or_compute_marked("k", hour, hour, failing(&runs))
+            .await;
+        assert_eq!(again, Ok((1, true)), "the old value keeps being served");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            2,
+            "the first value plus one failed refresh; the call right after it started no other"
+        );
     }
 
     /// The live reads must be index ranges, not scans of the project's rows.
