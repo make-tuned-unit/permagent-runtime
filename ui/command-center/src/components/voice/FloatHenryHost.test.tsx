@@ -17,6 +17,7 @@ let failCreate = false;
 let readyDelay = 5;
 let lookupDelay = 0;
 let ignoreFailures = 0;
+let unignoreDelay = 0;
 const created: string[] = [];
 
 vi.mock('@tauri-apps/api/webviewWindow', () => {
@@ -41,6 +42,7 @@ vi.mock('@tauri-apps/api/webviewWindow', () => {
     }
     async setIgnoreCursorEvents(v: boolean) {
       calls.push(`ignore:${v}`);
+      if (!v && unignoreDelay) await new Promise(r => setTimeout(r, unignoreDelay));
       if (!v && ignoreFailures > 0) { ignoreFailures--; throw new Error('denied'); }
     }
     async show() { calls.push('show'); }
@@ -109,7 +111,7 @@ const presence = (phase: string) => act(() => { useCommandCenter.setState({ voic
 const worldToken = Symbol('world');
 
 beforeEach(() => {
-  calls.length = 0; created.length = 0; windowExists = false; failCreate = false; readyDelay = 5; lookupDelay = 0; ignoreFailures = 0;
+  calls.length = 0; created.length = 0; windowExists = false; failCreate = false; readyDelay = 5; lookupDelay = 0; ignoreFailures = 0; unignoreDelay = 0;
   vi.mocked(toast).mockClear();
   localStorage.clear();
   setHidden(false);
@@ -374,13 +376,31 @@ describe('FloatHenryHost', () => {
     expect(natives()).toEqual(['create']);
   });
 
-  it('holds for World when Home itself is a World workspace, and for the last workspace when it is World', async () => {
+  it('holds for World when Home itself is a World workspace', async () => {
     useCommandCenter.setState({ workspaces: [ws('home', 'world', true), ws('d', 'dashboard')], activeWorkspaceId: 'd' } as never);
     setFloatOpen(true);
     act(() => root.render(<FloatHenryHost />));
     loadWorkspaces();
     await settle(1200);
     expect(natives()).toEqual([]);
+  });
+
+  it('holds for World when the preference is "last" and the stored workspace is World, but not when it is not', async () => {
+    localStorage.setItem('permagent-open-on-launch', 'last');
+    useCommandCenter.setState({ workspaces: [ws('home', 'dashboard', true), ws('w', 'world')], activeWorkspaceId: 'w' } as never);
+    setFloatOpen(true);
+    act(() => root.render(<FloatHenryHost />));
+    loadWorkspaces();
+    await settle(1200);
+    expect(natives()).toEqual([]);
+    act(() => root.unmount());
+    await settle(300);
+    root = createRoot(container);
+    useCommandCenter.setState({ workspacesLoaded: false, activeWorkspaceId: 'home' } as never);
+    act(() => root.render(<FloatHenryHost />));
+    loadWorkspaces();
+    await settle(900);
+    expect(natives()).toContain('create');
   });
 
   it('settles as soon as World has reported, so leaving World early shows Henry without waiting out the hold', async () => {
@@ -422,5 +442,34 @@ describe('FloatHenryHost', () => {
     act(() => { requestFloatReady('reload'); setFloatOpen(false); });
     await settle(900);
     expect(enters()).toBe(1);
+  });
+
+  it('a close that lands during a slow answered reveal is ordered after it: enter, exit, hide', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    calls.length = 0;
+    unignoreDelay = 250;
+    requestFloatReady('after-reload');
+    for (let i = 0; i < 80 && !calls.includes('ignore:false'); i++) await settle(10);
+    expect(calls).toContain('ignore:false');
+    act(() => setFloatOpen(false));
+    await settle(1500);
+    expect(calls.filter(c => c.startsWith('emit:') || c === 'hide')).toEqual(['emit:henry-float-enter', 'emit:henry-float-exit', 'hide']);
+    expect(isFloatActive()).toBe(false);
+    expect(getFloatOpen()).toBe(false);
+  });
+
+  it('a failed answered reveal takes the failed-open path: un-pressed, toast, window hidden', async () => {
+    await mount();
+    act(() => setFloatOpen(true)); await settle();
+    calls.length = 0;
+    ignoreFailures = 2;
+    requestFloatReady('after-reload');
+    await settle(1500);
+    expect(calls).not.toContain('emit:henry-float-enter');
+    expect(getFloatOpen()).toBe(false);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(natives()).toContain('hide');
+    expect(isFloatActive()).toBe(false);
   });
 });
