@@ -33,6 +33,9 @@ code-mode = ["permagent/code-mode"]
 local-inference = ["permagent/local-inference"]
 aws-providers = ["permagent/aws-providers"]
 cuda = ["permagent/cuda", "local-inference"]
+# Opt-in CoreML execution provider for Kokoro (see `KokoroProvider`). Off by
+# default: CPU is the shipped, measured provider.
+kokoro-coreml = ["ort/coreml"]
 telemetry = ["permagent/telemetry"]
 otel = ["permagent/otel"]
 spectral-recognition = ["permagent/spectral-recognition"]
