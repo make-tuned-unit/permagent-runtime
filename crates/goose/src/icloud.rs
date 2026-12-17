@@ -169,6 +169,7 @@ mod sys {
     extern "C" {
         // libSystem; see setiopolicy_np(3).
         pub fn setiopolicy_np(iotype: c_int, scope: c_int, policy: c_int) -> c_int;
+        pub fn getiopolicy_np(iotype: c_int, scope: c_int) -> c_int;
     }
 
     pub const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: c_int = 3;
@@ -201,6 +202,31 @@ pub fn set_thread_policy(on: bool) -> bool {
     {
         let _ = on;
         false
+    }
+}
+
+/// The materialize policy currently in force for the whole process: `Some(true)`
+/// when ON, `Some(false)` when OFF, `None` when it cannot be read (always off
+/// macOS).
+pub fn process_policy() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: plain syscall wrapper with integer arguments and no pointers.
+        let policy = unsafe {
+            sys::getiopolicy_np(
+                sys::IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                sys::IOPOL_SCOPE_PROCESS,
+            )
+        };
+        match policy {
+            sys::IOPOL_MATERIALIZE_DATALESS_FILES_ON => Some(true),
+            sys::IOPOL_MATERIALIZE_DATALESS_FILES_OFF => Some(false),
+            _ => None,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
 }
 
@@ -625,6 +651,16 @@ pub fn download_files(files: Vec<PathBuf>, concurrency: usize, budget: Duration)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_processes_never_materialize_icloud_files() {
+        assert_eq!(
+            process_policy(),
+            Some(false),
+            "the test ctor must turn the iCloud materialize policy OFF"
+        );
+    }
 
     #[test]
     fn dataless_flag_is_the_documented_bit() {

@@ -81,6 +81,14 @@ pub fn expand(path: &str) -> PathBuf {
 }
 
 fn home() -> PathBuf {
+    // In a test process the real home is off limits: discovery walks
+    // `~/Documents`, and an iCloud-only folder there stalled ten tests for
+    // about six hours. Use an empty fake home inside the test root instead.
+    if crate::config::base::real_side_effects_forbidden() {
+        let fake = crate::config::base::test_config_root().join("home");
+        let _ = std::fs::create_dir_all(&fake);
+        return fake;
+    }
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -151,6 +159,14 @@ fn contains_repo(dir: &Path, depth: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn home_is_a_fake_empty_dir_in_tests() {
+        let fake = super::home();
+        assert_ne!(Some(fake.clone()), dirs::home_dir());
+        assert!(fake.starts_with(crate::config::base::test_config_root()));
+        assert!(super::discover_dev_roots(&fake).is_empty());
+    }
+
     use super::*;
     use std::fs;
 
