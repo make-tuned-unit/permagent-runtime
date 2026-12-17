@@ -1,13 +1,11 @@
 //! Data-driven pronunciation fixes for words misaki's English G2P gets wrong.
 //!
-//! misaki-rs has no espeak fallback and its British dictionary is flat: each
-//! spelling has exactly one reading, so every noun/verb pair ("to use" vs "the
-//! use", "close the tab" vs "a close call", "record the call" vs "a new
-//! record") is read the same way whatever the sentence says. This module holds
+//! misaki-rs has no espeak fallback. Noun/verb pairs ("use", "record") were
+//! tried with context rules and REMOVED: on ordinary business sentences the
+//! rules misfired more often than misaki's single reading was wrong. A word
+//! only belongs here with recognizer evidence that Kokoro garbles it. This
+//! module holds
 //!
-//! * `HETERONYMS`: words with two readings plus the neighbouring words that
-//!   make one reading certain. A rule only fires on positive evidence; when
-//!   the context is ambiguous the word is left to misaki, exactly as before.
 //! * `acronym_ipa`: letter-by-letter readings for business acronyms (ROI,
 //!   KPI, MRR, ...) which misaki otherwise reads as words or spells with a
 //!   stress on every letter.
@@ -20,490 +18,6 @@
 //!
 //! Values are Kokoro IPA as used by `technical_lexicon` (`a` is the vowel of
 //! "cat", `ɹ` the English r, `ɡ` the U+0261 g).
-
-/// Words that make the NEXT-word-is-a-verb reading certain: modals, "to",
-/// negations, pronouns that take a bare verb, and politeness markers.
-const VERB_PREV: &[&str] = &[
-    "to",
-    "will",
-    "would",
-    "can",
-    "could",
-    "should",
-    "must",
-    "may",
-    "might",
-    "shall",
-    "please",
-    "not",
-    "don't",
-    "doesn't",
-    "didn't",
-    "won't",
-    "can't",
-    "cannot",
-    "wouldn't",
-    "couldn't",
-    "shouldn't",
-    "never",
-    "always",
-    "just",
-    "also",
-    "then",
-    "let's",
-    "i",
-    "we",
-    "you",
-    "they",
-];
-
-/// Words that make a third-person-singular verb ("it uses") certain.
-const VERB3_PREV: &[&str] = &[
-    "he", "she", "it", "who", "everyone", "someone", "anyone", "nobody", "which",
-];
-
-/// Words that start a noun phrase, so the next word is a noun or adjective.
-const NOUN_PREV: &[&str] = &[
-    "the", "a", "an", "this", "that", "these", "those", "my", "your", "our", "their", "his", "her",
-    "its", "new", "latest", "last", "next", "one", "another", "every", "each", "some", "any", "no",
-    "same", "such", "main", "big", "small", "first", "second", "third", "of",
-];
-
-/// Words that follow an imperative verb at the start of a sentence ("Use the
-/// ...", "Record this ..."). Requiring one of these keeps "Present value" and
-/// "Record sales" (nouns) out of the rule.
-const IMPERATIVE_OBJECT_NEXT: &[&str] = &[
-    "the", "a", "an", "this", "that", "it", "them", "these", "those", "my", "our", "your", "all",
-    "me", "us", "each", "every", "any", "some", "its", "their", "his", "her",
-];
-
-/// Modals and negations that make a following past-tense reading impossible
-/// ("please read", "will read"). Pronouns are NOT here: "I read it yesterday".
-const MODAL_PREV: &[&str] = &[
-    "to",
-    "will",
-    "would",
-    "can",
-    "could",
-    "should",
-    "must",
-    "may",
-    "might",
-    "shall",
-    "please",
-    "not",
-    "don't",
-    "doesn't",
-    "didn't",
-    "won't",
-    "can't",
-    "cannot",
-    "wouldn't",
-    "couldn't",
-    "shouldn't",
-    "never",
-    "always",
-    "then",
-    "let's",
-];
-
-/// What follows a perfect-tense "read" ("has read the report").
-const PAST_OBJECT_NEXT: &[&str] = &[
-    "it", "the", "a", "an", "that", "this", "them", "my", "your", "our", "his", "her", "their",
-    "all", "every", "both", "about", "through", "these", "those", "each",
-];
-
-/// After "to", a verb needs a plain object: "to increase sales" but not "rose
-/// to record highs" or "switch to project settings".
-const TO_OBJECT_NEXT: &[&str] = &[
-    "the",
-    "a",
-    "an",
-    "this",
-    "that",
-    "it",
-    "them",
-    "these",
-    "those",
-    "my",
-    "our",
-    "your",
-    "all",
-    "me",
-    "us",
-    "each",
-    "every",
-    "any",
-    "some",
-    "its",
-    "their",
-    "his",
-    "her",
-    "sales",
-    "revenue",
-    "traffic",
-    "conversions",
-    "costs",
-    "prices",
-    "budget",
-    "spend",
-    "engagement",
-    "retention",
-    "leads",
-    "users",
-    "volume",
-    "output",
-];
-
-/// One reading of a heteronym and the context that selects it.
-struct Sense {
-    ipa: &'static str,
-    /// The previous word is one of these.
-    prev: &'static [&'static str],
-    /// The next word is one of these.
-    next: &'static [&'static str],
-    /// Any word of the sentence is one of these.
-    anywhere: &'static [&'static str],
-    /// Sentence-initial imperative: first word, followed by an object marker.
-    imperative: bool,
-    /// The sense never applies when the previous word is one of these.
-    blocked_prev: &'static [&'static str],
-    /// When non-empty, a `prev` match only counts if the next word is one of
-    /// these ("has read it", but not "has read access").
-    prev_needs_next: &'static [&'static str],
-    /// The sense never applies when the next word is one of these.
-    not_next: &'static [&'static str],
-    /// The sense never applies after a number ("a 2 minute difference").
-    not_numeral_prev: bool,
-}
-
-const BASE: Sense = Sense {
-    ipa: "",
-    prev: &[],
-    next: &[],
-    anywhere: &[],
-    imperative: false,
-    blocked_prev: &[],
-    prev_needs_next: &[],
-    not_next: &[],
-    not_numeral_prev: false,
-};
-
-const fn sense(
-    ipa: &'static str,
-    prev: &'static [&'static str],
-    next: &'static [&'static str],
-) -> Sense {
-    Sense {
-        ipa,
-        prev,
-        next,
-        anywhere: &[],
-        imperative: false,
-        ..BASE
-    }
-}
-
-/// A verb sense: after a modal/"to"/pronoun, or as a leading imperative.
-const fn verb(ipa: &'static str) -> Sense {
-    Sense {
-        ipa,
-        prev: VERB_PREV,
-        next: &[],
-        anywhere: &[],
-        imperative: true,
-        ..BASE
-    }
-}
-
-/// A verb sense for a third-person-singular form ("it records").
-/// A verb sense that also fires on particles after it ("tear it up").
-const fn verb_before(ipa: &'static str, next: &'static [&'static str]) -> Sense {
-    Sense {
-        ipa,
-        prev: VERB_PREV,
-        next,
-        anywhere: &[],
-        imperative: true,
-        ..BASE
-    }
-}
-
-/// A verb sense for a third-person-singular form ("it records").
-const fn verb3(ipa: &'static str) -> Sense {
-    sense(ipa, VERB3_PREV, &[])
-}
-
-/// A noun sense chosen by a determiner/adjective in front.
-const fn noun(ipa: &'static str) -> Sense {
-    sense(ipa, NOUN_PREV, &[])
-}
-
-/// word → senses, tried in order; the first sense whose context matches wins.
-/// A word that matches no sense is left to misaki.
-///
-/// For every noun/verb pair the stress moves: "RECord" (noun) vs "reCORD"
-/// (verb); the IPA below carries that stress so Kokoro says it the right way.
-const HETERONYMS: &[(&str, &[Sense])] = &[
-    // ── "use": noun /juːs/, verb /juːz/ ──
-    ("use", &[verb("jˈuːz")]),
-    ("uses", &[verb3("jˈuːzɪz")]),
-    // ── "close": verb /kləʊz/, adjective/adverb /kləʊs/ ──
-    ("close", &[verb("klˈəʊz")]),
-    // ── "record": noun /ˈrɛkɔːd/, verb /rɪˈkɔːd/ ──
-    ("record", &[verb("ɹɪkˈɔːd")]),
-    ("records", &[verb3("ɹɪkˈɔːdz")]),
-    // ── "present": noun/adjective /ˈprɛzənt/, verb /prɪˈzɛnt/ ──
-    ("present", &[verb("pɹɪzˈɛnt")]),
-    ("presents", &[verb3("pɹɪzˈɛnts")]),
-    // ── "object": noun /ˈɒbdʒɛkt/, verb /əbˈdʒɛkt/ ──
-    (
-        "object",
-        &[sense(
-            "əbdʒˈɛkt",
-            &[
-                "to", "will", "would", "can", "i", "we", "they", "you", "not",
-            ],
-            &[],
-        )],
-    ),
-    ("objects", &[verb3("əbdʒˈɛkts")]),
-    // ── "project": noun /ˈprɒdʒɛkt/, verb /prəˈdʒɛkt/ ──
-    ("project", &[sense("pɹədʒˈɛkt", VERB_PREV, &[])]),
-    ("projects", &[verb3("pɹədʒˈɛkts")]),
-    // ── "increase" / "decrease" ──
-    ("increase", &[verb("ɪnkɹˈiːs")]),
-    ("increases", &[verb3("ɪnkɹˈiːsɪz")]),
-    ("decrease", &[verb("dɪkɹˈiːs")]),
-    ("decreases", &[verb3("dɪkɹˈiːsɪz")]),
-    // ── other stress-shifting pairs ──
-    ("contract", &[sense("kəntɹˈakt", VERB_PREV, &[])]),
-    ("progress", &[sense("pɹəɡɹˈɛs", VERB_PREV, &[])]),
-    ("permit", &[sense("pəmˈɪt", VERB_PREV, &[])]),
-    ("conduct", &[sense("kəndˈʌkt", VERB_PREV, &[])]),
-    ("subject", &[sense("səbdʒˈɛkt", VERB_PREV, &[])]),
-    ("import", &[noun("ˈɪmpɔːt")]),
-    ("export", &[verb("ɛkspˈɔːt")]),
-    ("transfer", &[verb("tɹɑːnsfˈɜː")]),
-    ("upgrade", &[verb("ʌpɡɹˈeɪd")]),
-    ("update", &[verb("ʌpdˈeɪt")]),
-    ("reject", &[noun("ɹˈiːdʒɛkt")]),
-    ("refund", &[noun("ɹˈiːfʌnd")]),
-    ("survey", &[sense("səvˈeɪ", VERB_PREV, &[])]),
-    // ── verb "-ate" vs noun/adjective "-ət" ──
-    ("separate", &[verb("sˈɛpəɹˌeɪt")]),
-    ("estimate", &[noun("ˈɛstɪmət")]),
-    ("duplicate", &[noun("djˈuːplɪkət")]),
-    ("aggregate", &[noun("ˈaɡɹɪɡət")]),
-    ("delegate", &[noun("dˈɛlɪɡət")]),
-    // ── "read": past tense /rɛd/ (misaki always says /riːd/) ──
-    (
-        "read",
-        &[
-            Sense {
-                ipa: "ɹˈɛd",
-                prev: &["had", "has", "have", "hadn't", "hasn't", "haven't"],
-                prev_needs_next: PAST_OBJECT_NEXT,
-                ..BASE
-            },
-            Sense {
-                ipa: "ɹˈɛd",
-                anywhere: &["yesterday", "ago", "previously"],
-                blocked_prev: MODAL_PREV,
-                ..BASE
-            },
-        ],
-    ),
-    // ── "lead": the metal /lɛd/ (misaki always says /liːd/) ──
-    (
-        "lead",
-        &[sense(
-            "lˈɛd",
-            &[],
-            &[
-                "pipe",
-                "pipes",
-                "paint",
-                "poisoning",
-                "weight",
-                "weights",
-                "acid",
-                "shot",
-                "bullet",
-                "bullets",
-                "sheet",
-                "foil",
-                "glass",
-                "ore",
-                "solder",
-                "contamination",
-            ],
-        )],
-    ),
-    // ── "live": adjective /laɪv/ (misaki always says /lɪv/) ──
-    (
-        "live",
-        &[sense(
-            "lˈaɪv",
-            &["go", "goes", "going", "went", "gone", "went", "is", "are"],
-            &[
-                "data",
-                "stream",
-                "streams",
-                "streaming",
-                "demo",
-                "demos",
-                "feed",
-                "event",
-                "events",
-                "chat",
-                "view",
-                "version",
-                "site",
-                "music",
-                "broadcast",
-                "updates",
-                "update",
-                "preview",
-                "call",
-                "audio",
-                "video",
-                "session",
-                "sessions",
-                "mode",
-                "reload",
-                "traffic",
-                "dashboard",
-                "results",
-                "coverage",
-                "support",
-                "webinar",
-                "translation",
-                "transcription",
-                "captions",
-                "recording",
-            ],
-        )],
-    ),
-    ("lives", &[sense("lˈɪvz", VERB3_PREV, &[])]),
-    // ── "minute": adjective /maɪˈnjuːt/ ("minute details") ──
-    (
-        "minute",
-        &[Sense {
-            not_numeral_prev: true,
-            ..sense(
-                "maɪnjˈuːt",
-                &[],
-                &[
-                    "detail",
-                    "details",
-                    "difference",
-                    "differences",
-                    "change",
-                    "changes",
-                    "amount",
-                    "amounts",
-                    "adjustment",
-                    "adjustments",
-                    "particles",
-                    "fraction",
-                    "improvement",
-                    "improvements",
-                    "variation",
-                    "variations",
-                    "tweaks",
-                    "errors",
-                ],
-            )
-        }],
-    ),
-    // ── "wind": verb /waɪnd/ ──
-    (
-        "wind",
-        &[verb_before("wˈaɪnd", &["up", "down", "back", "around"])],
-    ),
-    // ── "tear": verb /tɛə/ (misaki: noun /tɪə/) ──
-    (
-        "tear",
-        &[verb_before(
-            "tˈɛə",
-            &["up", "down", "apart", "off", "through", "open", "out"],
-        )],
-    ),
-    (
-        "tears",
-        &[sense(
-            "tˈɛəz",
-            &["he", "she", "it", "who"],
-            &["up", "down", "apart", "off"],
-        )],
-    ),
-    // ── "content": adjective /kənˈtɛnt/ ("I am content") ──
-    (
-        "content",
-        &[Sense {
-            not_next: &[
-                "marketing",
-                "strategy",
-                "creation",
-                "management",
-                "writing",
-                "team",
-                "calendar",
-                "plan",
-                "library",
-                "editor",
-                "production",
-                "moderation",
-                "type",
-                "types",
-                "marketer",
-                "creator",
-                "creators",
-                "pillars",
-                "brief",
-                "audit",
-            ],
-            ..sense(
-                "kəntˈɛnt",
-                &[
-                    "am",
-                    "are",
-                    "is",
-                    "was",
-                    "were",
-                    "be",
-                    "been",
-                    "feel",
-                    "feels",
-                    "felt",
-                    "quite",
-                    "fairly",
-                    "very",
-                    "so",
-                    "not",
-                    "stay",
-                    "remain",
-                    "remains",
-                    "perfectly",
-                    "fully",
-                    "pretty",
-                    "really",
-                ],
-                &[],
-            )
-        }],
-    ),
-    // ── "produce": the noun (fruit and vegetables); misaki says the verb ──
-    (
-        "produce",
-        &[sense(
-            "pɹˈɒdjuːs",
-            &["fresh", "organic", "local", "seasonal", "farm"],
-            &["section", "aisle", "department", "market", "stand"],
-        )],
-    ),
-];
 
 // ── numbers ────────────────────────────────────────────────────────────────
 //
@@ -520,12 +34,13 @@ static RE_FILE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_MONEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\$(\d[\d,]*)(?:\.(\d+))?(?:\s(thousand|million|billion|trillion)\b|(?i:(k|m|b|bn))\b)?",
+        r"([$£€])(\d[\d,]*)(?:\.(\d+))?(?:\s(?i:thousand|million|billion|trillion)\b|(?i:mm|bn|k|m|b)\b)?",
     )
     .expect("money regex")
 });
+// Lowercase "k" only: "2k budget" is thousand, "4K video" and "401k" are not.
 static RE_SCALE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(\d+(?:\.\d+)?)(k|K|M|B|bn|BN)\b").expect("scale regex"));
+    LazyLock::new(|| Regex::new(r"\b(\d+(?:\.\d+)?)(k|M|B|bn|BN)\b").expect("scale regex"));
 static RE_ORDINAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(\d{1,3})(?:st|nd|rd|th)\b").expect("ordinal regex"));
 static RE_TIMES: LazyLock<Regex> =
@@ -606,7 +121,7 @@ fn ordinal_words(n: usize) -> String {
 fn magnitude(suffix: &str) -> &'static str {
     match suffix.to_ascii_lowercase().as_str() {
         "k" | "thousand" => "thousand",
-        "m" | "million" => "million",
+        "m" | "mm" | "million" => "million",
         "trillion" => "trillion",
         _ => "billion",
     }
@@ -625,27 +140,45 @@ pub fn speak_numbers(text: &str) -> String {
     // "robots.txt" is "robots dot txt", never "robots" then a sentence break.
     let text = RE_FILE.replace_all(text, " dot $1");
     let text = RE_MONEY.replace_all(&text, |c: &Captures| {
-        let whole = &c[1];
-        let frac = c.get(2).map(|m| m.as_str());
-        let scale = c.get(3).or_else(|| c.get(4)).map(|m| magnitude(m.as_str()));
-        if let Some(scale) = scale {
+        let (major, minor) = match &c[1] {
+            "£" => ("pounds", "pence"),
+            "€" => ("euros", "cents"),
+            _ => ("dollars", "cents"),
+        };
+        let whole = &c[2];
+        let frac = c.get(3).map(|m| m.as_str());
+        // The scale word is whatever followed the number, if anything.
+        let full = c.get(0).map_or("", |m| m.as_str());
+        let tail = full[c[1].len() + c[2].len() + frac.map_or(0, |f| f.len() + 1)..].trim();
+        if !tail.is_empty() {
+            let scale = magnitude(tail);
             let number = match frac {
                 Some(f) => point_digits(whole, f),
                 None => whole.to_string(),
             };
-            return format!("{number} {scale} dollars");
+            return format!("{number} {scale} {major}");
         }
-        let dollars = if whole == "1" { "dollar" } else { "dollars" };
         let cents: u32 = frac
             .map(|f| {
                 let two: String = format!("{f}00").chars().take(2).collect();
                 two.parse().unwrap_or(0)
             })
             .unwrap_or(0);
-        match cents {
-            0 => format!("{whole} {dollars}"),
-            1 => format!("{whole} {dollars} 1 cent"),
-            n => format!("{whole} {dollars} {n} cents"),
+        let major_word = if whole == "1" {
+            major.trim_end_matches('s')
+        } else {
+            major
+        };
+        let minor_word = if cents == 1 {
+            minor.trim_end_matches('s')
+        } else {
+            minor
+        };
+        match (whole.trim_start_matches('0').is_empty(), cents) {
+            (true, 0) => format!("0 {major}"),
+            (true, n) => format!("{n} {minor_word}"),
+            (false, 0) => format!("{whole} {major_word}"),
+            (false, n) => format!("{whole} {major_word} {n} {minor_word}"),
         }
     });
     let text = RE_ORDINAL.replace_all(&text, |c: &Captures| match c[1].parse::<usize>() {
@@ -681,120 +214,6 @@ pub fn speak_numbers(text: &str) -> String {
             }
         })
         .into_owned()
-}
-
-// ── shouting ───────────────────────────────────────────────────────────────
-
-static RE_SHOUT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b[A-Z]{3,}\b").expect("shout regex"));
-
-/// All-caps words that really are initialisms and must keep their spelling.
-const SHOUT_KEEP: &[&str] = &[
-    "cpa", "cpl", "dau", "mau", "wau", "nps", "csat", "sla", "gdp", "usd", "eur", "gbp", "cad",
-    "aud", "nyc", "uae", "nasa", "gpt", "usa", "seo", "uuid", "cli", "ide", "faq", "ceo", "cto",
-    "cfo", "coo", "kpi", "okr", "crm", "erp", "roi", "mrr", "arr", "ltv", "cac", "api", "url",
-];
-
-/// misaki tags an all-caps word as a proper noun and spells it letter by
-/// letter ("LEADS" -> "L-E-A-D-S"), although "leads" is a plain word. Lowercase
-/// an all-caps word of three or more letters when it is an ordinary dictionary
-/// word and not a known initialism. `is_word` asks the dictionary.
-pub fn calm_shouting(text: &str, is_word: impl Fn(&str) -> bool) -> String {
-    RE_SHOUT
-        .replace_all(text, |c: &Captures| {
-            let lower = c[0].to_ascii_lowercase();
-            let keep = SHOUT_KEEP.contains(&lower.as_str())
-                || ACRONYMS.contains(&lower.as_str())
-                || !is_word(&lower);
-            if keep {
-                c[0].to_string()
-            } else {
-                lower
-            }
-        })
-        .into_owned()
-}
-
-/// Resolve a heteronym from its neighbours.
-///
-/// `words` are the sentence's words already lowercased and stripped of
-/// surrounding punctuation (apostrophes kept); `i` is the word to resolve.
-/// Returns the override IPA only when the context decides the reading;
-/// `None` leaves the word to misaki's own (single) reading.
-pub fn resolve_heteronym(words: &[String], breaks: &[bool], i: usize) -> Option<&'static str> {
-    let word = words.get(i)?.as_str();
-    let (_, senses) = HETERONYMS.iter().find(|(w, _)| *w == word)?;
-    // Context stops at punctuation: "Wait a minute, changes ..." must not read
-    // "changes" as the next word of "minute".
-    let broken = |at: usize| breaks.get(at).copied().unwrap_or(false);
-    let prev = i
-        .checked_sub(1)
-        .filter(|p| !broken(*p))
-        .map(|p| words[p].as_str());
-    let next = if broken(i) {
-        None
-    } else {
-        words.get(i + 1).map(String::as_str)
-    };
-    let numeral = |w: &str| {
-        w.chars().next().is_some_and(|c| c.is_ascii_digit())
-            || matches!(
-                w,
-                "one"
-                    | "two"
-                    | "three"
-                    | "four"
-                    | "five"
-                    | "six"
-                    | "seven"
-                    | "eight"
-                    | "nine"
-                    | "ten"
-                    | "half"
-                    | "quarter"
-            )
-    };
-    for s in senses.iter() {
-        if prev.is_some_and(|p| s.blocked_prev.contains(&p)) {
-            continue;
-        }
-        if s.not_numeral_prev && prev.is_some_and(numeral) {
-            continue;
-        }
-        if next.is_some_and(|n| s.not_next.contains(&n)) {
-            continue;
-        }
-        if let Some(p) = prev {
-            if s.prev.contains(&p) {
-                let ok = if !s.prev_needs_next.is_empty() {
-                    next.is_some_and(|n| s.prev_needs_next.contains(&n))
-                } else if p == "to" {
-                    next.is_some_and(|n| TO_OBJECT_NEXT.contains(&n))
-                } else {
-                    true
-                };
-                if ok {
-                    return Some(s.ipa);
-                }
-            }
-        }
-        if let Some(n) = next {
-            if s.next.contains(&n) {
-                return Some(s.ipa);
-            }
-        }
-        if !s.anywhere.is_empty() && words.iter().any(|w| s.anywhere.contains(&w.as_str())) {
-            return Some(s.ipa);
-        }
-        if s.imperative && i == 0 {
-            if let Some(n) = next {
-                if IMPERATIVE_OBJECT_NEXT.contains(&n) {
-                    return Some(s.ipa);
-                }
-            }
-        }
-    }
-    None
 }
 
 /// Kokoro IPA for the spoken name of a letter or digit.
@@ -911,136 +330,12 @@ pub fn lexicon_pairs() -> Vec<(String, String)> {
 /// Every IPA string this module can emit, for vocabulary validation.
 #[cfg(test)]
 pub fn all_ipa() -> Vec<String> {
-    let mut v: Vec<String> = lexicon_pairs().into_iter().map(|(_, i)| i).collect();
-    for (_, senses) in HETERONYMS {
-        v.extend(senses.iter().map(|s| s.ipa.to_string()));
-    }
-    v
+    lexicon_pairs().into_iter().map(|(_, i)| i).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn w(s: &str) -> Vec<String> {
-        s.split_whitespace()
-            .map(|t| {
-                t.trim_matches(|c: char| c.is_ascii_punctuation() && c != '\'')
-                    .to_lowercase()
-            })
-            .collect()
-    }
-
-    fn at(sentence: &str, word: &str) -> Option<&'static str> {
-        let words = w(sentence);
-        let breaks: Vec<bool> = sentence
-            .split_whitespace()
-            .map(|t| {
-                t.ends_with(|c: char| matches!(c, ',' | ';' | ':' | '.' | '!' | '?' | '\u{2014}'))
-            })
-            .collect();
-        let i = words.iter().position(|x| x == word).unwrap();
-        resolve_heteronym(&words, &breaks, i)
-    }
-
-    #[test]
-    fn verbs_and_nouns_are_told_apart_by_the_neighbours() {
-        assert_eq!(at("you can use it", "use"), Some("jˈuːz"));
-        assert_eq!(at("the use of this", "use"), None);
-        assert_eq!(at("Use the dashboard", "use"), Some("jˈuːz"));
-        assert_eq!(at("close the tab", "close"), Some("klˈəʊz"));
-        assert_eq!(at("please close it", "close"), Some("klˈəʊz"));
-        assert_eq!(at("that was a very close call", "close"), None);
-        assert_eq!(at("record the call", "record"), Some("ɹɪkˈɔːd"));
-        assert_eq!(at("a new record", "record"), None);
-        assert_eq!(at("we present the data", "present"), Some("pɹɪzˈɛnt"));
-        assert_eq!(at("a nice present", "present"), None);
-        assert_eq!(at("I object", "object"), Some("əbdʒˈɛkt"));
-        assert_eq!(at("this object", "object"), None);
-        assert_eq!(at("to increase sales", "increase"), Some("ɪnkɹˈiːs"));
-        assert_eq!(at("a big increase", "increase"), None);
-        assert_eq!(at("it uses a cache", "uses"), Some("jˈuːzɪz"));
-    }
-
-    #[test]
-    fn the_other_senses_need_positive_evidence() {
-        assert_eq!(at("I have read it", "read"), Some("ɹˈɛd"));
-        assert_eq!(at("I read it yesterday", "read"), Some("ɹˈɛd"));
-        assert_eq!(at("please read the report", "read"), None);
-        assert_eq!(at("the lead pipe", "lead"), Some("lˈɛd"));
-        assert_eq!(at("he will lead the team", "lead"), None);
-        assert_eq!(at("live data", "live"), Some("lˈaɪv"));
-        assert_eq!(at("we go live", "live"), Some("lˈaɪv"));
-        assert_eq!(at("I live here", "live"), None);
-        assert_eq!(at("a minute detail", "minute"), Some("maɪnjˈuːt"));
-        assert_eq!(at("a minute ago", "minute"), None);
-        assert_eq!(at("I am content", "content"), Some("kəntˈɛnt"));
-        assert_eq!(at("content marketing", "content"), None);
-        assert_eq!(at("fresh produce", "produce"), Some("pɹˈɒdjuːs"));
-        assert_eq!(at("produce a report", "produce"), None);
-        assert_eq!(at("tear it up", "tear"), Some("tˈɛə"));
-        assert_eq!(at("a tear fell", "tear"), None);
-        assert_eq!(at("wind it up", "wind"), Some("wˈaɪnd"));
-        assert_eq!(at("the wind blows", "wind"), None);
-    }
-
-    #[test]
-    fn nouns_that_merely_start_a_sentence_are_not_read_as_verbs() {
-        assert_eq!(at("Present value is rising", "present"), None);
-        assert_eq!(at("Record sales were strong", "record"), None);
-        assert_eq!(at("Object detection works", "object"), None);
-    }
-
-    #[test]
-    fn misaki_defaults_that_were_right_stay_untouched() {
-        // "to" before a non-object is a preposition, not an infinitive marker.
-        assert_eq!(at("revenue rose to record highs", "record"), None);
-        assert_eq!(at("from January to present", "present"), None);
-        assert_eq!(at("switch to project settings", "project"), None);
-        assert_eq!(
-            at("we want to increase sales", "increase"),
-            Some("ɪnkɹˈiːs")
-        );
-        assert_eq!(at("we want to record the call", "record"), Some("ɹɪkˈɔːd"));
-        // Past-tense cues must be about this verb, not anywhere in the sentence.
-        assert_eq!(at("Read the summary before the meeting", "read"), None);
-        assert_eq!(at("read the email I sent earlier", "read"), None);
-        assert_eq!(at("she has read access", "read"), None);
-        assert_eq!(at("please read it yesterday", "read"), None);
-        assert_eq!(at("I read the report yesterday", "read"), Some("ɹˈɛd"));
-        assert_eq!(at("she has read the report", "read"), Some("ɹˈɛd"));
-        // Content as a noun phrase head.
-        assert_eq!(at("this is content marketing", "content"), None);
-        assert_eq!(at("she is content with it", "content"), Some("kəntˈɛnt"));
-        // Numbers before "minute" mean the unit.
-        assert_eq!(at("a 2 minute difference", "minute"), None);
-        assert_eq!(at("a minute difference", "minute"), Some("maɪnjˈuːt"));
-        // Punctuation ends the context.
-        assert_eq!(at("Wait a minute, changes are coming", "minute"), None);
-        assert_eq!(at("To record, press the button", "record"), None);
-    }
-
-    #[test]
-    fn shouted_ordinary_words_are_lowercased_but_initialisms_are_kept() {
-        let dict = |w: &str| matches!(w, "leads" | "new" | "roi" | "cpa" | "free" | "the");
-        assert_eq!(
-            calm_shouting("NEW LEADS and FREE trials", dict),
-            "new leads and free trials"
-        );
-        assert_eq!(
-            calm_shouting("check the ROI and CPA", dict),
-            "check the ROI and CPA"
-        );
-        assert_eq!(calm_shouting("the XYZ plan", dict), "the XYZ plan");
-        assert_eq!(calm_shouting("Leads and LeadS", dict), "Leads and LeadS");
-        assert_eq!(calm_shouting("AB test", dict), "AB test");
-    }
-
-    #[test]
-    fn leads_is_not_a_heteronym_and_is_left_alone() {
-        // misaki already says /liːdz/ for "leads" (silver dictionary).
-        assert_eq!(at("the board gives a few leads", "leads"), None);
-    }
 
     #[test]
     fn acronyms_are_spelled_with_stress_on_the_last_letter() {
@@ -1068,6 +363,14 @@ mod tests {
             ("raised $1.5 million", "raised 1 point 5 million dollars"),
             ("raised $3 billion", "raised 3 billion dollars"),
             ("a $5k budget", "a 5 thousand dollars budget"),
+            ("cost $0.99", "cost 99 cents"),
+            ("cost $0.01", "cost 1 cent"),
+            ("raised $2.5 Million", "raised 2 point 5 million dollars"),
+            ("raised $10MM", "raised 10 million dollars"),
+            ("cost £3.50", "cost 3 pounds 50 pence"),
+            ("cost €1", "cost 1 euro"),
+            ("cost €2 million", "cost 2 million euros"),
+            ("a 4K video", "a 4K video"),
             ("revenue of 1.2M", "revenue of 1 point 2 million"),
             ("about 1.2k views", "about 1 point 2 thousand views"),
             ("a 2k budget", "a 2 thousand budget"),
@@ -1111,10 +414,6 @@ mod tests {
 
     #[test]
     fn tables_have_no_duplicate_keys() {
-        let mut seen = std::collections::HashSet::new();
-        for (w, _) in HETERONYMS {
-            assert!(seen.insert(*w), "duplicate heteronym {w}");
-        }
         let mut surfaces = std::collections::HashSet::new();
         for (s, _) in lexicon_pairs() {
             assert!(surfaces.insert(s.clone()), "duplicate lexicon surface {s}");

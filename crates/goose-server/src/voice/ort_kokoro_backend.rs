@@ -332,13 +332,6 @@ fn match_key(token: &str) -> String {
 /// common path stays byte-identical to plain G2P.
 fn plan_segments(sentence: &str, lexicon: &PronunciationLexicon) -> Vec<Segment> {
     let words: Vec<&str> = sentence.split_whitespace().collect();
-    // Lowercased, punctuation-stripped words for the heteronym rules, which
-    // look at the neighbours of a word ("to use" vs "the use").
-    let keys: Vec<String> = words.iter().map(|w| match_key(w)).collect();
-    let breaks: Vec<bool> = words
-        .iter()
-        .map(|w| w.ends_with([',', ';', ':', '.', '!', '?', '\u{2014}']))
-        .collect();
     let max_phrase = lexicon.max_phrase_words().max(1);
 
     let mut segments: Vec<Segment> = Vec::new();
@@ -357,11 +350,6 @@ fn plan_segments(sentence: &str, lexicon: &PronunciationLexicon) -> Vec<Segment>
             if let Some(phonemes) = lexicon.get(&key) {
                 matched = Some((len, phonemes.to_string()));
                 break;
-            }
-        }
-        if matched.is_none() {
-            if let Some(ipa) = crate::voice::pronunciations::resolve_heteronym(&keys, &breaks, i) {
-                matched = Some((1, ipa.to_string()));
             }
         }
         if let Some((len, phonemes)) = matched {
@@ -429,9 +417,6 @@ fn phonemize(
 ) -> anyhow::Result<(String, Vec<String>)> {
     let sentence = crate::voice::speech_normalize::fold_apostrophes(sentence);
     let sentence = crate::voice::pronunciations::speak_numbers(&sentence);
-    let sentence = crate::voice::pronunciations::calm_shouting(&sentence, |w| {
-        crate::voice::compound::WordDict::known(&MisakiDict(g2p), w)
-    });
     let mut out = String::new();
     let mut unresolved: Vec<String> = Vec::new();
     for seg in plan_segments(&sentence, lexicon) {
@@ -450,6 +435,9 @@ fn phonemize(
             }
         }
     }
+    // misaki ends a segment with a space and segments are joined with another:
+    // collapse the runs so an override never produces a double space.
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     Ok((out, unresolved))
 }
 
@@ -1104,47 +1092,13 @@ mod tests {
         assert!(none.is_empty());
     }
 
-    /// The whole list of heteronyms and business words the owner hears every
+    /// The business words the owner hears every
     /// day, pinned at the G2P layer (no Kokoro or voice assets needed). Set
     /// `PRON_PIN_DUMP=1` to print a fresh table after a deliberate change.
     const PINNED_PHONEMES: &[(&str, &str)] = &[
-        (
-            "the board gives a few leads",
-            "ðə bˈɔːd ɡˈɪvz ɐ fjˈuː liːdz",
-        ),
         ("leads", "liːdz"),
-        ("lead", "lˈiːd"),
-        ("he will lead the team", "hiː wɪl lˈiːd ðə tˈiːm"),
-        ("the lead pipe", "ðə lˈɛd pˈaɪp"),
-        ("please read the report", "plˈiːz ɹˈiːd ðə ɹɪpˈɔːt"),
-        ("I read it yesterday", "ˌI ɹˈɛd ɪt jˈɛstədˌeɪ"),
-        ("I have read it", "ˌI hav ɹˈɛd ɪt"),
-        ("I live here", "ˌI lˈɪv hˈiə"),
-        ("live data", "lˈaɪv dˈeɪtə"),
-        ("we go live", "wiː ɡˌəʊ lˈaɪv"),
-        ("close the tab", "klˈəʊz ðə tˈab"),
-        ("it was a very close call", "ɪt wɒz ɐ vˈɛɹi klˈəʊs kˈɔːl"),
-        ("record the call", "ɹɪkˈɔːd ðə kˈɔːl"),
-        ("a new record", "ɐ njˈuː ɹˈɛkɔːd"),
-        ("present the data", "pɹɪzˈɛnt ðə dˈeɪtə"),
-        ("a nice present", "ɐ nˈaɪs pɹˈɛzənt"),
-        ("I object", "ˌI əbdʒˈɛkt"),
-        ("object detection", "ˈɒbdʒɛkt dɪtˈɛkʃən"),
-        ("a minute ago", "ɐ mˈɪnɪt ɐɡˈəʊ"),
-        ("a minute detail", "ɐ maɪnjˈuːt dˈiːteɪl"),
-        ("the wind blows", "ðə wˈɪnd blˈəʊz"),
-        ("wind it up", "wˈaɪnd ɪt ˌʌp"),
-        ("a tear fell", "ɐ tˈiə fˈɛl"),
-        ("tear it up", "tˈɛə ɪt ˌʌp"),
-        ("use it", "jˈuːz ɪt"),
-        ("you can use it", "juː kan jˈuːz ɪt"),
-        ("the use of this", "ðə jˈuːs ɒv ðɪs"),
-        ("content marketing", "kˈɒntɛnt mˈɑːkɪtɪŋ"),
-        ("I am content", "ˌI ɐm kəntˈɛnt"),
-        ("produce a report", "pɹədjˈuːs ɐ ɹɪpˈɔːt"),
-        ("fresh produce", "fɹˈɛʃ pɹˈɒdjuːs"),
-        ("to increase sales", "tə ɪnkɹˈiːs sˈeɪlz"),
-        ("a big increase", "ɐ bˈɪɡ ˈɪŋkɹiːs"),
+        ("Leads", "liːdz"),
+        ("LEADS", "liːdz"),
         ("conversions", "kənvˈɜːʃənz"),
         ("churn", "tʃˈɜːn"),
         ("cohort", "kˈəʊhɔːt"),
@@ -1204,7 +1158,7 @@ mod tests {
     ];
 
     #[test]
-    fn business_and_heteronym_words_have_pinned_phonemes() {
+    fn business_words_have_pinned_phonemes() {
         let g2p = real_g2p();
         let lex = technical_lexicon();
         let dump = std::env::var("PRON_PIN_DUMP").is_ok();
@@ -1250,50 +1204,38 @@ mod tests {
     }
 
     #[test]
-    fn a_heteronym_in_a_sentence_reaches_the_planner_as_one_override() {
+    fn ordinary_business_sentences_reach_misaki_untouched() {
+        // Context rules for noun/verb pairs were removed: these were all read
+        // correctly by misaki and must stay one plain text segment.
         let lex = technical_lexicon();
-        let segs = plan_segments("please close the tab", &lex);
-        assert!(
-            segs.contains(&Segment::Override("klˈəʊz".to_string())),
-            "{segs:?}"
-        );
-        // A taught pronunciation still beats the context rule.
-        let user = PronunciationLexicon::from_pairs([("close", "kləʊ")]);
-        let segs = plan_segments(
-            "please close the tab",
-            &effective_lexicon(&lex, Some(&user)),
-        );
-        assert!(
-            segs.contains(&Segment::Override("kləʊ".to_string())),
-            "{segs:?}"
-        );
+        for s in [
+            "the numbers are not present",
+            "Which records changed?",
+            "I will send you project updates",
+            "give me some content ideas",
+            "last minute changes arrived",
+            "Read the email I sent yesterday",
+            "revenue rose to record highs",
+            "she has read access",
+        ] {
+            assert_eq!(
+                plan_segments(s, &lex),
+                vec![Segment::Text(s.to_string())],
+                "{s}"
+            );
+        }
     }
 
     #[test]
-    fn shouted_ordinary_words_are_spoken_not_spelled() {
+    fn an_override_never_leaves_a_double_space_and_apr_is_not_april() {
         let g2p = real_g2p();
         let lex = technical_lexicon();
-        for (shout, plain) in [
-            ("the board gives a few LEADS", "the board gives a few leads"),
-            (
-                "FREE trials for NEW accounts",
-                "free trials for new accounts",
-            ),
-        ] {
-            let (a, _) = phonemize(&g2p, shout, &lex).unwrap();
-            let (b, _) = phonemize(&g2p, plain, &lex).unwrap();
-            assert_eq!(clean(&a), clean(&b), "{shout}");
-        }
-        // Initialisms stay spelled out.
-        let (cpa, _) = phonemize(&g2p, "the CPA", &lex).unwrap();
-        let (word, _) = phonemize(&g2p, "the cpa", &lex).unwrap();
-        assert_eq!(
-            clean(&cpa),
-            clean(&word),
-            "CPA is in the keep list and unchanged"
-        );
-        let (roi, _) = phonemize(&g2p, "ROI", &lex).unwrap();
-        assert!(clean(&roi).contains("ˈaɪ"), "{roi}");
+        let (out, _) = phonemize(&g2p, "we got new leads today", &lex).unwrap();
+        assert!(!out.contains("  "), "{out:?}");
+        assert!(out.contains("liːdz"), "{out}");
+        let (apr, _) = phonemize(&g2p, "APR", &lex).unwrap();
+        let (april, _) = phonemize(&g2p, "April", &lex).unwrap();
+        assert_ne!(clean(&apr), clean(&april), "APR stays spelled out");
     }
 
     #[test]
