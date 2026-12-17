@@ -172,9 +172,10 @@ impl SpeechToText for SherpaMoonshineStt {
         let stats = crate::voice::parakeet::audio_stats(samples, sample_rate);
         let windows = std::cell::Cell::new(0usize);
         let empty_windows = std::cell::Cell::new(0usize);
-        let text = crate::voice::parakeet::transcribe_conditioned(samples, sample_rate, |audio| {
-            self.transcribe_ranges(audio, sample_rate, &windows, &empty_windows)
-        })?;
+        let (text, exit_reason) =
+            crate::voice::parakeet::transcribe_conditioned(samples, sample_rate, |audio| {
+                self.transcribe_ranges(audio, sample_rate, &windows, &empty_windows)
+            })?;
         // Numbers only: never audio, never text.
         tracing::info!(
             target: "permagentd::voice",
@@ -185,7 +186,7 @@ impl SpeechToText for SherpaMoonshineStt {
             voiced_ms = (stats.voiced_secs * 1000.0) as u32,
             decoder_windows = windows.get(),
             empty_windows = empty_windows.get(),
-            conditioned = stats.crest > crate::voice::parakeet::HIGH_CREST || stats.clipped > 0,
+            exit_reason,
             result_empty = text.is_empty(),
             "Moonshine turn statistics"
         );

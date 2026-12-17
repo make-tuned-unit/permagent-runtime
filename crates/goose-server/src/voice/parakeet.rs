@@ -19,7 +19,7 @@
 //! recognizer construction).
 
 use super::provider::{SpeechToText, SttConfig};
-use super::sherpa_backend::{SherpaMoonshineStt, VoiceModelPaths};
+use super::sherpa_backend::VoiceModelPaths;
 use anyhow::Context;
 use sherpa_onnx::{
     OfflineModelConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig,
@@ -67,6 +67,9 @@ const MAX_SINGLE_PASS_SECS: f32 = 90.0;
 #[derive(Clone, Debug)]
 pub struct ParakeetModelPaths {
     pub model_dir: PathBuf,
+    /// Hotword files live under the PROFILE root (`PERMAGENT_PATH_ROOT`
+    /// aware), never in the machine-wide model folder.
+    pub bias_dir: PathBuf,
 }
 
 impl ParakeetModelPaths {
@@ -77,6 +80,7 @@ impl ParakeetModelPaths {
                 .parent()
                 .unwrap_or(moonshine_dir)
                 .join(PARAKEET_DIR_NAME),
+            bias_dir: permagent::config::paths::Paths::in_data_dir("voice-stt-bias"),
         }
     }
 
@@ -102,12 +106,8 @@ impl ParakeetModelPaths {
         .all(|f| self.model_dir.join(f).exists())
     }
 
-    /// Per-user bias files live beside the model store, never in the repo.
     pub fn bias_dir(&self) -> PathBuf {
-        self.model_dir
-            .parent()
-            .unwrap_or(&self.model_dir)
-            .join("stt-bias")
+        self.bias_dir.clone()
     }
 }
 
@@ -144,17 +144,65 @@ pub fn install_from_tarball(
     expected_sha256: &str,
 ) -> anyhow::Result<()> {
     let tarball = paths.tarball_path();
+    let result = install_locked(paths, &tarball, expected_sha256);
+    // The 482 MB archive never outlives an install attempt, good or bad.
+    let _ = std::fs::remove_file(&tarball);
+    result
+}
+
+fn install_locked(
+    paths: &ParakeetModelPaths,
+    tarball: &Path,
+    expected_sha256: &str,
+) -> anyhow::Result<()> {
+    use fs2::FileExt;
     let dest = paths
         .model_dir
         .parent()
         .ok_or_else(|| anyhow::anyhow!("model dir has no parent"))?;
     std::fs::create_dir_all(dest)?;
-    let actual = sha256_hex(&tarball)?;
+    // One installer at a time: a second one must not sweep the first one's
+    // temp folder out from under it.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dest.join(INSTALL_LOCK_FILE))
+        .context("open install lock")?;
+    lock.lock_exclusive().context("take install lock")?;
+    let actual = sha256_hex(tarball)?;
     if !actual.eq_ignore_ascii_case(expected_sha256) {
-        let _ = std::fs::remove_file(&tarball);
         anyhow::bail!("Parakeet download failed its checksum; deleted it");
     }
-    // Sweep temp folders left by an earlier interrupted install.
+    sweep_install_temps(dest);
+    let temp = tempfile::Builder::new()
+        .prefix(INSTALL_TEMP_PREFIX)
+        .tempdir_in(dest)
+        .context("create install temp folder")?;
+    let file =
+        std::fs::File::open(tarball).with_context(|| format!("open {}", tarball.display()))?;
+    let decoder = bzip2::read::BzDecoder::new(std::io::BufReader::new(file));
+    let mut archive = tar::Archive::new(decoder);
+    archive
+        .unpack(temp.path())
+        .with_context(|| format!("extract {}", tarball.display()))?;
+    let staged = ParakeetModelPaths {
+        model_dir: temp.path().join(PARAKEET_DIR_NAME),
+        bias_dir: PathBuf::new(),
+    };
+    if !staged.models_exist() {
+        anyhow::bail!("Parakeet tarball extracted but expected files are missing");
+    }
+    if paths.model_dir.exists() {
+        std::fs::remove_dir_all(&paths.model_dir).context("remove incomplete old model")?;
+    }
+    std::fs::rename(&staged.model_dir, &paths.model_dir).context("move model into place")?;
+    Ok(())
+}
+
+const INSTALL_LOCK_FILE: &str = ".parakeet-install.lock";
+
+fn sweep_install_temps(dest: &Path) {
     if let Ok(entries) = std::fs::read_dir(dest) {
         for entry in entries.flatten() {
             if entry
@@ -166,29 +214,30 @@ pub fn install_from_tarball(
             }
         }
     }
-    let temp = tempfile::Builder::new()
-        .prefix(INSTALL_TEMP_PREFIX)
-        .tempdir_in(dest)
-        .context("create install temp folder")?;
-    let file =
-        std::fs::File::open(&tarball).with_context(|| format!("open {}", tarball.display()))?;
-    let decoder = bzip2::read::BzDecoder::new(std::io::BufReader::new(file));
-    let mut archive = tar::Archive::new(decoder);
-    archive
-        .unpack(temp.path())
-        .with_context(|| format!("extract {}", tarball.display()))?;
-    let staged = ParakeetModelPaths {
-        model_dir: temp.path().join(PARAKEET_DIR_NAME),
+}
+
+/// After a crash: an installed model makes a leftover archive pointless, and
+/// leftover temp folders are dead (nobody holds the lock). Call before loading.
+pub fn sweep_leftovers(paths: &ParakeetModelPaths) {
+    use fs2::FileExt;
+    let Some(dest) = paths.model_dir.parent() else {
+        return;
     };
-    if !staged.models_exist() {
-        anyhow::bail!("Parakeet tarball extracted but expected files are missing");
+    let Ok(lock) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dest.join(INSTALL_LOCK_FILE))
+    else {
+        return;
+    };
+    if lock.try_lock_exclusive().is_err() {
+        return; // an install is running right now
     }
-    if paths.model_dir.exists() {
-        std::fs::remove_dir_all(&paths.model_dir).context("remove incomplete old model")?;
+    sweep_install_temps(dest);
+    if paths.models_exist() {
+        let _ = std::fs::remove_file(paths.tarball_path());
     }
-    std::fs::rename(&staged.model_dir, &paths.model_dir).context("move model into place")?;
-    let _ = std::fs::remove_file(&tarball);
-    Ok(())
 }
 
 /// Why the model cannot be fetched or loaded right now, if it cannot.
@@ -358,19 +407,25 @@ pub fn filter_encodable(terms: Vec<String>, tokens_txt: &str) -> Vec<String> {
 fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // Temp file then rename: a reader (or a recognizer load) never sees a
+    // half-written or missing file.
+    let tmp = path.with_extension("tmp");
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(path)?;
+        .open(&tmp)?;
     f.write_all(body.as_bytes())?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(not(unix))]
 fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
-    std::fs::write(path, body)
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)
 }
 
 /// Remove the saved hotword list (the owner's vocabulary) from disk.
@@ -621,12 +676,14 @@ impl SwitchableStt {
     }
 
     /// Run `loader` (blocking) unless the upgrade is loaded or already
-    /// loading. On success the upgrade answers from the next turn; on failure
+    /// loading; a result that finishes after the owner turned the setting
+    /// off is discarded. On success the upgrade answers from the next turn; on failure
     /// Moonshine keeps answering and the error is remembered for the status.
     /// Returns true when a load actually ran and succeeded.
     pub fn load_blocking(
         &self,
         loader: impl FnOnce() -> anyhow::Result<Arc<dyn SpeechToText>>,
+        still_wanted: impl FnOnce() -> bool,
     ) -> bool {
         use std::sync::atomic::Ordering;
         if self.is_loaded() || self.loading.swap(true, Ordering::SeqCst) {
@@ -634,6 +691,8 @@ impl SwitchableStt {
         }
         let result = loader();
         let ok = match result {
+            // Turned off while it loaded: discard it, never install it.
+            Ok(_) if !still_wanted() => false,
             Ok(stt) => {
                 *self.upgrade.write().unwrap_or_else(|e| e.into_inner()) = Some(stt);
                 *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -718,8 +777,19 @@ pub fn load_upgrade(
     if !paths.models_exist() {
         anyhow::bail!("the better speech model is not installed");
     }
-    let bias = BiasFiles::in_dir(&paths.bias_dir());
-    let bias = bias.exist().then_some(bias);
+    sweep_leftovers(&paths);
+    // sherpa calls exit() if the hotword file vanishes during the ~2 s load,
+    // so load from a private copy nobody else can touch.
+    let shared = BiasFiles::in_dir(&paths.bias_dir());
+    let private = tempfile::tempdir().context("private hotword copy")?;
+    let bias = if shared.exist() {
+        let copy = BiasFiles::in_dir(private.path());
+        let both = std::fs::copy(&shared.hotwords, &copy.hotwords).is_ok()
+            && std::fs::copy(&shared.bpe_vocab, &copy.bpe_vocab).is_ok();
+        both.then_some(copy)
+    } else {
+        None
+    };
     let started = std::time::Instant::now();
     let parakeet = load_with_bias_fallback(bias.as_ref(), |b| {
         SherpaParakeetStt::new(&paths, num_threads, b)
@@ -739,18 +809,42 @@ pub fn load_upgrade(
 /// second recognizer is only tried on more than this much voiced audio.
 const VOICED_FRAME_RMS: f32 = 0.01;
 const MIN_VOICED_SECS_FOR_RETRY: f32 = 1.0;
-/// Captures whose peak-to-RMS ratio exceeds this are click-dominated.
-pub const HIGH_CREST: f32 = 12.0;
-/// Soft limiter knee: peaks above it are compressed toward 1.0.
-const LIMIT_KNEE: f32 = 0.8;
+/// Captures whose peak-to-RMS ratio exceeds this are click-dominated. Good
+/// speech turns measured 7 to 11; the blank turns 18 to 27.
+pub const HIGH_CREST: f32 = 15.0;
+/// A sample is a click when it stands out from the local median by more than
+/// this many times the 20 ms RMS (and by at least [`CLICK_FLOOR`]).
+const CLICK_RMS_MULTIPLE: f32 = 4.0;
+const CLICK_FLOOR: f32 = 0.05;
+const FRAME_20MS_16K: usize = 320;
 
-/// Seconds of audio in 20 ms frames above the voiced level.
+/// Replace only the samples that stand out from their 3-sample median; every
+/// other sample is byte-identical (about 0.03% of clean speech qualifies).
+pub fn selective_declick(samples: &[f32]) -> Vec<f32> {
+    let median = despike_median3(samples);
+    let mut out = samples.to_vec();
+    for (chunk_start, chunk) in samples.chunks(FRAME_20MS_16K).enumerate() {
+        let rms = (chunk.iter().map(|s| s * s).sum::<f32>() / chunk.len() as f32).sqrt();
+        let limit = CLICK_FLOOR.max(CLICK_RMS_MULTIPLE * rms);
+        let base = chunk_start * FRAME_20MS_16K;
+        for (i, s) in chunk.iter().enumerate() {
+            if (s - median[base + i]).abs() > limit {
+                out[base + i] = median[base + i];
+            }
+        }
+    }
+    out
+}
+
+/// Seconds of audio in 20 ms frames above the voiced level. Clicks do not
+/// count: frames are measured after the selective declick.
 pub fn voiced_seconds(samples: &[f32], sample_rate: u32) -> f32 {
     if sample_rate == 0 {
         return 0.0;
     }
     let frame = (sample_rate as usize / 50).max(1);
-    let voiced = samples
+    let cleaned = selective_declick(samples);
+    let voiced = cleaned
         .chunks(frame)
         .filter(|c| {
             let e: f32 = c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32;
@@ -787,43 +881,53 @@ pub fn audio_stats(samples: &[f32], sample_rate: u32) -> AudioStats {
     }
 }
 
-/// Condition a click-dominated or clipping capture: median-filter isolated
-/// spikes, then soft-limit what is left. Ordinary captures (crest at or below
-/// [`HIGH_CREST`], nothing clipped) come back untouched.
+/// Declick a click-dominated capture. Gated on crest factor alone: one clipped
+/// sample in otherwise ordinary audio, and every normal turn, come back as
+/// `None` (untouched).
 pub fn condition_audio(samples: &[f32]) -> Option<Vec<f32>> {
-    let stats = audio_stats(samples, 16_000);
-    if stats.crest <= HIGH_CREST && stats.clipped == 0 {
-        return None;
-    }
-    let mut out = despike_median3(samples);
-    for s in out.iter_mut() {
-        let a = s.abs();
-        if a > LIMIT_KNEE {
-            let over = (a - LIMIT_KNEE) / (1.0 - LIMIT_KNEE);
-            *s = s.signum() * (LIMIT_KNEE + (1.0 - LIMIT_KNEE) * over.tanh());
-        }
-    }
-    Some(out)
+    (audio_stats(samples, 16_000).crest > HIGH_CREST).then(|| selective_declick(samples))
 }
 
-/// Run `decode` on the capture, conditioned first when it looks click-
-/// dominated; if the result is still empty on audio with more than a second
-/// of voiced signal, retry once on the despiked audio.
+/// How a transcription ended, for the turn log.
+pub type ExitReason = &'static str;
+
+/// Run `decode` on the capture, declicked first when it is click-dominated.
+/// An empty result on audio with more than a second of voiced signal is
+/// retried once on a median-filtered copy, unless the audio was already
+/// cleaned (no re-cleaning).
 pub fn transcribe_conditioned(
     samples: &[f32],
     sample_rate: u32,
     decode: impl Fn(&[f32]) -> anyhow::Result<String>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, ExitReason)> {
     let conditioned = condition_audio(samples);
     let first = decode(conditioned.as_deref().unwrap_or(samples))?;
-    if !first.is_empty() || voiced_seconds(samples, sample_rate) <= MIN_VOICED_SECS_FOR_RETRY {
-        return Ok(first);
+    if !first.is_empty() {
+        return Ok((
+            first,
+            if conditioned.is_some() {
+                "declicked"
+            } else {
+                "ok"
+            },
+        ));
+    }
+    if voiced_seconds(samples, sample_rate) <= MIN_VOICED_SECS_FOR_RETRY {
+        return Ok((first, "empty_not_voiced"));
+    }
+    if conditioned.is_some() {
+        return Ok((first, "empty_after_declick"));
     }
     // Moonshine returns NOTHING (not a bad guess) for speech buried in
     // impulsive noise; a 3-sample median filter recovered every word in the
     // synthetic reproduction.
-    let cleaned = despike_median3(samples);
-    decode(&cleaned)
+    let retried = decode(&despike_median3(samples))?;
+    let reason = if retried.is_empty() {
+        "empty_after_retry"
+    } else {
+        "recovered_on_retry"
+    };
+    Ok((retried, reason))
 }
 
 /// 3-sample median filter: removes isolated clicks and pops while leaving
@@ -844,6 +948,7 @@ pub fn despike_median3(samples: &[f32]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voice::sherpa_backend::SherpaMoonshineStt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Fixed {
@@ -980,20 +1085,86 @@ mod tests {
         noisy
     }
 
+    /// Speech-like test signal: a tone with a slow envelope.
+    fn speechy(secs: f32, amp: f32) -> Vec<f32> {
+        tone(secs, amp)
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s * (0.6 + 0.4 * (i as f32 * 0.0003).sin()))
+            .collect()
+    }
+
     #[test]
-    fn clicks_and_clipping_are_conditioned_but_clean_audio_is_untouched() {
-        let clean = tone(2.0, 0.1);
-        assert!(condition_audio(&clean).is_none(), "clean crest is low");
-        let clicky = with_clicks(&clean, 400);
+    fn clean_speech_and_a_single_clipped_sample_are_left_alone() {
+        let clean = speechy(2.0, 0.3);
+        assert!(condition_audio(&clean).is_none());
+        let mut one_clip = clean.clone();
+        one_clip[5_000] = 1.0;
+        assert!(audio_stats(&one_clip, 16_000).crest < HIGH_CREST);
+        assert!(
+            condition_audio(&one_clip).is_none(),
+            "one sample is not clicks"
+        );
+        // Even when applied, selective declick changes almost nothing of clean audio.
+        let touched = selective_declick(&clean)
+            .iter()
+            .zip(&clean)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(touched * 1000 < clean.len(), "{touched} of {}", clean.len());
+    }
+
+    #[test]
+    fn the_crest_gate_sits_at_fifteen() {
+        let base = tone(2.0, 0.05);
+        let rms = audio_stats(&base, 16_000).rms;
+        let with_spike = |crest: f32| {
+            let mut x = base.clone();
+            x[8_000] = rms * crest;
+            x
+        };
+        assert!(condition_audio(&with_spike(13.0)).is_none());
+        let fixed = condition_audio(&with_spike(18.0)).expect("above the gate");
+        assert!(fixed[8_000].abs() < 0.06, "the spike was replaced");
+    }
+
+    #[test]
+    fn click_dominated_audio_is_declicked_and_the_speech_kept() {
+        let clean = speechy(2.0, 0.05);
+        let clicky = with_clicks(&clean, 1000);
         let stats = audio_stats(&clicky, 16_000);
         assert!(stats.crest > HIGH_CREST, "crest {}", stats.crest);
         let fixed = condition_audio(&clicky).expect("click-dominated audio is conditioned");
-        assert!(audio_stats(&fixed, 16_000).crest < stats.crest / 2.0);
-        // Clipping alone (loud, flat-topped) is soft-limited below full scale.
-        let clipped: Vec<f32> = tone(1.0, 3.0).iter().map(|s| s.clamp(-1.0, 1.0)).collect();
-        assert!(audio_stats(&clipped, 16_000).clipped > 0);
-        let limited = condition_audio(&clipped).expect("clipped audio is conditioned");
-        assert!(limited.iter().all(|s| s.abs() < 1.0));
+        let err = |a: &[f32]| {
+            a.iter()
+                .zip(&clean)
+                .map(|(x, y)| (x - y).abs())
+                .sum::<f32>()
+                / clean.len() as f32
+        };
+        assert!(
+            err(&fixed) < err(&clicky) / 10.0,
+            "{} -> {}",
+            err(&clicky),
+            err(&fixed)
+        );
+    }
+
+    #[test]
+    fn clicks_do_not_count_as_voiced_audio() {
+        let mut quiet = vec![0.0f32; 48_000];
+        for i in (100..quiet.len()).step_by(320) {
+            quiet[i] = 0.9;
+        }
+        assert!(voiced_seconds(&quiet, 16_000) < 0.1);
+        let fallback = Fixed::ok("hallucination");
+        let stt = FallbackStt::new(Fixed::ok(""), fallback.clone());
+        assert_eq!(
+            stt.transcribe(&quiet, 16_000, &SttConfig::default())
+                .unwrap(),
+            ""
+        );
+        assert_eq!(fallback.calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -1007,8 +1178,8 @@ mod tests {
                 "open the dashboard".into()
             })
         };
-        // Low crest (dense small clicks over a loud tone) skips conditioning,
-        // so only the retry can recover it.
+        // Dense small clicks over a loud tone keep the crest low, so only the
+        // retry (not the crest-gated declick) can recover it.
         let mut dense = tone(2.0, 0.3);
         for i in (3..dense.len()).step_by(7) {
             dense[i] = if i % 2 == 0 { 0.7 } else { -0.7 };
@@ -1019,22 +1190,33 @@ mod tests {
             calls.set(calls.get() + 1);
             decode(a)
         };
-        assert_eq!(
-            transcribe_conditioned(&dense, 16_000, counted).unwrap(),
-            "open the dashboard"
-        );
+        let (text, reason) = transcribe_conditioned(&dense, 16_000, counted).unwrap();
+        assert_eq!(text, "open the dashboard");
+        assert_eq!(reason, "recovered_on_retry");
         assert_eq!(calls.get(), 2);
-        // Short or quiet captures are not retried.
+        // Short captures are not retried.
         let calls2 = std::cell::Cell::new(0);
-        let quiet = |a: &[f32]| {
+        let quiet = |_: &[f32]| {
             calls2.set(calls2.get() + 1);
             Ok(String::new()) as anyhow::Result<String>
         };
-        assert_eq!(
-            transcribe_conditioned(&tone(0.5, 0.3), 16_000, quiet).unwrap(),
-            ""
-        );
+        let (text, reason) = transcribe_conditioned(&tone(0.5, 0.3), 16_000, quiet).unwrap();
+        assert_eq!((text.as_str(), reason), ("", "empty_not_voiced"));
         assert_eq!(calls2.get(), 1);
+    }
+
+    #[test]
+    fn declicked_audio_is_not_cleaned_a_second_time_on_an_empty_result() {
+        let clicky = with_clicks(&speechy(3.0, 0.05), 1000);
+        assert!(condition_audio(&clicky).is_some());
+        let calls = std::cell::Cell::new(0);
+        let (text, reason) = transcribe_conditioned(&clicky, 16_000, |_| {
+            calls.set(calls.get() + 1);
+            Ok(String::new())
+        })
+        .unwrap();
+        assert_eq!((text.as_str(), reason), ("", "empty_after_declick"));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
@@ -1081,27 +1263,41 @@ mod tests {
         assert_eq!(say(&switch), "moonshine");
         assert!(!switch.is_loaded());
         // A failed load keeps Moonshine answering and reports the truth.
-        assert!(!switch.load_blocking(|| anyhow::bail!("no memory")));
+        assert!(!switch.load_blocking(|| anyhow::bail!("no memory"), || true));
         assert!(!switch.is_loaded());
         assert_eq!(switch.last_error().as_deref(), Some("no memory"));
         assert_eq!(say(&switch), "moonshine");
         // A good load swaps in without a restart and clears the error.
-        assert!(switch.load_blocking(|| Ok(Fixed::ok("parakeet") as Arc<dyn SpeechToText>)));
+        assert!(switch.load_blocking(
+            || Ok(Fixed::ok("parakeet") as Arc<dyn SpeechToText>),
+            || true
+        ));
         assert!(switch.is_loaded());
         assert_eq!(switch.last_error(), None);
         assert_eq!(say(&switch), "parakeet");
         // Already loaded: the loader is not even called.
         let called = std::cell::Cell::new(false);
-        assert!(!switch.load_blocking(|| {
-            called.set(true);
-            anyhow::bail!("unused")
-        }));
+        assert!(!switch.load_blocking(
+            || {
+                called.set(true);
+                anyhow::bail!("unused")
+            },
+            || true
+        ));
         assert!(!called.get());
         // Recent use keeps it loaded; idle use unloads it.
         assert!(!switch.unload_if_idle(std::time::Duration::from_secs(600)));
         assert!(switch.is_loaded());
         assert!(switch.unload_if_idle(std::time::Duration::ZERO));
         assert!(!switch.is_loaded());
+        assert_eq!(say(&switch), "moonshine");
+        // A load that finishes after the owner turned the setting off is dropped.
+        assert!(!switch.load_blocking(
+            || Ok(Fixed::ok("parakeet") as Arc<dyn SpeechToText>),
+            || false
+        ));
+        assert!(!switch.is_loaded());
+        assert!(!switch.is_loading());
         assert_eq!(say(&switch), "moonshine");
     }
 
@@ -1308,7 +1504,8 @@ mod tests {
     fn bias_files_are_written_beside_the_store_and_skip_empty_lists() {
         let dir = tempfile::tempdir().unwrap();
         let moonshine = dir.path().join("sherpa-onnx-moonshine-tiny-en-int8");
-        let paths = ParakeetModelPaths::beside(&moonshine);
+        let mut paths = ParakeetModelPaths::beside(&moonshine);
+        paths.bias_dir = dir.path().join("profile").join("stt-bias");
         std::fs::create_dir_all(&paths.model_dir).unwrap();
         std::fs::write(
             paths.model_dir.join("tokens.txt"),
