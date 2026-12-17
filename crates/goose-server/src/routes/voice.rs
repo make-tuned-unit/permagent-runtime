@@ -285,32 +285,45 @@ async fn resolve_voice_provider(
     Some((route, provider))
 }
 
+/// Borrow the voice model for this turn: switched in MEMORY only. Nothing is
+/// saved to the session, so a daemon death mid-turn leaves the chat on the model
+/// it had, and a pending failover timer is not cleared. The provider that was
+/// live is kept in the snapshot, and the one installed is remembered so the
+/// restore only undoes its own switch.
 async fn apply_voice_model(
     agent: &Arc<permagent::agents::Agent>,
-    session_id: &str,
+    hold: &VoiceSnapshotSlot,
 ) -> Option<permagent::config::VoiceModel> {
     let (route, provider) = resolve_voice_provider(agent).await?;
-    if let Err(e) = agent.update_provider(provider, session_id).await {
-        tracing::warn!(
-            target: "permagentd::voice",
-            voice_provider = %route.provider,
-            voice_model = %route.model,
-            error = %e,
-            "could not switch this session to the voice model; running on the session model"
-        );
-        return None;
-    }
+    install_voice_provider(agent, hold, provider).await;
     Some(route)
 }
 
+async fn install_voice_provider(
+    agent: &Arc<permagent::agents::Agent>,
+    hold: &VoiceSnapshotSlot,
+    provider: Arc<dyn permagent::providers::base::Provider>,
+) {
+    agent.switch_provider_in_memory(Arc::clone(&provider)).await;
+    if let Some(snapshot) = hold
+        .snapshot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        snapshot.installed = Some(provider);
+    }
+}
+
 /// What a voice turn (or a prewarm) changed on the shared agent, so it can be
-/// put back exactly: the session's own provider and model, and no voice prompt
-/// extras. After a voice turn, a typed turn in the same chat runs as if voice
-/// had never been used.
+/// put back: the provider that was live, the voice provider it installed, and
+/// the voice prompt extras. After a voice turn, a typed turn in the same chat
+/// runs as if voice had never been used.
 struct VoiceSessionSnapshot {
     agent: Arc<permagent::agents::Agent>,
     session_id: String,
     provider: Option<Arc<dyn permagent::providers::base::Provider>>,
+    installed: Option<Arc<dyn permagent::providers::base::Provider>>,
 }
 
 /// What a voice turn is holding: the snapshot to restore and the session's
@@ -333,6 +346,7 @@ async fn take_voice_snapshot(
         agent: Arc::clone(agent),
         session_id: session_id.to_string(),
         provider: agent.provider().await.ok(),
+        installed: None,
     };
     *slot.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
 }
@@ -345,22 +359,18 @@ impl VoiceSessionSnapshot {
         self.agent
             .remove_system_prompt_extension("voice_origin")
             .await;
-        let Some(original) = self.provider else {
+        // Switch back only if the live provider is still the exact voice
+        // provider THIS turn installed. If the owner picked another model
+        // meanwhile, that choice stands.
+        let (Some(original), Some(installed)) = (self.provider, self.installed) else {
             return;
         };
-        let changed = match self.agent.provider().await {
-            Ok(current) => !Arc::ptr_eq(&current, &original),
-            Err(_) => true,
+        let still_ours = match self.agent.provider().await {
+            Ok(current) => Arc::ptr_eq(&current, &installed),
+            Err(_) => false,
         };
-        if changed {
-            if let Err(error) = self.agent.update_provider(original, &self.session_id).await {
-                tracing::warn!(
-                    target: "permagentd::voice",
-                    session_id = self.session_id.as_str(),
-                    error = %error,
-                    "could not put the chat model back after a voice turn"
-                );
-            }
+        if still_ours {
+            self.agent.switch_provider_in_memory(original).await;
         }
     }
 }
@@ -378,8 +388,10 @@ async fn restore_voice_snapshot(slot: &VoiceSnapshotSlot) {
     }
 }
 
-/// Restores on drop if nothing restored explicitly (the turn's future was
-/// dropped mid-way), without ever blocking.
+/// Restores if the turn or prewarm ended any way other than the normal one (a
+/// panic, an abort, a dropped future). The restore runs in a task that OWNS the
+/// session's voice lock for its whole run, so it cannot interleave with the
+/// next voice turn's setup.
 struct VoiceSnapshotGuard(VoiceSnapshotSlot);
 
 impl Drop for VoiceSnapshotGuard {
@@ -391,15 +403,15 @@ impl Drop for VoiceSnapshotGuard {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         let Some(snapshot) = snapshot else { return };
+        let held = self.0.lock.lock().unwrap_or_else(|e| e.into_inner()).take();
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
         handle.spawn(async move {
-            // A new voice reply may already have started on this session; its
-            // setup is not to be undone. Its lock is held while it runs.
-            if voice_session_lock(&snapshot.session_id).try_lock().is_err() {
-                return;
-            }
+            let _lock = match held {
+                Some(guard) => guard,
+                None => voice_session_lock(&snapshot.session_id).lock_owned().await,
+            };
             snapshot.restore().await;
         });
     }
@@ -2251,8 +2263,8 @@ static VOICE_PREWARM_CANCELS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-/// The longest a second reply waits for the session's voice lock before it
-/// goes ahead without it (the state before the lock existed).
+/// The longest a second reply waits for the session's voice lock before it is
+/// refused with a short message.
 const VOICE_TURN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Drop lock entries nobody holds or waits on, so the map does not grow with
@@ -2269,8 +2281,16 @@ fn prune_voice_session_locks() {
 /// stops at once and releases its hold; if it has, it finishes within its own
 /// few-second budget, so the reply waits at most that long and then reads the
 /// cache it wrote. A second reply waits for the first for at most
-/// [`VOICE_TURN_LOCK_WAIT`].
+/// [`VOICE_TURN_LOCK_WAIT`] and is then refused (`None`): running two voice
+/// replies on one agent would corrupt each other's snapshot and restore.
 async fn enter_voice_turn(session_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    enter_voice_turn_within(session_id, VOICE_TURN_LOCK_WAIT).await
+}
+
+async fn enter_voice_turn_within(
+    session_id: &str,
+    wait: std::time::Duration,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
     prune_voice_session_locks();
     if let Some(token) = VOICE_PREWARM_CANCELS
         .lock()
@@ -2279,18 +2299,13 @@ async fn enter_voice_turn(session_id: &str) -> Option<tokio::sync::OwnedMutexGua
     {
         token.cancel();
     }
-    match tokio::time::timeout(
-        VOICE_TURN_LOCK_WAIT,
-        voice_session_lock(session_id).lock_owned(),
-    )
-    .await
-    {
+    match tokio::time::timeout(wait, voice_session_lock(session_id).lock_owned()).await {
         Ok(guard) => Some(guard),
         Err(_) => {
             tracing::warn!(
                 target: "permagentd::voice",
                 event = "voice_turn_lock_wait_expired",
-                "another voice reply on this session did not finish in time; going ahead"
+                "another voice reply on this session did not finish in time; this one is refused"
             );
             None
         }
@@ -2349,13 +2364,16 @@ fn spawn_prompt_cache_prewarm(
         .unwrap_or_else(|e| e.into_inner())
         .insert(session_id.clone(), cancel.clone());
     tokio::spawn(async move {
-        let _session_guard = session_guard;
+        // The session's voice lock lives in the hold, with the snapshot, so a
+        // panic or abort restores the chat from a task that owns the lock.
+        let hold: VoiceSnapshotSlot = Arc::default();
+        *hold.lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_guard);
+        let _restore_on_drop = VoiceSnapshotGuard(Arc::clone(&hold));
         let started = std::time::Instant::now();
         // A reply that starts cancels the prewarm only up to the moment its
         // request is sent (`cancel` is checked there, and the hold released as
         // not sent). Once sent, it is left to finish within a few seconds so
         // the reply reads the cache it wrote and the cost is recorded.
-        let hold: VoiceSnapshotSlot = Arc::default();
         let outcome = match tokio::time::timeout(
             PREWARM_TIMEOUT,
             run_prompt_cache_prewarm(&state, &session_id, &origin, surface, &cancel, &hold),
@@ -2368,6 +2386,7 @@ fn spawn_prompt_cache_prewarm(
         // Put the chat back as it was BEFORE the session lock is released, so a
         // reply waiting on it starts from a clean session.
         restore_voice_snapshot(&hold).await;
+        hold.lock.lock().unwrap_or_else(|e| e.into_inner()).take();
         VOICE_PREWARM_CANCELS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2457,9 +2476,7 @@ async fn run_prompt_cache_prewarm(
     // caller) keeps any voice reply out meanwhile.
     ensure_voice_session_extensions(state, &agent, &sid).await;
     take_voice_snapshot(&agent, &sid, hold).await;
-    if agent.update_provider(provider, &sid).await.is_err() {
-        return Ok(PrewarmOutcome::Skipped("could_not_switch"));
-    }
+    install_voice_provider(&agent, hold, provider).await;
     agent
         .extend_system_prompt(
             "voice_reply_style".to_string(),
@@ -5829,7 +5846,10 @@ async fn stream_reply_with_tts_inner(
     // We forward them down THIS socket after the narration, and the client fires
     // them only once audio playback drains. The guard removes the interceptor on
     // every exit path, including mid-stream disconnect.
-    let held = enter_voice_turn(&sid).await;
+    let Some(held) = enter_voice_turn(&sid).await else {
+        ctx.telemetry.log_outcome("voice_turn_busy");
+        return Err(anyhow::anyhow!("Still finishing the last answer"));
+    };
     *snapshot_slot.lock.lock().unwrap_or_else(|e| e.into_inner()) = held;
     permagent::events::nav_intercept::begin(&sid);
     let _nav_guard = NavInterceptGuard(sid.clone());
@@ -5853,7 +5873,7 @@ async fn stream_reply_with_tts_inner(
     // Voice turns may answer on a different model than chat — the whole point of
     // the knob. Unconfigured or unreachable falls through to the session model.
     let routing_started_at = std::time::Instant::now();
-    let voice_route = apply_voice_model(&agent, &sid).await;
+    let voice_route = apply_voice_model(&agent, snapshot_slot).await;
     ctx.telemetry.log_stage("routing", routing_started_at);
     match voice_route {
         Some(route) => tracing::info!(
@@ -8633,62 +8653,48 @@ mod tests {
         }
     }
 
+    fn named(name: &'static str, model: &str) -> Arc<dyn permagent::providers::base::Provider> {
+        Arc::new(NamedProvider {
+            name,
+            model: permagent::model::ModelConfig::new(model).expect("config"),
+        })
+    }
+
+    async fn live_model(agent: &Arc<permagent::agents::Agent>) -> String {
+        agent
+            .provider()
+            .await
+            .unwrap()
+            .get_model_config()
+            .model_name
+    }
+
     /// Connect, prewarm, voice turn: after each, a typed turn in the chat has
     /// the chat's own model and none of the voice prompt extras.
     #[tokio::test]
     async fn after_a_prewarm_or_a_voice_turn_the_chat_has_its_own_model_and_no_voice_extras() {
-        let chat_model = permagent::model::ModelConfig::new("claude-opus-5-5").expect("config");
-        let voice_model = permagent::model::ModelConfig::new("claude-sonnet-5-5").expect("config");
-        let chat: Arc<dyn permagent::providers::base::Provider> = Arc::new(NamedProvider {
-            name: "anthropic",
-            model: chat_model.clone(),
-        });
-        let voice: Arc<dyn permagent::providers::base::Provider> = Arc::new(NamedProvider {
-            name: "anthropic",
-            model: voice_model,
-        });
+        let chat = named("anthropic", "claude-opus-5-5");
+        let voice = named("anthropic", "claude-sonnet-5-5");
         let agent = Arc::new(permagent::agents::Agent::new());
-        // The session row does not exist; the in-memory switch still happens
-        // and the saved-record error is only logged.
-        let _ = agent
-            .update_provider(Arc::clone(&chat), "restore-test")
-            .await;
+        agent.switch_provider_in_memory(Arc::clone(&chat)).await;
 
         // The prewarm path and the voice-turn path both do this.
         for _round in 0..2 {
             let hold: VoiceSnapshotSlot = Arc::default();
             take_voice_snapshot(&agent, "restore-test", &hold).await;
-            let _ = agent
-                .update_provider(Arc::clone(&voice), "restore-test")
-                .await;
+            install_voice_provider(&agent, &hold, Arc::clone(&voice)).await;
             agent
                 .extend_system_prompt("voice_reply_style".to_string(), "voice style".to_string())
                 .await;
             agent
                 .extend_system_prompt("voice_origin".to_string(), "voice origin".to_string())
                 .await;
-            assert_eq!(
-                agent
-                    .provider()
-                    .await
-                    .unwrap()
-                    .get_model_config()
-                    .model_name,
-                "claude-sonnet-5-5"
-            );
+            assert_eq!(live_model(&agent).await, "claude-sonnet-5-5");
 
             restore_voice_snapshot(&hold).await;
 
             // The typed turn that follows: the chat's own model, no extras.
-            assert_eq!(
-                agent
-                    .provider()
-                    .await
-                    .unwrap()
-                    .get_model_config()
-                    .model_name,
-                chat_model.model_name
-            );
+            assert!(Arc::ptr_eq(&agent.provider().await.unwrap(), &chat));
             assert!(
                 !agent
                     .remove_system_prompt_extension("voice_reply_style")
@@ -8698,6 +8704,110 @@ mod tests {
             // Restoring twice is harmless.
             restore_voice_snapshot(&hold).await;
         }
+    }
+
+    /// A model the owner picks while a voice turn runs is theirs, not ours to
+    /// undo.
+    #[tokio::test]
+    async fn a_model_the_owner_picks_mid_turn_is_kept() {
+        let chat = named("anthropic", "claude-opus-5-5");
+        let voice = named("anthropic", "claude-sonnet-5-5");
+        let picked = named("anthropic", "claude-haiku-5-5");
+        let agent = Arc::new(permagent::agents::Agent::new());
+        agent.switch_provider_in_memory(Arc::clone(&chat)).await;
+        let hold: VoiceSnapshotSlot = Arc::default();
+        take_voice_snapshot(&agent, "pick-test", &hold).await;
+        install_voice_provider(&agent, &hold, voice).await;
+        agent.switch_provider_in_memory(Arc::clone(&picked)).await;
+        restore_voice_snapshot(&hold).await;
+        assert!(Arc::ptr_eq(&agent.provider().await.unwrap(), &picked));
+    }
+
+    /// The voice model is borrowed in memory and never written to the session,
+    /// so a crash mid-turn or a failover timer cannot make it permanent.
+    #[test]
+    fn the_voice_model_is_never_saved_to_the_session() {
+        let source = include_str!("voice.rs");
+        let end = source
+            .find(concat!("#[cfg(test)]", "\nmod tests"))
+            .expect("tests module");
+        assert_eq!(
+            source[..end]
+                .matches(concat!("update_", "provider("))
+                .count(),
+            0
+        );
+        assert!(source[..end].contains(concat!("switch_provider_", "in_memory(")));
+    }
+
+    /// A panic in a turn or a prewarm restores the chat from a task that owns
+    /// the session lock, so the next voice turn only ever sees a clean session.
+    #[tokio::test]
+    async fn a_panic_in_a_turn_or_a_prewarm_still_restores_the_chat_under_the_lock() {
+        for (flavor, sid) in [
+            ("turn", "panic-turn-session"),
+            ("prewarm", "panic-prewarm-session"),
+        ] {
+            let chat = named("anthropic", "claude-opus-5-5");
+            let voice = named("anthropic", "claude-sonnet-5-5");
+            let agent = Arc::new(permagent::agents::Agent::new());
+            agent.switch_provider_in_memory(Arc::clone(&chat)).await;
+
+            let hold: VoiceSnapshotSlot = Arc::default();
+            let guard = if flavor == "turn" {
+                enter_voice_turn(sid).await.expect("idle")
+            } else {
+                try_enter_voice_prewarm(sid).expect("idle")
+            };
+            *hold.lock.lock().unwrap() = Some(guard);
+            take_voice_snapshot(&agent, sid, &hold).await;
+            install_voice_provider(&agent, &hold, voice).await;
+            agent
+                .extend_system_prompt("voice_reply_style".to_string(), "voice style".to_string())
+                .await;
+
+            let task_hold = Arc::clone(&hold);
+            let task = tokio::spawn(async move {
+                let _restore_on_drop = VoiceSnapshotGuard(task_hold);
+                panic!("simulated {flavor} panic");
+            });
+            drop(hold);
+            assert!(task.await.is_err());
+
+            // The next voice turn can only enter after the restore finished.
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(5), enter_voice_turn(sid))
+                    .await
+                    .expect("the restore task releases the lock")
+                    .expect("lock");
+            assert!(
+                Arc::ptr_eq(&agent.provider().await.unwrap(), &chat),
+                "{flavor}"
+            );
+            assert!(
+                !agent
+                    .remove_system_prompt_extension("voice_reply_style")
+                    .await,
+                "{flavor}"
+            );
+            drop(next);
+        }
+    }
+
+    /// A second voice reply that cannot get the session within the wait is
+    /// refused, never run beside the first.
+    #[tokio::test]
+    async fn a_second_reply_is_refused_when_the_first_does_not_finish() {
+        let sid = "busy-test-session";
+        let first = enter_voice_turn(sid).await.expect("idle");
+        let second = enter_voice_turn_within(sid, std::time::Duration::from_millis(50)).await;
+        assert!(second.is_none());
+        drop(first);
+        assert!(
+            enter_voice_turn_within(sid, std::time::Duration::from_millis(50))
+                .await
+                .is_some()
+        );
     }
 
     #[test]
@@ -10494,7 +10604,7 @@ mod wiring_tests {
         for later in [
             concat!("ensure_voice_session_", "extensions("),
             concat!("take_voice_", "snapshot("),
-            concat!("update_", "provider("),
+            concat!("install_voice_", "provider("),
             concat!("extend_system_", "prompt("),
             concat!("voice_origin::", "begin("),
         ] {
@@ -10529,7 +10639,7 @@ mod wiring_tests {
         assert_eq!(count(concat!("with_voice_latency", "_params")), 0);
         // A reply cancels a prewarm and waits a bounded time for the lock.
         assert_eq!(count(concat!("token.", "cancel()")), 1);
-        assert_eq!(count(concat!("VOICE_TURN_LOCK_", "WAIT,")), 1);
+        assert_eq!(count(concat!("VOICE_TURN_LOCK_", "WAIT)")), 1);
         // The cancel token is registered when the prewarm spawns, and passed on.
         assert_eq!(
             count_squashed(concat!(
