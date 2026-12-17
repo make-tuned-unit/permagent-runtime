@@ -170,6 +170,11 @@ pub struct PickerStatus {
 }
 
 pub async fn status() -> PickerStatus {
+    status_within(PROBE_TIMEOUT).await
+}
+
+/// [`status`] with its own time limit.
+async fn status_within(timeout: Duration) -> PickerStatus {
     let Some(base) = configured_base() else {
         return PickerStatus {
             detail: Some(NOT_CONFIGURED_MSG.to_string()),
@@ -180,7 +185,7 @@ pub async fn status() -> PickerStatus {
         base_url: base.clone(),
         ..Default::default()
     };
-    let Ok(c) = client(PROBE_TIMEOUT) else {
+    let Ok(c) = client(timeout) else {
         out.detail = Some("could not build an HTTP client".into());
         return out;
     };
@@ -749,6 +754,46 @@ pub async fn ensure_running() -> Result<String, String> {
          or start the scanner yourself."
             .to_string()
     })?;
+    // A scanner that is running but slow to answer must not be restarted blindly:
+    // that would kill a scan in progress. Decide before anything is changed, and
+    // before the prefetch, whose time would otherwise count as the scanner's age.
+    let uid = run("id", &["-u"]).await?;
+    let printed = run_owned(
+        "launchctl",
+        &["print".to_string(), format!("gui/{uid}/{SCANNER_LABEL}")],
+    )
+    .await
+    .ok();
+    let mut restarted_hung = false;
+    if let JobState::Running(pid) = job_state(printed.as_deref()) {
+        let age = run("ps", &["-o", "etime=", "-p", &pid.to_string()])
+            .await
+            .ok()
+            .and_then(|out| parse_etime(&out));
+        if age.is_some_and(|a| a < HUNG_AFTER) {
+            if printed.as_deref().is_some_and(exited_with_failure) {
+                let logs = scanner_logs_dir(&root, icloud::may_be_cloud_only(&root));
+                return Err(format!(
+                    "The scanner keeps exiting; see {}/launchd.err.log. Nothing was changed.",
+                    logs.display()
+                ));
+            }
+            return Err(
+                "The scanner is still starting up. Check its status in a minute; \
+                        nothing was changed."
+                    .into(),
+            );
+        }
+        // Old, or its age cannot be read. One more, longer look before killing
+        // a scanner that may only be busy.
+        if status_within(CALL_TIMEOUT).await.reachable {
+            return Ok(format!(
+                "scanner is up at {} (it was slow to answer, so it was left running)",
+                base_url()
+            ));
+        }
+        restarted_hung = true;
+    }
     // Files stored only in iCloud fail to read for the scanner's Python. Bring
     // them down first, a few at a time. This runs before any check of the
     // checkout's own files: a folder that is still iCloud-only may not even
@@ -761,33 +806,6 @@ pub async fn ensure_running() -> Result<String, String> {
             "Picker checkout at {} has no csv_web_server.py — nothing to start",
             root.display()
         ));
-    }
-    // A scanner that is running but slow to answer must not be restarted: that
-    // would kill a scan in progress. Decide before anything is changed.
-    let uid = run("id", &["-u"]).await?;
-    let printed = run_owned(
-        "launchctl",
-        &["print".to_string(), format!("gui/{uid}/{SCANNER_LABEL}")],
-    )
-    .await
-    .ok();
-    // Running but not answering: young means still starting, so leave it; old
-    // (or an age that cannot be read) means it hung, so it is restarted below
-    // through the same checked sequence.
-    let mut restarted_hung = false;
-    if let JobState::Running(pid) = job_state(printed.as_deref()) {
-        let age = run("ps", &["-o", "etime=", "-p", &pid.to_string()])
-            .await
-            .ok()
-            .and_then(|out| parse_etime(&out));
-        if age.is_some_and(|a| a < HUNG_AFTER) {
-            return Err(
-                "The scanner is still starting up. Check its status in a minute; \
-                        nothing was changed."
-                    .into(),
-            );
-        }
-        restarted_hung = true;
     }
     let python = ensure_python_with_flask(&root).await?;
 
@@ -951,6 +969,19 @@ enum JobState {
     Running(u32),
 }
 
+/// Pure: whether `launchctl print` output shows the job's last exit was a
+/// failure (a code other than 0 or "(never exited)").
+fn exited_with_failure(printed: &str) -> bool {
+    printed.lines().any(|line| {
+        line.trim()
+            .strip_prefix("last exit code = ")
+            .is_some_and(|v| {
+                let v = v.trim();
+                v != "0" && !v.starts_with("(never exited)")
+            })
+    })
+}
+
 /// Pure: the age from `ps -o etime=` output, `[[dd-]hh:]mm:ss`. `None` for
 /// anything else.
 fn parse_etime(raw: &str) -> Option<Duration> {
@@ -964,11 +995,16 @@ fn parse_etime(raw: &str) -> Option<Duration> {
         .map(|p| p.parse::<u64>().ok())
         .collect::<Option<_>>()?;
     let secs = match parts.as_slice() {
-        [m, s] => m * 60 + s,
-        [h, m, s] => h * 3600 + m * 60 + s,
+        [m, s] => m.checked_mul(60)?.checked_add(*s)?,
+        [h, m, s] => h
+            .checked_mul(3600)?
+            .checked_add(m.checked_mul(60)?)?
+            .checked_add(*s)?,
         _ => return None,
     };
-    Some(Duration::from_secs(days * 86_400 + secs))
+    Some(Duration::from_secs(
+        days.checked_mul(86_400)?.checked_add(secs)?,
+    ))
 }
 
 /// Pure: the job's state from `launchctl print` output. `None` means the
@@ -1704,6 +1740,21 @@ mod tests {
             job_state(Some("\tspawn pid = abc\n\tppid = 1\n")),
             JobState::LoadedNotRunning
         );
+    }
+
+    #[test]
+    fn a_failed_last_exit_is_a_crash_loop_signal() {
+        assert!(exited_with_failure("\tlast exit code = 1\n"));
+        assert!(exited_with_failure("\tlast exit code = 78: EX_CONFIG\n"));
+        assert!(!exited_with_failure("\tlast exit code = (never exited)\n"));
+        assert!(!exited_with_failure("\tlast exit code = 0\n"));
+        assert!(!exited_with_failure("\tstate = running\n"));
+    }
+
+    #[test]
+    fn huge_ages_do_not_overflow() {
+        assert_eq!(parse_etime("99999999999999999999-01:02:03"), None);
+        assert!(parse_etime("18446744073709551615-01:02:03").is_none());
     }
 
     #[test]

@@ -377,9 +377,11 @@ pub fn download_file(path: &Path, timeout: Duration) -> Download {
     let spawned = std::thread::Builder::new()
         .name("icloud-download".into())
         .spawn(move || {
-            let _guard = guard;
             set_thread_policy(true);
-            let result = drain_path(&_guard.0);
+            let result = drain_path(&guard.0);
+            // Cleared before the caller can see the result; unwinding still
+            // clears it if the drain panics.
+            drop(guard);
             let _ = tx.send(result);
         });
     if let Err(e) = spawned {

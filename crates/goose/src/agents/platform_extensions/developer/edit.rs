@@ -252,7 +252,11 @@ impl EditTools {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
             Err(error) => {
                 let why = if crate::icloud::is_deadlock_error(&error) {
-                    crate::icloud::STILL_DOWNLOADING_DETAIL.to_string()
+                    // The folder itself is not on this Mac, so nothing is
+                    // downloading it.
+                    "it is in a folder stored only in iCloud that is not on this Mac; run \
+                     `brctl download <folder>`"
+                        .to_string()
                 } else {
                     error.to_string()
                 };
