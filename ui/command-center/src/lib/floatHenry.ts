@@ -62,6 +62,15 @@ export function useFloatOpen(): boolean {
   return useSyncExternalStore(subscribeFloatOpen, getFloatOpen, getFloatOpen);
 }
 
+/**
+ * Whether the native widget should be on screen. The owner's choice decides,
+ * with one approved exception: it fades away while World is on screen (World
+ * shows its own Henry) and returns when the owner leaves.
+ */
+export function floatWanted(open: boolean, worldVisible: boolean): boolean {
+  return open && !worldVisible;
+}
+
 /** Serialize asynchronous native window transitions and reconcile stale opens. */
 export function createFloatWindowController(ops: { open: () => Promise<void>; close: () => Promise<void>; active: (v: boolean) => void; openFailed?: () => void }) {
   let wanted = false;

@@ -53,12 +53,18 @@ vi.mock('../../lib/store', () => ({
 
 import { FloatHenryHost } from './FloatHenryHost';
 import { getFloatOpen, setFloatOpen } from '../../lib/floatHenry';
-import { isFloatActive } from '../../lib/floatHenryState';
+import { isFloatActive, setWorldInstanceVisible } from '../../lib/floatHenryState';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
 let root: Root;
-const settle = async (ms = 400) => { await act(async () => { await new Promise(r => setTimeout(r, ms)); }); };
+// Plain wait outside act(): updates from the host's own timers (the command
+// poll) then flush as they do in the app, not at the end of an act scope.
+const settle = async (ms = 400) => {
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = false;
+  await new Promise(r => setTimeout(r, ms));
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+};
 const natives = () => calls.filter(c => c === 'create' || c === 'show' || c === 'hide' || c === 'close');
 
 beforeEach(() => {
@@ -133,12 +139,35 @@ describe('FloatHenryHost', () => {
     expect(last === 'create' || last === 'show').toBe(true);
   });
 
+  it('fades away while World is on screen and returns when the owner leaves, without a rebuild', async () => {
+    act(() => root.render(<FloatHenryHost />));
+    await settle();
+    act(() => setFloatOpen(true)); await settle();
+    const token = Symbol('world');
+    act(() => setWorldInstanceVisible(token, true)); await settle(500);
+    expect(natives()).toEqual(['create', 'hide']);
+    expect(calls).toContain('emit:henry-float-exit');
+    expect(getFloatOpen()).toBe(true); // the owner's choice is untouched
+    act(() => setWorldInstanceVisible(token, false)); await settle();
+    expect(natives()).toEqual(['create', 'hide', 'show']);
+    expect(created).toHaveLength(1);
+    expect(isFloatActive()).toBe(true);
+  });
+
+  it('does not open from World leaving while the owner has it closed', async () => {
+    act(() => root.render(<FloatHenryHost />));
+    const token = Symbol('world');
+    act(() => setWorldInstanceVisible(token, true)); await settle();
+    act(() => setWorldInstanceVisible(token, false)); await settle();
+    expect(natives()).toEqual([]);
+  });
+
   it('closes when the widget asks to be closed, and stays closed', async () => {
     act(() => root.render(<FloatHenryHost />));
     await settle();
     act(() => setFloatOpen(true)); await settle();
     requestFloatClose();
-    await settle(900);
+    await settle(1000);
     expect(getFloatOpen()).toBe(false);
     expect(natives()).toEqual(['create', 'hide']);
     expect(isFloatActive()).toBe(false);

@@ -4,6 +4,7 @@ import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getFloatOpen, setFloatOpen } from '../../lib/floatHenry';
+import { setWorldInstanceVisible } from '../../lib/floatHenryState';
 
 const { storeState } = vi.hoisted(() => ({
   storeState: {
@@ -76,5 +77,16 @@ describe('chat dock Henry toggle', () => {
   it('follows a change made elsewhere (World header, Settings, the widget)', () => {
     act(() => setFloatOpen(true));
     expect(control('Hide Henry')!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps the pressed state as the owner\'s choice while World hides the avatar', () => {
+    act(() => setFloatOpen(true));
+    const token = Symbol('world');
+    act(() => setWorldInstanceVisible(token, true));
+    const b = control('Hide Henry')!;
+    expect(b.getAttribute('aria-pressed')).toBe('true');
+    act(() => { b.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); b.focus(); });
+    expect(document.body.textContent).toContain('Henry is in World right now');
+    act(() => setWorldInstanceVisible(token, false));
   });
 });

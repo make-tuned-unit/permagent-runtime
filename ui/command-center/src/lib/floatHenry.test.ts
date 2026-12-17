@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createFloatLoop, createFloatWindowController, createFloatPositionTracker, FLOAT_FPS, FLOAT_LABEL, FLOAT_WINDOW, floatAnimating, floatFrameDue, floatRing, floatVoiceView, FLOAT_OPEN_KEY, getFloatOpen, setFloatOpen, subscribeFloatOpen, placeFloatWindow,
+  createFloatLoop, createFloatWindowController, createFloatPositionTracker, FLOAT_FPS, FLOAT_LABEL, FLOAT_WINDOW, floatAnimating, floatFrameDue, floatRing, floatVoiceView, FLOAT_OPEN_KEY, floatWanted, getFloatOpen, setFloatOpen, subscribeFloatOpen, placeFloatWindow,
 } from './floatHenry';
 
 function stubStorage(initial: Record<string, string> = {}) {
@@ -46,11 +46,17 @@ describe('the owner-controlled open state', () => {
     expect(seen).toEqual([true, false]);
     expect(getFloatOpen()).toBe(true);
   });
+  it('shows only when open and World is not on screen', () => {
+    expect(floatWanted(true, false)).toBe(true);
+    expect(floatWanted(true, true)).toBe(false);
+    expect(floatWanted(false, false)).toBe(false);
+    expect(floatWanted(false, true)).toBe(false);
+  });
   it('has no automatic visibility policy left: only the owner state decides', () => {
     const lib = readFileSync(resolve(__dirname, 'floatHenry.ts'), 'utf8');
-    expect(lib).not.toMatch(/shouldFloat|windowHidden|worldVisible|observesWorld/);
+    expect(lib).not.toMatch(/shouldFloat|windowHidden|observesWorld/);
     const host = readFileSync(resolve(__dirname, '../components/voice/FloatHenryHost.tsx'), 'utf8');
-    expect(host).not.toMatch(/hasFocus|visibilitychange|addEventListener\('(focus|blur)'|voiceEngine|voicePresence|useWorldSurfaceVisible/);
+    expect(host).not.toMatch(/hasFocus|visibilitychange|addEventListener\('(focus|blur)'|voiceEngine|voicePresence/);
   });
 });
 

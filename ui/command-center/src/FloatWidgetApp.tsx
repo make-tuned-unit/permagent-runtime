@@ -224,7 +224,7 @@ export default function FloatWidgetApp() {
         <FloatModelBoundary>
         <Canvas
           frameloop="never"
-          dpr={[1, 2]}
+          dpr={[1, 1.5]}
           gl={{ alpha: true, antialias: true, powerPreference: 'low-power' }}
           camera={{ position: [0, 1.0, 5.0], fov: 30 }}
           onCreated={({ camera, gl }) => { camera.lookAt(0, 0.95, 0); gl.setClearColor(new THREE.Color(0), 0); }}

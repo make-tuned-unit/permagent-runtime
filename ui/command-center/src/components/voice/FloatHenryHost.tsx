@@ -9,10 +9,10 @@
 import { useEffect, useRef } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import {
-  FLOAT_LABEL, FLOAT_WINDOW, createFloatWindowController, getFloatOpen, loadFloatPos, placeFloatWindow, setFloatOpen, subscribeFloatOpen,
+  FLOAT_LABEL, FLOAT_WINDOW, createFloatWindowController, floatWanted, loadFloatPos, placeFloatWindow, setFloatOpen, useFloatOpen,
 } from '../../lib/floatHenry';
 import { consumeFloatChat, consumeFloatClose, consumeFloatReady } from '../../lib/voiceHandoff';
-import { setFloatActive } from '../../lib/floatHenryState';
+import { setFloatActive, useWorldSurfaceVisible } from '../../lib/floatHenryState';
 
 // Distinguishes a widget created by this host from a stale native label left by
 // a crashed/reloaded main webview. The latter must be replaced and re-readied.
@@ -118,17 +118,17 @@ export function FloatHenryHost() {
     });
   }
 
-  // The owner's choice is the only input. Browser dev has no native window.
+  // Inputs: the owner's choice, and whether World is on screen (World has its
+  // own Henry, so the floating one steps aside). Never focus, blur, window
+  // visibility, voice state or presence. Browser dev has no native window.
+  const open = useFloatOpen();
+  const worldVisible = useWorldSurfaceVisible();
+  const wanted = floatWanted(open, worldVisible);
   useEffect(() => {
     if (!isTauri()) return;
-    const apply = () => {
-      const open = getFloatOpen();
-      if (open) cancelExit?.();
-      void controller.current?.setWanted(open);
-    };
-    apply();
-    return subscribeFloatOpen(apply);
-  }, []);
+    if (wanted) cancelExit?.();
+    void controller.current?.setWanted(wanted);
+  }, [wanted]);
   useEffect(() => () => { void controller.current?.dispose(); }, []);
 
   // Commands from the widget: open the chat, or close Henry. The storage event

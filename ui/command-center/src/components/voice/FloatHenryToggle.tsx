@@ -4,6 +4,7 @@ import { setFloatOpen, useFloatOpen } from '../../lib/floatHenry';
 import { useCommandCenter } from '../../lib/store';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
+import { useWorldSurfaceVisible } from '../../lib/floatHenryState';
 import { useTheme } from '../../styles/useTheme';
 import { radius, space } from '../../styles/tokens';
 
@@ -17,11 +18,15 @@ export function FloatHenryToggle({ variant = 'labelled', className, style }: { v
   const agentName = useCommandCenter(s => s.agentName);
   const open = useFloatOpen();
   const label = open ? `Hide ${agentName}` : `Show ${agentName} on your desktop`;
+  // The pressed state is the owner's choice; World may be hiding it right now.
+  const worldVisible = useWorldSurfaceVisible();
+  const inWorld = open && worldVisible;
+  const tip = inWorld ? `${agentName} is in World right now` : label;
   const toggle = () => setFloatOpen(!open);
 
   if (variant === 'icon') {
     return (
-      <Tooltip content={label}>
+      <Tooltip content={tip}>
         <Button
           size="legacy"
           colors={colors}
@@ -61,7 +66,7 @@ export function FloatHenryToggle({ variant = 'labelled', className, style }: { v
       }}
       aria-label={label}
       aria-pressed={open}
-      title={label}
+      title={tip}
       flashSuccess={false}
       onClick={toggle}
     >
