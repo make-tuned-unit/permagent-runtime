@@ -149,7 +149,11 @@ async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
             match financier_close::surviving_candidates_report().await {
                 Err(e) => {
                     health = scan_failure(&e);
-                    financier_close::none_pick(&day, format!("{} No pick invented.", with_full_stop(&e)), 0)
+                    financier_close::none_pick(
+                        &day,
+                        format!("{} No pick invented.", with_full_stop(&e)),
+                        0,
+                    )
                 }
                 Ok((_, stats)) if stats.market_down() => {
                     health = HealthOutcome::Failed {
@@ -248,10 +252,16 @@ fn with_full_stop(msg: &str) -> String {
     }
 }
 
-/// Poll `fetch` until the scanner answers at all (reachable, or something
-/// replied that is not a usable scanner), for at most `budget`. Returns the
-/// final status and how long was waited. Never sleeps when the first check
-/// already answers.
+/// Error answers in a row that end the wait. A scanner warming up can return a
+/// 5xx for a moment; the day's pick is not worth losing to one.
+const ERROR_ANSWERS_TO_STOP: u32 = 3;
+/// The longest the scan waits for another start of the scanner to finish.
+const START_LOCK_WAIT: Duration = Duration::from_secs(12 * 60);
+
+/// Poll `fetch` until the scanner is reachable, another service is found on
+/// its address, or it has errored three times in a row, for at most `budget`.
+/// Returns the final status and how long was waited. Never sleeps when the
+/// first check already settles it.
 async fn wait_until_reachable<F, Fut>(
     mut fetch: F,
     budget: Duration,
@@ -263,10 +273,20 @@ where
 {
     let started = tokio::time::Instant::now();
     let deadline = started + budget;
+    let mut errors_in_a_row = 0u32;
     loop {
         let status = fetch().await;
         let now = tokio::time::Instant::now();
-        if status.answered() || now >= deadline {
+        if status.answered_status.is_some() {
+            errors_in_a_row += 1;
+        } else {
+            errors_in_a_row = 0;
+        }
+        if status.reachable
+            || status.foreign_service
+            || errors_in_a_row >= ERROR_ANSWERS_TO_STOP
+            || now >= deadline
+        {
             return (status, now - started);
         }
         tokio::time::sleep(poll.min(deadline - now)).await;
@@ -275,7 +295,7 @@ where
 
 async fn start_and_wait() -> Result<(), String> {
     start_and_wait_with(
-        picker::ensure_running_outcome,
+        || picker::ensure_running_outcome_within(START_LOCK_WAIT),
         picker::status,
         picker::start_scan,
         SCANNER_UP_BUDGET,
@@ -472,26 +492,40 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_start_is_reported_without_waiting() {
         let t0 = tokio::time::Instant::now();
-        let (r, scans, probes) =
-            wired(picker::StartOutcome::Failed("no checkout".into()), vec![idle()]).await;
+        let (r, scans, probes) = wired(
+            picker::StartOutcome::Failed("no checkout".into()),
+            vec![idle()],
+        )
+        .await;
         assert_eq!(r, Err("no checkout".to_string()));
         assert_eq!((scans, probes), (0, 0));
         assert_eq!(t0.elapsed(), Duration::ZERO);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn an_error_answer_stops_the_wait_and_says_what_answered() {
-        let broken = picker::PickerStatus {
+    fn broken() -> picker::PickerStatus {
+        picker::PickerStatus {
             answered_status: Some(500),
             detail: Some("scanner answered 500 Internal Server Error".into()),
             ..Default::default()
-        };
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn three_error_answers_in_a_row_stop_the_wait_and_say_what_answered() {
         let t0 = tokio::time::Instant::now();
-        let (r, scans, probes) = wired(started(), vec![up(false), broken]).await;
+        let (r, scans, probes) = wired(started(), vec![up(false), broken()]).await;
         let e = r.unwrap_err();
         assert!(e.contains("answered 500"), "{e}");
-        assert_eq!((scans, probes), (0, 2));
-        assert_eq!(t0.elapsed(), POLL);
+        assert_eq!((scans, probes), (0, 4));
+        assert_eq!(t0.elapsed(), POLL * 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_brief_error_while_warming_up_does_not_end_the_wait() {
+        let answers = vec![broken(), broken(), up(false), broken(), broken(), idle()];
+        let (r, scans, _) = wired(started(), answers).await;
+        assert_eq!(r, Ok(()));
+        assert_eq!(scans, 1);
     }
 
     #[tokio::test(start_paused = true)]

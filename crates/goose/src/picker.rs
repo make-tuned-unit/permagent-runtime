@@ -175,14 +175,6 @@ pub struct PickerStatus {
     pub answered_status: Option<u16>,
 }
 
-impl PickerStatus {
-    /// Something is bound to the address and replied, scanner or not. Waiting
-    /// longer cannot change that; only a refused connection or a timeout can.
-    pub fn answered(&self) -> bool {
-        self.reachable || self.foreign_service || self.answered_status.is_some()
-    }
-}
-
 pub async fn status() -> PickerStatus {
     status_within(PROBE_TIMEOUT).await
 }
@@ -195,6 +187,11 @@ async fn status_within(timeout: Duration) -> PickerStatus {
             ..Default::default()
         };
     };
+    probe_base(base, timeout).await
+}
+
+/// Ask the scanner at `base` for its status.
+async fn probe_base(base: String, timeout: Duration) -> PickerStatus {
     let mut out = PickerStatus {
         base_url: base.clone(),
         ..Default::default()
@@ -779,6 +776,22 @@ static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// [`ensure_running`] with a typed result, for callers that wait for the bind.
 pub async fn ensure_running_outcome() -> StartOutcome {
     let _one_at_a_time = START_LOCK.lock().await;
+    start_locked().await
+}
+
+/// [`ensure_running_outcome`] that gives up waiting for another start after
+/// `lock_wait`, with a plain `Failed` instead of queueing behind it forever.
+pub async fn ensure_running_outcome_within(lock_wait: Duration) -> StartOutcome {
+    match tokio::time::timeout(lock_wait, START_LOCK.lock()).await {
+        Ok(_one_at_a_time) => start_locked().await,
+        Err(_) => StartOutcome::Failed(format!(
+            "another start of the scanner has been running for over {} minutes",
+            lock_wait.as_secs() / 60
+        )),
+    }
+}
+
+async fn start_locked() -> StartOutcome {
     match ensure_running_locked().await {
         Ok(o) => o,
         Err(e) => StartOutcome::Failed(e),
@@ -792,7 +805,9 @@ async fn ensure_running_locked() -> Result<StartOutcome, String> {
     }
     let already = status().await;
     if already.reachable {
-        return Ok(StartOutcome::Running("the scanner was already running".into()));
+        return Ok(StartOutcome::Running(
+            "the scanner was already running".into(),
+        ));
     }
     if already.foreign_service {
         return Err(already.detail.unwrap_or_else(|| {
@@ -832,18 +847,22 @@ async fn ensure_running_locked() -> Result<StartOutcome, String> {
                 return Ok(StartOutcome::StillStarting {
                     message: format!(
                         "The scanner is still starting up; its previous run exited with code \
-                         {code}. If it does not come up within a minute, see \
+                         {code}. If it does not come up within three minutes, see \
                          {}/launchd.err.log. Nothing was changed.",
                         logs.display()
                     ),
                     logs: Some(logs),
                 });
             }
+            let logs = scanner_logs_dir(&root, icloud::may_be_cloud_only(&root));
             return Ok(StartOutcome::StillStarting {
-                message: "The scanner is still starting up. Check its status in a minute; \
-                          nothing was changed."
-                    .into(),
-                logs: None,
+                message: format!(
+                    "The scanner is still starting up. Check its status in a few minutes \
+                     (up to three); if it stays down, see {}/launchd.err.log. \
+                     Nothing was changed.",
+                    logs.display()
+                ),
+                logs: Some(logs),
             });
         }
         // Old, or its age cannot be read. One more, longer look before killing
@@ -1353,12 +1372,18 @@ async fn ensure_python_with_flask(root: &std::path::Path) -> Result<std::path::P
             .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
     }
     let what = "Setting up the scanner's Python environment failed";
-    crate::python_runtime::ensure_venv(&venv)
-        .await
-        .map_err(|e| plain_failure(what, &e))?;
-    crate::python_runtime::pip_install(&venv, PICKER_RUNTIME_PACKAGES)
-        .await
-        .map_err(|e| plain_failure(what, &e))?;
+    tokio::time::timeout(PYTHON_SETUP_TIMEOUT, async {
+        crate::python_runtime::ensure_venv(&venv).await?;
+        crate::python_runtime::pip_install(&venv, PICKER_RUNTIME_PACKAGES).await
+    })
+    .await
+    .map_err(|_| {
+        format!(
+            "{what}: it did not finish within {} minutes",
+            PYTHON_SETUP_TIMEOUT.as_secs() / 60
+        )
+    })?
+    .map_err(|e| plain_failure(what, &e))?;
     let py = venv.join("bin/python");
     if python_imports_flask(&py).await {
         Ok(py)
@@ -1412,12 +1437,28 @@ async fn run_owned(bin: &str, args: &[String]) -> Result<String, String> {
     run(bin, &refs).await
 }
 
+/// No launchctl, plutil, ps or id call has any reason to take this long; one
+/// that hangs would otherwise hold the single start lock for good.
+const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Creating the virtual environment and installing Flask and friends.
+const PYTHON_SETUP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
 async fn run(bin: &str, args: &[&str]) -> Result<String, String> {
-    let out = tokio::process::Command::new(bin)
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("{bin} could not run: {e}"))?;
+    let out = tokio::time::timeout(
+        RUN_TIMEOUT,
+        tokio::process::Command::new(bin)
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "{bin} did not finish within {} seconds",
+            RUN_TIMEOUT.as_secs()
+        )
+    })?
+    .map_err(|e| format!("{bin} could not run: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "{bin} {} failed: {}",
@@ -1454,6 +1495,83 @@ fn is_iso_date(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_non_scanner_answer_is_marked_foreign() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path("/api/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model": "llama"
+            })))
+            .mount(&server)
+            .await;
+        let st = probe_base(server.uri(), Duration::from_secs(5)).await;
+        assert!(!st.reachable);
+        assert!(st.foreign_service);
+        assert_eq!(st.answered_status, None);
+        assert!(st.detail.unwrap().contains("not the finance scanner"));
+    }
+
+    #[tokio::test]
+    async fn a_non_json_answer_is_marked_foreign() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>hi</html>"))
+            .mount(&server)
+            .await;
+        let st = probe_base(server.uri(), Duration::from_secs(5)).await;
+        assert!(st.foreign_service && !st.reachable);
+    }
+
+    #[tokio::test]
+    async fn an_error_answer_records_its_status_and_is_not_foreign() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let st = probe_base(server.uri(), Duration::from_secs(5)).await;
+        assert!(!st.reachable && !st.foreign_service);
+        assert_eq!(st.answered_status, Some(503));
+    }
+
+    #[tokio::test]
+    async fn a_real_scanner_answer_is_reachable() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "scan_in_progress": false
+            })))
+            .mount(&server)
+            .await;
+        let st = probe_base(server.uri(), Duration::from_secs(5)).await;
+        assert!(st.reachable && !st.foreign_service);
+        assert_eq!(st.answered_status, None);
+    }
+
+    #[tokio::test]
+    async fn a_start_waiting_on_a_stuck_start_gives_up_with_a_plain_failure() {
+        let _held = START_LOCK.lock().await;
+        let out = ensure_running_outcome_within(Duration::from_millis(50)).await;
+        match out {
+            StartOutcome::Failed(m) => {
+                assert!(m.contains("another start of the scanner"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_is_neither_foreign_nor_an_answer() {
+        let st = probe_base("http://127.0.0.1:9".into(), Duration::from_secs(5)).await;
+        assert!(!st.reachable && !st.foreign_service);
+        assert_eq!(st.answered_status, None);
+    }
 
     #[test]
     fn iso_dates_only() {
