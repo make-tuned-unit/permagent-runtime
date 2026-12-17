@@ -1258,10 +1258,12 @@ fn init_voice_providers(
     stt_paths: &crate::voice::sherpa_backend::VoiceModelPaths,
 ) -> VoiceProviders {
     // STT: sherpa-onnx Moonshine (no espeak dependency for recognition)
-    let stt: Option<Arc<dyn crate::voice::SpeechToText>> = if stt_paths.models_exist() {
-        match crate::voice::sherpa_backend::SherpaMoonshineStt::new(&stt_paths.stt_model_dir, 4) {
-            Ok(s) => {
-                let batch: Arc<dyn crate::voice::SpeechToText> = Arc::new(s);
+    let stt: Option<Arc<dyn crate::voice::SpeechToText>> = if stt_paths.models_exist()
+        || crate::voice::parakeet::ParakeetModelPaths::beside(&stt_paths.stt_model_dir)
+            .models_exist()
+    {
+        match crate::voice::parakeet::build_batch_stt(stt_paths, 4) {
+            Ok((batch, label)) => {
                 let online_paths = stt_paths.online_stt_model_dir();
                 if crate::voice::sherpa_backend::streaming_stt_opted_in()
                     && stt_paths.online_models_exist()
@@ -1274,7 +1276,7 @@ fn init_voice_providers(
                             let online = online.with_batch_fallback(batch.clone());
                             tracing::info!(
                                 target: "permagentd::voice",
-                                "STT loaded: opt-in sherpa-onnx online transducer with Moonshine batch fallback"
+                                "STT loaded: opt-in sherpa-onnx online transducer with batch fallback ({label})"
                             );
                             Some(Arc::new(online))
                         }
@@ -1289,7 +1291,7 @@ fn init_voice_providers(
                 } else {
                     tracing::info!(
                         target: "permagentd::voice",
-                        "STT loaded: Moonshine via sherpa-onnx"
+                        "STT loaded: {label} via sherpa-onnx"
                     );
                     Some(batch)
                 }

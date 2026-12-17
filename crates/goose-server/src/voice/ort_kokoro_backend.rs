@@ -145,12 +145,18 @@ fn split_sentences(text: &str) -> Vec<String> {
     let mut sentences = Vec::new();
     let mut current = String::new();
 
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
         current.push(ch);
         if (ch == '.' || ch == '!' || ch == '?') && current.len() > 5 {
-            // Look for sentence boundary (punct followed by space or end)
-            sentences.push(current.trim().to_string());
-            current = String::new();
+            // A sentence boundary is punctuation followed by whitespace or the
+            // end of the text. "robots.txt" and "24.5%" are not boundaries:
+            // splitting there made the voice say "robots" and then, after a
+            // pause, "txt".
+            if chars.peek().is_none_or(|next| next.is_whitespace()) {
+                sentences.push(current.trim().to_string());
+                current = String::new();
+            }
         }
     }
     if !current.trim().is_empty() {
@@ -270,6 +276,7 @@ fn technical_lexicon() -> PronunciationLexicon {
         ("minicpm", "mˈɪni sˌiːpˌiːˈɛm"),
         ("openrouter", "ˈəʊpən rˈuːtə"),
     ])
+    .with_pairs(crate::voice::pronunciations::lexicon_pairs())
 }
 
 /// Combine the built-in technical pronunciations with per-call user entries.
@@ -324,10 +331,10 @@ fn match_key(token: &str) -> String {
 /// contains no lexicon term the result is a single `Text` segment — the caller's
 /// common path stays byte-identical to plain G2P.
 fn plan_segments(sentence: &str, lexicon: &PronunciationLexicon) -> Vec<Segment> {
-    if lexicon.is_empty() {
-        return vec![Segment::Text(sentence.to_string())];
-    }
     let words: Vec<&str> = sentence.split_whitespace().collect();
+    // Lowercased, punctuation-stripped words for the heteronym rules, which
+    // look at the neighbours of a word ("to use" vs "the use").
+    let keys: Vec<String> = words.iter().map(|w| match_key(w)).collect();
     let max_phrase = lexicon.max_phrase_words().max(1);
 
     let mut segments: Vec<Segment> = Vec::new();
@@ -335,7 +342,7 @@ fn plan_segments(sentence: &str, lexicon: &PronunciationLexicon) -> Vec<Segment>
     let mut i = 0;
     while i < words.len() {
         // Try the longest phrase first, down to a single word.
-        let mut matched = None;
+        let mut matched: Option<(usize, String)> = None;
         let upper = max_phrase.min(words.len() - i);
         for len in (1..=upper).rev() {
             let key = words[i..i + len]
@@ -346,6 +353,11 @@ fn plan_segments(sentence: &str, lexicon: &PronunciationLexicon) -> Vec<Segment>
             if let Some(phonemes) = lexicon.get(&key) {
                 matched = Some((len, phonemes.to_string()));
                 break;
+            }
+        }
+        if matched.is_none() {
+            if let Some(ipa) = crate::voice::pronunciations::resolve_heteronym(&keys, i) {
+                matched = Some((1, ipa.to_string()));
             }
         }
         if let Some((len, phonemes)) = matched {
@@ -412,6 +424,7 @@ fn phonemize(
     lexicon: &PronunciationLexicon,
 ) -> anyhow::Result<(String, Vec<String>)> {
     let sentence = crate::voice::speech_normalize::fold_apostrophes(sentence);
+    let sentence = crate::voice::pronunciations::speak_numbers(&sentence);
     let mut out = String::new();
     let mut unresolved: Vec<String> = Vec::new();
     for seg in plan_segments(&sentence, lexicon) {
@@ -1082,6 +1095,171 @@ mod tests {
         )
         .unwrap();
         assert!(none.is_empty());
+    }
+
+    /// The whole list of heteronyms and business words the owner hears every
+    /// day, pinned at the G2P layer (no Kokoro or voice assets needed). Set
+    /// `PRON_PIN_DUMP=1` to print a fresh table after a deliberate change.
+    const PINNED_PHONEMES: &[(&str, &str)] = &[
+        (
+            "the board gives a few leads",
+            "ðə bˈɔːd ɡˈɪvz ɐ fjˈuː lˈiːdz",
+        ),
+        ("leads", "lˈiːdz"),
+        ("lead", "lˈiːd"),
+        ("he will lead the team", "hiː wɪl lˈiːd ðə tˈiːm"),
+        ("the lead pipe", "ðə lˈɛd pˈaɪp"),
+        ("please read the report", "plˈiːz ɹˈiːd ðə ɹɪpˈɔːt"),
+        ("I read it yesterday", "ˌI ɹˈɛd ɪt jˈɛstədˌeɪ"),
+        ("I have read it", "ˌI hav ɹˈɛd ɪt"),
+        ("I live here", "ˌI lˈɪv hˈiə"),
+        ("live data", "lˈaɪv dˈeɪtə"),
+        ("we go live", "wiː ɡˌəʊ lˈaɪv"),
+        ("close the tab", "klˈəʊz ðə tˈab"),
+        ("it was a very close call", "ɪt wɒz ɐ vˈɛɹi klˈəʊs kˈɔːl"),
+        ("record the call", "ɹɪkˈɔːd ðə kˈɔːl"),
+        ("a new record", "ɐ njˈuː ɹˈɛkɔːd"),
+        ("present the data", "pɹɪzˈɛnt ðə dˈeɪtə"),
+        ("a nice present", "ɐ nˈaɪs pɹˈɛzənt"),
+        ("I object", "ˌI əbdʒˈɛkt"),
+        ("object detection", "ˈɒbdʒɛkt dɪtˈɛkʃən"),
+        ("a minute ago", "ɐ mˈɪnɪt ɐɡˈəʊ"),
+        ("a minute detail", "ɐ maɪnjˈuːt dˈiːteɪl"),
+        ("the wind blows", "ðə wˈɪnd blˈəʊz"),
+        ("wind it up", "wˈaɪnd ɪt ˌʌp"),
+        ("a tear fell", "ɐ tˈiə fˈɛl"),
+        ("tear it up", "tˈɛə ɪt ˌʌp"),
+        ("use it", "jˈuːz ɪt"),
+        ("you can use it", "juː kan jˈuːz ɪt"),
+        ("the use of this", "ðə jˈuːs ɒv ðɪs"),
+        ("content marketing", "kˈɒntɛnt mˈɑːkɪtɪŋ"),
+        ("I am content", "ˌI ɐm kəntˈɛnt"),
+        ("produce a report", "pɹədjˈuːs ɐ ɹɪpˈɔːt"),
+        ("fresh produce", "fɹˈɛʃ pɹˈɒdjuːs"),
+        ("to increase sales", "tə ɪnkɹˈiːs sˈeɪlz"),
+        ("a big increase", "ɐ bˈɪɡ ˈɪŋkɹiːs"),
+        ("conversions", "kənvˈɜːʃənz"),
+        ("churn", "tʃˈɜːn"),
+        ("cohort", "kˈəʊhɔːt"),
+        ("analytics", "ˌanɐlˈɪtɪks"),
+        ("SaaS", "sˈas"),
+        ("signups", "sˈaɪnʌps"),
+        ("signup", "sˈaɪnʌp"),
+        ("onboarding", "ˈɒnbɔːdɪŋ"),
+        ("dashboard", "dˈaʃbɔːd"),
+        ("pageviews", "pˈeɪdʒvjuːz"),
+        ("referrer", "ɹɪfˈɜːɹə"),
+        ("UTM", "jˌuːtˌiːˈɛm"),
+        ("SEO", "ˌɛsˌiːˈəʊ"),
+        ("CTA", "sˌiːtˌiːˈeɪ"),
+        ("API", "ˌeɪpˌiːˈaɪ"),
+        ("KPIs", "kˌeɪpˌiːˈaɪz"),
+        ("ROI", "ˌɑːˌəʊˈaɪ"),
+        ("CRM", "sˌiːˌɑːˈɛm"),
+        ("B2B", "bˌiːtˌuːbˈiː"),
+        ("MRR", "ˌɛmˌɑːˈɑː"),
+        ("ARR", "ˌeɪˌɑːˈɑː"),
+        ("LTV", "ˌɛltˌiːvˈiː"),
+        ("CAC", "sˌiːˌeɪsˈiː"),
+        ("CTR", "sˌiːtˌiːˈɑː"),
+        ("webhook", "wˈɛbhʊk"),
+        ("frontend", "fɹˈʌntɛnd"),
+        ("shopify", "ʃˈɒpɪfaɪ"),
+        ("OAuth", "ˈəʊɔːθ"),
+        ("backlinks", "bˈak lˈɪŋks"),
+        ("bounce rate", "bˈaʊns ɹˈeɪt"),
+        ("retention", "ɹɪtˈɛnʃən"),
+        ("attribution", "ɐtɹɪbjˈuːʃən"),
+        ("newsletter", "njˈuːzlɛtə"),
+        ("landing page", "lˈandɪŋ pˈeɪdʒ"),
+        ("unsubscribe", "ˌʌnsəbskɹˈIb"),
+        ("upsell", "ˈʌpsɛl"),
+        ("freemium", "fɹˈiːmɪəm"),
+        ("checkout", "tʃˈɛkaʊt"),
+        ("pipeline", "pˈaɪplaɪn"),
+        ("stakeholder", "stˈeɪkhəʊldə"),
+        ("the robots.txt file", "ðə ɹˈəʊbɒts dˈɒt tˈɛkst fˈaɪl"),
+        (
+            "a 24.5% click-through rate",
+            "ɐ twˈɛnti fˈɔː pˈɔɪnt fˈaɪv pəsˈɛnt klˈɪk θɹuː ɹˈeɪt",
+        ),
+        (
+            "churn is 3.2% now",
+            "tʃˈɜːn ɪz θɹˈiː pˈɔɪnt tˈuː pəsˈɛnt nˈaʊ",
+        ),
+        ("cost $42.50", "kˈɒst fˈɔːti tˈuː dˈɒləz fˈɪfti sˈɛnts"),
+        ("the 3rd of March", "ðə θˈɜːd ɒv mˈɑːtʃ"),
+        (
+            "about 1.2k views",
+            "ɐbˌaʊt wˈɒn pˈɔɪnt tˈuː θˈaʊzənd vjˈuːz",
+        ),
+        ("up 1.5x", "ˌʌp wˈɒn pˈɔɪnt fˈaɪv tˈaɪmz"),
+    ];
+
+    #[test]
+    fn business_and_heteronym_words_have_pinned_phonemes() {
+        let g2p = real_g2p();
+        let lex = technical_lexicon();
+        let dump = std::env::var("PRON_PIN_DUMP").is_ok();
+        let mut wrong = Vec::new();
+        for (text, expected) in PINNED_PHONEMES {
+            let (spoken, _) = phonemize(&g2p, text, &lex).unwrap();
+            let spoken = clean(&spoken)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if dump {
+                println!("        ({text:?}, {spoken:?}),");
+            } else if spoken != *expected {
+                wrong.push(format!("{text}: expected {expected}, got {spoken}"));
+            }
+        }
+        assert!(wrong.is_empty(), "phonemes changed:\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn every_pronunciation_table_symbol_is_a_kokoro_token() {
+        let vocab = build_vocab();
+        for ipa in crate::voice::pronunciations::all_ipa() {
+            for ch in ipa.chars() {
+                assert!(
+                    ch == '\u{200d}' || vocab.contains_key(&ch),
+                    "{ch:?} in {ipa} is not in the Kokoro vocabulary"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sentence_splitting_keeps_file_names_and_decimals_whole() {
+        assert_eq!(
+            split_sentences("Check the robots.txt file. Then the sitemap."),
+            vec!["Check the robots.txt file.", "Then the sitemap."]
+        );
+        assert_eq!(
+            split_sentences("That is a 24.5% click-through rate! Great."),
+            vec!["That is a 24.5% click-through rate!", "Great."]
+        );
+    }
+
+    #[test]
+    fn a_heteronym_in_a_sentence_reaches_the_planner_as_one_override() {
+        let lex = technical_lexicon();
+        let segs = plan_segments("please close the tab", &lex);
+        assert!(
+            segs.contains(&Segment::Override("klˈəʊz".to_string())),
+            "{segs:?}"
+        );
+        // A taught pronunciation still beats the context rule.
+        let user = PronunciationLexicon::from_pairs([("close", "kləʊ")]);
+        let segs = plan_segments(
+            "please close the tab",
+            &effective_lexicon(&lex, Some(&user)),
+        );
+        assert!(
+            segs.contains(&Segment::Override("kləʊ".to_string())),
+            "{segs:?}"
+        );
     }
 
     #[test]

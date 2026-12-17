@@ -448,6 +448,8 @@ pub fn http_routes(state: Arc<AppState>) -> Router {
                 .delete(cancel_voice_models_download),
         )
         .route("/voice/synthesize", post(synthesize_voice))
+        .route("/voice/stt/models", get(stt_models_status))
+        .route("/voice/stt/models/download", post(download_stt_models))
         .route("/voice/wake/models", get(wake_models_status))
         .route("/voice/wake/models/download", post(download_wake_models))
         .route("/voice/speaker/models", get(speaker_models_status))
@@ -701,6 +703,95 @@ async fn download_wake_models(
     })?;
     let status = current_wake_status(&state).await;
     let code = if status.spotter_loaded {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok((code, Json(status)))
+}
+
+// ── Better speech recognizer (Parakeet) ────────────────────────────────────
+//
+// Moonshine stays installed as the fallback. Parakeet is fetched in the
+// background the first time the voice socket opens (opt out with
+// PERMAGENT_NO_STT_UPGRADE=1) and is picked up at the next daemon start,
+// because the recognizer is built once at startup.
+
+#[derive(Serialize)]
+pub struct SttModelStatus {
+    pub models_present: bool,
+    pub downloading: bool,
+    pub active_after_restart: bool,
+}
+
+fn current_stt_status() -> SttModelStatus {
+    let present = crate::voice::parakeet::ParakeetModelPaths::default_paths().models_exist();
+    let downloading = get_download_manager()
+        .get_progress(crate::voice::parakeet::PARAKEET_DOWNLOAD_ID)
+        .is_some_and(|p| p.status == DownloadStatus::Downloading);
+    SttModelStatus {
+        models_present: present,
+        downloading,
+        active_after_restart: present,
+    }
+}
+
+async fn start_stt_model_download() -> anyhow::Result<()> {
+    let paths = crate::voice::parakeet::ParakeetModelPaths::default_paths();
+    if paths.models_exist() {
+        return Ok(());
+    }
+    let files = vec![permagent::download_manager::DownloadFile::new(
+        crate::voice::parakeet::PARAKEET_MODEL_URL,
+        paths.tarball_path(),
+        Some(crate::voice::parakeet::PARAKEET_MODEL_SHA256.to_string()),
+    )];
+    let on_complete: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+        tokio::spawn(async move {
+            let installed = tokio::task::spawn_blocking(move || {
+                let paths = crate::voice::parakeet::ParakeetModelPaths::default_paths();
+                crate::voice::parakeet::install_from_tarball(&paths)
+            })
+            .await;
+            match installed {
+                Ok(Ok(())) => tracing::info!(
+                    target: "permagentd::voice",
+                    "Parakeet speech model installed; it is used from the next start"
+                ),
+                Ok(Err(e)) => tracing::error!(
+                    target: "permagentd::voice",
+                    "Parakeet speech model install failed: {e}"
+                ),
+                Err(e) => tracing::error!(
+                    target: "permagentd::voice",
+                    "Parakeet speech model install task panicked: {e}"
+                ),
+            }
+        });
+    });
+    get_download_manager()
+        .download_model_sharded(
+            crate::voice::parakeet::PARAKEET_DOWNLOAD_ID.to_string(),
+            files,
+            crate::voice::parakeet::PARAKEET_MODEL_BYTES,
+            Some(on_complete),
+        )
+        .await?;
+    Ok(())
+}
+
+/// GET /voice/stt/models — is the better speech recognizer installed?
+async fn stt_models_status() -> Json<SttModelStatus> {
+    Json(current_stt_status())
+}
+
+/// POST /voice/stt/models/download — fetch the better speech recognizer.
+async fn download_stt_models() -> Result<(StatusCode, Json<SttModelStatus>), ErrorResponse> {
+    start_stt_model_download().await.map_err(|e| {
+        ErrorResponse::internal(format!("Speech model download failed to start: {e}"))
+    })?;
+    let status = current_stt_status();
+    let code = if status.models_present {
         StatusCode::OK
     } else {
         StatusCode::ACCEPTED
@@ -2741,6 +2832,14 @@ async fn handle_voice_socket(
         "Voice WebSocket ready"
     );
     spawn_resident_tts_warm(state.as_ref());
+    if std::env::var_os(crate::voice::parakeet::PARAKEET_OPT_OUT_ENV).is_none() {
+        if let Err(e) = start_stt_model_download().await {
+            tracing::warn!(
+                target: "permagentd::voice",
+                "better speech model download not started: {e}"
+            );
+        }
+    }
     let _ = socket.send(send_json(&voice_print_msg(&state).await)).await;
     let remainder_key = session_id.as_deref().unwrap_or("voice-anon");
 
@@ -2749,6 +2848,13 @@ async fn handle_voice_socket(
         let brain = brain.clone();
         let dict = tokio::task::spawn_blocking(move || {
             let names = crate::voice::proper_noun_corrector::load_entity_names_blocking(&brain);
+            // The same names bias the speech recognizer toward the owner's
+            // vocabulary the next time it starts (never logged).
+            let bias_names: Vec<String> = names.iter().cloned().collect();
+            crate::voice::parakeet::persist_bias_terms(
+                &crate::voice::sherpa_backend::VoiceModelPaths::default_paths().stt_model_dir,
+                &bias_names,
+            );
             crate::voice::proper_noun_corrector::EntityDictionary::new(names)
         })
         .await

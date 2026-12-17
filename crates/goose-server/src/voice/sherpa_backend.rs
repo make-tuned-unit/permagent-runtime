@@ -84,13 +84,30 @@ const ENERGY_FRAME_SECS: f32 = 0.02;
 /// Pure (no model, no I/O) so the windowing logic is unit-testable on synthetic
 /// signals without the Moonshine assets.
 fn segment_ranges(samples: &[f32], sample_rate: u32) -> Vec<std::ops::Range<usize>> {
+    segment_ranges_with(
+        samples,
+        sample_rate,
+        MAX_SEGMENT_SECS,
+        SEGMENT_THRESHOLD_SECS,
+    )
+}
+
+/// [`segment_ranges`] with explicit limits, so a model with a longer single-pass
+/// ceiling (Parakeet decodes a full 60 s capture in one pass) can reuse the
+/// same quietest-frame cutting.
+pub(crate) fn segment_ranges_with(
+    samples: &[f32],
+    sample_rate: u32,
+    max_secs: f32,
+    threshold_secs: f32,
+) -> Vec<std::ops::Range<usize>> {
     let n = samples.len();
     if n == 0 {
         return Vec::new();
     }
     let sr = sample_rate.max(1) as f32;
-    let max_len = ((MAX_SEGMENT_SECS * sr) as usize).max(1);
-    let threshold_len = (SEGMENT_THRESHOLD_SECS * sr) as usize;
+    let max_len = ((max_secs * sr) as usize).max(1);
+    let threshold_len = (threshold_secs * sr) as usize;
     if n <= threshold_len {
         // A single whole-buffer window (the original single-pass path).
         return std::iter::once(0..n).collect();
@@ -152,6 +169,22 @@ impl SpeechToText for SherpaMoonshineStt {
         sample_rate: u32,
         _config: &SttConfig,
     ) -> anyhow::Result<String> {
+        let text = self.transcribe_ranges(samples, sample_rate)?;
+        if text.is_empty() && crate::voice::parakeet::has_speech_level_signal(samples, sample_rate)
+        {
+            // Moonshine returns NOTHING (not a bad guess) for speech buried in
+            // impulsive noise: on a synthetic reproduction, 50 clicks a second
+            // over clean speech gave an empty transcript while a 3-sample
+            // median filter recovered every word. Retry once on despiked audio.
+            let cleaned = crate::voice::parakeet::despike_median3(samples);
+            return self.transcribe_ranges(&cleaned, sample_rate);
+        }
+        Ok(text)
+    }
+}
+
+impl SherpaMoonshineStt {
+    fn transcribe_ranges(&self, samples: &[f32], sample_rate: u32) -> anyhow::Result<String> {
         let ranges = segment_ranges(samples, sample_rate);
         // Short audio: one window, identical to the original single-pass path.
         if ranges.len() <= 1 {

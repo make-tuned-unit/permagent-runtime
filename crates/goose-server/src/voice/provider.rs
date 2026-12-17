@@ -45,6 +45,18 @@ impl PronunciationLexicon {
         }
     }
 
+    /// Add `(surface, phonemes)` pairs; an existing surface keeps its value, so
+    /// hand-written entries win over generated tables.
+    pub fn with_pairs<I>(mut self, pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        for (k, v) in pairs {
+            self.entries.entry(k.to_lowercase()).or_insert(v);
+        }
+        self
+    }
+
     /// Look up the phoneme override for `word_or_phrase` (case-insensitive).
     pub fn get(&self, word_or_phrase: &str) -> Option<&str> {
         self.entries
