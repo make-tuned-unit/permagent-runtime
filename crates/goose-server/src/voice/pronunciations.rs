@@ -69,13 +69,6 @@ const NOUN_PREV: &[&str] = &[
     "same", "such", "main", "big", "small", "first", "second", "third", "of",
 ];
 
-/// Plural-noun starters: "the uses of", "many records".
-const PLURAL_PREV: &[&str] = &[
-    "the", "these", "those", "many", "some", "several", "various", "other", "all", "two", "three",
-    "new", "any", "both", "their", "our", "my", "your", "his", "her", "no", "few", "more", "most",
-    "of", "its",
-];
-
 /// Words that follow an imperative verb at the start of a sentence ("Use the
 /// ...", "Record this ..."). Requiring one of these keeps "Present value" and
 /// "Record sales" (nouns) out of the rule.
@@ -142,10 +135,6 @@ const fn verb3(ipa: &'static str) -> Sense {
 /// A noun sense chosen by a determiner/adjective in front.
 const fn noun(ipa: &'static str) -> Sense {
     sense(ipa, NOUN_PREV, &[])
-}
-
-const fn noun_plural(ipa: &'static str) -> Sense {
-    sense(ipa, PLURAL_PREV, &[])
 }
 
 /// word → senses, tried in order; the first sense whose context matches wins.
