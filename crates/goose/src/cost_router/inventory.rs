@@ -1855,6 +1855,21 @@ thread_local! {
     /// ([`pin_decision_inputs_for_test`]).
     static PINNED_DECISION_FOR_TEST: std::cell::RefCell<Option<(Arc<InventorySnapshot>, u64)>> =
         const { std::cell::RefCell::new(None) };
+    /// How many times THIS thread called [`mark_stale`]. The process-wide
+    /// generation moves whenever any test in the binary writes a `Config`
+    /// (every writer calls `invalidate_derived_role_map`), so an exact
+    /// "moved by N" or "did not move" assertion on it is racy under parallel
+    /// tests. A test whose action runs synchronously on its own thread (a
+    /// current-thread runtime included) asserts on this count instead.
+    static STALE_MARKS_ON_THREAD_FOR_TEST: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: the number of [`mark_stale`] calls made on this thread so far.
+/// Other threads' invalidations do not move it.
+#[cfg(test)]
+pub(crate) fn stale_marks_on_this_thread_for_test() -> u64 {
+    STALE_MARKS_ON_THREAD_FOR_TEST.with(|count| count.get())
 }
 
 #[cfg(test)]
@@ -1955,6 +1970,8 @@ pub fn note_session_route(provider: &str, model: &str) {
 /// decision reads will not return it until the current generation is rebuilt.
 pub fn mark_stale() {
     INVENTORY_GENERATION.fetch_add(1, Ordering::AcqRel);
+    #[cfg(test)]
+    STALE_MARKS_ON_THREAD_FOR_TEST.with(|count| count.set(count.get() + 1));
     // This thread's own invalidation ends its test pin.
     #[cfg(test)]
     let _ = PINNED_DECISION_FOR_TEST.try_with(|pin| pin.borrow_mut().take());
