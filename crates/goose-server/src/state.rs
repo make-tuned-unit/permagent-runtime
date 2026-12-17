@@ -1258,12 +1258,16 @@ fn init_voice_providers(
     stt_paths: &crate::voice::sherpa_backend::VoiceModelPaths,
 ) -> VoiceProviders {
     // STT: sherpa-onnx Moonshine (no espeak dependency for recognition)
-    let stt: Option<Arc<dyn crate::voice::SpeechToText>> = if stt_paths.models_exist()
-        || crate::voice::parakeet::ParakeetModelPaths::beside(&stt_paths.stt_model_dir)
-            .models_exist()
-    {
-        match crate::voice::parakeet::build_batch_stt(stt_paths, 4) {
-            Ok((batch, label)) => {
+    // Moonshine tiny is the default recognizer. The optional better model
+    // (Parakeet) is never loaded here: it loads lazily when a voice socket
+    // opens, only if the owner opted in, and is swapped in behind this switch.
+    let stt: Option<Arc<dyn crate::voice::SpeechToText>> = if stt_paths.models_exist() {
+        match crate::voice::sherpa_backend::SherpaMoonshineStt::new(&stt_paths.stt_model_dir, 4) {
+            Ok(moonshine) => {
+                let switch = crate::voice::parakeet::SwitchableStt::new(Arc::new(moonshine));
+                crate::voice::parakeet::register_global_switch(switch.clone());
+                let batch: Arc<dyn crate::voice::SpeechToText> = switch;
+                let label = "Moonshine";
                 let online_paths = stt_paths.online_stt_model_dir();
                 if crate::voice::sherpa_backend::streaming_stt_opted_in()
                     && stt_paths.online_models_exist()

@@ -866,6 +866,10 @@ const PLURAL_ACRONYMS: &[&str] = &[
 
 /// Product and analytics vocabulary misaki spells out or mis-stresses.
 const BUSINESS_WORDS: &[(&str, &str)] = &[
+    // Kokoro with the stressed /lˈiːdz/ is heard as "lades"/"lads" by two
+    // independent recognizers on most synthetic voice runs (4 of 10 correct);
+    // the unstressed form is heard correctly 10 of 10.
+    ("leads", "liːdz"),
     ("signup", "sˈaɪnʌp"),
     ("signups", "sˈaɪnʌps"),
     ("pageview", "pˈeɪdʒvjuː"),

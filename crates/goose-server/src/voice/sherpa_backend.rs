@@ -169,32 +169,55 @@ impl SpeechToText for SherpaMoonshineStt {
         sample_rate: u32,
         _config: &SttConfig,
     ) -> anyhow::Result<String> {
-        let text = self.transcribe_ranges(samples, sample_rate)?;
-        if text.is_empty() && crate::voice::parakeet::has_speech_level_signal(samples, sample_rate)
-        {
-            // Moonshine returns NOTHING (not a bad guess) for speech buried in
-            // impulsive noise: on a synthetic reproduction, 50 clicks a second
-            // over clean speech gave an empty transcript while a 3-sample
-            // median filter recovered every word. Retry once on despiked audio.
-            let cleaned = crate::voice::parakeet::despike_median3(samples);
-            return self.transcribe_ranges(&cleaned, sample_rate);
-        }
+        let stats = crate::voice::parakeet::audio_stats(samples, sample_rate);
+        let windows = std::cell::Cell::new(0usize);
+        let empty_windows = std::cell::Cell::new(0usize);
+        let text = crate::voice::parakeet::transcribe_conditioned(samples, sample_rate, |audio| {
+            self.transcribe_ranges(audio, sample_rate, &windows, &empty_windows)
+        })?;
+        // Numbers only: never audio, never text.
+        tracing::info!(
+            target: "permagentd::voice",
+            event = "stt_turn_stats",
+            peak_milli = (stats.peak * 1000.0) as u32,
+            crest_x10 = (stats.crest * 10.0) as u32,
+            clipped_samples = stats.clipped,
+            voiced_ms = (stats.voiced_secs * 1000.0) as u32,
+            decoder_windows = windows.get(),
+            empty_windows = empty_windows.get(),
+            conditioned = stats.crest > crate::voice::parakeet::HIGH_CREST || stats.clipped > 0,
+            result_empty = text.is_empty(),
+            "Moonshine turn statistics"
+        );
         Ok(text)
     }
 }
 
 impl SherpaMoonshineStt {
-    fn transcribe_ranges(&self, samples: &[f32], sample_rate: u32) -> anyhow::Result<String> {
+    fn transcribe_ranges(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        windows: &std::cell::Cell<usize>,
+        empty_windows: &std::cell::Cell<usize>,
+    ) -> anyhow::Result<String> {
         let ranges = segment_ranges(samples, sample_rate);
+        windows.set(windows.get() + ranges.len().max(1));
         // Short audio: one window, identical to the original single-pass path.
         if ranges.len() <= 1 {
-            return self.transcribe_window(samples, sample_rate);
+            let text = self.transcribe_window(samples, sample_rate)?;
+            if text.is_empty() {
+                empty_windows.set(empty_windows.get() + 1);
+            }
+            return Ok(text);
         }
         // Long audio: transcribe each window and join, so no clause is dropped.
         let mut parts: Vec<String> = Vec::with_capacity(ranges.len());
         for r in ranges {
             let text = self.transcribe_window(&samples[r], sample_rate)?;
-            if !text.is_empty() {
+            if text.is_empty() {
+                empty_windows.set(empty_windows.get() + 1);
+            } else {
                 parts.push(text);
             }
         }

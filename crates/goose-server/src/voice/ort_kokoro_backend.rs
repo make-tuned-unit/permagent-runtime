@@ -1110,9 +1110,9 @@ mod tests {
     const PINNED_PHONEMES: &[(&str, &str)] = &[
         (
             "the board gives a few leads",
-            "ðə bˈɔːd ɡˈɪvz ɐ fjˈuː lˈiːdz",
+            "ðə bˈɔːd ɡˈɪvz ɐ fjˈuː liːdz",
         ),
-        ("leads", "lˈiːdz"),
+        ("leads", "liːdz"),
         ("lead", "lˈiːd"),
         ("he will lead the team", "hiː wɪl lˈiːd ðə tˈiːm"),
         ("the lead pipe", "ðə lˈɛd pˈaɪp"),
