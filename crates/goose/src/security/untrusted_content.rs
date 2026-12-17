@@ -44,6 +44,7 @@ pub fn is_untrusted_origin_tool(tool_name: &str) -> bool {
             | "desktop_click"
             | "desktop_type"
             | "desktop_apps"
+            | "desktop_open_app"
             | "computer_control"
             | "listen_to_audience"
             | "web_scrape"
