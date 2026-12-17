@@ -530,7 +530,7 @@ fn point_digits(whole: &str, frac: &str) -> String {
 pub fn speak_numbers(text: &str) -> String {
     // "robots.txt" is "robots dot txt", never "robots" then a sentence break.
     let text = RE_FILE.replace_all(text, " dot $1");
-    let text = RE_MONEY.replace_all(text, |c: &Captures| {
+    let text = RE_MONEY.replace_all(&text, |c: &Captures| {
         let whole = &c[1];
         let scale = c.get(3).map(|m| format!(" {}", magnitude(m.as_str())));
         match (c.get(2), scale) {
@@ -571,7 +571,7 @@ pub fn speak_numbers(text: &str) -> String {
             let after_dot = bytes.get(m.end()) == Some(&b'.')
                 && bytes.get(m.end() + 1).is_some_and(u8::is_ascii_digit);
             if before_dot || after_dot {
-                m[..].to_string()
+                m.as_str().to_string()
             } else {
                 point_digits(&c[1], &c[2])
             }
@@ -676,6 +676,12 @@ const ACRONYMS: &[&str] = &[
     "qa", "ceo", "cto", "cfo", "coo", "vp", "okr", "b2b", "b2c", "url", "api", "xml", "png", "yml",
 ];
 
+/// Acronyms people pluralise ("our KPIs", "three CTAs").
+const PLURAL_ACRONYMS: &[&str] = &[
+    "kpi", "okr", "cta", "url", "api", "roi", "sdk", "faq", "pdf", "csv", "ceo", "cto", "cfo",
+    "mvp", "ctr", "png", "xml",
+];
+
 /// Product and analytics vocabulary misaki spells out or mis-stresses.
 const BUSINESS_WORDS: &[(&str, &str)] = &[
     ("signup", "sˈaɪnʌp"),
@@ -704,8 +710,10 @@ pub fn lexicon_pairs() -> Vec<(String, String)> {
         if let Some(ipa) = acronym_ipa(acro, false) {
             out.push(((*acro).to_string(), ipa));
         }
-        if let Some(ipa) = acronym_ipa(acro, true) {
-            out.push((format!("{acro}s"), ipa));
+        if PLURAL_ACRONYMS.contains(acro) {
+            if let Some(ipa) = acronym_ipa(acro, true) {
+                out.push((format!("{acro}s"), ipa));
+            }
         }
     }
     for (w, ipa) in BUSINESS_WORDS {
