@@ -342,6 +342,10 @@ async fn take_voice_snapshot(
     session_id: &str,
     slot: &VoiceSnapshotSlot,
 ) {
+    // A transient fallback still pending on the chat is ended first, as a new
+    // reply would, so the snapshot is the chat's own model and the restore can
+    // never make a stand-in permanent.
+    agent.end_transient_failover_now(session_id).await;
     let snapshot = VoiceSessionSnapshot {
         agent: Arc::clone(agent),
         session_id: session_id.to_string(),
@@ -365,13 +369,9 @@ impl VoiceSessionSnapshot {
         let (Some(original), Some(installed)) = (self.provider, self.installed) else {
             return;
         };
-        let still_ours = match self.agent.provider().await {
-            Ok(current) => Arc::ptr_eq(&current, &installed),
-            Err(_) => false,
-        };
-        if still_ours {
-            self.agent.switch_provider_in_memory(original).await;
-        }
+        // Also covers a transient failover taken FROM the voice model mid-turn:
+        // its stand-in is ours too, and its record is cleared.
+        self.agent.end_voice_borrow(&installed, original).await;
     }
 }
 
@@ -5850,7 +5850,7 @@ async fn stream_reply_with_tts_inner(
         ctx.telemetry.log_outcome("voice_turn_busy");
         return Err(anyhow::anyhow!("Still finishing the last answer"));
     };
-    *snapshot_slot.lock.lock().unwrap_or_else(|e| e.into_inner()) = held;
+    *snapshot_slot.lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
     permagent::events::nav_intercept::begin(&sid);
     let _nav_guard = NavInterceptGuard(sid.clone());
     permagent::events::clipboard_intercept::begin(&sid);
@@ -10636,6 +10636,15 @@ mod wiring_tests {
     #[test]
     fn every_reply_takes_the_session_lock_and_the_voice_route_never_stores_thinking_off() {
         assert_eq!(count(concat!("enter_voice_turn(&sid)", ".await")), 1);
+        // The refusal at the call site: no turn runs without the lock.
+        assert_eq!(
+            count_squashed(concat!(
+                "let Some(held) = enter_voice_turn(&sid)",
+                ".await else { ctx.telemetry.log_outcome(\"voice_turn_busy\"); return Err(anyhow::anyhow!(\"Still finishing the last answer\")); };"
+            )),
+            1
+        );
+        assert_eq!(count_squashed(concat!("= Some(held)", ";")), 1);
         assert_eq!(count(concat!("with_voice_latency", "_params")), 0);
         // A reply cancels a prewarm and waits a bounded time for the lock.
         assert_eq!(count(concat!("token.", "cancel()")), 1);
