@@ -762,6 +762,22 @@ pub async fn ensure_running() -> Result<String, String> {
             root.display()
         ));
     }
+    // A scanner that is running but slow to answer must not be restarted: that
+    // would kill a scan in progress. Decide before anything is changed.
+    let uid = run("id", &["-u"]).await?;
+    let printed = run_owned(
+        "launchctl",
+        &["print".to_string(), format!("gui/{uid}/{SCANNER_LABEL}")],
+    )
+    .await
+    .ok();
+    if job_state(printed.as_deref()) == JobState::Running {
+        return Err(
+            "The scanner is running but not answering yet. Check its status in a \
+                    minute; nothing was changed."
+                .into(),
+        );
+    }
     let python = ensure_python_with_flask(&root).await?;
 
     let home = dirs::home_dir().ok_or("no home directory")?;
@@ -808,9 +824,6 @@ pub async fn ensure_running() -> Result<String, String> {
         .await
         .map_err(|e| format!("could not install the launch agent: {e}"))?;
 
-    // `id -u` rather than a libc call: this path is macOS-only and shelling
-    // out keeps the module free of a platform-gated dependency for one number.
-    let uid = run("id", &["-u"]).await?;
     let cmds = launchctl_commands(&uid, &plist_dst);
     // A job loaded from an older plist keeps that definition: `bootstrap` fails
     // on it and `kickstart` would start the old one. Unload first so the plist
@@ -827,7 +840,7 @@ pub async fn ensure_running() -> Result<String, String> {
     }
     boot.map_err(|e| {
         format!(
-            "The scanner's launch agent is not loaded: an older one was unloaded to replace \
+            "The scanner's launch agent is not loaded: any older one was unloaded to replace \
              it and the new one failed to load ({}). Load it with `launchctl bootstrap gui/{uid} \
              {}`.",
             plain_failure("launchctl said", &e),
@@ -896,9 +909,38 @@ async fn prefetch_checkout(root: &std::path::Path) -> Result<Option<String>, Str
 /// files still downloading: the agreed sentence, then what happens next.
 fn partial_download_note(ready: usize, total: usize) -> String {
     format!(
-        " Note: {} The scanner was started anyway; it can download them as it needs them.",
-        icloud::checkout_downloading_message(ready, total)
+        " Note: Some of the scanner's files are still downloading from iCloud ({ready} of \
+         {total} ready). It was started anyway and downloads the rest as it needs them; check \
+         its status in a minute rather than starting it again."
     )
+}
+
+const SCANNER_LABEL: &str = "com.picker.stockscanner";
+
+/// What `launchctl print` says about the scanner's job.
+#[derive(Debug, PartialEq, Eq)]
+enum JobState {
+    NotLoaded,
+    LoadedNotRunning,
+    Running,
+}
+
+/// Pure: the job's state from `launchctl print` output. `None` means the
+/// command failed, which is what it does for a job that is not loaded.
+fn job_state(printed: Option<&str>) -> JobState {
+    let Some(text) = printed else {
+        return JobState::NotLoaded;
+    };
+    let running = text.lines().any(|line| {
+        line.trim()
+            .strip_prefix("pid = ")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if running {
+        JobState::Running
+    } else {
+        JobState::LoadedNotRunning
+    }
 }
 
 /// Where the scanner's logs go: next to the checkout normally, in Permagent's
@@ -1604,10 +1646,25 @@ mod tests {
     }
 
     #[test]
+    fn launchctl_print_output_is_read_as_running_idle_or_not_loaded() {
+        let running = "gui/501/com.picker.stockscanner = {\n\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n}";
+        let idle =
+            "gui/501/com.picker.stockscanner = {\n\tstate = not running\n\tlast exit code = 1\n}";
+        assert_eq!(job_state(Some(running)), JobState::Running);
+        assert_eq!(job_state(Some(idle)), JobState::LoadedNotRunning);
+        assert_eq!(job_state(None), JobState::NotLoaded);
+        // A key that merely ends in "pid" is not a process id.
+        assert_eq!(
+            job_state(Some("\tspawn pid = abc\n\tppid = 1\n")),
+            JobState::LoadedNotRunning
+        );
+    }
+
+    #[test]
     fn a_partial_download_note_keeps_the_agreed_sentence_and_says_it_started() {
         let note = partial_download_note(3, 9);
-        assert!(note.contains("(3 of 9 ready). Try again in a minute."));
-        assert!(note.contains("started anyway"));
+        assert!(note.contains("(3 of 9 ready). It was started anyway"));
+        assert!(note.contains("rather than starting it again"));
     }
 
     #[test]

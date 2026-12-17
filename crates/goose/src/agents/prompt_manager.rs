@@ -1426,9 +1426,9 @@ mod tests {
     ///
     /// Raised 24_100 -> 24_200 (2026-12-16, iCloud files): guidance in
     /// the Response Guidelines (act on what the user already agreed to; find the
-    /// cause before proposing a delete or rebuild), 339 bytes, about 85 tokens in
-    /// every prefix. Worst case 24,150 (`qwen-local`), computed from the
-    /// committed size-table snapshot plus 339 bytes, not measured.
+    /// cause before proposing a delete or rebuild), 238 bytes, about 59 tokens in
+    /// every prefix. Worst case 24,125 (`qwen-local`), computed from the
+    /// committed size-table snapshot plus 238 bytes, not measured.
     const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_200;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
@@ -1463,7 +1463,7 @@ mod tests {
     /// Sovereignty guard add about 90 tokens; measured worst 3,936 (`qwen-local`).
     ///
     /// Raised 3_950 -> 4_050 (2026-12-16, iCloud files): the same guidance
-    /// rides in the scoped prefix too, 339 bytes, about 85 tokens (worst 4,032,
+    /// rides in the scoped prefix too, 238 bytes, about 59 tokens (worst 4,007,
     /// `qwen-local`, computed from the committed size-table snapshot, not
     /// measured).
     const SCOPED_PREFIX_TOKEN_CEILING: usize = 4_050;

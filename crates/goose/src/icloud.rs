@@ -249,9 +249,11 @@ pub fn thread_start_hook() {
 pub fn init_daemon_policy() {
     DAEMON_POLICY.store(true, Ordering::Relaxed);
     if !set_process_policy(true) && cfg!(target_os = "macos") {
-        tracing::warn!(
-            "could not allow child processes to download iCloud-only files; \
-             reads of such files will fail with `Resource deadlock avoided`"
+        // eprintln, not tracing: this runs before logging is set up. launchd
+        // sends stderr to daemon.err.
+        eprintln!(
+            "permagentd: could not allow child processes to download iCloud-only \
+             files; reads of such files will fail with `Resource deadlock avoided`"
         );
     }
     set_thread_policy(false);
@@ -286,8 +288,30 @@ pub fn is_dataless(path: &Path) -> bool {
 }
 
 /// Paths with a download thread running right now.
-static DOWNLOADS_IN_FLIGHT: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
-    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+static DOWNLOADS_IN_FLIGHT: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<PathBuf, Instant>>,
+> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// After this long in flight, a download is reported as stuck, not "still
+/// downloading".
+const STUCK_AFTER: Duration = Duration::from_secs(600);
+
+/// Removes the path from [`DOWNLOADS_IN_FLIGHT`] however the thread ends.
+struct InFlightGuard(PathBuf);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        DOWNLOADS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// Whether a download that started `elapsed` ago counts as stuck.
+fn is_stuck(elapsed: Duration) -> bool {
+    elapsed >= STUCK_AFTER
+}
 
 /// Like [`is_dataless`], but follows a symlink to its target.
 pub fn is_dataless_following(path: &Path) -> bool {
@@ -330,32 +354,35 @@ pub enum Download {
 /// [`Download::TimedOut`] straight away.
 pub fn download_file(path: &Path, timeout: Duration) -> Download {
     let (tx, rx) = mpsc::channel();
-    let owned = path.to_path_buf();
     {
         let mut active = DOWNLOADS_IN_FLIGHT
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if !active.insert(owned.clone()) {
-            return Download::TimedOut;
+        if let Some(started) = active.get(path) {
+            return if is_stuck(started.elapsed()) {
+                Download::Failed(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "still not downloaded after 10 minutes; check that iCloud is signed in \
+                     and the Mac is online",
+                ))
+            } else {
+                Download::TimedOut
+            };
         }
+        active.insert(path.to_path_buf(), Instant::now());
     }
-    let for_thread = owned.clone();
+    // Dropped with the closure if the thread never starts, and when it ends or
+    // panics, so the entry cannot outlive the download.
+    let guard = InFlightGuard(path.to_path_buf());
     let spawned = std::thread::Builder::new()
         .name("icloud-download".into())
         .spawn(move || {
+            let _guard = guard;
             set_thread_policy(true);
-            let result = drain_path(&for_thread);
-            DOWNLOADS_IN_FLIGHT
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&for_thread);
+            let result = drain_path(&_guard.0);
             let _ = tx.send(result);
         });
     if let Err(e) = spawned {
-        DOWNLOADS_IN_FLIGHT
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&owned);
         return Download::Failed(e);
     }
     match rx.recv_timeout(timeout) {
@@ -738,14 +765,23 @@ mod tests {
             download_file(&f, Duration::from_secs(5)),
             Download::Ready
         ));
-        assert!(!DOWNLOADS_IN_FLIGHT.lock().unwrap().contains(&f));
+        assert!(!DOWNLOADS_IN_FLIGHT.lock().unwrap().contains_key(&f));
         // A second call for a path already in flight does not start a thread.
-        DOWNLOADS_IN_FLIGHT.lock().unwrap().insert(f.clone());
+        DOWNLOADS_IN_FLIGHT
+            .lock()
+            .unwrap()
+            .insert(f.clone(), Instant::now());
         assert!(matches!(
             download_file(&f, Duration::from_secs(1)),
             Download::TimedOut
         ));
         DOWNLOADS_IN_FLIGHT.lock().unwrap().remove(&f);
+    }
+
+    #[test]
+    fn a_download_is_stuck_after_ten_minutes() {
+        assert!(!is_stuck(Duration::from_secs(599)));
+        assert!(is_stuck(Duration::from_secs(600)));
     }
 
     #[test]

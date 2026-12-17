@@ -251,9 +251,14 @@ impl EditTools {
             Ok(_) => false,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
             Err(error) => {
+                let why = if crate::icloud::is_deadlock_error(&error) {
+                    crate::icloud::STILL_DOWNLOADING_DETAIL.to_string()
+                } else {
+                    error.to_string()
+                };
                 return CallToolResult::error(vec![Content::text(format!(
                     "Cannot look at {}: {}. Nothing was written.",
-                    params.path, error
+                    params.path, why
                 ))
                 .with_priority(0.0)]);
             }
