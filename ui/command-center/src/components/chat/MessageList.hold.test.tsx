@@ -178,7 +178,7 @@ describe('when the turn ends', () => {
     expect(count(ANSWER)).toBe(1);
   });
 
-  it('Stop shows the text written so far after the last tool call', async () => {
+  it('when the turn ends, the text written after the last tool call shows', async () => {
     await mount(toolTurn());
     await act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); });
     expect(text()).toContain('first scan is queued');

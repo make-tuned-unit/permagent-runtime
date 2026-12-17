@@ -398,13 +398,17 @@ describe('the end of an adopted turn', () => {
     return { s, getSession };
   }
   /** The next session read answers only when `release` is called. */
-  function deferRead(getSession: ReturnType<typeof vi.spyOn>, conversation: object[]) {
-    let release!: () => void;
+  const pending: Array<() => void> = [];
+  function deferRead(getSession: ReturnType<typeof vi.spyOn>, conversation: object[], ids: string[] = []) {
+    let release: () => void = () => {};
     getSession.mockImplementation((() => new Promise(resolve => {
-      release = () => resolve({ id: 'session', updated_at: new Date().toISOString(), conversation, active_request_ids: [] });
+      release = () => resolve({ id: 'session', updated_at: new Date().toISOString(), conversation, active_request_ids: ids });
+      pending.push(release);
     })) as never);
     return () => release();
   }
+  // A failing test must not leave a read waiting for the next one.
+  afterEach(() => { while (pending.length) pending.pop()!(); });
   const flush = () => new Promise(r => setTimeout(r, 0));
 
   it('its Finish does not draw the old note before the fresh rows land', async () => {
@@ -433,6 +437,39 @@ describe('the end of an adopted turn', () => {
     await flush();
     expect(store.getState().isStreaming).toBe(false);
     expect(drawn()).toContain('It is running now.');
+  });
+
+  it('a queued turn B already running when A is read back is held, not released', async () => {
+    const { s, getSession } = await adopted('req-A2');
+    const release = deferRead(getSession, [U, STEP, ANS, dm('u2', 'user', [{ type: 'text', text: 'and again' }], 4), dm('stepB', 'assistant', [{ type: 'text', text: 'Starting the printer now' },
+      { type: 'toolRequest', id: 't2', toolCall: { status: 'success', value: { name: 'shell', arguments: {} } } }], 5)], ['req-B2']);
+    s.emit(finish('req-A2'));
+    await flush();
+    release();
+    await flush();
+    expect(store.getState().isStreaming).toBe(true);
+    expect(store.getState()._activeRequestId).toBe('req-B2');
+    expect(view().some(m => m.content.includes('Starting the printer'))).toBe(false); // B's note stays held
+  });
+
+  it('a newer read replaces the one that ends the turn: a failure of the first does not end the hold', async () => {
+    const { s, getSession } = await adopted('req-end-4');
+    let failFirst!: (e: Error) => void;
+    getSession.mockImplementationOnce((() => new Promise((_, reject) => { failFirst = reject; })) as never);
+    s.emit(finish('req-end-4'));
+    await flush();
+    // The poll's read starts while the first is in flight and has not answered.
+    const release = deferRead(getSession, [U, STEP, ANS]);
+    void store.getState().loadSessionMessages('session');
+    await flush();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    failFirst(new Error('offline'));
+    await flush();
+    expect(store.getState().isStreaming).toBe(true);
+    expect(noteBubbles()).toEqual([]);
+    release();
+    await flush();
+    expect(store.getState().isStreaming).toBe(false);
   });
 
   it('a failed read still ends the turn', async () => {

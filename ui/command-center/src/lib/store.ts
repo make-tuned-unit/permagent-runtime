@@ -1217,6 +1217,8 @@ function buildAppContext(state: CommandCenterStore): AppContextPayload | undefin
 let _lastSyncedSig = '';
 // Track user-visible history reads separately from quiet live-sync polls.
 // A quiet poll must never supersede a Finish load and strand chatHistoryLoaded.
+/** Counts session reads as they start, so a read can tell a newer one replaced it. */
+let _sessionReadSeq = 0;
 let _sessionMessagesLoadEpoch = 0;
 let _quietSessionMessagesLoadEpoch = 0;
 let _sessionMessagesTurnEpoch = 0;
@@ -1254,7 +1256,7 @@ export function lastSessionFrameAt(): number { return _lastFrameAt; }
 /** Adopt a turn running in this session that this window did not start: hold it
  *  from this very update. Text already on screen is never taken back. */
 function adoptRunningTurn(st: CommandCenterStore, requestId: string): Partial<CommandCenterStore> {
-  if (st.isStreaming) return { _activeRequestId: st._activeRequestId ?? requestId, chatActiveKnown: true, _holdAttachPending: false };
+  if (st.isStreaming) return { _activeRequestId: st._activeRequestId && !recentlyFinished(st._activeRequestId) ? st._activeRequestId : requestId, chatActiveKnown: true, _holdAttachPending: false };
   const shown: Record<string, number> = {};
   for (const m of selectDisplayChat(st)) {
     if (m.role !== 'assistant' || (!m.content && !m.thinking)) continue;
@@ -1311,8 +1313,12 @@ function endAdoptedTurnAfterRead(
   sid: string,
   requestId: string | null,
 ) {
-  void Promise.resolve(get().loadSessionMessages(sid)).finally(() => {
+  const read = get().loadSessionMessages(sid);
+  const mine = _sessionReadSeq;
+  void Promise.resolve(read).finally(() => {
     const s = get();
+    // A newer read has replaced this one: it decides how the turn ends.
+    if (_sessionReadSeq !== mine) return;
     if (s.chatSessionId !== sid || !s.isStreaming || s._streamingMessageId || s._activeRequestId !== requestId) return;
     set(st => ({ isStreaming: false, _activeRequestId: null, _explicitStopAttempt: null, chatMessages: endLiveCalls(st.chatMessages) }));
   });
@@ -2980,6 +2986,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // clears this id before asking for the authoritative settled history.
     if (get()._streamingMessageId) return;
     if (quiet && _nonQuietSessionLoadInFlight) return;
+    ++_sessionReadSeq;
     const epoch = quiet ? ++_quietSessionMessagesLoadEpoch : ++_sessionMessagesLoadEpoch;
     const turnEpoch = _sessionMessagesTurnEpoch;
     const selectionEpoch = _chatSessionSelectionEpoch;
