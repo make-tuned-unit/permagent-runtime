@@ -4464,7 +4464,8 @@ mod tests {
             .await;
         assert_eq!(current, Ok(2));
         assert_eq!(runs.load(Ordering::SeqCst), 2);
-        assert_eq!(slow.await.unwrap(), Ok((1, false)));
+        // It began before the mark, so even its own caller is told it is not current.
+        assert_eq!(slow.await.unwrap(), Ok((1, true)));
         // The older run finishing last did not put its older data back.
         tokio::time::sleep(Duration::from_millis(250)).await;
         let held = flight
