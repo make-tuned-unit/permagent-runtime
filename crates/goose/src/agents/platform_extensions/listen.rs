@@ -251,18 +251,15 @@ fn decode_feed(bytes: &[u8], content_type: Option<&str>) -> String {
             .map(|c| c.trim_matches('"').to_string())
     });
     let from_xml = || {
-        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned();
-        let decl = head.strip_prefix('\u{feff}').unwrap_or(&head);
-        let end = decl.find("?>")?;
-        let decl = &decl[..end];
-        let at = decl.find("encoding")?;
-        let rest = decl[at + "encoding".len()..]
-            .trim_start()
-            .strip_prefix('=')?
-            .trim_start();
+        let head = String::from_utf8_lossy(bytes.get(..bytes.len().min(200)).unwrap_or_default())
+            .into_owned();
+        let decl = head.trim_start_matches('\u{feff}');
+        let (decl, _) = decl.split_once("?>")?;
+        let (_, after) = decl.split_once("encoding")?;
+        let rest = after.trim_start().strip_prefix('=')?.trim_start();
         let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-        let rest = &rest[1..];
-        Some(rest[..rest.find(quote)?].to_string())
+        let (label, _) = rest.strip_prefix(quote)?.split_once(quote)?;
+        Some(label.to_string())
     };
     let encoding = from_header
         .or_else(from_xml)

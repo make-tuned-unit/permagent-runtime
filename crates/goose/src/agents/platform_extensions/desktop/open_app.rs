@@ -51,11 +51,10 @@ pub fn parse_app_ref(raw: &str) -> Result<AppRef, String> {
         return Err("The app name contains control characters.".to_string());
     }
     let stem = {
-        let lower = trimmed.to_lowercase();
-        if lower.ends_with(".app") {
-            trimmed[..trimmed.len() - 4].trim_end()
-        } else {
-            trimmed
+        let cut = trimmed.len().checked_sub(4);
+        match cut.and_then(|n| trimmed.get(..n).zip(trimmed.get(n..))) {
+            Some((head, tail)) if tail.eq_ignore_ascii_case(".app") => head.trim_end(),
+            _ => trimmed,
         }
     };
     if stem.is_empty() {
@@ -168,10 +167,10 @@ pub fn bundle_id_of(app: &Path) -> Option<String> {
 
 fn xml_plist_string(xml: &str, key: &str) -> Option<String> {
     let marker = format!("<key>{key}</key>");
-    let rest = &xml[xml.find(&marker)? + marker.len()..];
-    let start = rest.find("<string>")? + "<string>".len();
-    let end = rest[start..].find("</string>")? + start;
-    let value = rest[start..end].trim();
+    let (_, after_key) = xml.split_once(&marker)?;
+    let (_, after_open) = after_key.split_once("<string>")?;
+    let (value, _) = after_open.split_once("</string>")?;
+    let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
 }
 
