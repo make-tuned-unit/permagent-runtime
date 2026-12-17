@@ -657,6 +657,12 @@ pub fn published_route_upper_bound(provider: &str, model: &str) -> Option<Pricin
     if let Some(direct) = published_pricing_upper_bound(provider, model) {
         return Some(direct);
     }
+    // An undeclared custom wrapper or unknown proxy has no billing identity:
+    // it fails closed (the caller falls to the provider worst case). A declared
+    // first-party wrapper already matched the direct path above.
+    if provider.starts_with("custom_") && pricing_provider_identity(provider) == provider {
+        return None;
+    }
     if !resolves_to_haiku_55(provider, model) {
         return None;
     }
@@ -2427,6 +2433,19 @@ mod tests {
     /// Every non-first-party Haiku 5.5 route is bounded at Haiku's own long
     /// tier x1.1 (not the provider worst case), and a small turn stays well
     /// under the default task cap.
+    /// Unknown endpoints fail closed; a declared first-party wrapper still
+    /// prices as Anthropic.
+    #[test]
+    fn undeclared_custom_wrappers_get_no_haiku_route_bound() {
+        assert!(published_route_upper_bound("custom_never_declared", "claude-haiku-5-5").is_none());
+        let live = wrapper_json("anthropic", "https://api.anthropic.com", Some("anthropic"));
+        with_custom_provider_file("custom_anthropic_haiku55", &live, || {
+            let p = published_route_upper_bound("custom_anthropic_haiku55", "claude-haiku-5-5")
+                .expect("declared wrapper prices as Anthropic");
+            close(p.input.unwrap(), 0.50);
+        });
+    }
+
     #[test]
     fn non_anthropic_haiku_routes_get_haikus_own_upper_bound() {
         for (provider, model) in [

@@ -484,7 +484,7 @@ pub fn plan_reservation_bound_for_prompt(
     calculate_bound_for_prompt(
         model_config,
         max_physical_attempts,
-        reservation_pricing_for_model(provider, model, pricing),
+        reservation_pricing_for_model(provider, model, model_config, pricing),
         provenance,
         counted_prompt_tokens,
     )
@@ -567,9 +567,18 @@ fn reservation_pricing(provider: &str, mut pricing: Pricing) -> Pricing {
 /// [`reservation_pricing`] plus the first-party 1-hour cache-write rate: a
 /// direct-Anthropic call may write its cache with the 1-hour TTL, which bills
 /// above the 5-minute rate, so the hold must cover it (the published table,
-/// else 1.6x the 5-minute rate). Other routes are unchanged.
-fn reservation_pricing_for_model(provider: &str, model: &str, pricing: Pricing) -> Pricing {
+/// else 1.6x the 5-minute rate), but only when the 1-hour TTL is configured
+/// (`cache_ttl`); the default is 5 minutes. Other routes are unchanged.
+fn reservation_pricing_for_model(
+    provider: &str,
+    model: &str,
+    model_config: &ModelConfig,
+    pricing: Pricing,
+) -> Pricing {
     let mut pricing = reservation_pricing(provider, pricing);
+    if !crate::providers::formats::anthropic::cache_ttl(model_config).is_extended() {
+        return pricing;
+    }
     if let Some(w5) = pricing.cache_write.filter(|w| w.is_finite() && *w > 0.0) {
         if let Some(w1) = one_hour_write_rate_or_fallback(provider, model, w5) {
             pricing.cache_write = Some(w5.max(w1));
@@ -892,25 +901,39 @@ mod tests {
         }
     }
 
-    /// A direct-Anthropic hold covers 1-hour cache writes: the published
-    /// 1-hour rate, else 1.6x the 5-minute rate; other routes are untouched.
+    /// A direct-Anthropic hold covers 1-hour cache writes only when the
+    /// extended TTL is configured: the published 1-hour rate, else 1.6x the
+    /// 5-minute rate. The default TTL and other routes keep the 5-minute rate.
     #[test]
-    fn direct_anthropic_reservation_covers_one_hour_cache_writes() {
+    fn direct_anthropic_reservation_covers_one_hour_writes_only_when_configured() {
         let five_min = Pricing {
             input: Some(4.0),
             output: Some(20.0),
             cache_read: Some(0.2),
             cache_write: Some(5.0),
         };
+        let cfg = config(Some(100_000), Some(10_000));
+        {
+            let _g = env_lock::lock_env([("CLAUDE_CACHE_TTL", None::<&str>)]);
+            assert_eq!(
+                reservation_pricing_for_model("anthropic", "claude-opus-5-5", &cfg, five_min)
+                    .cache_write,
+                Some(5.0)
+            );
+        }
+        let _g = env_lock::lock_env([("CLAUDE_CACHE_TTL", Some("1h"))]);
         assert_eq!(
-            reservation_pricing_for_model("anthropic", "claude-opus-5-5", five_min).cache_write,
+            reservation_pricing_for_model("anthropic", "claude-opus-5-5", &cfg, five_min)
+                .cache_write,
             Some(8.0)
         );
         let fallback =
-            reservation_pricing_for_model("anthropic", "claude-zz-future-9", five_min).cache_write;
+            reservation_pricing_for_model("anthropic", "claude-zz-future-9", &cfg, five_min)
+                .cache_write;
         assert!((fallback.unwrap() - 8.0).abs() < 1e-9);
         assert_eq!(
-            reservation_pricing_for_model("openrouter", "claude-opus-5-5", five_min).cache_write,
+            reservation_pricing_for_model("openrouter", "claude-opus-5-5", &cfg, five_min)
+                .cache_write,
             Some(5.0)
         );
     }

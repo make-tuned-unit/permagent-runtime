@@ -194,11 +194,13 @@ impl SpendMeter {
     pub fn settle(&self, hold: Hold, usage: &Usage) -> f64 {
         let has_usage = usage.input_tokens.is_some() || usage.output_tokens.is_some();
         let mut exact_price = false;
+        let mut settled_estimated = false;
         let cost = if has_usage {
             let published = maybe_get_pricing(&hold.provider, &hold.model);
             match exact_settlement(&hold.provider, &hold.model, usage, published.as_ref()) {
                 Some(settled) => {
                     exact_price = !settled.estimated;
+                    settled_estimated = settled.estimated;
                     settled.breakdown.total_cost
                 }
                 None => cost_of(usage, &hold.rate.pricing).unwrap_or(hold.usd),
@@ -218,7 +220,7 @@ impl SpendMeter {
             cost_usd: cost,
             held_usd: hold.usd,
             status: if has_usage { "ok" } else { "failed" }.to_string(),
-            estimated_price: !hold.rate.exact && !exact_price,
+            estimated_price: settled_estimated || (!hold.rate.exact && !exact_price),
         });
         cost
     }
