@@ -335,6 +335,16 @@ pub(crate) fn wake(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_apns_key_loader_accepts_an_ec_pem_and_refuses_anything_else() {
+        let pem = rcgen::KeyPair::generate().unwrap().serialize_pem();
+        EncodingKey::from_ec_pem(pem.as_bytes()).expect("a real EC key loads");
+        assert!(EncodingKey::from_ec_pem(b"not a key").is_err());
+        let truncated = &pem.as_bytes()[..pem.len() / 2];
+        assert!(EncodingKey::from_ec_pem(truncated).is_err());
+    }
+
     #[test]
     fn push_contains_only_the_generic_alert_and_the_enrolled_apple_destination() {
         let pem = rcgen::KeyPair::generate().unwrap().serialize_pem();

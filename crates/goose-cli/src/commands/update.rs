@@ -418,8 +418,15 @@ fn extract_zip_with_limits(data: &[u8], dest: &Path, limits: ZipLimits) -> Resul
         if entry.encrypted() {
             bail!("Zip entry is encrypted: {name}");
         }
-        if entry.enclosed_name().is_none() {
+        // Judge duplicates by where the entry would land, not by its raw
+        // name: `A.txt` and `a.txt` are one file on a case-insensitive
+        // volume, and `d/./x` and `d/x` are one path.
+        let Some(enclosed) = entry.enclosed_name() else {
             bail!("Zip entry has unsafe path: {name}");
+        };
+        let landing = enclosed.to_string_lossy().to_lowercase();
+        if !seen.insert(landing.trim_end_matches('/').to_string()) {
+            bail!("Zip archive has a duplicate entry: {name}");
         }
         if entry.size() > limits.entry_bytes {
             bail!(
@@ -427,10 +434,6 @@ fn extract_zip_with_limits(data: &[u8], dest: &Path, limits: ZipLimits) -> Resul
                 entry.size(),
                 limits.entry_bytes
             );
-        }
-        let normalized = name.replace('\\', "/");
-        if !seen.insert(normalized.trim_end_matches('/').to_string()) {
-            bail!("Zip archive has a duplicate entry: {name}");
         }
     }
 
@@ -1103,6 +1106,22 @@ mod tests {
         let data = stored_zip(&[("a", vec![1u8; 800]), ("b", vec![2u8; 800])]);
         let err = extract_zip_with_limits(&data, &dest, small_zip_limits()).unwrap_err();
         assert!(format!("{err:#}").contains("exceeds the"), "{err:#}");
+    }
+
+    #[test]
+    fn test_extract_zip_refuses_entries_that_land_on_the_same_path() {
+        for (first, second) in [("A.txt", "a.txt"), ("d/x", "d/./x"), ("Dir/x", "dir/X")] {
+            let tmp = tempdir().unwrap();
+            let dest = tmp.path().join("dest");
+            fs::create_dir_all(&dest).unwrap();
+            let data = stored_zip(&[(first, b"one".to_vec()), (second, b"two".to_vec())]);
+            let err = extract_zip(&data, &dest).unwrap_err();
+            assert!(
+                err.to_string().contains("duplicate"),
+                "{first} / {second}: {err:#}"
+            );
+            assert!(fs::read_dir(&dest).unwrap().next().is_none());
+        }
     }
 
     #[test]
