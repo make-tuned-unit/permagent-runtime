@@ -185,7 +185,8 @@ async fn voice_provider_cache() -> &'static tokio::sync::Mutex<Option<CachedVoic
 /// emits a disable-thinking field for a non-Claude model
 /// (`formats::anthropic::thinking_type` returns `Disabled` and writes nothing),
 /// MiniMax documents that it ignores `thinking: {"type": "disabled"}`, and Claude
-/// only thinks when asked. So the `reasoning` flag stays whatever the canonical
+/// thinks only when asked (the exception is Sonnet 5.5, which thinks when the
+/// field is omitted; `with_voice_latency_params` switches that off). So the `reasoning` flag stays whatever the canonical
 /// table says the chosen model actually does — the request log then tells the
 /// truth about it. The way to stop a voice turn thinking is to configure a model
 /// that does not think; see `docs/research/VOICE_MODEL_BENCH_2026-08-25.md`.
@@ -203,7 +204,9 @@ fn voice_model_config(
         return None;
     }
     match permagent::model::ModelConfig::new(&route.model) {
-        Ok(config) => Some(config.with_canonical_limits(&route.provider)),
+        Ok(config) => Some(with_voice_latency_params(
+            config.with_canonical_limits(&route.provider),
+        )),
         Err(e) => {
             tracing::warn!(
                 target: "permagentd::voice",
@@ -215,6 +218,60 @@ fn voice_model_config(
             None
         }
     }
+}
+
+/// A spoken turn cannot wait for hidden reasoning. Claude Sonnet 5.5 thinks
+/// adaptively whenever a request omits `thinking` (live 2026-12-17: first token
+/// 3.3 to 8.5 s after the request), rejects `{"type":"disabled"}`, and turns
+/// thinking off only through `{"type":"between_tools"}`. Effort stays `medium`:
+/// the voice turn still routes tools, and `low` is for plain chat. Other models
+/// keep their own defaults; this touches only the voice provider's config, never
+/// the chat route's.
+fn with_voice_latency_params(
+    mut config: permagent::model::ModelConfig,
+) -> permagent::model::ModelConfig {
+    if permagent::providers::formats::anthropic::is_sonnet_5_5(&config.model_name) {
+        let params = config.request_params.get_or_insert_with(Default::default);
+        params.insert(
+            "thinking_type".to_string(),
+            serde_json::json!("between_tools"),
+        );
+        params.insert(
+            "effort".to_string(),
+            serde_json::json!(voice_effort_from(
+                permagent::config::Config::global()
+                    .get_param::<String>(VOICE_EFFORT_KEY)
+                    .ok()
+                    .as_deref()
+            )),
+        );
+    }
+    config
+}
+
+/// Config key for the voice turn's effort (`low`, `medium` or `high`).
+const VOICE_EFFORT_KEY: &str = "voice_effort";
+
+/// The effort for a voice turn: `medium` unless the owner set `low` or `high`.
+/// `max` and anything unrecognized fall back, because thinking-off (`between_tools`)
+/// is refused above `high`.
+fn voice_effort_from(value: Option<&str>) -> &'static str {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("low") => "low",
+        Some("high") => "high",
+        _ => "medium",
+    }
+}
+
+/// `(thinking type, effort)` as the request will carry them, for the timing line.
+fn thinking_and_effort(config: &permagent::model::ModelConfig) -> (String, String) {
+    use permagent::providers::formats::anthropic::{thinking_effort, thinking_type, ThinkingType};
+    let thinking = thinking_type(config);
+    let effort = match thinking {
+        ThinkingType::Adaptive | ThinkingType::BetweenTools => thinking_effort(config).to_string(),
+        _ => "n/a".to_string(),
+    };
+    (thinking.to_string(), effort)
 }
 
 async fn apply_voice_model(
@@ -7904,6 +7961,35 @@ mod tests {
             config.context_limit.is_some_and(|limit| limit > 0),
             "canonical limits must be applied so the voice turn does not overflow"
         );
+    }
+
+    #[test]
+    fn the_voice_effort_key_defaults_to_medium_and_accepts_low_and_high() {
+        assert_eq!(voice_effort_from(None), "medium");
+        assert_eq!(voice_effort_from(Some("low")), "low");
+        assert_eq!(voice_effort_from(Some(" HIGH ")), "high");
+        assert_eq!(voice_effort_from(Some("max")), "medium");
+        assert_eq!(voice_effort_from(Some("fast")), "medium");
+    }
+
+    #[test]
+    fn a_sonnet_55_voice_turn_has_thinking_off_and_other_models_keep_theirs() {
+        let route = permagent::config::VoiceModel {
+            provider: "anthropic".to_string(),
+            model: "claude-sonnet-5-5".to_string(),
+        };
+        let config = voice_model_config(&route).expect("sonnet builds");
+        let params = config.request_params.expect("voice sets request params");
+        assert_eq!(params["thinking_type"], serde_json::json!("between_tools"));
+        assert_eq!(params["effort"], serde_json::json!("medium"));
+
+        let other = with_voice_latency_params(
+            permagent::model::ModelConfig::new("claude-opus-5-5").expect("config"),
+        );
+        assert!(other
+            .request_params
+            .as_ref()
+            .is_none_or(|p| !p.contains_key("thinking_type")));
     }
 
     /// Turning it off is the way back to one model for everything.

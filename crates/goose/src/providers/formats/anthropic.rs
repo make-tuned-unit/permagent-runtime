@@ -39,7 +39,7 @@ macro_rules! string_enum {
     }
 }
 
-string_enum!(ThinkingType { Adaptive => "adaptive", Enabled => "enabled", Disabled => "disabled" });
+string_enum!(ThinkingType { Adaptive => "adaptive", Enabled => "enabled", Disabled => "disabled", BetweenTools => "between_tools" });
 string_enum!(ThinkingEffort { Low => "low", Medium => "medium", High => "high", Max => "max" });
 
 // Haiku 5.5 is a fixed model ID; vendor prefixes are supported without
@@ -54,6 +54,17 @@ pub fn is_haiku_5_5(model_name: &str) -> bool {
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
     let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
     matches!(bare, "claude-haiku-5-5" | "claude-haiku-5.5")
+}
+
+/// Exact Claude Sonnet 5.5 identity, with the vendor prefixes the other
+/// identity checks accept. Sonnet 5.5 thinks (adaptively) when the request omits
+/// `thinking`, rejects `{"type":"disabled"}` with a 400, and turns thinking off
+/// only through `{"type":"between_tools"}`.
+pub fn is_sonnet_5_5(model_name: &str) -> bool {
+    let lower = model_name.to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
+    matches!(bare, "claude-sonnet-5-5" | "claude-sonnet-5.5")
 }
 
 pub fn supports_adaptive_thinking(model_name: &str) -> bool {
@@ -86,6 +97,14 @@ pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
                 model_config.model_name
             );
             return ThinkingType::Adaptive;
+        }
+        if tt == ThinkingType::BetweenTools {
+            // Only Sonnet 5.5 knows this mode; anywhere else it is a 400.
+            return if is_sonnet_5_5(&model_config.model_name) {
+                ThinkingType::BetweenTools
+            } else {
+                ThinkingType::Disabled
+            };
         }
         if tt == ThinkingType::Adaptive && !is_adaptive_model {
             tracing::warn!(
@@ -899,6 +918,22 @@ fn apply_thinking_config(payload: &mut Value, model_config: &ModelConfig, max_to
                 }),
             );
         }
+        ThinkingType::BetweenTools => {
+            // Sonnet 5.5's thinking-off switch (a voice turn cannot wait for
+            // hidden reasoning). It takes no other field and is accepted only at
+            // effort `high` or below, so the effort is clamped to `medium` when
+            // the config asks for more. `max_tokens` is untouched: nothing here
+            // needs room for a thinking budget.
+            obj.insert("thinking".to_string(), json!({"type": "between_tools"}));
+            let effort = match thinking_effort(model_config) {
+                ThinkingEffort::Max => ThinkingEffort::Medium,
+                other => other,
+            };
+            obj.insert(
+                "output_config".to_string(),
+                json!({"effort": effort.to_string()}),
+            );
+        }
         ThinkingType::Disabled => {
             // Omission enables adaptive thinking on Haiku 5.5. Honour explicit
             // opt-out rather than silently turning it back on server-side.
@@ -1702,6 +1737,43 @@ mod tests {
         assert_eq!(usage.cache_read_input_tokens, Some(5000));
         assert_eq!(usage.cache_write_input_tokens, Some(10000));
 
+        Ok(())
+    }
+
+    #[test]
+    fn sonnet_55_voice_turn_turns_thinking_off_with_between_tools() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let messages = [Message::user().with_text("Hello")];
+        let mut params = std::collections::HashMap::new();
+        params.insert("thinking_type".to_string(), json!("between_tools"));
+        params.insert("effort".to_string(), json!("medium"));
+        let mut config = cfg("claude-sonnet-5-5");
+        config.request_params = Some(params.clone());
+        let payload = create_request(&config, "system", &messages, &[])?;
+        // The one field Sonnet 5.5 accepts to switch thinking off: `disabled` is a 400.
+        assert_eq!(payload["thinking"], json!({"type":"between_tools"}));
+        assert_eq!(payload["output_config"], json!({"effort":"medium"}));
+
+        // `between_tools` is refused above `high`, so `max` is clamped.
+        params.insert("effort".to_string(), json!("max"));
+        config.request_params = Some(params.clone());
+        let clamped = create_request(&config, "system", &messages, &[])?;
+        assert_eq!(clamped["output_config"], json!({"effort":"medium"}));
+
+        // Any other model would 400 on it, so it falls back to omission.
+        config.model_name = "claude-opus-5-5".to_string();
+        let other = create_request(&config, "system", &messages, &[])?;
+        assert!(other.get("thinking").is_none());
+
+        // Chat (no request param) is unchanged: Sonnet 5.5 sends no `thinking`.
+        let chat = create_request(&cfg("claude-sonnet-5-5"), "system", &messages, &[])?;
+        assert!(chat.get("thinking").is_none());
+        assert!(is_sonnet_5_5("anthropic.claude-sonnet-5-5"));
+        assert!(!is_sonnet_5_5("claude-sonnet-5"));
         Ok(())
     }
 
