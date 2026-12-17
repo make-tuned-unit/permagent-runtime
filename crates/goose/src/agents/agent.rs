@@ -3759,21 +3759,32 @@ impl Agent {
     ///
     /// Nothing is stored: not in the session, not in the cost ledger's turn
     /// rows. The caller (voice) gates and logs it.
-    pub async fn prewarm_prompt_cache(&self, session_id: &str) -> Result<Option<Usage>> {
-        let provider = self.provider().await?;
-        // A prewarm is a chargeable call: it waits for a healthy budget. A
-        // snapshot that cannot be read denies it (fail closed, like the gate).
+    /// Whether the budget lets an optional prewarm spend money now. It looks at
+    /// the dollar band only (unpriced calls are already billed at their worst
+    /// case inside those dollars, so one estimated row in history does not
+    /// close it for good), and a session with no budget task yet is simply
+    /// "not now", not an error. A snapshot that cannot be read denies it.
+    pub async fn prewarm_gate_open(&self, session_id: &str) -> Result<bool> {
+        use crate::agents::platform_extensions::orchestrator::{
+            spend_snapshot, SpendSnapshotError,
+        };
         let pool = self.config.session_manager.pool_clone().await?;
-        let snapshot =
-            crate::agents::platform_extensions::orchestrator::spend_snapshot(&pool, session_id)
-                .await?;
-        let verdict = crate::cost_router::budget::budget_verdict_with_unpriced(
+        let snapshot = match spend_snapshot(&pool, session_id).await {
+            Ok(snapshot) => snapshot,
+            Err(SpendSnapshotError::MissingTaskIdentity(_)) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let verdict = crate::cost_router::budget::budget_verdict(
             snapshot.task_spent_usd,
             snapshot.session_spent_usd,
-            snapshot.unpriced_calls,
             &crate::cost_router::budget::load_budget_config(),
         );
-        if !crate::cost_router::budget::prewarm_allowed(&verdict) {
+        Ok(crate::cost_router::budget::prewarm_allowed(&verdict))
+    }
+
+    pub async fn prewarm_prompt_cache(&self, session_id: &str) -> Result<Option<Usage>> {
+        let provider = self.provider().await?;
+        if !self.prewarm_gate_open(session_id).await? {
             return Ok(None);
         }
         let session = self
@@ -11821,6 +11832,32 @@ mod tool_inspection_history_tests {
             assess_tool_call(&reconstruct_window(&history), "get_person", &args),
             LoopAction::Nudge(Signal::RepeatedCall),
             "the existing second-identical-call nudge remains active"
+        );
+    }
+}
+
+#[cfg(test)]
+mod prewarm_wiring_tests {
+    /// The prewarm must go through the spend gate: losing the call would turn an
+    /// optional, budgeted request into an unconditional one.
+    #[test]
+    fn the_prewarm_gate_checks_the_budget_band_and_the_prewarm_checks_the_gate() {
+        let source = include_str!("agent.rs");
+        let end = source
+            .find(concat!("#[cfg(test)]", "\nmod prewarm_wiring_tests"))
+            .unwrap();
+        let production = &source[..end];
+        assert_eq!(
+            production
+                .matches(concat!("prewarm_", "allowed(&verdict)"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            production
+                .matches(concat!("self.prewarm_gate_", "open(session_id)"))
+                .count(),
+            1
         );
     }
 }

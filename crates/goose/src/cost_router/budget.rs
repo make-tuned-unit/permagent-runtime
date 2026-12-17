@@ -700,6 +700,17 @@ mod prewarm_gate_tests {
             0.0, 0.0, 1, &cfg
         )));
     }
+
+    /// The agent's gate uses the dollar band alone: unpriced calls are already
+    /// billed at their worst case inside those dollars, so one estimated row in
+    /// history must not close the gate for good.
+    #[test]
+    fn estimated_history_alone_does_not_close_the_prewarm_gate() {
+        let cfg = BudgetConfig::default();
+        let verdict = budget_verdict(0.05, 0.05, &cfg);
+        assert_eq!(verdict.unpriced_calls, 0);
+        assert!(prewarm_allowed(&verdict));
+    }
 }
 
 #[cfg(test)]
