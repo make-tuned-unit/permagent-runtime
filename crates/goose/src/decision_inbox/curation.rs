@@ -29,8 +29,10 @@ pub const AWAITING_PERSON_SCORE: f64 = 2.0;
 /// How long after it opens a tool or session approval counts as "live": the
 /// agent turn that asked is parked on it and the owner is looking at a chat
 /// card. Past this the approval ranks like any other item (it can still be
-/// found by id through `?all=1`).
-pub const LIVE_APPROVAL_WINDOW_MINUTES: i64 = 30;
+/// found by id through `?all=1`). There is no pool-level signal for "a turn is
+/// still parked on this", so the window is kept short (10 minutes) to limit how
+/// long a stale approval can sit at the top.
+pub const LIVE_APPROVAL_WINDOW_MINUTES: i64 = 10;
 
 /// Priority of the goal/card a decision is blocking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

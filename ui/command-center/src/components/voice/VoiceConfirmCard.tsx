@@ -5,7 +5,7 @@
  * over the World beside the avatar, or over the chat-pane Orb.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { api } from '../../lib/api';
+import { api, type VoiceConfirmResult } from '../../lib/api';
 import {
   applyVoiceConfirmEvent,
   dismissVoiceConfirm,
@@ -24,15 +24,35 @@ export function secondsLeft(expiresAtMs: number, nowMs: number): number {
   return Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000));
 }
 
-function ConfirmRow({ card, now }: { card: VoiceConfirm; now: number }) {
+/** A tap's failure is shown on its own after the card is gone, so it is never lost. */
+export interface ConfirmNotice { id: string; summary: string; detail: string }
+
+/** Why a tapped, approved call did not do its job, in words for the owner; null when it did. */
+export function failureOf(res: VoiceConfirmResult): string | null {
+  if (res.outcome !== 'approved') return null;
+  if (res.is_error || res.ran === false) return (res.detail ?? '').trim().slice(0, 400) || 'That did not run.';
+  return null;
+}
+
+/** The delay before Confirm can be tapped, as on the chat approval card. */
+export const ARM_DELAY_MS = 500;
+
+function ConfirmRow({ card, now, onNotice }: { card: VoiceConfirm; now: number; onNotice: (n: ConfirmNotice) => void }) {
   const { colors } = useTheme();
   // C10: the configured agent name, not a hard-coded persona.
   const agentName = useCommandCenter(s => s.agentName);
   const [failure, setFailure] = useState<string | null>(null);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setArmed(true), ARM_DELAY_MS);
+    return () => clearTimeout(t);
+  }, []);
   const resolve = async (decision: 'approve' | 'deny') => {
     setFailure(null);
     try {
-      await api.resolveVoiceConfirm(card.confirmId, card.sessionId, decision);
+      const res = await api.resolveVoiceConfirm(card.confirmId, card.sessionId, decision);
+      const why = res ? failureOf(res) : null;
+      if (why) onNotice({ id: card.confirmId, summary: card.summary, detail: why });
       dismissVoiceConfirm(card.confirmId);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -64,13 +84,19 @@ function ConfirmRow({ card, now }: { card: VoiceConfirm; now: number }) {
       <div style={{ ...type.label, color: colors.textMuted }}>{agentName} is waiting for your tap</div>
       <div style={{ ...type.body }}>{card.summary}</div>
       {card.argsPreview && (
-        <div style={{ ...type.caption, color: colors.textMuted, fontFamily: font.mono, wordBreak: 'break-word' }}>
-          {card.argsPreview.slice(0, 240)}
+        <div
+          data-testid="voice-confirm-preview"
+          style={{
+            ...type.caption, color: colors.textMuted, fontFamily: font.mono, wordBreak: 'break-word',
+            whiteSpace: 'pre-wrap', maxHeight: 180, overflowY: 'auto',
+          }}
+        >
+          {card.argsPreview}
         </div>
       )}
       {failure && <div role="alert" style={{ ...type.caption, color: colors.danger }}>{failure}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-        <Button colors={colors} variant="primary" size="regular" onClick={() => resolve('approve')}>Confirm</Button>
+        <Button colors={colors} variant="primary" size="regular" disabled={!armed} onClick={() => resolve('approve')}>Confirm</Button>
         <Button colors={colors} variant="ghost" size="regular" onClick={() => resolve('deny')}>Cancel</Button>
         <span style={{ ...type.caption, color: colors.textMuted, marginLeft: 'auto' }} aria-live="off">
           {secondsLeft(card.expiresAtMs, now)}s
@@ -83,6 +109,9 @@ function ConfirmRow({ card, now }: { card: VoiceConfirm; now: number }) {
 export function VoiceConfirmCard() {
   const cards = useSyncExternalStore(subscribeVoiceConfirms, getVoiceConfirms, getVoiceConfirms);
   const [now, setNow] = useState(() => Date.now());
+  const [notices, setNotices] = useState<ConfirmNotice[]>([]);
+  const addNotice = (n: ConfirmNotice) => setNotices(prev => [...prev.filter(p => p.id !== n.id), n]);
+  const { colors } = useTheme();
 
   useEffect(() => subscribeWorldEvents(evt => {
     if (evt.replayed) return;
@@ -99,7 +128,7 @@ export function VoiceConfirmCard() {
     return () => clearInterval(id);
   }, [cards.length]);
 
-  if (cards.length === 0) return null;
+  if (cards.length === 0 && notices.length === 0) return null;
   return (
     <div
       style={{
@@ -114,7 +143,27 @@ export function VoiceConfirmCard() {
         pointerEvents: 'none',
       }}
     >
-      {cards.map(c => <ConfirmRow key={c.confirmId} card={c} now={now} />)}
+      {notices.map(n => (
+        <div
+          key={n.id}
+          role="alert"
+          data-testid="voice-confirm-failure"
+          style={{
+            pointerEvents: 'auto', maxWidth: 360, padding: space.xxl, borderRadius: radius.lg,
+            background: colors.surface, border: `1px solid ${colors.border}`, color: colors.text,
+            fontFamily: font.body, display: 'flex', flexDirection: 'column', gap: space.md,
+          }}
+        >
+          <div style={{ ...type.body }}>{n.summary}</div>
+          <div style={{ ...type.caption, color: colors.danger, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+            Did not go through: {n.detail}
+          </div>
+          <div>
+            <Button colors={colors} variant="ghost" size="regular" onClick={() => setNotices(prev => prev.filter(p => p.id !== n.id))}>Close</Button>
+          </div>
+        </div>
+      ))}
+      {cards.map(c => <ConfirmRow key={c.confirmId} card={c} now={now} onNotice={addNotice} />)}
     </div>
   );
 }

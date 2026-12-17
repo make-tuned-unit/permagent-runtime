@@ -234,6 +234,17 @@ impl McpClientTrait for PronunciationClient {
         };
         match name {
             "save_pronunciation" => {
+                // Only the two documented keys: the confirm card shows exactly
+                // these, so nothing else may ride along on an approved call.
+                if let Some(extra) = arguments.as_ref().and_then(|a| {
+                    a.keys()
+                        .find(|k| !matches!(k.as_str(), "word" | "sounds_like"))
+                }) {
+                    return Ok(CallToolResult::error(vec![Content::text(format!(
+                        "NOT SAVED: unknown argument '{}'. Use only word and sounds_like.",
+                        extra.chars().take(40).collect::<String>()
+                    ))]));
+                }
                 match self.handle_save(&arg("word"), &arg("sounds_like")).await {
                     Ok(content) => Ok(CallToolResult::success(content)),
                     Err(e) => Ok(CallToolResult::error(vec![Content::text(e)])),

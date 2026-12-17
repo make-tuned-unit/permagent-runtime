@@ -97,6 +97,24 @@ pub fn current() -> Option<PronunciationLexicon> {
     })
 }
 
+/// Longest word, longest respelling, and most entries the lexicon accepts. A
+/// spoken request saves one short word at a time; anything bigger is not one.
+pub const MAX_WORD_CHARS: usize = 64;
+pub const MAX_RESPELLING_CHARS: usize = 120;
+pub const MAX_ENTRIES: usize = 500;
+
+fn check_sizes(word: &str, sounds_like: &str) -> Result<(), String> {
+    if word.chars().count() > MAX_WORD_CHARS {
+        return Err(format!("word is longer than {MAX_WORD_CHARS} characters"));
+    }
+    if sounds_like.chars().count() > MAX_RESPELLING_CHARS {
+        return Err(format!(
+            "sounds_like is longer than {MAX_RESPELLING_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
 /// Upsert a pronunciation and persist. Returns the total entry count.
 pub fn save(word: &str, entry: PronunciationEntry) -> Result<usize, String> {
     let word = word.trim().to_lowercase();
@@ -106,12 +124,18 @@ pub fn save(word: &str, entry: PronunciationEntry) -> Result<usize, String> {
     if entry.ipa.trim().is_empty() {
         return Err("ipa must not be empty".to_string());
     }
+    check_sizes(&word, &entry.sounds_like)?;
     // Mutate under the write guard, but do the file I/O OUTSIDE it: holding
     // the guard across `persist` meant a slow disk stalled every synthesis
     // call, and a panic during I/O poisoned the lock for the process lifetime.
     let count = {
         let mut cache = CACHE.write().unwrap_or_else(PoisonError::into_inner);
         let entries = cache.get_or_insert_with(load_from_disk);
+        if !entries.contains_key(&word) && entries.len() >= MAX_ENTRIES {
+            return Err(format!(
+                "the pronunciation list is full ({MAX_ENTRIES} words); remove one first"
+            ));
+        }
         entries.insert(word, entry);
         entries.len()
     };
@@ -158,6 +182,18 @@ fn persist(entries: &HashMap<String, PronunciationEntry>) -> Result<(), String> 
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    #[test]
+    fn oversized_words_and_respellings_are_refused() {
+        assert!(check_sizes("leads", "leeds").is_ok());
+        assert!(check_sizes(&"w".repeat(MAX_WORD_CHARS + 1), "x").is_err());
+        assert!(check_sizes("w", &"s".repeat(MAX_RESPELLING_CHARS + 1)).is_err());
+        assert!(check_sizes(
+            &"w".repeat(MAX_WORD_CHARS),
+            &"s".repeat(MAX_RESPELLING_CHARS)
+        )
+        .is_ok());
+    }
 
     /// Round-trip through the public API: save → current() carries the IPA,
     /// case-insensitively; remove → gone. (Uses the real store path — entries
