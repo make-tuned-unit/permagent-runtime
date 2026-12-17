@@ -240,6 +240,10 @@ where
             }
         },
     )
+    // The event parser polls its byte stream again after flushing a partial
+    // event at the end; `unfold` panics if polled after it has ended, `fuse`
+    // keeps answering "ended".
+    .fuse()
 }
 
 /// Read up to `limit` bytes of a body and stop. Never fails: a transport error
