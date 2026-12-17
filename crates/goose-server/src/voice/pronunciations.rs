@@ -155,110 +155,56 @@ const fn noun_plural(ipa: &'static str) -> Sense {
 /// (verb); the IPA below carries that stress so Kokoro says it the right way.
 const HETERONYMS: &[(&str, &[Sense])] = &[
     // ── "use": noun /juːs/, verb /juːz/ ──
-    ("use", &[verb("jˈuːz"), noun("jˈuːs")]),
-    ("uses", &[verb3("jˈuːzɪz"), noun_plural("jˈuːsɪz")]),
+    ("use", &[verb("jˈuːz")]),
+    ("uses", &[verb3("jˈuːzɪz")]),
     // ── "close": verb /kləʊz/, adjective/adverb /kləʊs/ ──
-    (
-        "close",
-        &[
-            verb("klˈəʊz"),
-            sense(
-                "klˈəʊs",
-                &[
-                    "very", "so", "too", "quite", "pretty", "fairly", "really", "how",
-                ],
-                &[
-                    "to",
-                    "enough",
-                    "call",
-                    "calls",
-                    "race",
-                    "friend",
-                    "friends",
-                    "relationship",
-                ],
-            ),
-        ],
-    ),
+    ("close", &[verb("klˈəʊz")]),
     // ── "record": noun /ˈrɛkɔːd/, verb /rɪˈkɔːd/ ──
-    ("record", &[verb("ɹɪkˈɔːd"), noun("ɹˈɛkɔːd")]),
-    ("records", &[verb3("ɹɪkˈɔːdz"), noun_plural("ɹˈɛkɔːdz")]),
+    ("record", &[verb("ɹɪkˈɔːd")]),
+    ("records", &[verb3("ɹɪkˈɔːdz")]),
     // ── "present": noun/adjective /ˈprɛzənt/, verb /prɪˈzɛnt/ ──
-    ("present", &[verb("pɹɪzˈɛnt"), noun("pɹˈɛzənt")]),
-    ("presents", &[verb3("pɹɪzˈɛnts"), noun_plural("pɹˈɛzənts")]),
+    ("present", &[verb("pɹɪzˈɛnt")]),
+    ("presents", &[verb3("pɹɪzˈɛnts")]),
     // ── "object": noun /ˈɒbdʒɛkt/, verb /əbˈdʒɛkt/ ──
     (
         "object",
-        &[
-            sense(
-                "əbdʒˈɛkt",
-                &[
-                    "to", "will", "would", "can", "i", "we", "they", "you", "not",
-                ],
-                &[],
-            ),
-            noun("ˈɒbdʒɛkt"),
-        ],
+        &[sense(
+            "əbdʒˈɛkt",
+            &[
+                "to", "will", "would", "can", "i", "we", "they", "you", "not",
+            ],
+            &[],
+        )],
     ),
-    ("objects", &[verb3("əbdʒˈɛkts"), noun_plural("ˈɒbdʒɛkts")]),
+    ("objects", &[verb3("əbdʒˈɛkts")]),
     // ── "project": noun /ˈprɒdʒɛkt/, verb /prəˈdʒɛkt/ ──
-    (
-        "project",
-        &[sense("pɹədʒˈɛkt", VERB_PREV, &[]), noun("pɹˈɒdʒɛkt")],
-    ),
-    (
-        "projects",
-        &[verb3("pɹədʒˈɛkts"), noun_plural("pɹˈɒdʒɛkts")],
-    ),
+    ("project", &[sense("pɹədʒˈɛkt", VERB_PREV, &[])]),
+    ("projects", &[verb3("pɹədʒˈɛkts")]),
     // ── "increase" / "decrease" ──
-    ("increase", &[verb("ɪnkɹˈiːs"), noun("ˈɪŋkɹiːs")]),
-    (
-        "increases",
-        &[verb3("ɪnkɹˈiːsɪz"), noun_plural("ˈɪŋkɹiːsɪz")],
-    ),
-    ("decrease", &[verb("dɪkɹˈiːs"), noun("dˈiːkɹiːs")]),
-    (
-        "decreases",
-        &[verb3("dɪkɹˈiːsɪz"), noun_plural("dˈiːkɹiːsɪz")],
-    ),
+    ("increase", &[verb("ɪnkɹˈiːs")]),
+    ("increases", &[verb3("ɪnkɹˈiːsɪz")]),
+    ("decrease", &[verb("dɪkɹˈiːs")]),
+    ("decreases", &[verb3("dɪkɹˈiːsɪz")]),
     // ── other stress-shifting pairs ──
-    (
-        "contract",
-        &[sense("kəntɹˈakt", VERB_PREV, &[]), noun("kˈɒntɹakt")],
-    ),
-    (
-        "progress",
-        &[sense("pɹəɡɹˈɛs", VERB_PREV, &[]), noun("pɹˈəʊɡɹɛs")],
-    ),
-    (
-        "permit",
-        &[sense("pəmˈɪt", VERB_PREV, &[]), noun("pˈɜːmɪt")],
-    ),
-    (
-        "conduct",
-        &[sense("kəndˈʌkt", VERB_PREV, &[]), noun("kˈɒndʌkt")],
-    ),
-    (
-        "subject",
-        &[sense("səbdʒˈɛkt", VERB_PREV, &[]), noun("sˈʌbdʒɛkt")],
-    ),
-    ("import", &[verb("ɪmpˈɔːt"), noun("ˈɪmpɔːt")]),
-    ("export", &[verb("ɛkspˈɔːt"), noun("ˈɛkspɔːt")]),
-    ("transfer", &[verb("tɹɑːnsfˈɜː"), noun("tɹˈɑːnsfɜː")]),
-    ("upgrade", &[verb("ʌpɡɹˈeɪd"), noun("ˈʌpɡɹeɪd")]),
-    ("update", &[verb("ʌpdˈeɪt"), noun("ˈʌpdeɪt")]),
-    ("reject", &[verb("ɹɪdʒˈɛkt"), noun("ɹˈiːdʒɛkt")]),
-    ("refund", &[verb("ɹɪfˈʌnd"), noun("ɹˈiːfʌnd")]),
-    (
-        "survey",
-        &[sense("səvˈeɪ", VERB_PREV, &[]), noun("sˈɜːveɪ")],
-    ),
+    ("contract", &[sense("kəntɹˈakt", VERB_PREV, &[])]),
+    ("progress", &[sense("pɹəɡɹˈɛs", VERB_PREV, &[])]),
+    ("permit", &[sense("pəmˈɪt", VERB_PREV, &[])]),
+    ("conduct", &[sense("kəndˈʌkt", VERB_PREV, &[])]),
+    ("subject", &[sense("səbdʒˈɛkt", VERB_PREV, &[])]),
+    ("import", &[noun("ˈɪmpɔːt")]),
+    ("export", &[verb("ɛkspˈɔːt")]),
+    ("transfer", &[verb("tɹɑːnsfˈɜː")]),
+    ("upgrade", &[verb("ʌpɡɹˈeɪd")]),
+    ("update", &[verb("ʌpdˈeɪt")]),
+    ("reject", &[noun("ɹˈiːdʒɛkt")]),
+    ("refund", &[noun("ɹˈiːfʌnd")]),
+    ("survey", &[sense("səvˈeɪ", VERB_PREV, &[])]),
     // ── verb "-ate" vs noun/adjective "-ət" ──
-    ("separate", &[verb("sˈɛpəɹˌeɪt"), noun("sˈɛpəɹət")]),
-    ("estimate", &[verb("ˈɛstɪmˌeɪt"), noun("ˈɛstɪmət")]),
-    ("duplicate", &[verb("djˈuːplɪkˌeɪt"), noun("djˈuːplɪkət")]),
-    ("aggregate", &[verb("ˈaɡɹɪɡˌeɪt"), noun("ˈaɡɹɪɡət")]),
-    ("delegate", &[verb("dˈɛlɪɡˌeɪt"), noun("dˈɛlɪɡət")]),
+    ("separate", &[verb("sˈɛpəɹˌeɪt")]),
+    ("estimate", &[noun("ˈɛstɪmət")]),
+    ("duplicate", &[noun("djˈuːplɪkət")]),
+    ("aggregate", &[noun("ˈaɡɹɪɡət")]),
+    ("delegate", &[noun("dˈɛlɪɡət")]),
     // ── "read": past tense /rɛd/ (misaki always says /riːd/) ──
     (
         "read",
@@ -754,19 +700,19 @@ mod tests {
     #[test]
     fn verbs_and_nouns_are_told_apart_by_the_neighbours() {
         assert_eq!(at("you can use it", "use"), Some("jˈuːz"));
-        assert_eq!(at("the use of this", "use"), Some("jˈuːs"));
+        assert_eq!(at("the use of this", "use"), None);
         assert_eq!(at("Use the dashboard", "use"), Some("jˈuːz"));
         assert_eq!(at("close the tab", "close"), Some("klˈəʊz"));
         assert_eq!(at("please close it", "close"), Some("klˈəʊz"));
-        assert_eq!(at("that was a very close call", "close"), Some("klˈəʊs"));
+        assert_eq!(at("that was a very close call", "close"), None);
         assert_eq!(at("record the call", "record"), Some("ɹɪkˈɔːd"));
-        assert_eq!(at("a new record", "record"), Some("ɹˈɛkɔːd"));
+        assert_eq!(at("a new record", "record"), None);
         assert_eq!(at("we present the data", "present"), Some("pɹɪzˈɛnt"));
         assert_eq!(at("a nice present", "present"), None);
         assert_eq!(at("I object", "object"), Some("əbdʒˈɛkt"));
-        assert_eq!(at("this object", "object"), Some("ˈɒbdʒɛkt"));
+        assert_eq!(at("this object", "object"), None);
         assert_eq!(at("to increase sales", "increase"), Some("ɪnkɹˈiːs"));
-        assert_eq!(at("a big increase", "increase"), Some("ˈɪŋkɹiːs"));
+        assert_eq!(at("a big increase", "increase"), None);
         assert_eq!(at("it uses a cache", "uses"), Some("jˈuːzɪz"));
     }
 

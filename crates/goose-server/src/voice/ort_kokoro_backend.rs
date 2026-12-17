@@ -1538,12 +1538,12 @@ mod tests {
     #[test]
     fn plan_preserves_trailing_punctuation() {
         let lex = technical_lexicon();
-        let segs = plan_segments("use the API.", &lex);
+        let segs = plan_segments("see the API.", &lex);
         let api = lex.get("api").unwrap();
         assert_eq!(
             segs,
             vec![
-                Segment::Text("use the".into()),
+                Segment::Text("see the".into()),
                 Segment::Override(format!("{api}.")),
             ],
         );
