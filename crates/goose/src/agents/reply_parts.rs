@@ -18,7 +18,9 @@ use crate::cost_router::cache::SystemPromptParts;
 #[cfg(test)]
 use crate::providers::base::stream_from_single_message;
 use crate::providers::base::{MessageStream, Provider, ProviderUsage};
-use crate::providers::canonical::published_prices::published_pricing_upper_bound;
+use crate::providers::canonical::published_prices::{
+    published_exact_settlement, published_pricing_upper_bound,
+};
 use crate::providers::canonical::{
     cache_hit_rate_of, cache_savings_of, canonical_name, cost_breakdown, maybe_get_pricing,
     offpeak_factor_at, worst_case_pricing,
@@ -2038,9 +2040,17 @@ pub(crate) async fn record_provider_usage(
         .as_deref()
         .map(|p| offpeak_factor_at(p, &model, chrono::Utc::now()))
         .unwrap_or(1.0);
+    // Haiku 5.5 bills by prompt-length tier and cache-write TTL, which a flat
+    // `Pricing` cannot express, so it settles through its own exact function
+    // when the usage is complete. Incomplete usage falls through to the
+    // upper-bound estimate below, still marked `is_estimated`.
+    let exact_published = provider
+        .as_deref()
+        .and_then(|p| published_exact_settlement(p, &model, &usage.usage));
     let breakdown = pricing
         .as_ref()
         .and_then(|p| cost_breakdown(&usage.usage, p))
+        .or(exact_published)
         .map(|b| b.scaled(offpeak_factor));
     if offpeak_factor != 1.0 {
         tracing::debug!(
@@ -5976,6 +5986,77 @@ mod tests {
         );
         assert!((cache_write - 0.1).abs() < 1e-12);
         assert!((cost - 0.1025005).abs() < 1e-12);
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn haiku_complete_usage_settles_exactly_and_is_not_estimated() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+        let config = ModelConfig {
+            model_name: "claude-haiku-5-5".to_string(),
+            context_limit: Some(128_000),
+            max_tokens: Some(4096),
+            ..ModelConfig::default()
+        };
+        let invocation = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            "anthropic",
+            CostTier::PaidApi,
+            config,
+            2,
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            CallProvenance::default(),
+        )
+        .await
+        .expect("published envelope should authorize within the existing fixture budget");
+        let usage = ProviderUsage::new(
+            "claude-haiku-5-5".to_string(),
+            Usage {
+                input_tokens: Some(50_000),
+                output_tokens: Some(1_000),
+                total_tokens: Some(51_000),
+                cache_read_input_tokens: Some(10_000),
+                cache_write_input_tokens: Some(20_000),
+                cache_write_1h_input_tokens: Some(5_000),
+            },
+        )
+        .with_invocation_id(invocation.invocation_id.clone());
+        record_provider_usage(
+            Arc::clone(&manager),
+            &session.id,
+            None,
+            &usage,
+            false,
+            Some(&invocation),
+            None,
+            CallOutcome::default(),
+            false,
+        )
+        .await
+        .unwrap();
+        let pool = manager.storage().pool().await.unwrap();
+        let (estimated, cost, cache_write): (bool, f64, f64) = sqlx::query_as(
+            "SELECT is_estimated, cost_usd, cache_write_cost FROM cost_ledger WHERE call_id = ?",
+        )
+        .bind(&invocation.invocation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(
+            !estimated,
+            "complete Haiku usage must settle exactly, not as an estimate"
+        );
+        // 5K 1-hour + 15K 5-minute writes, 20K fresh input, 10K read, 1K out,
+        // all at the short-prompt tier.
+        assert!(
+            (cache_write - (0.001875 + 0.001)).abs() < 1e-12,
+            "{cache_write}"
+        );
+        assert!((cost - 0.005475).abs() < 1e-12, "{cost}");
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
     }
 
