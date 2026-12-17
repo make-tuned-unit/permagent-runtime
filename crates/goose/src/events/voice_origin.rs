@@ -835,7 +835,7 @@ pub fn gate_tool_call_for(
         // Poisoned lock: fail closed.
         return VoiceGate::Unavailable;
     }
-    if voice_slim_tool_allowed(tool_name) {
+    if voice_tool_allowed(session_id, tool_name) {
         VoiceGate::Allow
     } else {
         VoiceGate::Unavailable
@@ -911,7 +911,10 @@ pub fn confirm_summary_for(tool_name: &str, target: Option<&VoiceTarget>) -> Str
     };
     let label: String = label
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(*c as u32, 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff)
+        })
         .take(120)
         .collect();
     let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
