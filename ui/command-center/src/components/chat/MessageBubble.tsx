@@ -21,6 +21,9 @@ export const BUBBLE_MAX_WIDTH = 'min(85%, 72ch)';
 interface BubbleProps {
   message: ChatMessage;
   entering?: boolean;
+  /** False for a bubble inside the steps strip, so `data-message-id` marks
+   *  only the row drawn in the transcript itself (the scroll anchor). */
+  anchor?: boolean;
 }
 
 // The list owns the author name once; a standalone bubble (World's shared
@@ -30,7 +33,7 @@ export function MessageBubble(props: BubbleProps) {
   return <TranscriptBubble {...props} agentName={agentName} />;
 }
 
-function MessageBubbleInner({ message, entering = false, agentName }: BubbleProps & {
+function MessageBubbleInner({ message, entering = false, anchor = true, agentName }: BubbleProps & {
   agentName: string;
 }) {
   const { colors } = useTheme();
@@ -54,7 +57,7 @@ function MessageBubbleInner({ message, entering = false, agentName }: BubbleProp
     : undefined;
 
   return (
-    <div data-message-id={message.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}${entering ? ' pa-row-in' : ''}`} style={entering ? { transformOrigin: isUser ? 'right bottom' : 'left bottom' } : undefined}>
+    <div data-message-id={anchor ? message.id : undefined} className={`flex ${isUser ? 'justify-end' : 'justify-start'}${entering ? ' pa-row-in' : ''}`} style={entering ? { transformOrigin: isUser ? 'right bottom' : 'left bottom' } : undefined}>
       <div data-message-role={message.role} className={isUser ? 'rounded-xl px-3.5 py-2.5' : 'py-1'} style={{ ...bubbleStyle, maxWidth: BUBBLE_MAX_WIDTH, overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0 }}>
         <div className="flex items-center gap-2 mb-1">
           <span

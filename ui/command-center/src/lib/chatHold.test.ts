@@ -65,9 +65,20 @@ describe('holdLiveTurn', () => {
     expect(JSON.stringify(messages)).not.toContain('then report');
   });
 
+  it('an answered approval keeps its card and note on screen until the turn ends', () => {
+    const live = assistant('live', 'I will delete the folder\n\nthen report', {
+      tool_calls: [call('t1', { live: true, awaitingApproval: false, result: 'done' })],
+      liveNoteStart: 0, liveAnswerStart: 'I will delete the folder'.length + 2,
+    });
+    const row = holdLiveTurn([user('u'), live], true).messages[1];
+    expect(row).toMatchObject({ content: 'I will delete the folder', holdVisible: true });
+    expect(row.holdNote).toBeUndefined();
+    expect(JSON.stringify(row)).not.toContain('then report');
+  });
+
   it('an approval with no note shows the card as before', () => {
     const live = assistant('live', '', { tool_calls: [call('t1', { live: true, awaitingApproval: true })], liveAnswerStart: 0 });
-    expect(holdLiveTurn([user('u'), live], true).messages[1]).toBe(live);
+    expect(holdLiveTurn([user('u'), live], true).messages[1]).toMatchObject({ content: '', holdVisible: true });
   });
 
   it('only the note of the latest call is its reason; an earlier call\'s note stays out', () => {
@@ -77,14 +88,6 @@ describe('holdLiveTurn', () => {
     });
     const row = holdLiveTurn([user('u'), live], true).messages[1];
     expect(row.content).toBe('reason for this one');
-  });
-
-  it('once the approval is answered the note goes back to the strip', () => {
-    const live = assistant('live', 'I will delete the folder', {
-      tool_calls: [call('t1', { live: true, awaitingApproval: false })], liveNoteStart: 0, liveAnswerStart: 'I will delete the folder'.length + 2,
-    });
-    const row = holdLiveTurn([user('u'), live], true).messages[1];
-    expect(row).toMatchObject({ content: '', holdNote: 'I will delete the folder' });
   });
 
   it('an ordinary tool call keeps its note in the strip, not on screen', () => {
@@ -165,9 +168,13 @@ describe('selectDisplayChat', () => {
     expect(selectDisplayChat(base(rows, { isStreaming: false }))).toBe(rows);
   });
 
-  it('releases the text once the outage limit has let it out, and keeps showing it', () => {
-    const rows = [user('u'), assistant('a', 'partial')];
-    expect(selectDisplayChat(base(rows, { _holdOutageReleased: true }))).toBe(rows);
+  it('text already shown stays; only what comes after it is held (outage release, adopted turn)', () => {
+    const rows = [user('u'), assistant('a', 'partial and more')];
+    const out = selectDisplayChat(base(rows, { _holdShown: { a: 'partial'.length } }));
+    expect(out[1].content).toBe('partial');
+    expect([...selectHeldIds(base(rows, { _holdShown: { a: 'partial'.length } }))]).toEqual(['a']);
+    // fully shown: the very same rows, nothing held
+    expect(selectDisplayChat(base(rows, { _holdShown: { a: 99 } }))).toBe(rows);
   });
 
   it('keeps the same references while only withheld text changes (no re-render per delta)', () => {
@@ -188,13 +195,13 @@ describe('selectDisplayChat', () => {
     expect(selectDisplayChat(base(b))).not.toBe(first);
   });
 
-  describe('just attached, before the daemon says what is running', () => {
+  describe('an older daemon that does not report running turns with the session', () => {
     const rows = [
       user('u'),
       assistant('s1', 'Checking', { tool_calls: [call('t1', { result: 'ok' })] }),
       assistant('s2', 'Trailing text'),
     ];
-    const attached = (over: Partial<In> = {}) => base(rows, { isStreaming: false, chatActiveKnown: false, chatSessionUpdatedAt: Date.now(), ...over });
+    const attached = (over: Partial<In> = {}) => base(rows, { isStreaming: false, chatActiveKnown: false, _holdAttachPending: true, chatSessionUpdatedAt: Date.now(), ...over });
 
     it('holds only the text after the latest tool call, of a chat that changed moments ago', () => {
       const out = selectDisplayChat(attached());
@@ -207,7 +214,7 @@ describe('selectDisplayChat', () => {
     });
 
     it('does nothing once the short wait has run out', () => {
-      expect(selectDisplayChat(attached({ _holdAttachExpired: true }))).toBe(rows);
+      expect(selectDisplayChat(attached({ _holdAttachPending: false }))).toBe(rows);
     });
 
     it('never touches a finished chat that is old: opening it cannot blink', () => {

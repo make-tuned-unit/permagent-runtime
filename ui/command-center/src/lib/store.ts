@@ -6,6 +6,7 @@ import { forgetVoiceSession, resolveCurrentChatSession, setCachedCurrentChatSess
 import { api, apiFetch, extractSystemNotice, extractText, extractThinking, hasToolActivity, readerIngest } from './api';
 import { getDaemonTokenError, onDaemonTokenError } from './daemonAuth';
 import { emitActivity, type ActivityEventName, type ActivitySourceSurface } from './emitActivity';
+import { selectDisplayChat } from './chatHoldCore';
 import type { SessionSummary, SendOptions, MessageOrigin, DaemonMessage, SSEEvent, AppContextPayload, TokenState, HarnessRunView, SystemNotice, ResolvedModelRoute } from './api';
 import { costFromFrame, parseBudgetProjection, type CodingSpend } from './costMeter';
 import { maybeSpeakReply, replyDedupeKey } from './speakReplies';
@@ -144,6 +145,9 @@ export interface ChatMessage {
   /** UTF-16 offset where the text written just before the latest tool request
    *  begins (the previous request's `liveAnswerStart`). */
   liveNoteStart?: number;
+  /** Display-only, set with `holdNote`: this row stays on screen (an approval
+   *  card with its note, an image, a notice) and is not folded into the strip. */
+  holdVisible?: boolean;
   /** Display-only, set by lib/chatHold.ts while a turn runs and never stored:
    *  the note written before a tool call, which only the expanded steps strip
    *  shows. The row's own `content` is emptied in that projection. */
@@ -917,7 +921,12 @@ interface CommandCenterStore {
    *  session last changed (ms), to tell a just-finished chat from an old one. */
   chatActiveKnown: boolean;
   _holdOutageReleased: boolean;
-  _holdAttachExpired: boolean;
+  _holdAttachPending: boolean;
+  /** Characters of each row already on screen when a turn was adopted or its
+   *  held text was let out by a long outage; never taken back. */
+  _holdShown: Record<string, number>;
+  /** Re-read `GET /sessions/{id}` and end a held turn the daemon says is over. */
+  checkTurnStillRunning: () => Promise<void>;
   chatSessionUpdatedAt: number | null;
   /** Async: awaits the daemon token before opening the SSE (C1/C2 auth). */
   connectSession: (sessionId: string) => Promise<void>;
@@ -1223,6 +1232,54 @@ function isStaleTerminalFrame(data: SSEEvent, st: { isStreaming: boolean; _activ
   const id = (data as { request_id?: unknown }).request_id;
   return st.isStreaming && !!st._activeRequestId && typeof id === 'string' && id !== '' && id !== st._activeRequestId;
 }
+// Requests that ended in the last minute. A late ActiveRequests frame, a replay
+// or a stale session read must not adopt one of them as a running turn.
+const _finishedRequests = new Map<string, number>();
+const FINISHED_KEEP = 20;
+const FINISHED_FOR_MS = 60_000;
+function noteRequestFinished(id: unknown) {
+  if (typeof id !== 'string' || !id) return;
+  _finishedRequests.delete(id);
+  _finishedRequests.set(id, Date.now());
+  while (_finishedRequests.size > FINISHED_KEEP) _finishedRequests.delete(_finishedRequests.keys().next().value!);
+}
+function recentlyFinished(id: string): boolean {
+  const at = _finishedRequests.get(id);
+  return at !== undefined && Date.now() - at < FINISHED_FOR_MS;
+}
+/** When the last frame (a heartbeat included) arrived on the open stream. */
+let _lastFrameAt = Date.now();
+export function lastSessionFrameAt(): number { return _lastFrameAt; }
+/** The stream has delivered its replay: the daemon's first heartbeat follows it. */
+let _replayDone = false;
+
+/** Adopt a turn running in this session that this window did not start: hold it
+ *  from this very update. Text already on screen is never taken back. */
+function adoptRunningTurn(st: CommandCenterStore, requestId: string): Partial<CommandCenterStore> {
+  if (st.isStreaming) return { _activeRequestId: st._activeRequestId ?? requestId, chatActiveKnown: true, _holdAttachPending: false };
+  const shown: Record<string, number> = {};
+  for (const m of selectDisplayChat(st)) if (m.role === 'assistant' && m.content) shown[m.id] = m.content.length;
+  return { isStreaming: true, _activeRequestId: requestId, chatActiveKnown: true, _holdAttachPending: false, _holdShown: shown };
+}
+
+/** What a session read says about a running turn. `ids` is the daemon's
+ *  `active_request_ids`; undefined means an older daemon that does not say. */
+function turnPatchFromSession(st: CommandCenterStore, ids: string[] | undefined): Partial<CommandCenterStore> {
+  if (!Array.isArray(ids)) {
+    // Fallback: wait briefly for the events stream's ActiveRequests frame.
+    return st.chatActiveKnown ? {} : { _holdAttachPending: true };
+  }
+  const running = ids.filter(id => !recentlyFinished(id));
+  if (running.length > 0) return adoptRunningTurn(st, running[0]);
+  // Nothing is running. A turn this window only adopted is over; one it
+  // started itself is never touched here (loadSessionMessages returned early).
+  const patch: Partial<CommandCenterStore> = { chatActiveKnown: true, _holdAttachPending: false };
+  if (st.isStreaming && !st._streamingMessageId && !!st._activeRequestId) {
+    return { ...patch, isStreaming: false, _activeRequestId: null, _explicitStopAttempt: null };
+  }
+  return patch;
+}
+
 function syncSignature(sessionId: string, msgs: ChatMessage[]): string {
   return `${sessionId}|${msgs.length}|${msgs.map(m => `${m.role}${m.content.length}`).join(',')}`;
 }
@@ -2842,6 +2899,25 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    *  inline via sessionLoadError (MessageList renders it with a Retry —
    *  the #568 lesson), instead of silently discarding a working session and
    *  leaving connectSession running against a disowned id. */
+  checkTurnStillRunning: async () => {
+    const st = get();
+    const sid = st.chatSessionId;
+    if (!sid || !st.isStreaming) return;
+    let ids: string[] | undefined;
+    try { ids = (await api.getSession(sid)).active_request_ids; } catch { return; }
+    const now = get();
+    if (!Array.isArray(ids) || now.chatSessionId !== sid || !now.isStreaming) return;
+    const running = ids.filter(id => !recentlyFinished(id));
+    if (running.length > 0) return;
+    // The daemon says the turn is over though no terminal frame reached us (a
+    // silent stream, a closed dock, the Finish/cleanup race): end it here.
+    const finishedMessageId = now._streamingMessageId;
+    noteRequestFinished(now._activeRequestId);
+    set(s => ({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null,
+      chatMessages: endLiveCalls(s.chatMessages) }));
+    void get().loadSessionMessages(sid, { retainMessageId: finishedMessageId });
+  },
+
   loadSessionMessages: async (sessionId: string, opts?: { quiet?: boolean; retainMessageId?: string | null }) => {
     // quiet = the live-sync poll (liveSessionSync.ts): a background re-read of
     // the open session that must not flash the loading state, surface a
@@ -2867,15 +2943,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     if (!quiet) set({ sessionLoadError: null, chatHistoryLoaded: false });
     try {
       const session = await api.getSession(sessionId);
+      let loadedTurn: Partial<CommandCenterStore> = {};
       // A reply for a session that is no longer the open one (rapid switch
       // from History), or a quiet read that raced a live turn, is stale: drop
       // it instead of painting another conversation over the open one.
       if (!isCurrent()) return;
-      if (quiet && get().isStreaming) return;
       if (get().chatSessionId === sessionId) {
         set({ chatSessionRouteEvidence: !!session.provider_name?.trim() && !!session.model_config?.model_name?.trim() });
         const updated = Date.parse(String((session as { updated_at?: string }).updated_at ?? ''));
         set({ chatSessionUpdatedAt: Number.isFinite(updated) ? updated : null });
+        loadedTurn = turnPatchFromSession(get(), session.active_request_ids);
       }
       if (session.conversation && session.conversation.length > 0) {
         const responses = indexToolResponses(session.conversation);
@@ -2908,16 +2985,23 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           }
         }
         const sig = syncSignature(sessionId, msgs);
-        if (quiet && sig === _lastSyncedSig) return;
+        if (quiet && sig === _lastSyncedSig) {
+          if (Object.keys(loadedTurn).length > 0) set(loadedTurn);
+          return;
+        }
         _lastSyncedSig = sig;
-        set({ chatMessages: msgs });
+        // The rows and the hold arrive in ONE update: nothing draws between them.
+        set({ chatMessages: msgs, ...loadedTurn });
       } else {
-        if (quiet && _lastSyncedSig === syncSignature(sessionId, [])) return;
+        if (quiet && _lastSyncedSig === syncSignature(sessionId, [])) {
+          if (Object.keys(loadedTurn).length > 0) set(loadedTurn);
+          return;
+        }
         _lastSyncedSig = syncSignature(sessionId, []);
         // An empty conversation is a LOADED fact, not an un-set state: leaving
         // chatMessages untouched kept a stale greeting on screen forever for
         // sessions whose turns went down the /voice socket.
-        set({ chatMessages: [] });
+        set({ chatMessages: [], ...loadedTurn });
       }
     } catch (err) {
       if (quiet || !isCurrent()) return; // stale/background failures are not errors to show
@@ -2968,6 +3052,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       }));
     }
     if (data.type !== 'Message') streamBuffer.flush();
+    _lastFrameAt = Date.now();
+    if (data.type === 'Ping') _replayDone = true; // the heartbeat starts after the replay
+    {
+      // A turn started elsewhere (phone, watch) on this session: its frames carry
+      // a request id this window never heard of. Treat it as running until its
+      // Finish or Error, so its notes are held rather than drawn and folded.
+      const rid = (data as { request_id?: unknown }).request_id;
+      if (_replayDone && typeof rid === 'string' && rid && !get().isStreaming
+        && data.type !== 'Finish' && data.type !== 'Error' && data.type !== 'ActiveRequests' && data.type !== 'Ping'
+        && !recentlyFinished(rid)) set(adoptRunningTurn(get(), rid));
+    }
 
     switch (data.type) {
       case 'ActiveRequests': {
@@ -2993,15 +3088,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // may simply not have registered the request yet — don't let a
         // racing reconnect kill a turn that is being born.
         const ids = (data as { type: string; request_ids?: string[] }).request_ids;
-        set({ chatActiveKnown: true });
-        if (ids && ids.length > 0) {
+        const running = (ids ?? []).filter(id => !recentlyFinished(id));
+        if (running.length > 0) {
           const currentStop = get()._explicitStopAttempt;
           set({
-            _activeRequestId: ids[0],
-            isStreaming: true,
-            ...(currentStop && currentStop.requestId !== ids[0] ? { _explicitStopAttempt: null } : {}),
+            ...adoptRunningTurn(get(), running[0]),
+            _activeRequestId: running[0],
+            ...(currentStop && currentStop.requestId !== running[0] ? { _explicitStopAttempt: null } : {}),
           });
         } else {
+          set({ chatActiveKnown: true, _holdAttachPending: false });
           const { isStreaming, _activeRequestId } = get();
           const replyPostInFlight = isStreaming && !_activeRequestId;
           if (!replyPostInFlight) {
@@ -3123,6 +3219,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       }
       case 'Error': {
         if (isStaleTerminalFrame(data, get())) break;
+        noteRequestFinished((data as { request_id?: unknown }).request_id ?? get()._activeRequestId);
         const errMsg = (data as { type: string; error: string }).error;
         set(s => ({
           isStreaming: false,
@@ -3140,6 +3237,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       }
       case 'Finish': {
         if (isStaleTerminalFrame(data, get())) break;
+        noteRequestFinished((data as { request_id?: unknown }).request_id ?? get()._activeRequestId);
         const finishedMessageId = get()._streamingMessageId;
         const currentSessionId = get().chatSessionId;
         const stopAttempt = get()._explicitStopAttempt;
@@ -3503,11 +3601,14 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   _lastEventSessionId: null,
   chatActiveKnown: false,
   _holdOutageReleased: false,
-  _holdAttachExpired: false,
+  _holdAttachPending: false,
+  _holdShown: {},
   chatSessionUpdatedAt: null,
 
   connectSession: async (sessionId: string) => {
     streamBuffer.flush();
+    _replayDone = false;
+    _lastFrameAt = Date.now();
     const epoch = ++_sseConnectEpoch;
     const state = get();
     // Close existing connection
@@ -3522,7 +3623,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // reset it when this connection targets a different session than the one
     // the cursor was recorded against.
     if (state._lastEventSessionId !== sessionId) {
-      set({ _lastEventId: null, _lastEventSessionId: sessionId, chatActiveKnown: false, _holdAttachExpired: false });
+      set({ _lastEventId: null, _lastEventSessionId: sessionId, chatActiveKnown: false, _holdAttachPending: false });
     }
 
     set({ connectionStatus: 'connecting' });
@@ -3588,6 +3689,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     if (_reconnectTimer) clearTimeout(_reconnectTimer);
     if (_eventSource) _eventSource.close();
     set({
+      chatActiveKnown: false, _holdAttachPending: false,
       _eventSource: null, _reconnectTimer: null,
       connectionStatus: 'disconnected', _reconnectAttempts: 0,
     });

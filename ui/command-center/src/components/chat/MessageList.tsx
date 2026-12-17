@@ -25,6 +25,18 @@ const BOTTOM_SLACK_PX = 60;
 
 /** Exported pure for the autoscroll regression test: jsdom reports every box as
  *  0x0, so the decision has to be testable apart from a real scroll container. */
+/** What a screen reader should hear for markdown: the words, not the marks. */
+export function plainText(markdown: string): string {
+  return markdown
+    .replace(/```[^\n]*\n?/g, '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/(\*\*|__|\*|_|`|~~)/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function isAtBottom(box: { scrollHeight: number; scrollTop: number; clientHeight: number }): boolean {
   return box.scrollHeight - box.scrollTop - box.clientHeight < BOTTOM_SLACK_PX;
 }
@@ -78,7 +90,7 @@ function renderChatItem(item: GroupedChatItem, entering: ReadonlySet<string>, re
       key={item.message.id}
       message={item.message}
       agentName={agentName}
-      entering={entering.has(item.slotKey) || released.has(item.message.id)}
+      entering={entering.has(item.slotKey) || released.has(item.message.id) && !item.message.tool_calls?.length}
     />
   );
 }
@@ -127,6 +139,7 @@ export function MessageList() {
   const pinFrame = useRef<number | null>(null);
   // The session whose reader was placed at the start of a long answer.
   const anchoredFor = useRef<string | null>(null);
+  const engagedFor = useRef<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
   // Mirror of `autoScroll` for the scroll handler, and the scroller's box sizes
@@ -237,6 +250,12 @@ export function MessageList() {
   // Before this, only scrolling back to the bottom or the pill re-armed the pin,
   // so one stray scroll event left every later reply below the fold.
   useEffect(() => { anchoredFor.current = null; engage(); }, [chatSendNonce, engage]);
+  // Said once: the live region is emptied after it has had time to be read.
+  useEffect(() => {
+    if (!announcement) return;
+    const timer = setTimeout(() => setAnnouncement(''), 15_000);
+    return () => clearTimeout(timer);
+  }, [announcement]);
   const wasStreaming = useRef(isStreaming);
   useEffect(() => {
     if (isStreaming && !wasStreaming.current) {
@@ -249,7 +268,12 @@ export function MessageList() {
   // The Finish rehydrate reloads the list; it must not drag a reader who was
   // just placed at the start of a long answer down to its end.
   useEffect(() => {
-    if (chatHistoryLoaded && anchoredFor.current !== chatSessionId) engage();
+    // Follow the end when a session's history first loads. The reload at the end
+    // of a turn is the same session: it must not pin a reader who scrolled up.
+    if (chatHistoryLoaded && engagedFor.current !== chatSessionId) {
+      engagedFor.current = chatSessionId;
+      engage();
+    }
   }, [chatHistoryLoaded, chatSessionId, engage]);
 
   // The answer arrives in one piece. If it is taller than the visible area,
@@ -257,14 +281,20 @@ export function MessageList() {
   // are. Also tell screen readers once, in one piece.
   const revealed = useRef<ReadonlySet<string>>(new Set());
   useLayoutEffect(() => {
-    const fresh = [...released].filter(id => !revealed.current.has(id));
+    const newlyReleased = [...released].filter(id => !revealed.current.has(id));
     revealed.current = released;
-    if (fresh.length === 0) return;
+    // Only an answer this window saw arrive: not a card (an approval row leaving
+    // the hold) and not text that was already there when the chat opened.
     const texts: string[] = [];
+    const fresh: string[] = [];
     for (const item of [...timeline.history, ...timeline.live]) {
-      if (item.kind === 'message' && fresh.includes(item.message.id) && item.message.content?.trim()) texts.push(item.message.content);
+      if (item.kind === 'message' && newlyReleased.includes(item.message.id) && !item.message.tool_calls?.length && item.message.content?.trim()) {
+        texts.push(plainText(item.message.content));
+        fresh.push(item.message.id);
+      }
     }
-    if (texts.length > 0) setAnnouncement(texts.join('\n\n'));
+    if (fresh.length === 0) return;
+    setAnnouncement(texts.join('\n\n'));
     const el = scrollRef.current;
     const content = contentRef.current;
     if (!el || !content || !autoScrollRef.current) return;

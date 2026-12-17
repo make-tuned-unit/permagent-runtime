@@ -29,6 +29,7 @@ const toolResponse = (id: string) => frame({
 }, 'user');
 const finish = (request_id?: string, reason = 'stop') => ({ type: 'Finish', reason, token_state: {}, ...(request_id ? { request_id } : {}) });
 
+const realLoad = store.getState().loadSessionMessages;
 const view = () => selectDisplayChat(store.getState());
 /** Prose a surface would draw for the assistant (bubbles and the strip's notes). */
 const drawn = () => view().filter(m => m.role === 'assistant').flatMap(m => [m.content, m.thinking ?? '']).filter(Boolean);
@@ -40,7 +41,7 @@ async function connect(opts: { own?: boolean } = {}) {
   const own = opts.own !== false;
   store.setState({
     chatSessionId: 'session', isStreaming: true, _streamingMessageId: own ? 'live' : null,
-    _activeRequestId: 'req-1', _lastEventId: null, events: [], liveTokens: null, connectionStatus: 'connected', chatActiveKnown: true, _holdOutageReleased: false, _holdAttachExpired: false, chatSessionUpdatedAt: null,
+    _activeRequestId: 'req-1', _lastEventId: null, events: [], liveTokens: null, connectionStatus: 'connected', chatActiveKnown: true, _holdOutageReleased: false, _holdAttachPending: false, _holdShown: {}, chatSessionUpdatedAt: null,
     _thinkingBreakPending: false, _textBreakPending: false, _pendingContext: null,
     chatMessages: own ? [
       { id: 'u', role: 'user', content: 'start it', timestamp: '2026-01-01T00:00:00.000Z' },
@@ -61,7 +62,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  store.setState({ _holdOutageReleased: false, _holdAttachExpired: false, chatSessionUpdatedAt: null, _reconnectTimer: null });
+  store.setState({ _holdOutageReleased: false, _holdAttachPending: false, _holdShown: {}, chatSessionUpdatedAt: null, _reconnectTimer: null, chatHistoryLoaded: true });
 });
 
 it('note, then tool call, then answer: nothing is drawn until the turn ends', async () => {
@@ -108,7 +109,7 @@ it('a notice in the middle of a turn shows at once', async () => {
   expect(drawn()).toEqual([]);
 });
 
-it('an approval shows at once with its reason; text after it is held again, and the note returns to the strip once answered', async () => {
+it('an approval shows at once with its reason; text after it is held, and card and note stay once answered', async () => {
   const s = await connect();
   s.emit(text('I will remove the folder'));
   s.emit(frame({ type: 'toolConfirmationRequest', id: 't9', prompt: 'Remove it?' }));
@@ -121,8 +122,10 @@ it('an approval shows at once with its reason; text after it is held again, and 
   expect(JSON.stringify(view())).not.toContain('while you decide');
   s.emit(toolResponse('t9'));
   const after = view().find(m => m.id === 'live')!;
-  expect(after.content).toBe('');
-  expect(after.holdNote).toBe('I will remove the folder');
+  // Answered or not, the card and its note stay on screen until the turn ends.
+  expect(after.content).toBe('I will remove the folder');
+  expect(after.holdNote).toBeUndefined();
+  expect(after.holdVisible).toBe(true);
 });
 
 it('a note before an ordinary tool call never shows on screen', async () => {
@@ -155,7 +158,7 @@ it('a Finish replayed from an EARLIER request does not release the running turn'
 
 it('reload in the middle of a turn: stored rows of the running turn are held', async () => {
   const s = await connect({ own: false });
-  s.emit({ type: 'ActiveRequests', request_ids: ['req-live'] });
+  s.emit({ type: 'ActiveRequests', request_ids: ['req-reload'] });
   store.setState({ chatMessages: [
     { id: 'old-u', role: 'user', content: 'earlier', timestamp: '2026-01-01T00:00:00.000Z' },
     { id: 'old-a', role: 'assistant', content: 'earlier answer', timestamp: '2026-01-01T00:00:01.000Z' },
@@ -197,6 +200,9 @@ it('a 20 second outage shows the text once, and it stays after the connection re
   store.setState({ connectionStatus: 'connected' });
   await vi.advanceTimersByTimeAsync(30_000);
   expect(drawn()).toEqual(['half an answer']); // never hidden again
+  // What was let out is frozen: text that arrives afterwards is held to the end.
+  current().emit(text(' and then some more'));
+  expect(drawn()).toEqual(['half an answer']);
   // The turn really ending clears the latch for the next turn.
   current().emit(finish('req-1'));
   expect(store.getState()._holdOutageReleased).toBe(false);
@@ -246,45 +252,116 @@ it('Stop shows the text written so far, in one piece', async () => {
   expect(drawn()).toEqual(['half an answer']);
 });
 
-describe('attaching to a chat that changed moments ago', () => {
-  const rows: ChatMessage[] = [
-    { id: 'u', role: 'user', content: 'q', timestamp: '2026-01-01T00:00:00.000Z' },
-    { id: 'a', role: 'assistant', content: 'Trailing text', timestamp: '2026-01-01T00:00:01.000Z' },
-  ];
-  async function attach() {
-    vi.useFakeTimers();
-    await connect({ own: false });
-    store.setState({ isStreaming: false, _activeRequestId: null, chatActiveKnown: false, _holdAttachExpired: false,
-      chatMessages: rows, chatSessionUpdatedAt: Date.now() });
+describe('opening a chat while a turn runs on another device', () => {
+  const msg = (id: string, role: string, content: object[], created: number) => ({ id, role, created, content });
+  const U = msg('u', 'user', [{ type: 'text', text: 'start the scanner' }], 1);
+  const NOTE = "The scanner isn't running, so I'm starting it now";
+  const NOTE_AND_CALL = msg('step', 'assistant', [{ type: 'text', text: NOTE },
+    { type: 'toolRequest', id: 't1', toolCall: { status: 'success', value: { name: 'shell', arguments: {} } } }], 2);
+  const ANSWER = msg('done', 'assistant', [{ type: 'text', text: 'It is running now.' }], 3);
+  const fresh = new Date().toISOString();
+  function open(conversation: object[], extra: object = {}) {
+    store.setState({
+      chatSessionId: 'session', isStreaming: false, _streamingMessageId: null, _activeRequestId: null, chatMessages: [],
+      chatActiveKnown: false, _holdAttachPending: false, _holdShown: {}, chatHistoryLoaded: false, _holdOutageReleased: false,
+      loadSkills: vi.fn(), loadProposals: vi.fn(), loadSessionMessages: realLoad,
+    });
+    vi.spyOn(api, 'getSession').mockResolvedValue({ id: 'session', updated_at: fresh, conversation, ...extra } as never);
   }
+  const bubbles = () => view().filter(m => m.role === 'assistant' && m.content);
 
-  it('holds the trailing text until the daemon says nothing is running, then shows it', async () => {
-    await attach();
-    expect(drawn()).toEqual([]);
-    current().emit({ type: 'ActiveRequests', request_ids: [] });
-    expect(drawn()).toEqual(['Trailing text']);
-  });
-
-  it('keeps holding when the daemon says a turn is running', async () => {
-    await attach();
-    current().emit({ type: 'ActiveRequests', request_ids: ['req-live'] });
+  it('the very first draw already holds: the daemon reports the running request with the session', async () => {
+    open([U, NOTE_AND_CALL], { active_request_ids: ['req-open-1'] });
+    await store.getState().loadSessionMessages('session');
+    // One update carried the rows and the hold: nothing was drawn before it.
     expect(store.getState().isStreaming).toBe(true);
-    expect(drawn()).toEqual([]);
+    expect(store.getState()._activeRequestId).toBe('req-open-1');
+    expect(bubbles()).toEqual([]);
+    expect(notes()).toEqual([NOTE]);
   });
 
-  it('gives up waiting after about 2 seconds, so an idle chat is never held back', async () => {
-    await attach();
-    await vi.advanceTimersByTimeAsync(1900);
-    expect(drawn()).toEqual([]);
-    await vi.advanceTimersByTimeAsync(300);
-    expect(drawn()).toEqual(['Trailing text']);
+  it('an older daemon: load, then connect, then ActiveRequests: the note is never in a bubble', async () => {
+    open([U, NOTE_AND_CALL]); // no active_request_ids field
+    await store.getState().loadSessionMessages('session');
+    expect(bubbles()).toEqual([]);
+    vi.stubGlobal('EventSource', Stream);
+    vi.spyOn(api, 'sessionEventsUrl').mockResolvedValue('http://test/');
+    await store.getState().connectSession('session');
+    expect(bubbles()).toEqual([]);
+    current().emit({ type: 'ActiveRequests', request_ids: ['req-open-2'] });
+    expect(store.getState().isStreaming).toBe(true);
+    expect(bubbles()).toEqual([]);
+    expect(notes()).toEqual([NOTE]);
   });
 
-  it('never holds an old finished chat: its last answer cannot blink', async () => {
-    await attach();
-    store.setState({ chatSessionUpdatedAt: Date.now() - 60_000 });
-    expect(drawn()).toEqual(['Trailing text']);
+  it('a finished chat that changed seconds ago neither blinks nor jumps', async () => {
+    open([U, NOTE_AND_CALL, ANSWER], { active_request_ids: [] });
+    const seen: unknown[] = [];
+    const stop = store.subscribe(() => seen.push(selectDisplayChat(store.getState())));
+    await store.getState().loadSessionMessages('session');
+    stop();
+    expect(store.getState().isStreaming).toBe(false);
+    expect(view()).toBe(store.getState().chatMessages); // untouched rows
+    // Every draw after the rows landed shows the answer.
+    expect(seen.every(rows => (rows as ChatMessage[]).length === 0 || (rows as ChatMessage[]).some(m => m.content === 'It is running now.'))).toBe(true);
   });
+
+  it('text already on screen is not hidden when a turn is adopted', async () => {
+    open([U, msg('seen', 'assistant', [{ type: 'text', text: 'Already shown' }], 2)], { active_request_ids: [] });
+    await store.getState().loadSessionMessages('session');
+    expect(drawn()).toEqual(['Already shown']);
+    // The other device's message arrives; the same row is still read.
+    vi.spyOn(api, 'getSession').mockResolvedValue({ id: 'session', updated_at: fresh, active_request_ids: ['req-2'],
+      conversation: [U, msg('seen', 'assistant', [{ type: 'text', text: 'Already shown' }], 2), msg('new', 'assistant', [{ type: 'text', text: 'Brand new words' }], 3)] } as never);
+    await store.getState().loadSessionMessages('session', { quiet: true });
+    expect(drawn()).toEqual(['Already shown']);
+  });
+
+  it('a frame with an unknown request id after the replay is a running turn, until its Finish', async () => {
+    open([U, ANSWER], { active_request_ids: [] });
+    await store.getState().loadSessionMessages('session');
+    vi.stubGlobal('EventSource', Stream);
+    vi.spyOn(api, 'sessionEventsUrl').mockResolvedValue('http://test/');
+    await store.getState().connectSession('session');
+    const s = current();
+    s.emit({ type: 'ActiveRequests', request_ids: [] });
+    s.emit({ ...text('replayed old words'), request_id: 'req-old' }); // replay: before the first heartbeat
+    expect(store.getState().isStreaming).toBe(false);
+    s.emit({ type: 'Ping' });
+    s.emit({ ...text('words from the phone'), request_id: 'req-phone' });
+    expect(store.getState().isStreaming).toBe(true);
+    expect(drawn()).toEqual(['It is running now.']); // already shown, stays; the phone's words are held
+    s.emit({ ...finish('req-phone'), request_id: 'req-phone' });
+    expect(store.getState().isStreaming).toBe(false);
+    // A late frame of the finished request is not a new turn.
+    s.emit({ ...text('late'), request_id: 'req-phone' });
+    expect(store.getState().isStreaming).toBe(false);
+  });
+
+  it('a request that just finished is not adopted again from ActiveRequests or a session read', async () => {
+    const s = await connect();
+    s.emit(finish('req-1'));
+    s.emit({ type: 'ActiveRequests', request_ids: ['req-1'] });
+    expect(store.getState().isStreaming).toBe(false);
+    open([U, ANSWER], { active_request_ids: ['req-1'] });
+    await store.getState().loadSessionMessages('session');
+    expect(store.getState().isStreaming).toBe(false);
+  });
+});
+
+it('a held turn whose stream went silent is ended when the daemon says it is over', async () => {
+  vi.useFakeTimers();
+  const s = await connect();
+  s.emit(text('the whole answer'));
+  expect(drawn()).toEqual([]);
+  const getSession = vi.spyOn(api, 'getSession').mockResolvedValue({ id: 'session', active_request_ids: [], conversation: [] } as never);
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(getSession).not.toHaveBeenCalled(); // frames were recent enough
+  store.setState({ connectionStatus: 'connected' });
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(getSession).toHaveBeenCalled();
+  expect(store.getState().isStreaming).toBe(false);
+  expect(drawn()).toEqual(['the whole answer']);
 });
 
 it('an Error ends the hold and shows the text so far beside the error', async () => {

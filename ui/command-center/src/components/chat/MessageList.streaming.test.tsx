@@ -41,7 +41,7 @@ function makeStore() {
     chatSessionId: string | null;
     chatHistoryLoaded: boolean;
     chatSendNonce: number;
-    _holdOutageReleased: boolean;
+    _holdShown: Record<string, number>;
     loadSessionMessages: () => void;
   }>(() => ({
     chatMessages: [],
@@ -52,11 +52,11 @@ function makeStore() {
     chatSessionId: 's1',
     chatHistoryLoaded: true,
     chatSendNonce: 0,
-    // These tests pin scroll and render COST per delta, so they run in the
-    // state where lib/chatHold.ts has let the text out (a stream that stayed
-    // down past the outage limit): each delta is then visible. The hold itself
-    // is tested in MessageList.hold.test.tsx.
-    _holdOutageReleased: true,
+    // These tests pin scroll and render COST per delta, so the live row is one
+    // whose text is already on screen (lib/chatHold.ts `_holdShown`, as after an
+    // adopted turn or a long outage): each delta is then visible. The hold
+    // itself is tested in MessageList.hold.test.tsx.
+    _holdShown: { live: Number.MAX_SAFE_INTEGER, m7: Number.MAX_SAFE_INTEGER, 'row-99': Number.MAX_SAFE_INTEGER },
     loadSessionMessages: () => {},
   }));
 }

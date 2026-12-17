@@ -18,7 +18,8 @@ export function isCollapsibleWorkStep(msg: ChatMessage): boolean {
   const tools = msg.tool_calls ?? [];
   if (tools.length === 0) return false;
   // Never hide an approval prompt, an image, or a billing/error notice.
-  return !ownerMustSee(msg);
+  // `holdVisible`: a card the hold keeps on screen until the turn ends.
+  return !ownerMustSee(msg) && !msg.holdVisible;
 }
 
 /** Collapse consecutive intermediate tool-calling assistant turns into a single
@@ -183,7 +184,7 @@ export function AssistantWorkGroup({
           }}
         >
           {shown.map(m => (
-            <MessageBubble key={m.id} message={m} entering={entering} />
+            <MessageBubble key={m.id} message={m} entering={entering} anchor={false} />
           ))}
         </div>
       )}

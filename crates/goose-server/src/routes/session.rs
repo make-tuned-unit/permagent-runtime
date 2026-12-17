@@ -19,6 +19,28 @@ use std::sync::Arc;
 use std::time::Duration;
 use utoipa::ToSchema;
 
+/// `GET /sessions/{id}`: the session plus whether a turn is running in it right
+/// now, so a window that opens or reloads mid-turn knows from its very first
+/// load (before any events stream is up) to hold the running turn's text.
+#[derive(Serialize, ToSchema)]
+pub struct SessionWithActivity {
+    #[serde(flatten)]
+    session: Session,
+    /// Request ids of this session's in-flight turns (empty when idle). Read
+    /// from the session's existing event bus; none is created for it.
+    active_request_ids: Vec<String>,
+}
+
+/// The in-flight request ids of a session's bus, if it has one.
+async fn in_flight_request_ids(
+    bus: Option<&crate::session_event_bus::SessionEventBus>,
+) -> Vec<String> {
+    match bus {
+        Some(bus) => bus.active_request_ids().await,
+        None => Vec::new(),
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionListResponse {
@@ -176,7 +198,7 @@ async fn list_sessions(
         ("session_id" = String, Path, description = "Unique identifier for the session")
     ),
     responses(
-        (status = 200, description = "Session history retrieved successfully", body = Session),
+        (status = 200, description = "Session history retrieved successfully", body = SessionWithActivity),
         (status = 401, description = "Unauthorized - missing or invalid bearer token"),
         (status = 404, description = "Session not found"),
         (status = 500, description = "Internal server error")
@@ -210,7 +232,22 @@ async fn get_session(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
-    Ok(session_response(session, private))
+    let bus = state.get_event_bus(&session.id).await;
+    let active_request_ids = in_flight_request_ids(bus.as_deref()).await;
+    let mut headers = axum::http::HeaderMap::new();
+    if private {
+        headers.insert(
+            "x-permagent-private-media",
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    Ok((
+        headers,
+        Json(SessionWithActivity {
+            session,
+            active_request_ids,
+        }),
+    ))
 }
 
 #[utoipa::path(
@@ -995,6 +1032,30 @@ fn delete_session_error(session_id: &str, error: &anyhow::Error) -> ErrorRespons
         ErrorResponse::not_found(format!("Session {session_id} not found"))
     } else {
         ErrorResponse::internal(format!("Session {session_id} delete failed: {error:#}"))
+    }
+}
+
+#[cfg(test)]
+mod in_flight_request_tests {
+    use super::in_flight_request_ids;
+    use crate::session_event_bus::SessionEventBus;
+
+    #[tokio::test]
+    async fn ids_are_present_while_a_request_is_registered_and_empty_after_cleanup() {
+        let bus = SessionEventBus::new();
+        assert!(in_flight_request_ids(Some(&bus)).await.is_empty());
+        bus.register_request("r1".to_string()).await;
+        assert_eq!(
+            in_flight_request_ids(Some(&bus)).await,
+            vec!["r1".to_string()]
+        );
+        bus.cleanup_request("r1").await;
+        assert!(in_flight_request_ids(Some(&bus)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_bus_has_no_in_flight_ids() {
+        assert!(in_flight_request_ids(None).await.is_empty());
     }
 }
 

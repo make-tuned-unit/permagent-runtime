@@ -76,10 +76,22 @@ describe('live session sync', () => {
     await syncOpenSessionOnce();
     expect(useCommandCenter.getState().chatMessages).toBe(before);
 
-    useCommandCenter.setState({ isStreaming: true });
+    useCommandCenter.setState({ isStreaming: true, _streamingMessageId: 'live' });
     getSession.mockClear();
     await syncOpenSessionOnce();
     expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it('reads a turn this window only adopted (started elsewhere), and ends it when the daemon says it is over', async () => {
+    getSession.mockResolvedValue(session([msg('a', 'user', 'hi')]));
+    await useCommandCenter.getState().switchToSession('s1');
+    useCommandCenter.setState({ isStreaming: true, _streamingMessageId: null, _activeRequestId: 'req-elsewhere' });
+    getSession.mockClear();
+    getSession.mockResolvedValue({ ...session([msg('a', 'user', 'hi'), msg('b', 'assistant', 'done')]), active_request_ids: [] });
+    await syncOpenSessionOnce();
+    expect(getSession).toHaveBeenCalled();
+    expect(useCommandCenter.getState().isStreaming).toBe(false);
+    expect(useCommandCenter.getState().chatMessages.map(m => m.content)).toEqual(['hi', 'done']);
   });
 
   it('reopening a session reloads it from the hub (server-side truncation shows)', async () => {

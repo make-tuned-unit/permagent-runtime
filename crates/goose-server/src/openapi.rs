@@ -583,6 +583,7 @@ derive_utoipa!(IconTheme as IconThemeSchema);
         ModelInfo,
         ModelConfig,
         Session,
+        super::routes::session::SessionWithActivity,
         permagent::config::goose_mode::GooseMode,
         SessionInsights,
         SessionType,

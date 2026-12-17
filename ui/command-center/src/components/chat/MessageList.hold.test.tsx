@@ -114,6 +114,42 @@ describe('while the turn runs', () => {
   });
 });
 
+describe('approval cards and the strip', () => {
+  const approvalRow = (awaiting: boolean) => toolTurn({
+    liveNoteStart: 0,
+    tool_calls: [{ id: 't1', name: 'shell', arguments: {}, live: true, awaitingApproval: awaiting, ...(awaiting ? {} : { result: 'ok' }) }] as ChatMessage['tool_calls'],
+  });
+
+  it('an answered approval keeps its note and card on screen, not in the strip, until the turn ends', async () => {
+    await mount(approvalRow(false));
+    expect(container.querySelector('[data-testid="assistant-work-group"]')).toBeNull();
+    expect(text()).toContain(NOTE);
+    expect(text()).not.toContain('first scan');
+  });
+
+  it('the strip carries no transcript anchor, so the answer is the only node with its id', async () => {
+    await mount(toolTurn());
+    await act(async () => { (container.querySelector('[data-testid="assistant-work-group-toggle"]') as HTMLElement).click(); });
+    await act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); });
+    expect(container.querySelectorAll('[data-message-id="live"]')).toHaveLength(1);
+  });
+
+  it('an approval card leaving the hold is not an answer: no entrance, nothing announced', async () => {
+    const rows = approvalRow(true);
+    rows[1] = { ...rows[1], content: NOTE, liveAnswerStart: NOTE.length + 2 };
+    await mount(rows);
+    await act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); });
+    expect(container.querySelector('[data-testid="reply-announcer"]')!.textContent).toBe('');
+    expect(container.querySelector('.pa-row-in')).toBeNull();
+  });
+
+  it('reads the answer to a screen reader as plain words, not markdown', async () => {
+    await mount(toolTurn({ content: `${NOTE}\n\n**Done** - see [the docs](http://x.test)`, }));
+    await act(async () => { store.setState({ isStreaming: false, _streamingMessageId: null }); });
+    expect(container.querySelector('[data-testid="reply-announcer"]')!.textContent).toBe('Done - see the docs');
+  });
+});
+
 describe('when the turn ends', () => {
   it('the whole answer appears once, as one bubble with the row entrance, and the live copy is not duplicated', async () => {
     await mount(toolTurn());
@@ -206,6 +242,8 @@ describe('scrolling when the answer arrives', () => {
       await act(async () => { el.dispatchEvent(new Event('scroll')); });
       sc.writes.length = 0;
       await finishTurn();
+      // ...and the reload that follows Finish does not pull them down either.
+      await rehydrate(); await rehydrated();
       await act(async () => { await new Promise(r => setTimeout(r, 20)); });
       expect(sc.writes).toEqual([]);
       expect(sc.top).toBe(100);

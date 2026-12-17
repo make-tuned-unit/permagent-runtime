@@ -485,6 +485,9 @@ export interface DaemonMessage {
 
 /** Session as returned by the daemon (snake_case, no rename_all) */
 export interface Session {
+  /** Request ids of the session's in-flight turns (GET /sessions/{id} only; absent
+   *  from an older daemon, which does not say). */
+  active_request_ids?: string[];
   id: string;
   name: string;
   working_dir: string;
