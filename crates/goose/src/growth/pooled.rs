@@ -328,12 +328,14 @@ pub async fn segment_for_cached(
             project_id,
             reuse.fresh,
             reuse.max_stale,
-            move || async move { Some(segment_for(&work_pool, &id, now).await) },
+            // A failed read is not an answer: nothing is stored.
+            move || async move { read_segment(&work_pool, &id, now, false).await.ok() },
         )
         .await;
     match cached {
         Some(segment) => segment,
-        // Only reachable if the shared computation panicked: read it directly.
+        // The read failed (or the shared computation panicked): answer from a
+        // direct, lenient read, and keep nothing.
         None => segment_for(pool, project_id, now).await,
     }
 }
