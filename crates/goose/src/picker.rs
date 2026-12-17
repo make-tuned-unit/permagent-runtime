@@ -771,12 +771,23 @@ pub async fn ensure_running() -> Result<String, String> {
     )
     .await
     .ok();
-    if job_state(printed.as_deref()) == JobState::Running {
-        return Err(
-            "The scanner is running but not answering yet. Check its status in a \
-                    minute; nothing was changed."
-                .into(),
-        );
+    // Running but not answering: young means still starting, so leave it; old
+    // (or an age that cannot be read) means it hung, so it is restarted below
+    // through the same checked sequence.
+    let mut restarted_hung = false;
+    if let JobState::Running(pid) = job_state(printed.as_deref()) {
+        let age = run("ps", &["-o", "etime=", "-p", &pid.to_string()])
+            .await
+            .ok()
+            .and_then(|out| parse_etime(&out));
+        if age.is_some_and(|a| a < HUNG_AFTER) {
+            return Err(
+                "The scanner is still starting up. Check its status in a minute; \
+                        nothing was changed."
+                    .into(),
+            );
+        }
+        restarted_hung = true;
     }
     let python = ensure_python_with_flask(&root).await?;
 
@@ -859,19 +870,29 @@ pub async fn ensure_running() -> Result<String, String> {
         tokio::time::sleep(Duration::from_millis(400)).await;
         if status().await.reachable {
             return Ok(format!(
-                "scanner is up at {} (launchd {}){}",
+                "scanner is up at {} (launchd {}){}{}",
                 base_url(),
                 plist_dst.display(),
+                if restarted_hung {
+                    HUNG_RESTART_NOTE
+                } else {
+                    ""
+                },
                 still_downloading.as_deref().unwrap_or("")
             ));
         }
     }
     Ok(format!(
         "asked launchd to start the scanner ({}). It takes a few seconds to bind {}. \
-         If it stays down, Flask may have failed — see {}/launchd.err.log{}",
+         If it stays down, Flask may have failed — see {}/launchd.err.log{}{}",
         plist_dst.display(),
         base_url(),
         logs.display(),
+        if restarted_hung {
+            HUNG_RESTART_NOTE
+        } else {
+            ""
+        },
         still_downloading.as_deref().unwrap_or("")
     ))
 }
@@ -917,12 +938,37 @@ fn partial_download_note(ready: usize, total: usize) -> String {
 
 const SCANNER_LABEL: &str = "com.picker.stockscanner";
 
+/// A running scanner that does not answer is left alone while younger than this.
+const HUNG_AFTER: Duration = Duration::from_secs(120);
+
+const HUNG_RESTART_NOTE: &str = " Note: a scanner that had stopped answering was restarted.";
+
 /// What `launchctl print` says about the scanner's job.
 #[derive(Debug, PartialEq, Eq)]
 enum JobState {
     NotLoaded,
     LoadedNotRunning,
-    Running,
+    Running(u32),
+}
+
+/// Pure: the age from `ps -o etime=` output, `[[dd-]hh:]mm:ss`. `None` for
+/// anything else.
+fn parse_etime(raw: &str) -> Option<Duration> {
+    let s = raw.trim();
+    let (days, rest) = match s.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, s),
+    };
+    let parts: Vec<u64> = rest
+        .split(':')
+        .map(|p| p.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    let secs = match parts.as_slice() {
+        [m, s] => m * 60 + s,
+        [h, m, s] => h * 3600 + m * 60 + s,
+        _ => return None,
+    };
+    Some(Duration::from_secs(days * 86_400 + secs))
 }
 
 /// Pure: the job's state from `launchctl print` output. `None` means the
@@ -931,15 +977,15 @@ fn job_state(printed: Option<&str>) -> JobState {
     let Some(text) = printed else {
         return JobState::NotLoaded;
     };
-    let running = text.lines().any(|line| {
+    let pid = text.lines().find_map(|line| {
         line.trim()
             .strip_prefix("pid = ")
-            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|rest| rest.parse::<u32>().ok())
     });
-    if running {
-        JobState::Running
-    } else {
-        JobState::LoadedNotRunning
+    match pid {
+        Some(pid) => JobState::Running(pid),
+        None => JobState::LoadedNotRunning,
     }
 }
 
@@ -1650,7 +1696,7 @@ mod tests {
         let running = "gui/501/com.picker.stockscanner = {\n\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n}";
         let idle =
             "gui/501/com.picker.stockscanner = {\n\tstate = not running\n\tlast exit code = 1\n}";
-        assert_eq!(job_state(Some(running)), JobState::Running);
+        assert_eq!(job_state(Some(running)), JobState::Running(4242));
         assert_eq!(job_state(Some(idle)), JobState::LoadedNotRunning);
         assert_eq!(job_state(None), JobState::NotLoaded);
         // A key that merely ends in "pid" is not a process id.
@@ -1658,6 +1704,21 @@ mod tests {
             job_state(Some("\tspawn pid = abc\n\tppid = 1\n")),
             JobState::LoadedNotRunning
         );
+    }
+
+    #[test]
+    fn process_age_is_read_from_ps_etime() {
+        assert_eq!(parse_etime("05:07"), Some(Duration::from_secs(307)));
+        assert_eq!(parse_etime("  01:02:03\n"), Some(Duration::from_secs(3723)));
+        assert_eq!(
+            parse_etime("2-03:04:05"),
+            Some(Duration::from_secs(2 * 86_400 + 3 * 3600 + 4 * 60 + 5))
+        );
+        for bad in ["", "abc", "1:2:3:4", "5", "x-01:02", "01:xx"] {
+            assert_eq!(parse_etime(bad), None, "{bad}");
+        }
+        assert!(parse_etime("01:59").unwrap() < HUNG_AFTER);
+        assert!(parse_etime("02:00").unwrap() >= HUNG_AFTER);
     }
 
     #[test]
