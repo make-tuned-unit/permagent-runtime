@@ -245,7 +245,7 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                     // Something the owner must answer is never held back.
                     var ask = WatchResponse.ack(id, op: "chatDelta")
                     ask.text = "I asked to use \(approval.toolName) — approve or deny on your iPhone."
-                    send(ask, durable: false)
+                    send(ask, durable: true)
                     lastSent = Date()
                     continue
                 }
@@ -254,7 +254,7 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                 guard Date().timeIntervalSince(lastSent) >= 1 else { continue }
                 lastSent = Date()
                 // The wrist shows the reply, so it follows the same hold as the
-                // phone's chat (TurnHold): no text or reasoning until the turn is
+                // phone's chat (ChatTurnModel): no text or reasoning until the turn is
                 // done. This keep-alive carries no words and keeps the watch's
                 // thinking state and watchdog going. `acc` still gets everything.
                 var payload = WatchResponse.ack(id, op: "chatDelta")
@@ -278,10 +278,14 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             return false
         } catch {
             let hubHasIt = ChatConnection.isLoss(error)
-            send(WatchResponse.fail(id, op: "chatDelta",
-                                    hubHasIt
-                                    ? "Connection dropped; the hub is still working."
-                                    : "Couldn't reach the hub."))
+            var failure = WatchResponse.fail(id, op: "chatDelta",
+                                             hubHasIt
+                                             ? "Connection dropped; the hub is still working."
+                                             : "Couldn't reach the hub.")
+            // What was written after the last tool call is released with the
+            // loss, as on the phone after its outage.
+            if !acc.tail.isEmpty { failure.text = acc.tail }
+            send(failure)
             return hubHasIt
         }
     }

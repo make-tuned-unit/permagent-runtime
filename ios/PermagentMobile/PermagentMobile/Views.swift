@@ -772,18 +772,19 @@ struct ChatView: View {
     @ObservedObject private var identity = AgentIdentity.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
-    @State private var messages: [ChatBubble] = []
-    @State private var sending = false
+    /// The whole turn state: stored rows, the running turn and its hold. This
+    /// view feeds it events and draws `model.rows()` — nothing else decides
+    /// what a running reply shows (see ChatTurnModel in ChatStream.swift).
+    @State private var model = ChatTurnModel()
     @State private var sentCount = 0
-    // Resolved from the hub on appear — NOT minted locally. See MobileSession.
-    @State private var sessionId: String?
+    /// Watches the hub's event stream while a turn runs without a live reply
+    /// stream here, and the pause before it is tried again.
+    @State private var watchTask: Task<Void, Never>?
+    @State private var retryTask: Task<Void, Never>?
+    /// When the hub last said this chat changed (for the probe's 15 s window).
+    @State private var lastHubChange: Date?
     @State private var sessionError: String?
     @State private var showHistory = false
-    /// True when the turn may still be running ON THE HUB while this device
-    /// stopped watching (locked, backgrounded, or the stream dropped). The hub
-    /// keeps working either way; this flag is what makes the phone catch up
-    /// instead of showing a torn reply.
-    @State private var hubTurnLive = false
     /// Grace window so a short lock doesn't kill the stream immediately.
     @State private var bgTask: UIBackgroundTaskIdentifier = .invalid
     /// Dictation into the composer — records here, transcribes on the hub.
@@ -809,22 +810,14 @@ struct ChatView: View {
     @State private var chatVisible = false
     @State private var transcriptRefreshPending = false
     @State private var transcriptRevision = 0
-    /// When the connection to a running turn was lost; nil while it is fine.
-    /// A drop shorter than TurnHold.outageLimit shows nothing.
-    @State private var lostSince: Date?
-    /// Bumped when an outage reaches the limit, so the screen re-reads the hold.
-    @State private var outageTick = 0
-
-    /// A turn is running: ours streaming here, or the hub's still going.
-    private var turnRunning: Bool { sending || hubTurnLive }
-
-    /// The one place the chat screen reads the running turn's text rule.
-    /// `messages` keeps everything received; this is only what is drawn.
-    private var displayMessages: [ChatBubble] {
-        _ = outageTick
-        let mode = TurnHold.mode(turnRunning: turnRunning, lostSince: lostSince, now: Date())
-        return TurnHold.project(messages, mode: mode, showWorking: sending)
-    }
+    // Resolved from the hub on appear — NOT minted locally. See MobileSession.
+    private var sessionId: String? { model.sessionId }
+    private var messages: [ChatBubble] { model.rows() }
+    /// Our own reply stream is live.
+    private var sending: Bool { model.isStreamingHere }
+    /// The hub runs a turn this phone is not streaming (or has just ended it).
+    private var hubTurnLive: Bool { model.isRunning && !model.isStreamingHere }
+    private var turnRunning: Bool { model.isRunning }
 
     private func requestTranscriptRefresh(for changedSession: String? = nil) {
         guard let sessionId, changedSession == nil || changedSession == sessionId else { return }
@@ -833,48 +826,122 @@ struct ChatView: View {
     }
 
     private func refreshVisibleTranscript() async {
-        guard transcriptRefreshPending, chatVisible, scenePhase == .active,
-              !sending, !hubTurnLive, let id = sessionId else { return }
-        let revision = transcriptRevision
-        guard let loaded = try? await APIClient.shared.readChat(id), !Task.isCancelled else { return }
-        await armHoldIfRunning(id)
-        guard transcriptRevision == revision, chatVisible, scenePhase == .active,
-              sessionId == id, !sending, !hubTurnLive else { return }
-        isPrivateMedia = loaded.isPrivate
-        applyTranscript(loaded.bubbles)
+        guard transcriptRefreshPending, chatVisible, scenePhase == .active, sessionId != nil else { return }
         transcriptRefreshPending = false
+        // While a turn is live this starts a catch-up instead of a load.
+        perform(model.apply(.refreshRequested))
     }
 
-    private func applyTranscript(_ loaded: [ChatBubble]) {
-        // Reconciling keeps the live bubble when the stored copy says the same
-        // thing, so the finished answer is never swapped or drawn twice.
-        guard let next = ChatTranscript.reconcile(shown: messages, stored: loaded) else { return }
-        messages = next
+    // ── Turn plumbing: the model decides, these only do ─────────────────────
+
+    private func dispatch(_ event: TurnEvent, session: String? = nil, animated: Bool = false) {
+        if animated {
+            Motion.animate(Motion.enter) { perform(model.apply(event, session: session)) }
+        } else {
+            perform(model.apply(event, session: session))
+        }
     }
 
-    /// Before ANY stored text goes on screen, find out whether the hub is still
-    /// running a turn here. If it is, the hold must already be on, or the
-    /// running turn's words would flash and vanish. Starts the watcher that
-    /// releases the hold when the turn lands.
-    private func armHoldIfRunning(_ id: String) async {
-        guard !sending, !hubTurnLive else { return }
-        var running = false
-        do {
-            for try await event in APIClient.shared.sessionEvents(sessionId: id) {
-                if case .activeRequests(let ids) = event { running = !ids.isEmpty; break }
+    private func perform(_ effects: [TurnEffect]) {
+        guard let sid = sessionId else { return }
+        for effect in effects {
+            switch effect {
+            case .fetch(let token, let running):
+                Task { await fetchTranscript(sid, token: token, running: running) }
+            case .watch:
+                startWatch(sid)
+            case .stopWatch:
+                watchTask?.cancel(); watchTask = nil
+                retryTask?.cancel(); retryTask = nil
+            case .retryWatch(let after):
+                retryTask?.cancel()
+                retryTask = Task {
+                    try? await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
+                    guard !Task.isCancelled, sessionId == sid, hubTurnLive else { return }
+                    startWatch(sid)
+                }
             }
-        } catch { return }
-        guard running, sessionId == id, !sending, !hubTurnLive else { return }
-        hubTurnLive = true
-        Task { await catchUpFromHub() }
+        }
     }
 
-    private func restoreTranscript(_ id: String) async {
-        let revision = transcriptRevision
-        guard let loaded = try? await APIClient.shared.readChat(id), sessionId == id,
-              !Task.isCancelled, revision == transcriptRevision else { return }
-        isPrivateMedia = loaded.isPrivate
-        applyTranscript(loaded.bubbles)
+    private func startWatch(_ sid: String) {
+        watchTask?.cancel()
+        retryTask?.cancel()
+        watchTask = Task { await watchHub(sid) }
+    }
+
+    /// The hub's event stream for a running turn: its opening frame says
+    /// whether a turn is running, its Finish ends it. A failure is retried
+    /// after a pause for as long as this chat is open and the turn is live.
+    private func watchHub(_ sid: String) async {
+        do {
+            for try await event in APIClient.shared.sessionEvents(sessionId: sid) {
+                guard !Task.isCancelled else { return }
+                switch event {
+                case .activeRequests(let ids):
+                    dispatch(.hubStatus(running: !ids.isEmpty), session: sid)
+                case .finished:
+                    dispatch(.finished, session: sid)
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            dispatch(.watchFailed, session: sid)   // ended without a terminal frame
+        } catch {
+            guard !Task.isCancelled else { return }
+            dispatch(.watchFailed, session: sid)
+        }
+    }
+
+    private enum ProbeMode { case always, likely, never }
+
+    private struct StoredChat {
+        let rows: [ChatBubble]
+        let isPrivate: Bool
+        let running: Bool
+    }
+
+    /// Read the stored chat and — before any screen state changes — ask the
+    /// hub whether a turn is running in it (2 s at most; a timeout counts as
+    /// "not known running"). The caller applies rows and hold together.
+    private func readStored(_ sid: String, assumeRunning: Bool, probe: ProbeMode) async throws -> StoredChat {
+        let outcome: Result<(bubbles: [ChatBubble], isPrivate: Bool), Error>? = await Deadline.run(10) {
+            do { return .success(try await APIClient.shared.readChat(sid)) } catch { return .failure(error) }
+        }
+        guard let outcome else { throw URLError(.timedOut) }
+        let loaded = try outcome.get()
+        var running = assumeRunning
+        let ask: Bool
+        switch probe {
+        case .always: ask = true
+        case .likely: ask = ChatTurnModel.shouldProbe(rows: loaded.bubbles, lastChange: lastHubChange, now: Date())
+        case .never: ask = false
+        }
+        if !running && ask {
+            let answer: Bool? = await Deadline.run(2) {
+                do {
+                    for try await event in APIClient.shared.sessionEvents(sessionId: sid) {
+                        if case .activeRequests(let ids) = event { return !ids.isEmpty }
+                    }
+                } catch {}
+                return false
+            }
+            running = answer ?? false
+        }
+        return StoredChat(rows: loaded.bubbles, isPrivate: loaded.isPrivate, running: running)
+    }
+
+    private func fetchTranscript(_ sid: String, token: Int, running: Bool) async {
+        let probe: ProbeMode = model.isEnding ? .never : .likely
+        do {
+            let stored = try await readStored(sid, assumeRunning: running, probe: probe)
+            guard sessionId == sid else { return }
+            isPrivateMedia = stored.isPrivate
+            dispatch(.transcriptLoaded(token: token, rows: stored.rows, hubRunning: stored.running),
+                     session: sid, animated: true)
+        } catch {
+            dispatch(.transcriptFailed(token: token), session: sid, animated: true)
+        }
     }
 
     /// Start fresh: the hub creates a new plain chat and makes it current for
@@ -888,7 +955,7 @@ struct ChatView: View {
     }
 
     private func newConversation(privateMedia: Bool = false) {
-        guard !openingChat, !sending, !hubTurnLive else { return }
+        guard !openingChat, !turnRunning else { return }
         openingChat = true
         privateEntryPending = privateMedia
         composerFocused = false
@@ -908,12 +975,11 @@ struct ChatView: View {
                 if madeCurrent { currentChat.noteShown(id) }
                 if notifications.alertTaps == tapsAtStart { notifications.forgetSelection() }
                 switchDraft(to: id)
-                sessionId = id
                 isPrivateMedia = privateMedia
                 privateEntryPending = false
                 browsingNonCurrent = !madeCurrent
                 sessionError = nil
-                Motion.animate(Motion.enter) { messages = [] }
+                dispatch(.sessionSwitched(id), animated: true)
             } catch {
                 sessionError = Self.describeChatFailure(error)
             }
@@ -929,23 +995,25 @@ struct ChatView: View {
         composerFocused = false
         showHistory = false
         do {
-            let loaded = try await APIClient.shared.readChat(id)
+            // Read and probe BEFORE anything on screen changes: a chat that is
+            // mid-reply must never flash its running text, and a tapped alert
+            // must never leave the current chat for nothing.
+            let loaded = try await readStored(id, assumeRunning: false, probe: .always)
             if fromAlert {
                 // A tapped alert is an explicit choice: it may leave a chat
                 // that is only being caught up, but never a local send.
                 guard notifications.requestedSession == id, !sending else { return }
                 notifications.opened(id)
-                hubTurnLive = false
             } else { notifications.forgetSelection() }
             switchDraft(to: id)
-            sessionId = id
             isPrivateMedia = loaded.isPrivate
             privateEntryPending = false
             browsingNonCurrent = id != currentChat.appliedId
             sessionError = nil
-            await armHoldIfRunning(id)
-            guard sessionId == id else { return }
-            Motion.animate(Motion.expand) { messages = loaded.bubbles }
+            // Rows and hold are applied together, in one synchronous step.
+            Motion.animate(Motion.expand) {
+                perform(model.apply(.opened(session: id, rows: loaded.rows, hubRunning: loaded.running)))
+            }
         } catch {
             sessionError = Self.describeChatFailure(error)
         }
@@ -962,7 +1030,7 @@ struct ChatView: View {
         if let sessionId { return sessionId }
         let id = try await MobileSession.currentChatSessionId()
         currentChat.noteShown(id)
-        sessionId = id
+        dispatch(.sessionResolved(id))
         return id
     }
 
@@ -974,12 +1042,12 @@ struct ChatView: View {
         notifications.forgetSelection()
         switchDraft(to: id)
         composerFocused = false
-        sessionId = id
         isPrivateMedia = false
         browsingNonCurrent = false
         sessionError = nil
-        hubTurnLive = false
-        messages = []
+        // Everything about the previous chat — running turn, outage, watch —
+        // is dropped in this one event.
+        dispatch(.sessionSwitched(id))
         requestTranscriptRefresh(for: id)
     }
 
@@ -1040,15 +1108,16 @@ struct ChatView: View {
                                     emptyState
                                         .transition(.enterScaleFade)
                                 }
-                                ForEach(displayMessages) { row($0) }
-                                if hubTurnLive {
-                                    catchingUpRow
+                                ForEach(messages) { row($0) }
+                                // One working indicator for the whole turn.
+                                if model.isWorking {
+                                    workingRow
                                         .transition(.enterScaleFade)
                                 }
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
-                            .motion(Motion.enter, value: hubTurnLive)
+                            .motion(Motion.enter, value: model.isWorking)
                             // The held answer arrives in one piece with the same
                             // short entrance as every row (and none under Reduce
                             // Motion — Motion owns that).
@@ -1068,8 +1137,8 @@ struct ChatView: View {
                             await openAlertIfReady()
                             requestTranscriptRefresh()
                         }
-                        .onChange(of: displayMessages.count) { _, _ in
-                            if let last = displayMessages.last {
+                        .onChange(of: messages.count) { _, _ in
+                            if let last = messages.last {
                                 Motion.animate(Motion.expand) { proxy.scrollTo(last.id, anchor: .bottom) }
                             }
                         }
@@ -1103,25 +1172,26 @@ struct ChatView: View {
             // watching. Coming back to the foreground, catch up from the
             // hub's stored transcript rather than trusting whatever half of
             // the stream made it here.
-            .task(id: lostSince) {
-                // An outage that lasts TurnHold.outageLimit releases the text
-                // written after the last tool call.
-                guard let since = lostSince else { return }
-                let wait = TurnHold.releaseDelay(lostSince: since, now: Date())
+            .task(id: model.outageEpoch) {
+                // After 20 s of lost connection (counted only while
+                // the app is active) the text after the last tool call shows.
+                guard let wait = model.secondsUntilRelease(now: Date()) else { return }
                 try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 guard !Task.isCancelled else { return }
-                Motion.animate(Motion.enter) { outageTick += 1 }
+                dispatch(.tick, animated: true)
             }
             .onChange(of: scenePhase) { _, phase in
-                guard phase == .active else { return }
-                // Coming back from the lock screen is not an outage: the
-                // catch-up below reconnects, and decides for itself.
-                lostSince = nil
+                guard phase == .active else {
+                    // Time in the background is not an outage.
+                    dispatch(.background)
+                    return
+                }
+                dispatch(.foreground)
                 // A tap that resolved while the scene was still inactive
                 // waits here; otherwise the previous chat would stay open.
                 if notifications.requestedSession != nil {
                     Task { await openAlertIfReady() }
-                } else if hubTurnLive { Task { await catchUpFromHub() } }
+                }
                 requestTranscriptRefresh()
                 // Frames are lost while backgrounded: ask the hub which chat
                 // is current and follow it if it moved.
@@ -1150,6 +1220,7 @@ struct ChatView: View {
             .onDisappear { chatVisible = false }
             .task(id: notifications.requestedSession) { await openAlertIfReady() }
             .onReceive(NotificationCenter.default.publisher(for: .conversationTranscriptChanged)) { hint in
+                if hint.object as? String == sessionId { lastHubChange = Date() }
                 requestTranscriptRefresh(for: hint.object as? String)
             }
             .task(id: transcriptRevision) { await refreshVisibleTranscript() }
@@ -1166,12 +1237,16 @@ struct ChatView: View {
             // Refresh the open chat when it starts and again when it lands.
             .onReceive(NotificationCenter.default.publisher(for: .watchTurnChanged)) { note in
                 guard !sending else { return }
-                if sessionId == nil { sessionId = MobileSession.persistedId }
+                if sessionId == nil, let persisted = MobileSession.persistedId {
+                    dispatch(.sessionSwitched(persisted))
+                }
                 guard let sid = sessionId else { return }
+                lastHubChange = Date()
                 if note.userInfo?["finished"] as? Bool == true {
                     requestTranscriptRefresh(for: sid)
                 } else if !hubTurnLive {
-                    Task { await catchUpFromHub() }
+                    // A Watch turn began: look (the probe window is open).
+                    perform(model.apply(.refreshRequested))
                 }
             }
         }
@@ -1241,13 +1316,16 @@ struct ChatView: View {
             .padding(.bottom, 28)
     }
 
-    /// Shown while a reply is finishing on the hub without a live stream here.
-    private var catchingUpRow: some View {
+    /// The one working indicator. While this phone streams the reply it is
+    /// the dots alone; when the hub carries the turn it also says so.
+    private var workingRow: some View {
         HStack(spacing: 10) {
             ThinkingDots()
-            Text("\(identity.nameCapitalized) is still working on the hub — the reply lands here when it's done.")
-                .font(.brandCaption)
-                .foregroundStyle(ChatSurface.muted)
+            if !sending {
+                Text("\(identity.nameCapitalized) is still working on the hub — the reply lands here when it's done.")
+                    .font(.brandCaption)
+                    .foregroundStyle(ChatSurface.muted)
+            }
         }
         .padding(.top, 2)
     }
@@ -1276,15 +1354,18 @@ struct ChatView: View {
                     if !m.thinking.isEmpty {
                         ReasoningDisclosure(thinking: m.thinking, hasAnswer: !m.text.isEmpty)
                     }
-                    if m.text.isEmpty && m.thinking.isEmpty {
-                        ThinkingDots()
-                    } else if !m.text.isEmpty {
+                    if !m.text.isEmpty {
                         Text(markdownAttributed(m.text))
                             .font(.chatProse)
                             .lineSpacing(4)
                             .foregroundStyle(ChatSurface.text)
                             .textSelection(.enabled)
                             .transition(.enterScaleFade)
+                        if m.released {
+                            Text("Unfinished — \(identity.nameCapitalized) is still working on the hub.")
+                                .font(.brandCaption)
+                                .foregroundStyle(ChatSurface.muted)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1452,7 +1533,7 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !sending && !openingChat && !privateEntryPending && hasDraft
+        !sending && !model.isEnding && !openingChat && !privateEntryPending && hasDraft
     }
 
     /// Whether there is anything to send — drives WHICH control occupies the
@@ -1470,102 +1551,50 @@ struct ChatView: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
         draft = ""
-        sending = true
         sentCount += 1
-        Motion.animate(Motion.expand) {
-            messages.append(ChatBubble(role: "user", text: text))
-            messages.append(ChatBubble(role: "assistant", text: ""))
-        }
-        let idx = messages.count - 1
+        // A send starts a fresh turn: nothing running, lost or released before
+        // it carries over.
+        Motion.animate(Motion.expand) { perform(model.apply(.sent(text))) }
         // Ask iOS for the background grace window, so a lock or app switch
         // mid-reply doesn't sever the stream instantly. When the window runs
-        // out the stream may die — that's what catchUpFromHub() is for.
+        // out the stream may die — the hub watch picks the turn up again.
         beginBackgroundGrace()
         Task {
-            var showingApprovalNotice = false
-            // The paragraph-break bookkeeping (per channel — a break announced
-            // by a thinking-only delta must still separate the next text) is
-            // AssistantAccumulator's, regression-tested in ChatStreamTests.
-            var acc = AssistantAccumulator()
+            var sid: String?
             do {
-                let sid = try await resolveSession()
+                let resolved = try await resolveSession()
+                sid = resolved
                 if browsingNonCurrent {
                     // First send in a thread picked from History: it becomes
                     // the suite's current chat (best-effort; a coding session
                     // is refused with 422 and simply stays local).
                     browsingNonCurrent = false
-                    if await MobileSession.makeCurrent(sid) { currentChat.noteShown(sid) }
+                    if await MobileSession.makeCurrent(resolved) { currentChat.noteShown(resolved) }
                 }
-                for try await delta in APIClient.shared.replyStream(text, sessionId: sid, privateMedia: isPrivateMedia) {
-                    if idx < messages.count {
-                        if showingApprovalNotice && (!delta.text.isEmpty || !delta.thinking.isEmpty) {
-                            acc.reset()
-                            showingApprovalNotice = false
-                            messages[idx].kind = .prose
-                        }
-                        // Everything received is kept in the bubble; TurnHold
-                        // decides what is drawn while the turn runs.
-                        acc.apply(delta)
-                        messages[idx].text = acc.text
-                        messages[idx].thinking = acc.thinking
-                        messages[idx].tail = acc.tail
-                        if let approval = delta.awaitingApproval {
-                            // 2026-11-06 (QA Area 6, F7 repair): the turn
-                            // now runs on the hub's session-reply path, which
-                            // takes one turn at a time, so a typed "yes" would
-                            // be refused (400) while this turn waits. Point at
-                            // the decision strip and keep the composer held
-                            // until the turn ends.
-                            messages[idx].text = "I asked to use \(approval.toolName) — approve or deny below."
-                            messages[idx].kind = .notice   // never held back
-                            showingApprovalNotice = true
-                            decisionTick += 1
-                        }
-                    }
+                for try await delta in APIClient.shared.replyStream(text, sessionId: resolved, privateMedia: isPrivateMedia) {
+                    dispatch(.delta(delta), session: resolved)
+                    if delta.awaitingApproval != nil { decisionTick += 1 }
                 }
-                if idx < messages.count && messages[idx].text.isEmpty {
-                    messages[idx].text = "Done — check your desktop."
-                    messages[idx].kind = .notice
-                }
+                // Finish (a Stop from the desktop arrives the same way): the
+                // stored copy is fetched once and shown in one step.
+                dispatch(.finished, session: resolved)
             } catch {
-                // A severed connection is NOT a failed reply: the hub keeps
-                // running the turn (its agent has no cancellation tied to this
-                // socket). Mark the turn live and catch up from the stored
-                // transcript instead of painting a scary error over work that
-                // is still happening.
                 if ChatConnection.isLoss(error) {
-                    hubTurnLive = true
-                    // The hold carries on through a brief drop; only an outage of
-                    // TurnHold.outageLimit releases the text after the last tool.
-                    lostSince = lostSince ?? Date()
-                    if idx < messages.count && messages[idx].text.isEmpty && messages[idx].thinking.isEmpty {
-                        Motion.animate(Motion.enter) { _ = messages.popLast() }
-                    }
-                    if scenePhase == .active {
-                        await catchUpFromHub()
-                    }
+                    // A severed connection is NOT a failed reply: the hub keeps
+                    // running the turn. The model keeps holding, watches the hub
+                    // and releases the tail only after 20 s without a connection.
+                    dispatch(.connectionLost, session: sid)
                 } else if case APIError.daemon(let message)? = error as? APIError,
                           message == ChatConnection.busyMessage {
                     // 2026-11-06 (F7 repair): the hub refused this message
                     // because the previous turn is still running, so it was
-                    // NOT sent. Give the text back and say why, rather than
-                    // leaving a user bubble that looks delivered.
+                    // NOT sent. Give the text back and say why.
                     if draft.isEmpty { draft = text }
-                    if idx < messages.count, idx >= 1 {
-                        messages.removeSubrange((idx - 1)...idx)
-                    }
-                    messages.append(.notice("⚠️ " + message))
-                } else if idx < messages.count {
-                    // An error releases the text written after the last tool
-                    // call (earlier notes stay hidden); the error itself is a
-                    // notice and shows at once.
-                    messages[idx].released = true
-                    messages.append(.notice("⚠️ " + Self.describeChatFailure(error)))
+                    dispatch(.refused(message), session: sid)
+                } else {
+                    dispatch(.failed(Self.describeChatFailure(error)), session: sid)
                 }
             }
-            if !hubTurnLive { lostSince = nil }
-            // The whole answer lands in one piece, with the row entrance.
-            Motion.animate(Motion.enter) { sending = false }
             endBackgroundGrace()
         }
     }
@@ -1573,58 +1602,18 @@ struct ChatView: View {
     /// Cold-launch restore: adopt the persisted conversation (if one exists)
     /// and reconcile against anything that happened while the app was away.
     private func initialRestore() async {
-        guard messages.isEmpty, sessionId == nil,
+        guard model.isEmpty, sessionId == nil,
               let id = notifications.savedSelection ?? MobileSession.persistedId else { return }
-        sessionId = id
         browsingNonCurrent = id != currentChat.appliedId
-        await catchUpFromHub()
-    }
-
-    /// Re-sync this screen from the hub's stored transcript, then — if a turn
-    /// is still running — watch the session's event stream for the Finish and
-    /// re-sync once more. Content always comes from the transcript (the
-    /// hub's truth); the event stream is only the "done yet?" signal.
-    private func catchUpFromHub() async {
-        guard let sid = sessionId else { hubTurnLive = false; return }
         do {
-            for try await event in APIClient.shared.sessionEvents(sessionId: sid) {
-                guard sessionId == sid, !Task.isCancelled else { return }
-                switch event {
-                case .activeRequests(let ids):
-                    // The hub answered, so any drop is over. Decide whether a
-                    // turn runs BEFORE stored text is drawn: a running turn's
-                    // words must never flash and vanish.
-                    lostSince = nil
-                    hubTurnLive = !ids.isEmpty
-                    await restoreTranscript(sid)
-                    guard sessionId == sid, !Task.isCancelled else { return }
-                    // Nothing running — the transcript we just loaded is the
-                    // whole story.
-                    if ids.isEmpty { return }
-                case .finished:
-                    // Stored text lands while the hold is still on, then the
-                    // hold lifts and the answer appears in one piece.
-                    await restoreTranscript(sid)
-                    guard sessionId == sid, !Task.isCancelled else { return }
-                    lostSince = nil
-                    hubTurnLive = false
-                    return
-                }
-            }
+            let loaded = try await readStored(id, assumeRunning: false, probe: .always)
+            guard sessionId == nil else { return }
+            isPrivateMedia = loaded.isPrivate
+            perform(model.apply(.opened(session: id, rows: loaded.rows, hubRunning: loaded.running)))
         } catch {
-            // The watch stream itself failed (network flapped again). Leave
-            // hubTurnLive set so the hold continues; the next foreground pass
-            // retries, and an outage of TurnHold.outageLimit releases the tail.
-            if hubTurnLive {
-                lostSince = lostSince ?? Date()
-                return
-            }
+            // Offline: target the chat anyway; a refresh fills it in later.
+            if sessionId == nil { dispatch(.sessionSwitched(id)) }
         }
-        // Stream ended without a terminal frame — re-sync and settle.
-        await restoreTranscript(sid)
-        guard sessionId == sid, !Task.isCancelled else { return }
-        lostSince = nil
-        hubTurnLive = false
     }
 
     private func beginBackgroundGrace() {

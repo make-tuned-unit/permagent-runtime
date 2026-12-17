@@ -412,283 +412,449 @@ final class CurrentChatTests: XCTestCase {
     }
 }
 
-// ── The hold rule: no prose from a running turn until it is ready ───────────
+// ── The chat screen's turn: no prose from a running turn until it is ready ──
 //
 // The owner: "I don't want any streamed writing until he is fully ready to
-// respond to me." Mirrors the desktop's chatHold tests.
+// respond to me." These drive ChatTurnModel with real event sequences.
 
-final class TurnHoldTests: XCTestCase {
+final class ChatTurnModelTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_000)
+    private func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
 
-    private func d(_ text: String = "", thinking: String = "", brk: Bool = false, tool: Bool = false,
-                   approval: AwaitingApproval? = nil) -> ReplyDelta {
-        ReplyDelta(text: text, thinking: thinking, awaitingApproval: approval,
-                   segmentBreak: brk, toolActivity: tool)
+    private func text(_ t: String, brk: Bool = false) -> TurnEvent {
+        .delta(ReplyDelta(text: t, thinking: "", awaitingApproval: nil, segmentBreak: brk))
+    }
+    private func thinking(_ t: String) -> TurnEvent {
+        .delta(ReplyDelta(text: "", thinking: t, awaitingApproval: nil))
+    }
+    private var tool: TurnEvent {
+        .delta(ReplyDelta(text: "", thinking: "", awaitingApproval: nil, segmentBreak: false, toolActivity: true))
+    }
+    private func approval(_ name: String = "shell", id: String = "a1") -> TurnEvent {
+        .delta(ReplyDelta(text: "", thinking: "", awaitingApproval: AwaitingApproval(toolName: name, actionId: id)))
+    }
+    private func row(_ role: String, _ t: String, thinking: String = "") -> ChatBubble {
+        ChatBubble(role: role, text: t, thinking: thinking)
     }
 
-    /// A live turn as the chat screen holds it: the owner's message and the
-    /// assistant bubble that mirrors the accumulator.
-    private func live(_ acc: AssistantAccumulator, kind: ChatBubble.Kind = .prose) -> [ChatBubble] {
-        var b = ChatBubble(role: "assistant", text: acc.text, thinking: acc.thinking)
-        b.tail = acc.tail
-        b.kind = kind
-        return [ChatBubble(role: "user", text: "hi"), b]
+    /// An open chat "s1" with stored rows, nothing running.
+    private func opened(_ rows: [ChatBubble] = [], running: Bool = false) -> ChatTurnModel {
+        var m = ChatTurnModel()
+        m.apply(.opened(session: "s1", rows: rows, hubRunning: running), now: t0)
+        return m
     }
 
-    private func shown(_ bubbles: [ChatBubble], _ mode: TurnHold.Mode, working: Bool = true) -> [String] {
-        TurnHold.project(bubbles, mode: mode, showWorking: working).map(\.text)
+    /// A send in flight on chat "s1".
+    private func sent(_ prior: [ChatBubble] = []) -> ChatTurnModel {
+        var m = opened(prior)
+        m.apply(.sent("hi"), session: "s1", now: t0)
+        return m
     }
 
-    // note, then tool call, then answer
+    private func texts(_ m: ChatTurnModel) -> [String] { m.rows().map(\.text) }
 
-    func testNoteThenToolThenAnswerShowsNothingWhileRunning() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("The scanner isn't running, so I'm starting it now."))
-        XCTAssertEqual(shown(live(acc), .hold), ["hi", ""], "the note is not drawn; only the working bubble remains")
-        acc.apply(d(tool: true))
-        acc.apply(d("Done. It found 3 cameras.", brk: true))
-        XCTAssertEqual(shown(live(acc), .hold), ["hi", ""], "text after the last tool call may be the answer: still held")
+    private func token(_ fx: [TurnEffect]) -> Int? {
+        for e in fx { if case .fetch(let t, _) = e { return t } }
+        return nil
     }
 
-    func testFinishShowsTheWholeAnswerInOnePiece() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Starting the scanner."))
-        acc.apply(d(tool: true))
-        acc.apply(d("It found 3 cameras.", brk: true))
-        XCTAssertEqual(shown(live(acc), .whole), ["hi", "Starting the scanner.\n\nIt found 3 cameras."])
+    // The rule
+
+    func testNoteThenToolThenAnswerShowsNoProseWhileRunning() {
+        var m = sent()
+        m.apply(text("The scanner isn't running, so I'm starting it now."), now: t0)
+        XCTAssertEqual(texts(m), ["hi"])
+        m.apply(tool, now: t0)
+        m.apply(text("It found 3 cameras.", brk: true), now: t0)
+        XCTAssertEqual(texts(m), ["hi"], "text after the last tool call may be the answer: still held")
+        XCTAssertTrue(m.isWorking)
     }
 
-    func testAnswerWithNoToolsIsHeldThenShownWhole() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Four."))
-        acc.apply(d(" Because 2+2."))
-        XCTAssertEqual(shown(live(acc), .hold), ["hi", ""])
-        XCTAssertEqual(shown(live(acc), .whole), ["hi", "Four. Because 2+2."])
+    func testAnswerWithNoToolsIsHeldUntilTheTurnEnds() {
+        var m = sent()
+        m.apply(text("Four."), now: t0)
+        m.apply(text(" Because 2+2."), now: t0)
+        XCTAssertEqual(texts(m), ["hi"])
+        let fx = m.apply(.finished, now: t0)
+        XCTAssertEqual(texts(m), ["hi"], "still held until the stored copy has arrived")
+        XCTAssertNotNil(token(fx))
     }
 
-    func testReasoningIsHeldToo() {
-        var acc = AssistantAccumulator()
-        acc.apply(d(thinking: "Let me think about the scanner."))
-        let rows = TurnHold.project(live(acc), mode: .hold, showWorking: true)
-        XCTAssertEqual(rows.last?.thinking, "")
-        XCTAssertEqual(rows.last?.text, "")
+    func testReasoningIsNeverShownWhileRunning() {
+        var m = sent()
+        m.apply(thinking("Let me think about the scanner."), now: t0)
+        XCTAssertEqual(m.rows().map(\.thinking), [""])
     }
 
-    func testTheHoldKeepsReceivedDataInTheStore() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Note."))
-        acc.apply(d(tool: true))
-        acc.apply(d("Answer.", brk: true))
-        let store = live(acc)
-        _ = TurnHold.project(store, mode: .hold, showWorking: true)
-        XCTAssertEqual(store[1].text, "Note.\n\nAnswer.", "projection never edits the stored bubble")
-        XCTAssertEqual(store[1].tail, "Answer.")
+    func testFinishFetchesOnceAndShowsTheStoredCopyInOneStep() {
+        var m = sent()
+        m.apply(text("Starting."), now: t0)
+        m.apply(tool, now: t0)
+        m.apply(text("Done.", brk: true), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        XCTAssertEqual(fx.filter { if case .fetch = $0 { return true } else { return false } }.count, 1)
+        let tok = token(fx)!
+        m.apply(.transcriptLoaded(token: tok, rows: [row("user", "hi"), row("assistant", "Starting."), row("assistant", "Done.")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Starting.", "Done."])
+        XCTAssertFalse(m.isWorking)
     }
 
-    // approval and notices in the middle of a reply
-
-    func testApprovalRequestShowsAtOnceMidReply() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("I'll delete the old logs."))
-        let approval = ChatBubble.notice("I asked to use shell — approve or deny below.")
-        let store = [ChatBubble(role: "user", text: "hi"), approval]
-        XCTAssertEqual(shown(store, .hold), ["hi", "I asked to use shell — approve or deny below."])
+    func testStopArrivesAsFinishAndIsHandledTheSame() {
+        var m = sent()
+        m.apply(text("Partial"), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Partial")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Partial"])
+        XCTAssertFalse(m.isRunning)
     }
 
-    func testNoticeBesideHeldProseShowsWhileProseStaysHidden() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Thinking out loud."))
-        var store = live(acc)
-        store.append(.notice("Still working on your last message."))
-        XCTAssertEqual(shown(store, .hold), ["hi", "", "Still working on your last message."])
+    func testFinishWithNothingStoredSaysDone() {
+        var m = sent()
+        let fx = m.apply(.finished, now: t0)
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Done — check your desktop."])
     }
 
-    func testAfterApprovalNewTextIsHeldAgain() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Deleting."))
-        acc.reset()
-        acc.apply(d("Deleted 4 files."))
-        XCTAssertEqual(shown(live(acc), .hold), ["hi", ""])
+    func testFailedFetchAfterFinishShowsWhatWasReceived() {
+        var m = sent()
+        m.apply(text("Note."), now: t0)
+        m.apply(tool, now: t0)
+        m.apply(text("Answer.", brk: true), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        m.apply(.transcriptFailed(token: token(fx)!), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Note.\n\nAnswer."])
+        XCTAssertFalse(m.isRunning)
     }
 
-    // Stop, error, outage
-
-    func testStopOrErrorReleasesOnlyTheTextAfterTheLastToolCall() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Starting the scanner."))
-        acc.apply(d(tool: true))
-        acc.apply(d("Found 3 cameras, but", brk: true))
-        var store = live(acc)
-        store[1].released = true
-        XCTAssertEqual(shown(store, .whole), ["hi", "Found 3 cameras, but"])
+    func testFailedFetchAfterErrorShowsOnlyTheTextAfterTheLastTool() {
+        var m = sent()
+        m.apply(text("Note."), now: t0)
+        m.apply(tool, now: t0)
+        m.apply(text("Half an answer", brk: true), now: t0)
+        let fx = m.apply(.failed("boom"), now: t0)
+        m.apply(.transcriptFailed(token: token(fx)!), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Half an answer", "⚠️ boom"])
     }
 
-    func testNoteFollowedByToolThenErrorReleasesNothing() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Starting the scanner."))
-        acc.apply(d(tool: true))
-        var store = live(acc)
-        store[1].released = true
-        XCTAssertEqual(shown(store, .whole), ["hi"], "a note stays a note; no empty bubble is left behind")
+    // Approvals and notices
+
+    func testApprovalNoticeCarriesTheNoteWrittenJustBefore() {  // B1
+        var m = sent()
+        m.apply(text("I'll clear the old logs."), now: t0)
+        m.apply(approval(), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "I'll clear the old logs.\n\nI asked to use shell — approve or deny below."])
     }
 
-    func testErrorNoticeIsAlwaysShown() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Working."))
-        var store = live(acc)
-        store[1].released = true
-        store.append(.notice("⚠️ The hub errored"))
-        XCTAssertEqual(shown(store, .whole), ["hi", "Working.", "⚠️ The hub errored"])
+    func testApprovalNoticeIsNotOverwrittenByTheToolMarkerOrLaterText() {  // B1
+        var m = sent()
+        m.apply(text("I'll clear the old logs."), now: t0)
+        m.apply(approval(), now: t0)
+        let notice = texts(m)[1]
+        m.apply(tool, now: t0)
+        XCTAssertEqual(texts(m)[1], notice, "the marker must not write over the notice")
+        m.apply(.approvalAnswered, now: t0)
+        m.apply(text("Cleared 4 files.", brk: true), now: t0)
+        XCTAssertEqual(texts(m), ["hi", notice], "the notice stays, the new text is held")
+        let ids = m.rows().map(\.id)
+        m.apply(tool, now: t0)
+        XCTAssertEqual(m.rows().map(\.id), ids, "same row, no redraw")
     }
+
+    func testApprovalGoesWhenTheTurnEndsAndStoredRowsTakeOver() {
+        var m = sent()
+        m.apply(text("Note."), now: t0)
+        m.apply(approval(), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        XCTAssertEqual(m.rows().count, 2, "still on screen until the stored copy lands")
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "All done")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "All done"])
+    }
+
+    func testBusyRefusalIsANoticeAndTheTurnKeepsRunning() {
+        var m = sent()
+        let fx = m.apply(.refused("Still working on your last message."), now: t0)
+        XCTAssertEqual(texts(m), ["⚠️ Still working on your last message."], "the unsent message is taken back")
+        XCTAssertTrue(m.isRunning)
+        XCTAssertTrue(fx.contains(.watch))
+    }
+
+    func testErrorNoticeSurvivesTheTranscriptLoadAndLaterRefreshes() {  // B2
+        var m = sent()
+        m.apply(text("Working."), now: t0)
+        let fx = m.apply(.failed("The hub errored"), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "⚠️ The hub errored"], "shown at once")
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Working.")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Working.", "⚠️ The hub errored"])
+        let fx2 = m.apply(.refreshRequested, now: t0)
+        m.apply(.transcriptLoaded(token: token(fx2)!, rows: [row("user", "hi"), row("assistant", "Working.")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m).last, "⚠️ The hub errored")
+    }
+
+    func testNextSendClearsOldNotices() {
+        var m = sent()
+        m.apply(.failed("boom"), now: t0)
+        m.apply(.sent("again"), now: t0)
+        XCTAssertFalse(texts(m).contains("⚠️ boom"))
+    }
+
+    // Outage
 
     func testBriefDropShowsNothing() {
-        XCTAssertEqual(TurnHold.mode(turnRunning: true, lostSince: t0, now: t0.addingTimeInterval(1)), .hold)
-        XCTAssertEqual(TurnHold.mode(turnRunning: true, lostSince: t0, now: t0.addingTimeInterval(19.9)), .hold)
+        var m = sent()
+        m.apply(text("Note."), now: t0)
+        m.apply(tool, now: t0)
+        m.apply(text("Partial", brk: true), now: t0)
+        m.apply(.connectionLost, now: at(1))
+        m.apply(.tick, now: at(15))
+        m.apply(.connectionRestored, now: at(16))
+        m.apply(.tick, now: at(60))
+        XCTAssertEqual(texts(m), ["hi"])
     }
 
-    func testTwentySecondOutageReleasesTheTail() {
-        XCTAssertEqual(TurnHold.mode(turnRunning: true, lostSince: t0, now: t0.addingTimeInterval(20)), .tail)
-        var acc = AssistantAccumulator()
-        acc.apply(d("Note."))
-        acc.apply(d(tool: true))
-        acc.apply(d("Partial answer", brk: true))
-        XCTAssertEqual(shown(live(acc), .tail), ["hi", "Partial answer"])
+    func testTwentySecondOutageShowsTheTextAfterTheLastToolMarkedIncomplete() {
+        var m = sent()
+        m.apply(text("Note."), now: t0)
+        m.apply(tool, now: t0)
+        m.apply(text("Partial answer", brk: true), now: t0)
+        m.apply(.connectionLost, now: t0)
+        XCTAssertEqual(m.secondsUntilRelease(now: at(5))!, 15, accuracy: 0.001)
+        m.apply(.tick, now: at(20))
+        XCTAssertEqual(texts(m), ["hi", "Partial answer"])
+        XCTAssertTrue(m.rows().last!.released)
     }
 
-    func testReleaseDelayCountsDownFromTheDrop() {
-        XCTAssertEqual(TurnHold.releaseDelay(lostSince: t0, now: t0.addingTimeInterval(5)), 15, accuracy: 0.001)
-        XCTAssertEqual(TurnHold.releaseDelay(lostSince: t0, now: t0.addingTimeInterval(50)), 0)
+    func testOutageNeverShowsReasoning() {  // S2
+        var m = sent()
+        m.apply(thinking("Long private reasoning about the scanner."), now: t0)
+        m.apply(text("Partial", brk: true), now: t0)
+        m.apply(.connectionLost, now: t0)
+        m.apply(.tick, now: at(25))
+        XCTAssertEqual(m.rows().map(\.thinking).filter { !$0.isEmpty }, [])
     }
 
-    func testNothingRunningMeansNoHold() {
-        XCTAssertEqual(TurnHold.mode(turnRunning: false, lostSince: nil, now: t0), .whole)
-        XCTAssertEqual(TurnHold.mode(turnRunning: false, lostSince: t0, now: t0.addingTimeInterval(99)), .whole)
+    func testReleasedTailStaysAfterReconnectAndNewerTextIsHeld() {  // S1
+        var m = opened([row("user", "hi")], running: false)
+        m.apply(.sent("go"), now: t0)
+        m.apply(text("Partial", brk: true), now: t0)
+        m.apply(.connectionLost, now: t0)
+        m.apply(.tick, now: at(21))
+        m.apply(.connectionRestored, now: at(22))
+        m.apply(.hubStatus(running: true), now: at(22))
+        m.apply(.foreground, now: at(23))
+        XCTAssertEqual(texts(m).last, "Partial")
+        m.apply(text(" and more"), now: at(24))   // (stream is not live, but even if it were)
+        XCTAssertEqual(texts(m).last, "Partial")
     }
 
-    // Earlier turns
-
-    func testEarlierTurnsAreNeverTouched() {
-        let store = [
-            ChatBubble(role: "user", text: "q1"),
-            ChatBubble(role: "assistant", text: "a1 note"),
-            ChatBubble(role: "assistant", text: "a1 answer"),
-            ChatBubble(role: "user", text: "q2"),
-            ChatBubble(role: "assistant", text: "a2 running"),
-        ]
-        XCTAssertEqual(shown(store, .hold), ["q1", "a1 note", "a1 answer", "q2", ""])
-        XCTAssertEqual(shown(store, .tail, working: false), ["q1", "a1 note", "a1 answer", "q2", "a2 running"])
+    func testOutageClockPausesWhileTheAppIsInTheBackground() {
+        var m = sent()
+        m.apply(text("Partial", brk: true), now: t0)
+        m.apply(.connectionLost, now: t0)
+        m.apply(.background, now: at(15))
+        m.apply(.foreground, now: at(100))
+        m.apply(.tick, now: at(104))
+        XCTAssertEqual(texts(m), ["hi"], "15 s + 4 s counted: not yet")
+        m.apply(.tick, now: at(106))
+        XCTAssertEqual(texts(m), ["hi", "Partial"])
     }
 
-    // Reopening in the middle of a reply
-
-    private func stored(_ role: String, _ blocks: [StoredContent]) -> StoredMessage {
-        StoredMessage(role: role, content: blocks)
+    func testNoteThenToolThenOutageReleasesNothing() {
+        var m = sent()
+        m.apply(text("Starting the scanner."), now: t0)
+        m.apply(tool, now: t0)
+        m.apply(.connectionLost, now: t0)
+        m.apply(.tick, now: at(30))
+        XCTAssertEqual(texts(m), ["hi"])
     }
 
-    private var midReply: [StoredMessage] {
-        [
-            stored("user", [StoredContent(type: "text", text: "hi")]),
-            stored("assistant", [StoredContent(type: "text", text: "Starting the scanner."),
-                                 StoredContent(type: "toolRequest")]),
-            stored("user", [StoredContent(type: "toolResponse")]),
-            stored("assistant", [StoredContent(type: "text", text: "Found 3 cameras")]),
-        ]
+    // Catch-up
+
+    func testStreamFailureRetriesAndRefreshesWatchAgain() {  // B3
+        var m = opened([row("user", "hi")], running: true)
+        XCTAssertTrue(m.isRunning)
+        XCTAssertEqual(m.apply(.watchFailed, now: t0), [.retryWatch(after: ChatTurnModel.retryDelay)])
+        XCTAssertEqual(m.apply(.refreshRequested, now: at(1)), [.watch], "a refresh while live starts a catch-up")
+        XCTAssertEqual(m.apply(.foreground, now: at(2)), [.watch])
+    }
+
+    func testCatchUpEndingResolvesWorkingAfterTheHubFinishes() {  // B3
+        var m = opened([row("user", "hi")], running: true)
+        m.apply(.watchFailed, now: t0)
+        let fx = m.apply(.hubStatus(running: false), now: at(4))
+        XCTAssertNotNil(token(fx))
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "hi"), row("assistant", "Done")], hubRunning: false), now: at(4))
+        XCTAssertFalse(m.isWorking)
+        XCTAssertEqual(texts(m), ["hi", "Done"])
+    }
+
+    func testALaterSendNeverInheritsAStaleRunningState() {  // B3
+        var m = opened([row("user", "hi")], running: true)
+        m.apply(.connectionLost, now: t0)
+        m.apply(.tick, now: at(30))
+        m.apply(.sent("next"), now: at(31))
+        XCTAssertEqual(m.phase, .streaming)
+        XCTAssertEqual(texts(m), ["hi", "next"])
+        m.apply(.tick, now: at(60))
+        XCTAssertEqual(texts(m), ["hi", "next"], "no outage carried over")
+    }
+
+    func testPreviousFinishedAnswerStaysWhenAnotherDeviceStartsATurn() {  // B4
+        var m = opened([row("user", "q1"), row("assistant", "a1")])
+        m.apply(.hubStatus(running: true), now: t0)
+        let tok = m.fetchSeq
+        m.apply(.transcriptLoaded(token: tok, rows: [row("user", "q1"), row("assistant", "a1")], hubRunning: true), now: t0)
+        XCTAssertEqual(texts(m), ["q1", "a1"])
+    }
+
+    func testRunningTurnsStoredProseIsHiddenButEarlierTurnsStay() {  // B4
+        var m = opened([row("user", "q1"), row("assistant", "a1")])
+        m.apply(.hubStatus(running: true), now: t0)
+        m.apply(.transcriptLoaded(token: m.fetchSeq, rows: [row("user", "q1"), row("assistant", "a1"), row("user", "q2"), row("assistant", "partial note")], hubRunning: true), now: t0)
+        XCTAssertEqual(texts(m), ["q1", "a1", "q2"])
     }
 
     func testReopeningMidReplyHoldsTheRunningTurnsText() {
-        let bubbles = ChatTranscript.bubbles(from: midReply)
-        XCTAssertEqual(TurnHold.project(bubbles, mode: .hold).map(\.text), ["hi"])
+        let m = opened([row("user", "q1"), row("assistant", "a1"), row("user", "q2"), row("assistant", "running note")], running: true)
+        XCTAssertEqual(texts(m), ["q1", "a1", "q2"])
+        XCTAssertTrue(m.isWorking)
     }
 
-    func testReopenedTurnReleasesItsTailAfterAnOutage() {
-        let bubbles = ChatTranscript.bubbles(from: midReply)
-        XCTAssertEqual(TurnHold.project(bubbles, mode: .tail).map(\.text), ["hi", "Found 3 cameras"])
+    func testReopeningAFinishedChatShowsEverything() {
+        let m = opened([row("user", "q1"), row("assistant", "a1")], running: false)
+        XCTAssertEqual(texts(m), ["q1", "a1"])
+        XCTAssertFalse(m.isWorking)
     }
 
-    func testReopenedTurnShowsEverythingOnceItIsOver() {
-        let bubbles = ChatTranscript.bubbles(from: midReply)
-        XCTAssertEqual(TurnHold.project(bubbles, mode: .whole).map(\.text),
-                       ["hi", "Starting the scanner.", "Found 3 cameras"])
+    // Switching chats
+
+    func testSessionSwitchResetsEverything() {  // S4
+        var m = opened([row("user", "hi")], running: true)
+        m.apply(.connectionLost, now: t0)
+        m.apply(.sessionSwitched("s2"), now: at(5))
+        XCTAssertFalse(m.isRunning)
+        XCTAssertTrue(m.isEmpty)
+        XCTAssertEqual(m.sessionId, "s2")
+        m.apply(.opened(session: "s2", rows: [row("user", "x"), row("assistant", "y")], hubRunning: false), now: at(6))
+        m.apply(.tick, now: at(60))
+        XCTAssertEqual(texts(m), ["x", "y"])
     }
 
-    func testStoredNoteBeforeALaterToolIsNotATail() {
-        var conv = midReply
-        conv.append(stored("assistant", [StoredContent(type: "toolRequest")]))
-        let bubbles = ChatTranscript.bubbles(from: conv)
-        XCTAssertEqual(TurnHold.project(bubbles, mode: .tail).map(\.text), ["hi"])
+    func testEventsFromThePreviousChatAreIgnored() {  // S5
+        var m = opened([row("user", "hi")], running: true)
+        m.apply(.sessionSwitched("s2"), now: t0)
+        m.apply(.opened(session: "s2", rows: [row("user", "x")], hubRunning: false), now: t0)
+        XCTAssertEqual(m.apply(.hubStatus(running: true), session: "s1", now: t0), [])
+        XCTAssertEqual(m.apply(.connectionLost, session: "s1", now: t0), [])
+        m.apply(.tick, session: "s1", now: at(60))
+        XCTAssertEqual(texts(m), ["x"])
+        XCTAssertFalse(m.isRunning)
     }
 
-    func testReopenedPreviousTurnsKeepTheirTextEvenWhileALaterTurnRuns() {
-        let conv = [stored("user", [StoredContent(type: "text", text: "q1")]),
-                    stored("assistant", [StoredContent(type: "text", text: "a1")])] + midReply
-        let bubbles = ChatTranscript.bubbles(from: conv)
-        XCTAssertEqual(TurnHold.project(bubbles, mode: .hold).map(\.text), ["q1", "a1", "hi"])
+    func testOpeningAChatAppliesRowsAndHoldTogether() {  // S3
+        var m = ChatTurnModel()
+        m.apply(.opened(session: "s1", rows: [row("user", "q"), row("assistant", "running")], hubRunning: true), now: t0)
+        XCTAssertEqual(texts(m), ["q"], "one step: never the running text, even for a moment")
+        XCTAssertTrue(m.isRunning)
     }
 
-    // Stored copy replacing the live one
+    func testProbeOnlyWhenTheLastRowIsTheOwnersOrTheChatJustChanged() {  // S3
+        XCTAssertTrue(ChatTurnModel.shouldProbe(rows: [row("user", "q")], lastChange: nil, now: t0))
+        XCTAssertFalse(ChatTurnModel.shouldProbe(rows: [row("user", "q"), row("assistant", "a")], lastChange: nil, now: t0))
+        XCTAssertTrue(ChatTurnModel.shouldProbe(rows: [row("assistant", "a")], lastChange: at(-10), now: t0))
+        XCTAssertFalse(ChatTurnModel.shouldProbe(rows: [row("assistant", "a")], lastChange: at(-16), now: t0))
+    }
 
-    func testStoredCopyOfAFinishedTurnDoesNotReplaceTheLiveBubble() {
+    // One source of truth
+
+    func testStaleTranscriptDoesNotLiftTheHold() {  // S7
+        var m = sent()
+        m.apply(text("Answer."), now: t0)
+        let fx = m.apply(.finished, now: t0)
+        let current = token(fx)!
+        m.apply(.transcriptLoaded(token: current - 1, rows: [row("user", "hi")], hubRunning: false), now: t0)
+        XCTAssertTrue(m.isWorking, "an older snapshot is ignored; the hold stays")
+        m.apply(.transcriptLoaded(token: current, rows: [row("user", "hi"), row("assistant", "Answer.")], hubRunning: false), now: t0)
+        XCTAssertEqual(texts(m), ["hi", "Answer."])
+    }
+
+    func testReasoningOnlyStoredRowsAreShownExactlyAsStored() {  // S6
+        let rows = [row("user", "hi"), row("assistant", "", thinking: "only reasoning"), row("assistant", "Answer")]
+        var m = sent()
+        let fx = m.apply(.finished, now: t0)
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: rows, hubRunning: false), now: t0)
+        XCTAssertEqual(m.rows().map(\.text), ["hi", "", "Answer"])
+        XCTAssertEqual(m.rows().map(\.thinking), ["", "only reasoning", ""])
+    }
+
+    func testReloadKeepsRowIdentitiesSoNothingFlickers() {
+        var m = opened([row("user", "q"), row("assistant", "a")])
+        let ids = m.rows().map(\.id)
+        let fx = m.apply(.refreshRequested, now: t0)
+        m.apply(.transcriptLoaded(token: token(fx)!, rows: [row("user", "q"), row("assistant", "a")], hubRunning: false), now: t0)
+        XCTAssertEqual(m.rows().map(\.id), ids)
+    }
+
+    func testEarlierTurnsAreNeverTouchedWhileATurnRuns() {
+        var m = sent([row("user", "q1"), row("assistant", "a1 note"), row("assistant", "a1 answer")])
+        m.apply(text("running"), now: t0)
+        XCTAssertEqual(texts(m), ["q1", "a1 note", "a1 answer", "hi"])
+    }
+
+    // Frames → steps (APIClient's marker, no network)
+
+    func testMixedFrameYieldsTheTextThenAMarker() {
+        var p = ReplyStreamParser()
+        let line = #"data: {"type":"Message","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"note"},{"type":"toolRequest","id":"t1"}]}}"#
+        let steps = p.steps(for: line)
+        XCTAssertEqual(steps.count, 2)
+        if case .delta(let d) = steps[0] { XCTAssertEqual(d.text, "note"); XCTAssertFalse(d.toolActivity) } else { XCTFail() }
+        if case .delta(let d) = steps[1] { XCTAssertTrue(d.toolActivity); XCTAssertEqual(d.text, "") } else { XCTFail() }
+    }
+
+    func testToolResultFrameYieldsOnlyAMarker() {
+        var p = ReplyStreamParser()
+        let line = #"data: {"type":"Message","message":{"role":"user","created":0,"content":[{"type":"toolResponse","id":"t1"}]}}"#
+        let steps = p.steps(for: line)
+        XCTAssertEqual(steps.count, 1)
+        if case .delta(let d) = steps[0] { XCTAssertTrue(d.toolActivity) } else { XCTFail() }
+    }
+
+    func testPlainTextAndTerminalFramesYieldNoMarker() {
+        var p = ReplyStreamParser()
+        XCTAssertEqual(p.steps(for: #"data: {"type":"Message","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"hi"}]}}"#).count, 1)
+        XCTAssertEqual(p.steps(for: #"data: {"type":"Finish","reason":"stop"}"#), [.finish])
+        XCTAssertEqual(p.steps(for: #"data: {"type":"Error","error":"boom"}"#), [.error("boom")])
+    }
+
+    // Voice and the Watch read the accumulator, which keeps everything
+
+    func testStreamedFramesGiveVoiceAndWatchTheFullTextAndTail() {
+        var p = ReplyStreamParser()
         var acc = AssistantAccumulator()
-        acc.apply(d("Starting the scanner."))
-        acc.apply(d(tool: true))
-        acc.apply(d("Found 3 cameras", brk: true))
-        let shownNow = live(acc)
-        let storedNow = ChatTranscript.bubbles(from: [
-            stored("user", [StoredContent(type: "text", text: "hi")]),
-            stored("assistant", [StoredContent(type: "text", text: "Starting the scanner."), StoredContent(type: "toolRequest")]),
-            stored("user", [StoredContent(type: "toolResponse")]),
-            stored("assistant", [StoredContent(type: "text", text: "Found 3 cameras")]),
-        ])
-        XCTAssertNil(ChatTranscript.reconcile(shown: shownNow, stored: storedNow),
-                     "same words: keep the live row, no swap, no double display")
+        let lines = [
+            #"data: {"type":"Message","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"Spoken note."},{"type":"toolRequest","id":"t1"}]}}"#,
+            #"data: {"type":"Message","message":{"role":"user","created":0,"content":[{"type":"toolResponse","id":"t1"}]}}"#,
+            #"data: {"type":"Message","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"Spoken answer."}]}}"#,
+        ]
+        for l in lines { for case .delta(let d) in p.steps(for: l) { acc.apply(d) } }
+        XCTAssertEqual(acc.text, "Spoken note.\n\nSpoken answer.")
+        XCTAssertEqual(acc.tail, "Spoken answer.")
     }
-
-    func testReconcileAppliesRealChanges() {
-        let shownNow = [ChatBubble(role: "user", text: "hi")]
-        let storedNow = [ChatBubble(role: "user", text: "hi"), ChatBubble(role: "assistant", text: "Hello")]
-        XCTAssertEqual(ChatTranscript.reconcile(shown: shownNow, stored: storedNow)?.map(\.text), ["hi", "Hello"])
-    }
-
-    func testReleasedTailBubbleIsKeptWhenTheStoredCopyEndsWithIt() {
-        var b = ChatBubble(role: "assistant", text: "Note.\n\nPartial", tail: "Partial", released: true)
-        b.kind = .prose
-        let shownNow = [ChatBubble(role: "user", text: "hi"), b]
-        let storedNow = [ChatBubble(role: "user", text: "hi"), ChatBubble(role: "assistant", text: "Note.\n\nPartial")]
-        XCTAssertNil(ChatTranscript.reconcile(shown: shownNow, stored: storedNow))
-    }
-
-    // The accumulator keeps the tail, and the parser reports tool activity
 
     func testTailIsEmptyRightAfterAToolCallEvenBeforeMoreTextArrives() {
         var acc = AssistantAccumulator()
-        acc.apply(d("A note."))
-        XCTAssertEqual(acc.tail, "A note.")
-        acc.apply(d(tool: true))
+        acc.apply(ReplyDelta(text: "A note.", thinking: "", awaitingApproval: nil))
+        acc.apply(ReplyDelta(text: "", thinking: "", awaitingApproval: nil, segmentBreak: false, toolActivity: true))
         XCTAssertEqual(acc.tail, "")
-        XCTAssertEqual(acc.text, "A note.", "received text is never dropped")
+        XCTAssertEqual(acc.text, "A note.")
     }
 
-    func testParserCountsToolActivityForTheMarkerDelta() {
-        var p = ReplyStreamParser()
-        let req = #"data: {"type":"Message","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"note"},{"type":"toolRequest","id":"t1"}]}}"#
-        let res = #"data: {"type":"Message","message":{"role":"user","created":0,"content":[{"type":"toolResponse","id":"t1"}]}}"#
-        XCTAssertEqual(p.toolActivityCount, 0)
-        _ = p.consume(line: req)
-        XCTAssertEqual(p.toolActivityCount, 1)
-        _ = p.consume(line: res)
-        XCTAssertEqual(p.toolActivityCount, 2)
-    }
+    // Deadline
 
-    // Voice is unchanged: the voice loop and spoken replies never read the hold
-
-    func testHoldNeverChangesWhatTheAccumulatorHoldsForVoiceAndWatch() {
-        var acc = AssistantAccumulator()
-        acc.apply(d("Spoken note."))
-        acc.apply(d(tool: true))
-        acc.apply(d("Spoken answer.", brk: true))
-        // The voice path reads acc.text directly; the hold is a projection over
-        // displayed bubbles and has no way to alter it.
-        XCTAssertEqual(acc.text, "Spoken note.\n\nSpoken answer.")
-        XCTAssertEqual(acc.tail, "Spoken answer.")
+    func testDeadlineGivesUpOnASlowOperation() async {
+        let slow: Int? = await Deadline.run(0.05) { try? await Task.sleep(nanoseconds: 5_000_000_000); return 1 }
+        XCTAssertNil(slow)
+        let fast: Int? = await Deadline.run(2) { 7 }
+        XCTAssertEqual(fast, 7)
     }
 }

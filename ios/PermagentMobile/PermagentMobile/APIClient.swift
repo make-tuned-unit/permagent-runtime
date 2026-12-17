@@ -340,25 +340,18 @@ actor APIClient {
                     var parser = ReplyStreamParser()
                     for try await line in bytes.lines {
                         guard SessionFrame.chatRequestId(of: line) == requestId else { continue }
-                        let toolsBefore = parser.toolActivityCount
-                        let outcome = parser.consume(line: line)
-                        switch outcome {
-                        case .none:
-                            break
-                        case .delta(let delta):
-                            continuation.yield(delta)
-                        case .finish:
-                            continuation.finish(); return
-                        case .error(let message):
-                            continuation.finish(throwing: APIError.daemon(message)); return
-                        }
-                        // After any text the frame carried: a tool was asked for or
-                        // answered, so what was written so far was a note. Screens
-                        // hold running text (TurnHold) and need to know where the
-                        // last tool call fell; the marker carries no text.
-                        if parser.toolActivityCount != toolsBefore {
-                            continuation.yield(ReplyDelta(text: "", thinking: "", awaitingApproval: nil,
-                                                          segmentBreak: false, toolActivity: true))
+                        // Frames → steps is a pure function (ChatStream.swift): a tool
+                        // frame yields its text, then a text-free marker, so a note
+                        // followed by silence is known to be a note.
+                        for step in parser.steps(for: line) {
+                            switch step {
+                            case .delta(let delta):
+                                continuation.yield(delta)
+                            case .finish:
+                                continuation.finish(); return
+                            case .error(let message):
+                                continuation.finish(throwing: APIError.daemon(message)); return
+                            }
                         }
                     }
                     // The watch ended without a terminal frame (hub restart, or
