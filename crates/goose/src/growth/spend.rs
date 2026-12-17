@@ -16,7 +16,7 @@
 
 use crate::providers::base::Usage;
 use crate::providers::canonical::published_prices::{
-    exact_settlement, published_pricing_upper_bound,
+    exact_settlement, published_route_upper_bound,
 };
 use crate::providers::canonical::{cost_of, maybe_get_pricing, worst_case_pricing, Pricing};
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ pub fn rate_for(provider: &str, model: &str) -> Option<Rate> {
     // A model whose bill depends on the prompt tier and cache TTL (Haiku 5.5)
     // is planned at its published upper bound, not the provider's worst case;
     // its settlement below is exact when the usage is complete.
-    if let Some(pricing) = published_pricing_upper_bound(provider, model) {
+    if let Some(pricing) = published_route_upper_bound(provider, model) {
         return Some(Rate {
             pricing,
             exact: false,
@@ -197,9 +197,9 @@ impl SpendMeter {
         let cost = if has_usage {
             let published = maybe_get_pricing(&hold.provider, &hold.model);
             match exact_settlement(&hold.provider, &hold.model, usage, published.as_ref()) {
-                Some(b) => {
-                    exact_price = true;
-                    b.total_cost
+                Some(settled) => {
+                    exact_price = !settled.estimated;
+                    settled.breakdown.total_cost
                 }
                 None => cost_of(usage, &hold.rate.pricing).unwrap_or(hold.usd),
             }
@@ -260,6 +260,30 @@ mod tests {
         let cost = meter.settle(hold, &complete);
         assert!((cost - 0.0007).abs() < 1e-12, "{cost}");
         assert!(!meter.calls()[0].estimated_price);
+    }
+
+    /// A Bedrock-style or reseller Haiku 5.5 is planned and settled at Haiku's
+    /// own long-tier price (x1.1), marked estimated, not the provider's worst case.
+    #[test]
+    fn non_anthropic_haiku_routes_use_haikus_own_price() {
+        for (provider, model) in [
+            ("aws_bedrock", "us.anthropic.claude-haiku-5-5"),
+            ("openrouter", "anthropic/claude-haiku-5-5"),
+            ("gcp_vertex_ai", "claude-haiku-5-5@20261007"),
+        ] {
+            let rate = rate_for(provider, model).expect("priced");
+            assert!(!rate.exact, "{provider}");
+            assert!(
+                (rate.pricing.output.unwrap() - 2.75).abs() < 1e-9,
+                "{provider}"
+            );
+            let meter = SpendMeter::new(1.0);
+            let hold = meter.hold("chair", provider, model, 3_000, 2_000).unwrap();
+            let u = Usage::new(Some(2_000), Some(1_000), None).with_cache_tokens(Some(0), Some(0));
+            let cost = meter.settle(hold, &u);
+            assert!((cost - 0.00385).abs() < 1e-9, "{provider} {cost}");
+            assert!(meter.calls()[0].estimated_price, "{provider}");
+        }
     }
 
     #[test]

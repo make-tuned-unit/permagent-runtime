@@ -19,7 +19,7 @@ use crate::cost_router::cache::SystemPromptParts;
 use crate::providers::base::stream_from_single_message;
 use crate::providers::base::{MessageStream, Provider, ProviderUsage};
 use crate::providers::canonical::published_prices::{
-    cache_savings_usd as exact_cache_savings_usd, exact_settlement, published_pricing_upper_bound,
+    cache_savings_usd as exact_cache_savings_usd, exact_settlement, published_route_upper_bound,
 };
 use crate::providers::canonical::{
     cache_hit_rate_of, canonical_name, cost_breakdown, maybe_get_pricing, offpeak_factor_at,
@@ -2044,10 +2044,12 @@ pub(crate) async fn record_provider_usage(
     // `Pricing` cannot express, so it settles through its own exact function
     // when the usage is complete. Incomplete usage falls through to the
     // upper-bound estimate below, still marked `is_estimated`.
-    let breakdown = provider
+    let settlement = provider
         .as_deref()
-        .and_then(|p| exact_settlement(p, &model, &usage.usage, pricing.as_ref()))
-        .map(|b| b.scaled(offpeak_factor));
+        .and_then(|p| exact_settlement(p, &model, &usage.usage, pricing.as_ref()));
+    // An assumed 1-hour cache-write share makes the row an estimate.
+    let settlement_estimated = settlement.is_some_and(|s| s.estimated);
+    let breakdown = settlement.map(|s| s.breakdown.scaled(offpeak_factor));
     if offpeak_factor != 1.0 {
         tracing::debug!(
             offpeak_factor,
@@ -2073,9 +2075,7 @@ pub(crate) async fn record_provider_usage(
     let estimated_breakdown = if cost_tier.is_chargeable() && breakdown.is_none() {
         provider
             .as_deref()
-            .and_then(|p| {
-                published_pricing_upper_bound(p, &model).or_else(|| worst_case_pricing(p))
-            })
+            .and_then(|p| published_route_upper_bound(p, &model).or_else(|| worst_case_pricing(p)))
             .and_then(|p| cost_breakdown(&usage.usage, &p))
     } else {
         None
@@ -2085,7 +2085,7 @@ pub(crate) async fn record_provider_usage(
             model = %model,
             provider = provider.as_deref().unwrap_or("unknown"),
             estimated_cost_usd = est.total_cost,
-            pricing_source = if provider.as_deref().and_then(|p| published_pricing_upper_bound(p, &model)).is_some() {
+            pricing_source = if provider.as_deref().and_then(|p| published_route_upper_bound(p, &model)).is_some() {
                 "published_upper_bound"
             } else {
                 "worst_case"
@@ -2104,7 +2104,7 @@ pub(crate) async fn record_provider_usage(
                 b.output_cost,
                 b.cache_read_cost,
                 b.cache_write_cost,
-                cache_write_detail_missing,
+                cache_write_detail_missing || settlement_estimated,
             ),
             (true, None, Some(b)) => (
                 b.total_cost,

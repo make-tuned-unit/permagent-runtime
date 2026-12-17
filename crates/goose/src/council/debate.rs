@@ -13,7 +13,7 @@ use crate::model::ModelConfig;
 use crate::providers::base::Provider;
 use crate::providers::base::ProviderUsage;
 use crate::providers::canonical::published_prices::{
-    cache_savings_usd, exact_settlement, published_pricing_upper_bound,
+    cache_savings_usd, exact_settlement, published_route_upper_bound,
 };
 use crate::providers::canonical::{cost_breakdown, maybe_get_pricing, worst_case_pricing};
 use crate::providers::RetryConfig;
@@ -31,11 +31,13 @@ fn council_ledger_row(
     // builder until the two paths can share one constructor without widening
     // this Council slice. Keep attribution and pricing fields in lockstep.
     let pricing = maybe_get_pricing(provider, model);
-    let breakdown = exact_settlement(provider, model, &usage.usage, pricing.as_ref());
+    let settlement = exact_settlement(provider, model, &usage.usage, pricing.as_ref());
+    let settlement_estimated = settlement.is_some_and(|s| s.estimated);
+    let breakdown = settlement.map(|s| s.breakdown);
     // Same fallback order as the main ledger: the model's published upper
     // bound (Haiku 5.5 with incomplete usage), else the provider worst case.
     let estimated = if cost_tier.is_chargeable() && breakdown.is_none() {
-        published_pricing_upper_bound(provider, model)
+        published_route_upper_bound(provider, model)
             .or_else(|| worst_case_pricing(provider))
             .and_then(|p| cost_breakdown(&usage.usage, &p))
     } else {
@@ -54,7 +56,7 @@ fn council_ledger_row(
                 b.output_cost,
                 b.cache_read_cost,
                 b.cache_write_cost,
-                false,
+                settlement_estimated,
             ),
             (true, None, Some(b)) => (
                 b.total_cost,
@@ -1840,6 +1842,28 @@ mod tests {
             "{}",
             incomplete.cost_usd
         );
+    }
+
+    /// A Bedrock-prefixed Haiku 5.5 settles at Haiku's own price x1.1, as an
+    /// estimate, not at the provider's worst case.
+    #[tokio::test]
+    async fn council_row_prices_a_bedrock_haiku_at_haikus_own_route_price() {
+        let (_temp, _manager, session) = test_session().await;
+        let usage = crate::providers::base::Usage::new(Some(2_000), Some(1_000), None)
+            .with_cache_tokens(Some(0), Some(0));
+        let provider_usage = ProviderUsage::new("us.anthropic.claude-haiku-5-5".to_string(), usage)
+            .with_invocation_id("council-bedrock".to_string());
+        let row = council_ledger_row(
+            &session,
+            &session.id,
+            "aws_bedrock",
+            "us.anthropic.claude-haiku-5-5",
+            CostTier::PaidApi,
+            &provider_usage,
+        )
+        .unwrap();
+        assert!(row.is_estimated);
+        assert!((row.cost_usd - 0.00385).abs() < 1e-9, "{}", row.cost_usd);
     }
 
     fn member(p: &str) -> Member {
