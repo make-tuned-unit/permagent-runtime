@@ -85,6 +85,7 @@ native-tls = [
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 permagent-eval = { path = "../permagent-eval" }
 spectral = { workspace = true }
 lru = { workspace = true }
