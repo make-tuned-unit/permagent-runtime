@@ -817,6 +817,9 @@ pub fn voice_target(
                     fingerprint: fingerprint(&target),
                 }),
                 typed_text: (tool == "desktop_type").then(|| arg("text").unwrap_or("").to_string()),
+                reads_screen: false,
+                // A Send, Delete, Share or Buy never rides on an earlier tap.
+                consequential: classify_locator(tool, &target.locator).is_some(),
             })
         }
         "desktop_tree" => {
@@ -1334,11 +1337,24 @@ impl ToolInspector for DesktopGateInspector {
         // A voice turn has its own one-card gate (the on-screen Confirm). Asking
         // here too would raise a chat approval voice never answers, then a
         // second card. Refusals (the deny list) still stand.
-        if crate::events::voice_origin::is_voice_turn(session_id) {
+        if call_is_from_voice_turn(session_id, messages) {
             results.retain(|r| !matches!(r.action, InspectionAction::RequireApproval(_)));
         }
         Ok(results)
     }
+}
+
+/// Did the turn this call belongs to begin with a spoken transcript? True only
+/// when a voice turn is bound to the session AND the message that opened the
+/// current turn was not typed by the owner, so a chat turn on a session that
+/// also has a voice socket keeps its own approval.
+fn call_is_from_voice_turn(session_id: &str, messages: &[Message]) -> bool {
+    crate::events::voice_origin::is_voice_turn(session_id)
+        && messages
+            .iter()
+            .rev()
+            .find(|m| m.metadata.user_turn_start)
+            .is_some_and(|m| !m.metadata.owner_typed)
 }
 
 #[cfg(test)]
@@ -2089,6 +2105,73 @@ mod tests {
         .is_none());
     }
 
+    #[test]
+    fn a_consequential_press_under_a_grant_still_gets_its_own_card_on_voice() {
+        use crate::events::voice_origin::{
+            approve_confirmation, authorize_execution, begin, end, gate_tool_call_for,
+            ResolvedElement, VoiceGate, VoiceOrigin,
+        };
+        let session = "gate-voice-conseq";
+        publish_snapshot(
+            session,
+            Snapshot {
+                pid: 7,
+                app_name: "Notes".into(),
+                bundle_id: Some("com.apple.Notes".into()),
+                locators: [
+                    ("e1".to_string(), loc("Bold", None, None, false)),
+                    ("e2".to_string(), loc("Send", None, None, false)),
+                ]
+                .into_iter()
+                .collect(),
+            },
+        );
+        end(session);
+        begin(
+            session,
+            VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities(),
+        );
+        let args1 = json!({"element_id": "e1"});
+        let args2 = json!({"element_id": "e2"});
+        let t1 = voice_target(session, "desktop_click", Some(&args1)).unwrap();
+        let t2 = voice_target(session, "desktop_click", Some(&args2)).unwrap();
+        assert!(!t1.consequential && t2.consequential);
+        // One tapped, harmless press opens a window for the same app...
+        let VoiceGate::NeedsConfirmation(card) =
+            gate_tool_call_for(session, "desktop_click", &args1, Some(&t1))
+        else {
+            panic!("a card first")
+        };
+        assert!(approve_confirmation(session, &card.confirm_id));
+        assert_eq!(
+            gate_tool_call_for(session, "desktop_click", &args1, Some(&t1)),
+            VoiceGate::Allow
+        );
+        // ...but a Send in the same app still needs its own card.
+        assert!(matches!(
+            gate_tool_call_for(session, "desktop_click", &args2, Some(&t2)),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        // And at execution the grant does not cover it either.
+        let now = ResolvedElement {
+            generation: 1,
+            pid: 7,
+            bundle_id: Some("com.apple.Notes"),
+            fingerprint: "x".into(),
+            consequential: true,
+        };
+        assert!(authorize_execution(
+            session,
+            "desktop_click",
+            None,
+            Some("com.apple.Notes"),
+            Some("Notes"),
+            Some(&now)
+        )
+        .is_err());
+        end(session);
+    }
+
     #[tokio::test]
     async fn a_voice_session_gets_one_card_not_a_chat_approval_as_well() {
         let session = "gate-voice-defer";
@@ -2098,21 +2181,36 @@ mod tests {
             crate::events::voice_origin::VoiceOrigin::resolve(Some("desktop_voice"), None)
                 .with_desktop_abilities(),
         );
-        let results = DesktopGateInspector::new(None)
-            .inspect(
-                session,
-                &[request("r1", "desktop_click", json!({"element_id": "e1"}))],
-                &[],
-                GooseMode::Auto,
-            )
-            .await
-            .unwrap();
+        let spoken = Message::user().with_text("send it").with_user_turn_start();
+        let typed = Message::user()
+            .with_text("send it")
+            .with_user_turn_start()
+            .with_owner_typed();
+        let run = |msgs: Vec<Message>| async {
+            DesktopGateInspector::new(None)
+                .inspect(
+                    session,
+                    &[request("r1", "desktop_click", json!({"element_id": "e1"}))],
+                    &msgs,
+                    GooseMode::Auto,
+                )
+                .await
+                .unwrap()
+        };
+        let from_voice = run(vec![spoken]).await;
+        let from_chat = run(vec![typed]).await;
         crate::events::voice_origin::end(session);
         assert!(
-            results
+            from_voice
                 .iter()
                 .all(|r| !matches!(r.action, InspectionAction::RequireApproval(_))),
             "the voice gate owns the question"
+        );
+        assert!(
+            from_chat
+                .iter()
+                .any(|r| matches!(r.action, InspectionAction::RequireApproval(_))),
+            "a typed chat turn on the same session keeps its approval"
         );
     }
 

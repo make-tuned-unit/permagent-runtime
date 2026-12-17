@@ -2707,6 +2707,19 @@ impl Agent {
         cancellation_token: Option<CancellationToken>,
         session: &Session,
     ) -> (String, Result<ToolCallResult, ErrorData>) {
+        // Request ids that start with `voice-confirm-` belong to the confirm
+        // route, which runs a tapped call under its own ticket. A model-made
+        // call must never carry one.
+        if request_id.starts_with(crate::events::voice_origin::CONFIRM_REQUEST_PREFIX) {
+            return (
+                request_id,
+                Err(ErrorData::new(
+                    ErrorCode::INVALID_PARAMS,
+                    "That request id is reserved.".to_string(),
+                    None,
+                )),
+            );
+        }
         if self.config.headless_coding_coordinator
             && !headless_coding_coordinator_allows_tool(&tool_call.name)
         {
@@ -4423,6 +4436,16 @@ impl Agent {
                         &working_dir,
                     ).await
                 };
+                // What an earlier turn (or an earlier run of the daemon) read
+                // privately is still in this conversation: derive the taint from
+                // it, so the "no web call after a private read without a card"
+                // rule survives a restart.
+                if crate::events::voice_origin::is_voice_turn(&session_config.id) {
+                    crate::events::voice_origin::taint_from_history(
+                        &session_config.id,
+                        conversation.messages(),
+                    );
+                }
                 // Voice turns carry earlier tool results at most 2 KB each
                 // (the current turn's own results are untouched).
                 let conversation_with_moim =

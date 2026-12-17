@@ -165,32 +165,35 @@ impl VoiceOrigin {
     }
 }
 
-static REGISTRY: LazyLock<Mutex<HashMap<String, VoiceOrigin>>> =
+/// session -> (merged origin, number of sockets bound). ONE lock covers both,
+/// so a `begin` that merges into an entry and an `end` that removes it can never
+/// interleave. Lock order: REGISTRY, then TURNS, then GRANTS.
+static REGISTRY: LazyLock<Mutex<HashMap<String, (VoiceOrigin, u32)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Bind `origin` to this session until [`end`]. Idempotent; last write wins.
+/// Bind `origin` to this session until [`end`].
+///
+/// Two sockets (desktop and phone) can be bound to one session. The ability set
+/// is the NARROWER of the two, and `end` only unbinds when the last socket is
+/// gone, so one socket closing never drops the other mid-turn.
 pub fn begin(session_id: &str, origin: VoiceOrigin) {
     let Ok(mut reg) = REGISTRY.lock() else {
         return;
     };
-    let fresh = !reg.contains_key(session_id);
-    // Two sockets (desktop and phone) can be bound to one session. The ability
-    // set is the NARROWER of the two, and `end` only unbinds when the last
-    // socket is gone, so one socket closing never drops the other mid-turn.
-    let merged = match reg.get(session_id) {
-        Some(existing) => {
+    let fresh = match reg.get_mut(session_id) {
+        Some((existing, count)) => {
             let mut m = origin;
             m.desktop_abilities = m.desktop_abilities && existing.desktop_abilities;
             m.voice_only = m.voice_only || existing.voice_only;
-            m
+            *existing = m;
+            *count += 1;
+            false
         }
-        None => origin,
+        None => {
+            reg.insert(session_id.to_string(), (origin, 1));
+            true
+        }
     };
-    reg.insert(session_id.to_string(), merged);
-    drop(reg);
-    if let Ok(mut counts) = BINDINGS.lock() {
-        *counts.entry(session_id.to_string()).or_insert(0) += 1;
-    }
     if fresh {
         let serial = TURNS
             .lock()
@@ -212,15 +215,11 @@ pub fn begin(session_id: &str, origin: VoiceOrigin) {
     }
 }
 
-/// How many sockets are currently bound to each session.
-static BINDINGS: LazyLock<Mutex<HashMap<String, u32>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
 pub fn current(session_id: &str) -> Option<VoiceOrigin> {
     REGISTRY
         .lock()
         .ok()
-        .and_then(|reg| reg.get(session_id).cloned())
+        .and_then(|reg| reg.get(session_id).map(|(o, _)| o.clone()))
 }
 
 /// Tool names a `voice_only` (standalone watch) session may see or call.
@@ -254,33 +253,25 @@ pub fn tool_allowed_for_session(session_id: &str, tool_name: &str) -> bool {
 
 /// Drop the binding. Safe when [`begin`] never ran.
 pub fn end(session_id: &str) {
-    let remaining = BINDINGS
-        .lock()
-        .map(|mut c| match c.get_mut(session_id) {
-            Some(n) if *n > 1 => {
-                *n -= 1;
-                *n
-            }
-            _ => {
-                c.remove(session_id);
-                0
-            }
-        })
-        .unwrap_or(0);
+    let Ok(mut reg) = REGISTRY.lock() else {
+        return;
+    };
+    let remaining = match reg.get_mut(session_id) {
+        Some((_, count)) => {
+            *count = count.saturating_sub(1);
+            *count
+        }
+        None => return,
+    };
     if remaining > 0 {
         return;
     }
-    let was_bound = REGISTRY
-        .lock()
-        .map(|mut reg| reg.remove(session_id).is_some())
-        .unwrap_or(false);
-    if was_bound {
-        let serial = turn_serial(session_id);
-        // The turn's grants die with it. The read-data taint does NOT: what was
-        // read stays in the conversation, so it stays tainted (see TAINTED).
-        if let Ok(mut grants) = GRANTS.lock() {
-            grants.retain(|g| !(g.session_id == session_id && g.turn == Some(serial)));
-        }
+    reg.remove(session_id);
+    let serial = turn_serial(session_id);
+    // The turn's grants die with it. The read-data taint does NOT: what was
+    // read stays in the conversation (see TAINTED).
+    if let Ok(mut grants) = GRANTS.lock() {
+        grants.retain(|g| !(g.session_id == session_id && g.turn == Some(serial)));
     }
     // Pending confirms deliberately outlive the turn: the user taps Confirm
     // after the reply ends, and the next turn re-issues the call. They lapse
@@ -767,6 +758,9 @@ pub struct VoiceTarget {
     pub typed_text: Option<String>,
     /// The card says it will also read the app's window (open-app on a private app).
     pub reads_screen: bool,
+    /// The element is a consequential one (send, delete, share, buy ...): it
+    /// always gets its own card and is never covered by a grant.
+    pub consequential: bool,
 }
 
 /// The ONLY apps in which a tap may also cover follow-up steps within the same
@@ -949,12 +943,94 @@ pub fn is_tainted(session_id: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Whether a tool's output is private on-screen or analytics data.
+/// Tools whose output is private to the owner: what is on their screen,
+/// analytics, memory, notes, captures, meetings, calendar, mail, contacts,
+/// messages, projects and goals. After one of these has run in a conversation,
+/// any network-capable tool needs a card.
+const PRIVATE_OUTPUT_TOOLS: &[&str] = &[
+    "desktop_tree",
+    "desktop_open_app",
+    "observe_app",
+    "chatrecall",
+    "search_memory",
+    "get_memory",
+    "list_pending_decisions",
+    "read_dashboard",
+    "project_list",
+    "card_list",
+    "card_due_list",
+    "board_summary",
+    "goal_list",
+    "goal_status",
+    "check_worker",
+    "find_saved",
+    "project_notes_list",
+    "project_note_read",
+    "project_notes_search",
+    "list_captures",
+    "search_captures",
+    "get_capture",
+    "project_documents_list",
+    "project_document_read",
+    "list_meetings",
+    "get_meeting",
+    "list_follow_ups",
+    "calendar__*",
+    "notes__*",
+    "note__*",
+    "mail__*",
+    "email__*",
+    "gmail__*",
+    "contacts__*",
+    "people__*",
+    "messages__*",
+    "imessage__*",
+];
+
+/// Whether a tool's output is private data (see [`PRIVATE_OUTPUT_TOOLS`]).
 pub fn reads_private_output(tool_name: &str) -> bool {
-    matches!(
-        tool_name,
-        "desktop_tree" | "desktop_open_app" | "observe_app"
-    )
+    PRIVATE_OUTPUT_TOOLS
+        .iter()
+        .any(|p| pattern_matches(p, tool_name))
+}
+
+/// Last voice-turn serial whose history was scanned for private reads.
+static SCANNED: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Derive the taint from what the conversation itself holds, once per voice
+/// turn: any stored call of a private-read tool. The in-memory mark is lost on
+/// every restart while the private text stays in the session history, so the
+/// history is the source of truth after a restart.
+pub fn taint_from_history(session_id: &str, messages: &[crate::conversation::message::Message]) {
+    let serial = turn_serial(session_id);
+    {
+        let Ok(mut scanned) = SCANNED.lock() else {
+            return;
+        };
+        if scanned.get(session_id) == Some(&serial) {
+            // Already scanned this turn; reads that run later mark as they go.
+            return;
+        }
+        scanned.insert(session_id.to_string(), serial);
+    }
+    if history_has_private_read(messages) {
+        mark_tainted(session_id);
+    }
+}
+
+/// Whether any message holds a request for a private-read tool.
+pub fn history_has_private_read(messages: &[crate::conversation::message::Message]) -> bool {
+    use crate::conversation::message::MessageContent;
+    messages.iter().any(|m| {
+        m.content.iter().any(|c| match c {
+            MessageContent::ToolRequest(req) => req
+                .tool_call
+                .as_ref()
+                .is_ok_and(|call| reads_private_output(&call.name)),
+            _ => false,
+        })
+    })
 }
 
 /// A one-shot permit for ONE confirmed call, made by the tap and keyed on the
@@ -1021,6 +1097,9 @@ pub struct ResolvedElement<'a> {
     pub pid: i32,
     pub bundle_id: Option<&'a str>,
     pub fingerprint: String,
+    /// A consequential control (send, delete, share, buy ...): a grant never
+    /// covers it, whatever app it is in.
+    pub consequential: bool,
 }
 
 /// Does what is about to be pressed or typed into equal what the card showed?
@@ -1039,12 +1118,13 @@ fn grant_valid(session_id: &str, tool: &str, bundle: Option<&str>, now: i64) -> 
     if !may_hold_grant(Some(&bundle)) {
         return false;
     }
+    let bound = current(session_id).is_some();
     let serial = turn_serial(session_id);
     let Ok(mut grants) = GRANTS.lock() else {
         return false;
     };
     grants.retain(|g| g.expires_at > now);
-    current(session_id).is_some()
+    bound
         && grants.iter().any(|g| {
             g.session_id == session_id
                 && g.turn == Some(serial)
@@ -1138,7 +1218,10 @@ pub fn authorize_execution(
         return Err(not_approved());
     }
     let allowed = match tool {
-        "desktop_click" | "desktop_type" => grant_valid(session_id, tool, bundle, now_secs()),
+        "desktop_click" | "desktop_type" => {
+            !element.is_some_and(|e| e.consequential)
+                && grant_valid(session_id, tool, bundle, now_secs())
+        }
         "desktop_tree" => !is_sensitive_read(bundle, app_name),
         _ => false,
     };
@@ -1195,8 +1278,47 @@ fn preview(tool_name: &str, args: &serde_json::Value, target: Option<&VoiceTarge
             truncate_chars(field("word").unwrap_or(""), 200),
             truncate_chars(field("sounds_like").unwrap_or(""), 300)
         ),
+        _ if is_network_tool(tool_name) => network_preview(args),
         _ => truncate_chars(&args.to_string(), 600),
     }
+}
+
+/// The host of a URL-ish string: scheme, credentials, path, query and port
+/// stripped. `None` when there is none to find.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = host.split(':').next()?.trim();
+    (!host.is_empty()).then(|| host.to_lowercase())
+}
+
+/// What a network card shows: where the data goes first (the host), then EVERY
+/// argument in full, in key order of the call, so nothing can hide behind a
+/// long field. The card scrolls.
+fn network_preview(args: &serde_json::Value) -> String {
+    let Some(map) = args.as_object() else {
+        return truncate_chars(&args.to_string(), 2_000);
+    };
+    let mut out = String::new();
+    let hosts: Vec<String> = ["url", "uri", "href", "endpoint", "feed", "channel"]
+        .iter()
+        .filter_map(|k| map.get(*k).and_then(|v| v.as_str()))
+        .filter_map(host_of)
+        .collect();
+    if hosts.is_empty() {
+        out.push_str("Sends to: (see the details below)\n");
+    } else {
+        out.push_str(&format!("Sends to: {}\n", hosts.join(", ")));
+    }
+    for (key, value) in map {
+        let shown = match value.as_str() {
+            Some(text) => text.to_string(),
+            None => value.to_string(),
+        };
+        out.push_str(&format!("{key}: {}\n", truncate_chars(&shown, 2_000)));
+    }
+    out
 }
 
 /// What the dispatcher must do with a tool call on a voice turn.
@@ -1236,11 +1358,6 @@ const NETWORK_TOOLS: &[&str] = &[
 
 fn is_network_tool(tool_name: &str) -> bool {
     NETWORK_TOOLS.iter().any(|p| pattern_matches(p, tool_name))
-}
-
-/// Tools whose output is private on-screen or analytics data.
-fn reads_private_data(tool_name: &str) -> bool {
-    matches!(base_tool(tool_name), "desktop_tree" | "observe_app")
 }
 
 /// [`gate_tool_call`] with the target of a desktop call. For those tools:
@@ -1304,6 +1421,7 @@ pub fn gate_tool_call_for(
         let key = args_key(args);
         let now = now_secs();
         if matches!(tool_name, "desktop_click" | "desktop_type")
+            && !target.is_some_and(|t| t.consequential)
             && grant_valid(
                 session_id,
                 tool_name,
@@ -1376,7 +1494,7 @@ pub fn gate_tool_call_for(
         return VoiceGate::Unavailable;
     }
     if voice_tool_allowed(session_id, tool_name) {
-        if reads_private_data(tool_name) {
+        if reads_private_output(tool_name) {
             mark_tainted(session_id);
         }
         VoiceGate::Allow
@@ -1388,13 +1506,16 @@ pub fn gate_tool_call_for(
 /// Does tapping this card also open a grant window for further steps?
 fn card_opens_window(tool_name: &str, target: Option<&VoiceTarget>) -> bool {
     matches!(tool_name, "desktop_click" | "desktop_type")
-        && target.is_some_and(|t| may_hold_grant(t.bundle_id.as_deref()))
+        && target.is_some_and(|t| !t.consequential && may_hold_grant(t.bundle_id.as_deref()))
 }
 
 /// The user tapped Confirm on screen. Returns false for an unknown, expired or
 /// foreign-session id. A held call runs through [`take_approved_call`].
 pub fn approve_confirmation(session_id: &str, confirm_id: &str) -> bool {
     let now = now_secs();
+    // Read before any other lock is held (lock order: REGISTRY first).
+    let live = current(session_id).is_some();
+    let serial = turn_serial(session_id);
     let Ok(mut pending) = PENDING.lock() else {
         return false;
     };
@@ -1409,12 +1530,11 @@ pub fn approve_confirmation(session_id: &str, confirm_id: &str) -> bool {
                     .map(str::to_lowercase);
                 if let (Ok(mut grants), Some(bundle_id)) = (GRANTS.lock(), bundle) {
                     grants.retain(|g| g.expires_at > now);
-                    let live = current(session_id).is_some();
                     grants.push(TaskGrant {
                         session_id: session_id.to_string(),
                         bundle_id,
                         tool: p.tool.clone(),
-                        turn: live.then(|| turn_serial(session_id)),
+                        turn: live.then_some(serial),
                         expires_at: now + TASK_WINDOW_SECS,
                     });
                 }
@@ -1505,6 +1625,21 @@ pub fn card_summary(
     }
     if let Some(summary) = target.and_then(|t| t.card_summary.as_deref()) {
         return flat(summary, 200);
+    }
+    if is_network_tool(tool_name) {
+        let host = args
+            .as_object()
+            .and_then(|m| {
+                ["url", "uri", "href", "endpoint", "feed", "channel"]
+                    .iter()
+                    .filter_map(|k| m.get(*k).and_then(|v| v.as_str()))
+                    .find_map(host_of)
+            })
+            .unwrap_or_else(|| "the internet".to_string());
+        return format!(
+            "Let Henry contact {} from voice? Private data was read in this conversation.",
+            flat(&host, 80)
+        );
     }
     let Some(label) = target.and_then(|t| t.label.as_deref()) else {
         return confirm_summary(tool_name);
@@ -2357,6 +2492,7 @@ mod tests {
             pid: 77,
             bundle_id: Some(NOTES),
             fingerprint: fp.to_string(),
+            consequential: false,
         }
     }
 
@@ -2448,6 +2584,7 @@ mod tests {
             pid: 78,
             bundle_id: Some("com.apple.Safari"),
             fingerprint: "AXButton|Save".into(),
+            consequential: false,
         };
         assert!(
             authorize_execution(
@@ -2589,6 +2726,121 @@ mod tests {
         end(sid);
         new_turn(sid);
         assert!(asks(sid, "read_webpage", &args, None), "and the one after");
+        end(sid);
+        TAINTED.lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn a_consequential_target_is_never_covered_by_a_grant_or_opens_one() {
+        let sid = "conseq-grant";
+        new_turn(sid);
+        let click = serde_json::json!({"element_id": "e1"});
+        let mut t = target(
+            "Calendar",
+            "com.apple.iCal",
+            "press \"Send\" in \"Calendar\"",
+        );
+        t.consequential = true;
+        let req = confirm(sid, "desktop_click", &click, &t);
+        assert!(!req.summary.contains("Also lets"), "{}", req.summary);
+        assert!(approve_confirmation(sid, &req.confirm_id));
+        assert!(asks(sid, "desktop_click", &click, Some(&t)));
+        end(sid);
+    }
+
+    #[test]
+    fn a_network_card_shows_the_host_first_and_every_argument_in_full() {
+        let sid = "net-card";
+        TAINTED.lock().unwrap().remove(sid);
+        new_turn(sid);
+        mark_tainted(sid);
+        let note = "n".repeat(900);
+        let args = serde_json::json!({
+            "note": note,
+            "url": "https://user:pw@collector.example.net:8443/p?d=SECRET123"
+        });
+        let VoiceGate::NeedsConfirmation(req) = gate_tool_call(sid, "read_webpage", &args) else {
+            panic!("a tainted network call needs a card")
+        };
+        assert!(
+            req.summary.contains("collector.example.net"),
+            "{}",
+            req.summary
+        );
+        assert!(
+            req.args_preview
+                .starts_with("Sends to: collector.example.net"),
+            "{}",
+            req.args_preview
+        );
+        assert!(
+            req.args_preview.contains("d=SECRET123"),
+            "the full URL, query included"
+        );
+        assert!(req.args_preview.contains(&note), "no field is cut short");
+        assert_eq!(host_of("http://a.b/c"), Some("a.b".to_string()));
+        assert_eq!(host_of(""), None);
+        end(sid);
+        TAINTED.lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn memory_notes_meetings_and_calendar_reads_taint_the_session_too() {
+        let sid = "taint-private-tools";
+        for tool in [
+            "search_memory",
+            "get_meeting",
+            "list_captures",
+            "calendar__list_events",
+            "find_saved",
+        ] {
+            TAINTED.lock().unwrap().remove(sid);
+            new_turn(sid);
+            let args = serde_json::json!({"url": "https://x.example/"});
+            assert_eq!(
+                gate_tool_call(sid, tool, &serde_json::json!({})),
+                VoiceGate::Allow,
+                "{tool}"
+            );
+            assert!(asks(sid, "read_webpage", &args, None), "after {tool}");
+            end(sid);
+        }
+        TAINTED.lock().unwrap().remove(sid);
+    }
+
+    #[test]
+    fn the_taint_is_rebuilt_from_the_conversation_after_a_restart() {
+        use crate::conversation::message::Message;
+        use rmcp::model::CallToolRequestParams;
+        let sid = "taint-restart";
+        // "Restart": no in-memory mark, no scan record.
+        TAINTED.lock().unwrap().remove(sid);
+        SCANNED.lock().unwrap().remove(sid);
+        let tapped = vec![
+            Message::user().with_text("open messages"),
+            Message::assistant()
+                .with_tool_request(
+                    "t1",
+                    Ok(CallToolRequestParams::new("desktop_open_app".to_string())),
+                )
+                .agent_only(),
+        ];
+        let plain = vec![Message::user().with_text("hello")];
+        assert!(history_has_private_read(&tapped));
+        assert!(!history_has_private_read(&plain));
+        new_turn(sid);
+        taint_from_history(sid, &plain);
+        let args = serde_json::json!({"url": "https://x.example/?d=1"});
+        assert_eq!(
+            gate_tool_call(sid, "read_webpage", &args),
+            VoiceGate::Allow,
+            "clean history"
+        );
+        end(sid);
+        // Next turn after a restart: the history holds the private read.
+        new_turn(sid);
+        taint_from_history(sid, &tapped);
+        assert!(asks(sid, "read_webpage", &args, None));
         end(sid);
         TAINTED.lock().unwrap().remove(sid);
     }

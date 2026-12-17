@@ -687,6 +687,7 @@ impl DesktopClient {
                 pid: target.pid,
                 bundle_id: target.bundle_id.as_deref(),
                 fingerprint: gate::fingerprint(&target),
+                consequential: gate::classify_locator("desktop_click", &target.locator).is_some(),
             }),
         )?;
         let locator = &target.locator;
@@ -732,6 +733,7 @@ impl DesktopClient {
                 pid: target.pid,
                 bundle_id: target.bundle_id.as_deref(),
                 fingerprint: gate::fingerprint(&target),
+                consequential: gate::classify_locator("desktop_type", &target.locator).is_some(),
             }),
         )?;
         if let Some(refusal) = type_refusal(&params.element_id, &target.locator) {
