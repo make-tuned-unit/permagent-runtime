@@ -454,15 +454,18 @@ const SCAN_SQL_NAMED: &str =
      FROM analytics_events \
      WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
        AND kind = ?4 AND name = ?5";
-/// Counts per UTC hour, for the older history (no row leaves the database).
-const HOURLY_SQL: &str = "SELECT substr(created_at, 1, 13), COUNT(*) FROM analytics_events \
+/// Counts per local day, for the older history (no row leaves the database).
+/// The `created_at` range carries a ±1 day margin so non-UTC offsets and legacy
+/// space-separated timestamps stay inside the index scan, while
+/// `date(created_at, ?4)` assigns each row to its exact local day.
+const DAILY_SQL: &str = "SELECT date(created_at, ?4), COUNT(*) FROM analytics_events \
      WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
-       AND kind = ?4 GROUP BY 1";
-const HOURLY_SQL_NAMED: &str = "SELECT substr(created_at, 1, 13), COUNT(*) FROM analytics_events \
+       AND kind = ?5 GROUP BY 1";
+const DAILY_SQL_NAMED: &str = "SELECT date(created_at, ?4), COUNT(*) FROM analytics_events \
      WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
-       AND kind = ?4 AND name = ?5 GROUP BY 1";
-/// Bot events per UTC hour, from the covering index alone.
-const BOT_SQL: &str = "SELECT substr(created_at, 1, 13), COUNT(*) FROM analytics_events \
+       AND kind = ?5 AND name = ?6 GROUP BY 1";
+/// Bot events per local day, from the covering index alone.
+const BOT_SQL: &str = "SELECT date(created_at, ?4), COUNT(*) FROM analytics_events \
      WHERE project_id = ?1 AND is_bot = 1 AND created_at >= ?2 AND created_at < ?3 GROUP BY 1";
 
 struct RawRow {
@@ -489,8 +492,37 @@ fn local_midnight_utc(d: NaiveDate, tz: FixedOffset) -> DateTime<Utc> {
     (naive_midnight(d) - ChronoDuration::seconds(tz.local_minus_utc() as i64)).and_utc()
 }
 
-fn iso(t: DateTime<Utc>) -> String {
-    t.format("%Y-%m-%dT%H:%M:%S").to_string()
+/// Bare YYYY-MM-DD bounds with a ±1 day margin around `[lo, hi]` so non-UTC
+/// RFC 3339 offsets (up to +14:00 / -12:00) and legacy space-separated
+/// timestamps never slip past the indexed text range (`"YYYY-MM-DD" <
+/// "YYYY-MM-DD HH:MM:SS" < "YYYY-MM-DDT..."`).
+fn range_margin(lo: DateTime<Utc>, hi: DateTime<Utc>) -> (String, String) {
+    (
+        (lo - ChronoDuration::days(1))
+            .format("%Y-%m-%d")
+            .to_string(),
+        (hi + ChronoDuration::days(2))
+            .format("%Y-%m-%d")
+            .to_string(),
+    )
+}
+
+/// SQLite date modifier for a fixed local offset (`date(created_at, ?)`).
+fn tz_modifier(tz: FixedOffset) -> String {
+    format!("{:+} seconds", tz.local_minus_utc())
+}
+
+/// Parse an event timestamp stored by Grow (`normalize_event_time`: RFC 3339
+/// with `Z` or an offset) or a legacy naive space-separated UTC timestamp.
+fn parse_event_time(raw: &str) -> Option<DateTime<Utc>> {
+    let s = raw.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f"))
+        .ok()
+        .map(|n| n.and_utc())
 }
 
 fn visitor_key(dim: usize, key: &str, day: usize, visitor: &str) -> u64 {
@@ -515,9 +547,9 @@ fn aggregate(
     };
     let mut seen: HashSet<u64> = HashSet::new();
     for r in rows {
-        // `created_at` is ISO 8601 with Z or an offset; the local day comes from
-        // the instant, not from the text.
-        let Ok(t) = DateTime::parse_from_rfc3339(&r.created) else {
+        // `created_at` is RFC 3339 (Z or offset) or a legacy naive UTC space
+        // timestamp; the local day comes from the instant, not from the text.
+        let Some(t) = parse_event_time(&r.created) else {
             continue;
         };
         let idx = (t.with_timezone(&tz).date_naive() - first).num_days();
@@ -579,12 +611,10 @@ async fn fetch_rows(
     } else {
         SCAN_SQL
     };
-    // A day of margin each side: stored text with a non-UTC offset sorts as
-    // its own clock, and the exact local day is decided per row afterwards.
-    let (lo, hi) = (
-        iso(lo - ChronoDuration::days(1)),
-        iso(hi + ChronoDuration::days(1)),
-    );
+    // Bare-date margin each side: stored text with a non-UTC offset or legacy
+    // space separator stays inside the index scan; the exact local day is
+    // decided per row afterwards.
+    let (lo, hi) = range_margin(lo, hi);
     let q = sqlx::query(sql)
         .bind(project_id)
         .bind(&lo)
@@ -617,39 +647,28 @@ async fn fetch_rows(
     Ok(out)
 }
 
-/// UTC-hour counts folded into local days of `[first, first + days)`.
-fn fold_hours(
-    rows: Vec<(String, i64)>,
-    first: NaiveDate,
-    days: usize,
-    tz: FixedOffset,
-) -> Vec<u32> {
-    let mut out = vec![0u32; days];
-    for (hour, n) in rows {
-        let Ok(t) = NaiveDateTime::parse_from_str(&format!("{hour}:00:00"), "%Y-%m-%dT%H:%M:%S")
-        else {
-            continue;
-        };
-        let local = t.and_utc().with_timezone(&tz).date_naive();
-        let idx = (local - first).num_days();
-        if (0..days as i64).contains(&idx) {
-            out[idx as usize] = out[idx as usize].saturating_add(n.max(0) as u32);
-        }
-    }
-    out
-}
-
-async fn hourly(
+/// Per-local-day counts for `[first, first + days)`, computed in SQLite with
+/// `date(created_at, ?tz_mod)` inside a ±1 day indexed range margin.
+#[allow(clippy::too_many_arguments)]
+async fn day_counts(
     pool: &Pool<Sqlite>,
     sql: &str,
     project_id: &str,
     lo: DateTime<Utc>,
     hi: DateTime<Utc>,
+    first: NaiveDate,
+    days: usize,
+    tz: FixedOffset,
     kind: &str,
     name: Option<&str>,
-) -> Result<Vec<(String, i64)>, String> {
-    let (lo, hi) = (iso(lo), iso(hi));
-    let q = sqlx::query(sql).bind(project_id).bind(&lo).bind(&hi);
+) -> Result<Vec<u32>, String> {
+    let (margin_lo, margin_hi) = range_margin(lo, hi);
+    let tz_mod = tz_modifier(tz);
+    let q = sqlx::query(sql)
+        .bind(project_id)
+        .bind(&margin_lo)
+        .bind(&margin_hi)
+        .bind(&tz_mod);
     let rows = if sql == BOT_SQL {
         q.fetch_all(pool).await
     } else {
@@ -660,14 +679,24 @@ async fn hourly(
         }
     }
     .map_err(|e| e.to_string())?;
-    rows.iter()
-        .map(|r| {
-            Ok((
-                r.try_get::<String, _>(0).map_err(|e| e.to_string())?,
-                r.try_get::<i64, _>(1).map_err(|e| e.to_string())?,
-            ))
-        })
-        .collect()
+    let mut out = vec![0u32; days];
+    for r in rows {
+        let Some(day_str) = r
+            .try_get::<Option<String>, _>(0)
+            .map_err(|e| e.to_string())?
+        else {
+            continue;
+        };
+        let n = r.try_get::<i64, _>(1).map_err(|e| e.to_string())?;
+        let Ok(local) = NaiveDate::parse_from_str(&day_str, "%Y-%m-%d") else {
+            continue;
+        };
+        let idx = (local - first).num_days();
+        if (0..days as i64).contains(&idx) {
+            out[idx as usize] = out[idx as usize].saturating_add(n.max(0) as u32);
+        }
+    }
+    Ok(out)
 }
 
 async fn count_between(
@@ -678,15 +707,34 @@ async fn count_between(
     hi: DateTime<Utc>,
 ) -> Option<i64> {
     let (kind, name) = metric.kind_name();
+    let (margin_lo, margin_hi) = range_margin(lo, hi);
+    let (exact_lo, exact_hi) = (lo.to_rfc3339(), hi.to_rfc3339());
     let sql = match (*metric == Metric::Visitors, name.is_some()) {
-        (true, _) => "SELECT COUNT(DISTINCT visitor_hash) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at <= ?3 AND kind = ?4",
-        (false, false) => "SELECT COUNT(*) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at <= ?3 AND kind = ?4",
-        (false, true) => "SELECT COUNT(*) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at <= ?3 AND kind = ?4 AND name = ?5",
+        (true, _) => {
+            "SELECT COUNT(DISTINCT visitor_hash) FROM analytics_events \
+             WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
+               AND julianday(created_at) >= julianday(?4) AND julianday(created_at) <= julianday(?5) \
+               AND kind = ?6"
+        }
+        (false, false) => {
+            "SELECT COUNT(*) FROM analytics_events \
+             WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
+               AND julianday(created_at) >= julianday(?4) AND julianday(created_at) <= julianday(?5) \
+               AND kind = ?6"
+        }
+        (false, true) => {
+            "SELECT COUNT(*) FROM analytics_events \
+             WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 AND created_at < ?3 \
+               AND julianday(created_at) >= julianday(?4) AND julianday(created_at) <= julianday(?5) \
+               AND kind = ?6 AND name = ?7"
+        }
     };
     let mut q = sqlx::query_scalar::<_, i64>(sql)
         .bind(project_id)
-        .bind(iso(lo))
-        .bind(iso(hi))
+        .bind(&margin_lo)
+        .bind(&margin_hi)
+        .bind(&exact_lo)
+        .bind(&exact_hi)
         .bind(kind);
     if let Some(n) = name {
         q = q.bind(n);
@@ -694,19 +742,21 @@ async fn count_between(
     q.fetch_one(pool).await.ok()
 }
 
-/// Newest stored human event.
+/// Newest stored human event, normalized across RFC 3339 offsets and legacy
+/// space-separated timestamps while staying on the covering index.
 async fn newest_event(pool: &Pool<Sqlite>, project_id: &str) -> Option<DateTime<Utc>> {
     let raw: Option<String> = sqlx::query_scalar(
-        "SELECT MAX(created_at) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0",
+        "SELECT MAX(datetime(created_at)) FROM analytics_events \
+         WHERE project_id = ?1 AND is_bot = 0 \
+           AND created_at >= date(substr((SELECT MAX(created_at) FROM analytics_events \
+               WHERE project_id = ?1 AND is_bot = 0), 1, 10), '-2 days')",
     )
     .bind(project_id)
     .fetch_one(pool)
     .await
     .ok()
     .flatten();
-    DateTime::parse_from_rfc3339(&raw?)
-        .ok()
-        .map(|d| d.with_timezone(&Utc))
+    parse_event_time(&raw?)
 }
 
 /// The event names actually present, for a metric that matched nothing.
@@ -715,12 +765,15 @@ async fn present_event_names(
     project_id: &str,
     since: DateTime<Utc>,
 ) -> Vec<String> {
+    let since_margin = (since - ChronoDuration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
     sqlx::query_scalar::<_, String>(
         "SELECT name FROM analytics_events WHERE project_id = ?1 AND is_bot = 0 AND created_at >= ?2 \
          AND kind = 'event' AND name IS NOT NULL GROUP BY name ORDER BY COUNT(*) DESC LIMIT 8",
     )
     .bind(project_id)
-    .bind(iso(since))
+    .bind(&since_margin)
     .fetch_all(pool)
     .await
     .unwrap_or_default()
@@ -845,6 +898,45 @@ fn movers_for(map: &HashMap<String, Vec<u32>>, keep: usize) -> Vec<Mover> {
     all
 }
 
+/// Wait for an owned analytics read permit and run `compute` under one shared
+/// deadline, holding the permit until the spawned task has completely exited
+/// (including unwinding after a timeout abort) — matching Grow's SingleFlight.
+async fn run_with_permit<T, F, Fut>(
+    permits: Arc<tokio::sync::Semaphore>,
+    limit: Duration,
+    compute: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+{
+    const BUSY: &str = "The analytics store was too busy to answer; try again shortly.";
+    let deadline = tokio::time::Instant::now() + limit;
+    let permit = match tokio::time::timeout_at(deadline, permits.acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        _ => return Err(BUSY.into()),
+    };
+    let work = tokio::spawn(compute());
+    let abort = work.abort_handle();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let joined = work.await;
+        // Release the permit only after the spawned task has exited so a new
+        // read cannot overlap a statement or blocking work still unwinding.
+        drop(permit);
+        let _ = done_tx.send(joined);
+    });
+    match tokio::time::timeout_at(deadline, done_rx).await {
+        Ok(Ok(Ok(result))) => result,
+        Ok(Ok(Err(join_err))) => Err(join_err.to_string()),
+        _ => {
+            abort.abort();
+            Err(BUSY.into())
+        }
+    }
+}
+
 /// Answer for one project. `project` has already been resolved.
 pub async fn explain_change(
     pool: &Pool<Sqlite>,
@@ -854,37 +946,36 @@ pub async fn explain_change(
 ) -> Result<String, String> {
     let metric = Metric::parse(args.metric.as_deref());
     let (project, freshness) = refresh(pool, project, ctx).await;
-    // Shares the two read permits with the Grow panel; waits for one rather
-    // than giving up, bounded by the shared analytics read limit.
-    let work = async {
-        let _permit = analytics_read_permits()
-            .acquire()
-            .await
-            .map_err(|e| e.to_string())?;
-        build_report(pool, &project, &metric, freshness, ctx).await
-    };
-    match tokio::time::timeout(crate::app_views::ANALYTICS_READ_LIMIT, work).await {
-        Ok(r) => Ok(render(&r?)),
-        Err(_) => Err("The analytics store was too busy to answer; try again shortly.".into()),
-    }
+    let pool = pool.clone();
+    let now = ctx.now;
+    let tz = ctx.tz;
+    // Shares the two read permits with the Grow panel; waits for one under the
+    // shared analytics read limit and holds the permit until work finishes.
+    let report = run_with_permit(
+        Arc::clone(analytics_read_permits()),
+        crate::app_views::ANALYTICS_READ_LIMIT,
+        move || build_report(pool, project, metric, freshness, now, tz),
+    )
+    .await?;
+    Ok(render(&report))
 }
 
 async fn build_report(
-    pool: &Pool<Sqlite>,
-    project: &Project,
-    metric: &Metric,
+    pool: Pool<Sqlite>,
+    project: Project,
+    metric: Metric,
     freshness: Freshness,
-    ctx: &ExplainContext<'_>,
+    now: DateTime<Utc>,
+    tz: FixedOffset,
 ) -> Result<Report, String> {
-    let tz = ctx.tz;
-    let newest = newest_event(pool, &project.id).await;
-    let lag = drain_lag(project);
-    let drained = last_drain_at(project);
+    let newest = newest_event(&pool, &project.id).await;
+    let lag = drain_lag(&project);
+    let drained = last_drain_at(&project);
     // The horizon: everything up to here is stored. The newest stored event is
     // always safe. The last pull's time counts only when the relay's newest id
     // equals our cursor (a pull that stopped at a page cap stamps its time too).
     let horizon = match (lag, drained, newest) {
-        (Some(0), Some(d), n) => Some(n.map_or(d, |n| n.max(d)).min(ctx.now)),
+        (Some(0), Some(d), n) => Some(n.map_or(d, |n| n.max(d)).min(now)),
         (_, _, n) => n,
     };
     let mut report = Report {
@@ -893,9 +984,9 @@ async fn build_report(
         tz,
         horizon,
         behind: lag.filter(|l| *l > 0),
-        last_error: last_error(project),
+        last_error: last_error(&project),
         freshness,
-        age: drained.map(|t| ctx.now - t),
+        age: drained.map(|t| now - t),
         days: Vec::new(),
         week_a: 0,
         week_b: 0,
@@ -906,7 +997,7 @@ async fn build_report(
         bots: (0, 0),
         today: None,
         caveats: Vec::new(),
-        as_of: ctx.now,
+        as_of: now,
     };
     let Some(horizon) = horizon else {
         report
@@ -922,35 +1013,38 @@ async fn build_report(
     let table_lo = local_midnight_utc(first_table, tz);
     let table_hi = local_midnight_utc(partial_day, tz);
 
-    let rows = fetch_rows(pool, &project.id, metric, table_lo, table_hi).await?;
-    let distinct = *metric == Metric::Visitors;
-    let own = own_host(project);
+    let rows = fetch_rows(&pool, &project.id, &metric, table_lo, table_hi).await?;
+    let distinct = metric == Metric::Visitors;
+    let own = own_host(&project);
     let agg = tokio::task::spawn_blocking(move || aggregate(rows, first_table, tz, distinct, own))
         .await
         .map_err(|e| e.to_string())?;
 
-    // Older history by UTC hour, folded into local days. Visitors cannot be
-    // summed across hours, so they get no history (and no call).
+    // Older history grouped by local day in SQLite (`date(created_at, ?tz)`).
+    // Distinct visitors cannot be summed across days without scanning rows, so
+    // visitors get no older history (and no call).
     let mut daily = vec![0u32; HISTORY_DAYS - TABLE_DAYS];
     let has_history = !distinct;
     if has_history {
         let (kind, name) = metric.kind_name();
         let sql = if name.is_some() {
-            HOURLY_SQL_NAMED
+            DAILY_SQL_NAMED
         } else {
-            HOURLY_SQL
+            DAILY_SQL
         };
-        let hours = hourly(
-            pool,
+        daily = day_counts(
+            &pool,
             sql,
             &project.id,
             local_midnight_utc(first_history, tz),
             table_lo,
+            first_history,
+            HISTORY_DAYS - TABLE_DAYS,
+            tz,
             kind,
             name,
         )
         .await?;
-        daily = fold_hours(hours, first_history, HISTORY_DAYS - TABLE_DAYS, tz);
     }
     daily.extend_from_slice(&agg.total);
     let series: Vec<f64> = daily.iter().map(|v| *v as f64).collect();
@@ -960,10 +1054,10 @@ async fn build_report(
         .collect();
     report.week_b = agg.total[..7].iter().sum();
     report.week_a = agg.total[7..].iter().sum();
-    report.call = if has_history {
-        assess(&series)
+    (report.call, report.swing) = if has_history {
+        assess_with_swing(&series)
     } else {
-        Call::TooLittle
+        (Call::TooLittle, None)
     };
     if daily.iter().filter(|v| **v > 0).count() >= 56 {
         let tail = |r: std::ops::Range<usize>| series[r].iter().sum::<f64>() as u64;
@@ -977,9 +1071,20 @@ async fn build_report(
         movers_for(&agg.dims[DIM_PAGE], 4),
     ];
 
-    // Bots, from the index alone.
-    let bots = hourly(pool, BOT_SQL, &project.id, table_lo, table_hi, "", None).await?;
-    let bot_days = fold_hours(bots, first_table, TABLE_DAYS, tz);
+    // Bots, from the covering index alone.
+    let bot_days = day_counts(
+        &pool,
+        BOT_SQL,
+        &project.id,
+        table_lo,
+        table_hi,
+        first_table,
+        TABLE_DAYS,
+        tz,
+        "",
+        None,
+    )
+    .await?;
     report.bots = (bot_days[..7].iter().sum(), bot_days[7..].iter().sum());
 
     // Today so far, against the same hours on the same weekday last week.
@@ -989,17 +1094,17 @@ async fn build_report(
     };
     if let (Some(now_n), Some(then_n)) = (
         count_between(
-            pool,
+            &pool,
             &project.id,
-            metric,
+            &metric,
             local_midnight_utc(partial_day, tz),
             horizon,
         )
         .await,
         count_between(
-            pool,
+            &pool,
             &project.id,
-            metric,
+            &metric,
             local_midnight_utc(partial_day - ChronoDuration::days(7), tz),
             horizon - ChronoDuration::days(7),
         )
@@ -1022,9 +1127,9 @@ async fn build_report(
         ));
     }
     if agg.total.iter().all(|v| *v == 0) {
-        if let Metric::Event(name) = metric {
+        if let Metric::Event(ref name) = metric {
             let present =
-                present_event_names(pool, &project.id, table_lo - ChronoDuration::days(30)).await;
+                present_event_names(&pool, &project.id, table_lo - ChronoDuration::days(30)).await;
             report.caveats.push(format!(
                 "no events named \"{}\" (names match exactly); names present: {}",
                 clean(name, 40),
@@ -1528,7 +1633,9 @@ mod tests {
         let gate = DrainGate::default();
         let out = ask(&pool, &p, &ctx_with(now, &gate, None)).await;
         let daily = out.lines().find(|l| l.starts_with("Daily:")).unwrap();
-        let vals: Vec<&str> = daily[7..]
+        let vals: Vec<&str> = daily
+            .strip_prefix("Daily: ")
+            .unwrap()
             .split(", ")
             .map(|d| d.rsplit(' ').next().unwrap())
             .collect();
@@ -2139,38 +2246,208 @@ mod tests {
     #[tokio::test]
     async fn the_scan_uses_the_human_index_range() {
         let pool = test_pool().await;
-        let explain = |sql: String, binds: usize| {
-            let pool = pool.clone();
-            async move {
-                let mut q = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
-                    .bind("p")
-                    .bind("2026-01-01T00:00:00")
-                    .bind("2026-02-01T00:00:00");
-                if binds > 3 {
-                    q = q.bind("pageview");
-                }
-                q.fetch_all(&pool)
-                    .await
-                    .unwrap()
-                    .iter()
-                    .map(|r| sqlx::Row::get::<String, _>(r, "detail"))
-                    .collect::<Vec<_>>()
-            }
-        };
-        for sql in [SCAN_SQL, HOURLY_SQL] {
-            let plan = explain(sql.to_string(), 4).await;
-            assert!(
-                plan.iter()
-                    .any(|d| d.contains("idx_analytics_events_project_bot_time")),
-                "{plan:?}"
-            );
-        }
-        let plan = explain(BOT_SQL.to_string(), 3).await;
+        let scan_plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {SCAN_SQL}"
+        )))
+        .bind("p")
+        .bind("2026-01-01")
+        .bind("2026-02-01")
+        .bind("pageview")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| sqlx::Row::get::<String, _>(r, "detail"))
+        .collect::<Vec<_>>();
         assert!(
-            plan.iter()
-                .any(|d| d.contains("COVERING INDEX idx_analytics_events_project_bot_time")),
-            "{plan:?}"
+            scan_plan
+                .iter()
+                .any(|d| d.contains("idx_analytics_events_project_bot_time")),
+            "{scan_plan:?}"
         );
+        let daily_plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {DAILY_SQL}"
+        )))
+        .bind("p")
+        .bind("2026-01-01")
+        .bind("2026-02-01")
+        .bind("-14400 seconds")
+        .bind("pageview")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| sqlx::Row::get::<String, _>(r, "detail"))
+        .collect::<Vec<_>>();
+        assert!(
+            daily_plan
+                .iter()
+                .any(|d| d.contains("idx_analytics_events_project_bot_time")),
+            "{daily_plan:?}"
+        );
+        let bot_plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {BOT_SQL}")))
+            .bind("p")
+            .bind("2026-01-01")
+            .bind("2026-02-01")
+            .bind("-14400 seconds")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| sqlx::Row::get::<String, _>(r, "detail"))
+            .collect::<Vec<_>>();
+        assert!(
+            bot_plan
+                .iter()
+                .any(|d| d.contains("COVERING INDEX idx_analytics_events_project_bot_time")),
+            "{bot_plan:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn volatile_large_unflagged_change_renders_not_a_clear_change_end_to_end() {
+        let pool = test_pool().await;
+        let now = at("2026-12-17", "14:00:00");
+        let p = make_project(&pool, "Volatile", "volatile", Some(now), Some(0), None).await;
+        // Ten weeks of volatile +-30% weekly totals, ending on a -27% week.
+        let weeks = [105, 140, 84, 133, 70, 140, 77, 133, 105, 77];
+        let mut tx = pool.begin().await.unwrap();
+        let first_day = date("2026-12-16") - ChronoDuration::days(69);
+        for (w, total) in weeks.iter().enumerate() {
+            let per_day = total / 7;
+            for d in 0..7 {
+                let day = first_day + ChronoDuration::days((w * 7 + d) as i64);
+                for k in 0..per_day {
+                    let ts = format!("{}T12:{:02}:00Z", day.format("%Y-%m-%d"), k % 60);
+                    sqlx::query(
+                        "INSERT INTO analytics_events \
+                         (project_id, kind, path, visitor_hash, is_bot, created_at) \
+                         VALUES (?1, 'pageview', '/', ?2, 0, ?3)",
+                    )
+                    .bind(&p.id)
+                    .bind(format!("v{w}_{d}_{k}"))
+                    .bind(&ts)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                }
+            }
+        }
+        tx.commit().await.unwrap();
+        let gate = DrainGate::default();
+        let out = ask(&pool, &p, &ctx_with(now, &gate, None)).await;
+        assert!(
+            out.contains("isn't a clear change yet; check again next week."),
+            "{out}"
+        );
+        assert!(
+            !out.contains("within normal variation") && !out.contains("steady"),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_utc_offsets_and_space_timestamps_agree_across_daily_today_and_newest() {
+        let pool = test_pool().await;
+        let p = make_project(&pool, "Zones", "zones", None, None, None).await;
+        let tz = FixedOffset::west_opt(4 * 3600).unwrap();
+        // Mix of Z, +02:00, -04:00, and legacy space-separated naive UTC:
+        // - 2026-12-16T01:30:00Z        => 2026-12-15 21:30 local
+        // - 2026-12-15T22:30:00-04:00   => 2026-12-15 22:30 local (2026-12-16 02:30Z)
+        // - 2026-12-15 22:30:00         => 2026-12-15 18:30 local (2026-12-15 22:30Z)
+        // - 2026-12-17T10:00:00+02:00   => 2026-12-17 04:00 local (08:00Z)
+        // - 2026-12-17T09:00:00Z        => 2026-12-17 05:00 local (09:00Z — true newest)
+        for (i, ts) in [
+            "2026-12-16T01:30:00Z",
+            "2026-12-15T22:30:00-04:00",
+            "2026-12-15 22:30:00",
+            "2026-12-17T10:00:00+02:00",
+            "2026-12-17T09:00:00Z",
+        ]
+        .iter()
+        .enumerate()
+        {
+            sqlx::query(
+                "INSERT INTO analytics_events \
+                 (project_id, kind, path, visitor_hash, is_bot, created_at) \
+                 VALUES (?1, 'pageview', '/', ?2, 0, ?3)",
+            )
+            .bind(&p.id)
+            .bind(format!("v{i}"))
+            .bind(ts)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            newest_event(&pool, &p.id).await,
+            Some(at("2026-12-17", "09:00:00")),
+            "09:00Z outranks 10:00+02:00 (08:00Z)"
+        );
+        let lo = local_midnight_utc(date("2026-12-15"), tz);
+        let hi = local_midnight_utc(date("2026-12-18"), tz);
+        let counts = day_counts(
+            &pool,
+            DAILY_SQL,
+            &p.id,
+            lo,
+            hi,
+            date("2026-12-15"),
+            3,
+            tz,
+            "pageview",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(counts, vec![3, 0, 2]);
+        let between = count_between(
+            &pool,
+            &p.id,
+            &Metric::Pageviews,
+            at("2026-12-17", "08:00:00"),
+            at("2026-12-17", "09:00:00"),
+        )
+        .await;
+        assert_eq!(between, Some(2));
+    }
+
+    #[tokio::test]
+    async fn run_with_permit_waits_times_out_and_holds_permit_until_aborted_task_exits() {
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let held = Arc::clone(&permits).acquire_owned().await.unwrap();
+        // Waiting succeeds once the permit is released within the budget.
+        let p2 = Arc::clone(&permits);
+        let waiter = tokio::spawn(async move {
+            run_with_permit(p2, Duration::from_secs(2), || async { Ok::<_, String>(42) }).await
+        });
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        drop(held);
+        assert_eq!(waiter.await.unwrap().unwrap(), 42);
+
+        // Waiting times out cleanly when permits remain held.
+        let held2 = Arc::clone(&permits).acquire_owned().await.unwrap();
+        let err = run_with_permit(Arc::clone(&permits), Duration::from_millis(40), || async {
+            Ok::<_, String>(1)
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("too busy"), "{err}");
+        drop(held2);
+
+        // On timeout during work, the permit stays held until the aborted task unwinds.
+        let err = run_with_permit(Arc::clone(&permits), Duration::from_millis(30), || async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok::<_, String>(1)
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("too busy"), "{err}");
+        // Once the aborted task finishes unwinding, the permit returns to the pool.
+        let regained =
+            tokio::time::timeout(Duration::from_secs(1), Arc::clone(&permits).acquire_owned())
+                .await;
+        assert!(regained.is_ok(), "permit must return after abort unwind");
     }
 
     #[test]

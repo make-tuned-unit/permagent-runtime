@@ -732,6 +732,7 @@ mod tests {
             "desktop_open_app",
             "desktop_tree",
             "observe_app",
+            "analytics_explain_change",
             "search_memory",
             "get_meeting",
             "calendar__list_events",
