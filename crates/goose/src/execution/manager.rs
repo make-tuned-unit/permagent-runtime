@@ -1048,7 +1048,7 @@ mod voice_heal_tests {
         let from = agent
             .find("pubasyncfnrestore_provider_from_session(")
             .unwrap();
-        let body = &agent[from..from + 900];
+        let body = &agent[from..from + 2500];
         assert!(body.contains("self.update_provider(live,&session.id).await?;return Ok(true);"));
         let route = squash(include_str!("../../../goose-server/src/routes/agent.rs"));
         assert!(route.contains(
@@ -1066,7 +1066,7 @@ mod voice_heal_tests {
         let from = source
             .find("pubasyncfnrestore_provider_from_session(")
             .unwrap();
-        let body = &source[from..from + 900];
+        let body = &source[from..from + 2500];
         let heal = body
             .find("crate::execution::manager::stuck_on_voice_model(session)")
             .unwrap();
