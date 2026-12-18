@@ -276,7 +276,7 @@ fn apply_claude_thinking_config(payload: &mut Value, model_config: &ModelConfig)
                 }
             }
         }
-        ThinkingType::Disabled => {
+        ThinkingType::Disabled | ThinkingType::BetweenTools => {
             if let Some(temp) = model_config.temperature {
                 obj.insert("temperature".to_string(), json!(temp));
             }

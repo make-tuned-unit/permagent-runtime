@@ -1051,6 +1051,35 @@ pub trait Provider: Send + Sync {
             .await
     }
 
+    /// Whether [`Self::prewarm_prefix`] does anything on this provider. Decided
+    /// from the endpoint alone, so a caller can ask before it sets anything up.
+    fn prewarm_supported(&self) -> bool {
+        false
+    }
+
+    /// The model config a request for `session_id` would actually send, with
+    /// any per-request adjustment applied (a voice turn's thinking-off switch).
+    /// Used for reporting; the default is the config unchanged.
+    fn request_model_config(&self, model_config: &ModelConfig, _session_id: &str) -> ModelConfig {
+        model_config.clone()
+    }
+
+    /// Write the prompt cache for this exact request prefix without generating
+    /// anything (zero output tokens), so the next real request reads it instead
+    /// of paying the cold prefill. `Ok(None)`: this provider has no such
+    /// operation (the default). Only the providers whose API supports a
+    /// zero-token prefill override it.
+    async fn prewarm_prefix(
+        &self,
+        _model_config: &ModelConfig,
+        _session_id: &str,
+        _system: &SystemPromptParts,
+        _messages: &[Message],
+        _tools: &[Tool],
+    ) -> Result<Option<Usage>, ProviderError> {
+        Ok(None)
+    }
+
     /// Complete with a specific model config.
     #[tracing::instrument(
         skip(self, model_config, session_id, system, messages, tools),

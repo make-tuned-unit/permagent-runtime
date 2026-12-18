@@ -674,17 +674,134 @@ pub struct OrtKokoroTts {
     lexicon: PronunciationLexicon,
 }
 
+/// The ONNX execution provider for Kokoro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KokoroProvider {
+    Cpu,
+    /// Apple CoreML (needs the `kokoro-coreml` build feature). Measured against
+    /// the CPU provider with the `#[ignore]`d `kokoro_rtf_bench`; CPU stays the
+    /// default until that shows a win on the owner's machine.
+    CoreMl,
+}
+
+impl KokoroProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::CoreMl => "CoreML",
+        }
+    }
+}
+
+/// Session setup knobs. `from_env` is for experiments
+/// (`PERMAGENT_KOKORO_PROVIDER=cpu|coreml`, `PERMAGENT_KOKORO_THREADS=<n>`);
+/// the defaults are the shipped ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KokoroSessionOptions {
+    pub provider: KokoroProvider,
+    pub intra_threads: usize,
+    pub inter_threads: usize,
+}
+
+impl Default for KokoroSessionOptions {
+    fn default() -> Self {
+        Self {
+            provider: KokoroProvider::Cpu,
+            intra_threads: 4,
+            inter_threads: 4,
+        }
+    }
+}
+
+impl KokoroSessionOptions {
+    pub fn from_env() -> Self {
+        Self::from_values(
+            std::env::var("PERMAGENT_KOKORO_PROVIDER").ok().as_deref(),
+            std::env::var("PERMAGENT_KOKORO_THREADS").ok().as_deref(),
+        )
+    }
+
+    /// Parse the two experiment values; anything unrecognized keeps the default.
+    pub fn from_values(provider: Option<&str>, threads: Option<&str>) -> Self {
+        let mut options = Self::default();
+        if let Some(p) = provider {
+            if p.trim().eq_ignore_ascii_case("coreml") {
+                options.provider = KokoroProvider::CoreMl;
+            }
+        }
+        if let Some(n) = threads.and_then(|t| t.trim().parse::<usize>().ok()) {
+            if (1..=16).contains(&n) {
+                options.intra_threads = n;
+            }
+        }
+        options
+    }
+}
+
+fn build_session(
+    model_path: &Path,
+    options: KokoroSessionOptions,
+) -> anyhow::Result<ort::session::Session> {
+    let mut builder = ort::session::Session::builder()
+        .map_err(|e| anyhow::anyhow!("ort session builder: {}", e))?
+        .with_inter_threads(options.inter_threads)
+        .map_err(|e| anyhow::anyhow!("ort inter_threads: {}", e))?
+        .with_intra_threads(options.intra_threads)
+        .map_err(|e| anyhow::anyhow!("ort intra_threads: {}", e))?;
+    match options.provider {
+        KokoroProvider::Cpu => {}
+        #[cfg(feature = "kokoro-coreml")]
+        KokoroProvider::CoreMl => {
+            builder = builder
+                .with_execution_providers([ort::ep::CoreML::default().build()])
+                .map_err(|e| anyhow::anyhow!("ort coreml provider: {}", e))?;
+        }
+        #[cfg(not(feature = "kokoro-coreml"))]
+        KokoroProvider::CoreMl => {
+            anyhow::bail!("CoreML needs a build with the `kokoro-coreml` feature");
+        }
+    }
+    builder
+        .commit_from_file(model_path)
+        .map_err(|e| anyhow::anyhow!("ort load model: {}", e))
+}
+
 impl OrtKokoroTts {
     pub fn new(model_path: &Path, voices_path: &Path, default_voice: &str) -> anyhow::Result<Self> {
-        // CPU provider — measured faster than CoreML for this model (0.24x vs 0.28x).
-        let session = ort::session::Session::builder()
-            .map_err(|e| anyhow::anyhow!("ort session builder: {}", e))?
-            .with_inter_threads(4)
-            .map_err(|e| anyhow::anyhow!("ort inter_threads: {}", e))?
-            .with_intra_threads(4)
-            .map_err(|e| anyhow::anyhow!("ort intra_threads: {}", e))?
-            .commit_from_file(model_path)
-            .map_err(|e| anyhow::anyhow!("ort load model: {}", e))?;
+        Self::with_options(
+            model_path,
+            voices_path,
+            default_voice,
+            KokoroSessionOptions::from_env(),
+        )
+    }
+
+    /// Build the ONNX session for `options`. A provider that cannot be set up
+    /// (CoreML not compiled in, or refused by the runtime) falls back to the CPU
+    /// provider rather than leaving the owner without a voice.
+    pub fn with_options(
+        model_path: &Path,
+        voices_path: &Path,
+        default_voice: &str,
+        options: KokoroSessionOptions,
+    ) -> anyhow::Result<Self> {
+        let (session, provider_used) = match build_session(model_path, options) {
+            Ok(built) => (built, options.provider),
+            Err(error) if options.provider != KokoroProvider::Cpu => {
+                tracing::warn!(
+                    target: "permagentd::voice",
+                    provider = options.provider.as_str(),
+                    error = %error,
+                    "Kokoro provider unavailable; falling back to CPU"
+                );
+                let cpu = KokoroSessionOptions {
+                    provider: KokoroProvider::Cpu,
+                    ..options
+                };
+                (build_session(model_path, cpu)?, KokoroProvider::Cpu)
+            }
+            Err(error) => return Err(error),
+        };
 
         let g2p = G2P::new(Language::EnglishGB);
 
@@ -692,9 +809,12 @@ impl OrtKokoroTts {
 
         tracing::info!(
             target: "permagentd::voice",
-            "OrtKokoroTts: loaded model, {} voices, default={}, threads=inter:4/intra:4, provider=CPU",
+            "OrtKokoroTts: loaded model, {} voices, default={}, threads=inter:{}/intra:{}, provider={}",
             voices.voice_names().len(),
-            default_voice
+            default_voice,
+            options.inter_threads,
+            options.intra_threads,
+            provider_used.as_str()
         );
 
         // 0b: fail LOUD if a repacked voices-v1.0.bin is missing the keys the
@@ -1447,6 +1567,103 @@ mod tests {
             tts.synthesize(text, &cfg("zz_not_a_voice")).is_err(),
             "bogus voice_id should be rejected"
         );
+    }
+
+    #[test]
+    fn session_options_default_to_the_shipped_cpu_setup() {
+        let d = KokoroSessionOptions::default();
+        assert_eq!(
+            (d.provider, d.intra_threads, d.inter_threads),
+            (KokoroProvider::Cpu, 4, 4)
+        );
+        assert_eq!(KokoroSessionOptions::from_values(None, None), d);
+        let coreml = KokoroSessionOptions::from_values(Some("CoreML"), Some("6"));
+        assert_eq!(coreml.provider, KokoroProvider::CoreMl);
+        assert_eq!(coreml.intra_threads, 6);
+        // Junk keeps the defaults.
+        assert_eq!(KokoroSessionOptions::from_values(Some("gpu"), Some("0")), d);
+        assert_eq!(KokoroSessionOptions::from_values(None, Some("abc")), d);
+    }
+
+    /// Real-time factor of Kokoro on the installed model files (read-only), for
+    /// the same text under several session setups. Never plays audio.
+    ///   cargo test -p permagent-daemon --lib kokoro_rtf_bench -- --ignored --nocapture
+    /// Add `--features kokoro-coreml` to include the CoreML provider.
+    #[test]
+    #[ignore]
+    fn kokoro_rtf_bench() {
+        let paths = OrtKokoroModelPaths::default_paths();
+        assert!(
+            paths.models_exist(),
+            "voice models absent at {:?}",
+            paths.model_path
+        );
+        // Generic text: no transcript from the owner's sessions.
+        let texts = [
+            "Sure, I can do that.",
+            "The harbor opens at six, and the first ferry leaves a few minutes later.",
+        ];
+        let mut setups = vec![
+            ("cpu intra4", KokoroSessionOptions::default()),
+            (
+                "cpu intra6",
+                KokoroSessionOptions {
+                    intra_threads: 6,
+                    ..Default::default()
+                },
+            ),
+            (
+                "cpu intra8",
+                KokoroSessionOptions {
+                    intra_threads: 8,
+                    ..Default::default()
+                },
+            ),
+        ];
+        if cfg!(feature = "kokoro-coreml") {
+            setups.push((
+                "coreml",
+                KokoroSessionOptions {
+                    provider: KokoroProvider::CoreMl,
+                    ..Default::default()
+                },
+            ));
+        }
+        for (label, options) in setups {
+            let tts = OrtKokoroTts::with_options(
+                &paths.model_path,
+                &paths.voices_path,
+                "bm_lewis",
+                options,
+            )
+            .expect("load Kokoro");
+            let cfg = TtsConfig {
+                voice_id: None,
+                speed: 1.0,
+                lexicon: None,
+            };
+            tts.synthesize(texts[0], &cfg).expect("warm-up");
+            for text in texts {
+                let mut rtfs = Vec::new();
+                let mut firsts = Vec::new();
+                for _ in 0..5 {
+                    let started = std::time::Instant::now();
+                    let audio = tts.synthesize(text, &cfg).expect("synth");
+                    let took = started.elapsed().as_secs_f64();
+                    let secs = audio.samples.len() as f64 / audio.sample_rate as f64;
+                    rtfs.push(took / secs);
+                    firsts.push(took);
+                }
+                rtfs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                firsts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                println!(
+                    "KOKORO_BENCH setup={label} chars={} median_rtf={:.3} median_ms={:.0}",
+                    text.len(),
+                    rtfs[rtfs.len() / 2],
+                    firsts[firsts.len() / 2] * 1000.0
+                );
+            }
+        }
     }
 
     // ── Pronunciation lexicon (model-free) ──

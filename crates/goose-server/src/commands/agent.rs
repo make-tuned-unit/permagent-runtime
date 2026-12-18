@@ -89,6 +89,10 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
         Err(error) => tracing::warn!(%error, "First-user Brain setup failed; long-term memory may be unavailable"),
     }
 
+    // Stamp this build's first start before any chat is restored, so the
+    // one-time voice-model heal can never reach a choice made after it.
+    permagent::execution::manager::record_voice_heal_stamp();
+
     let app_state = state::AppState::new(settings.tls).await?;
 
     // D10: the goal dispatcher the promotion/unpark nudges call. Without it, a
