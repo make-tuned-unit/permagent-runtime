@@ -658,7 +658,7 @@ async fn fetch_rows(
 #[allow(clippy::too_many_arguments)]
 async fn day_counts(
     pool: &Pool<Sqlite>,
-    sql: &str,
+    sql: &'static str,
     project_id: &str,
     lo: DateTime<Utc>,
     hi: DateTime<Utc>,
