@@ -597,7 +597,7 @@ pub const FIRST_PARTY_ANALYTICS_FEATURE: crate::agents::self_knowledge::FeatureD
         why_it_matters:
             "It is how a project gets real visitor numbers without handing a vendor the data. \
              When the user asks how their site is doing, or whether a launch moved anything, \
-             this is where the numbers come from — read them with observe_app before \
+             this is where the numbers come from — for \"how is traffic, why did it change\" call analytics_explain_change; read plain totals with observe_app before \
              suggesting Google Analytics or Plausible or saying analytics are unavailable, and \
              if a project has no collector yet, offer to set this one up",
         state_source: crate::agents::self_knowledge::StateSource::Static,

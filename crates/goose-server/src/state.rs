@@ -521,6 +521,11 @@ impl AppState {
         permagent::agents::platform_extensions::guard_status::register_service(Arc::new(
             crate::strix::GuardReadService,
         ));
+        // The agent's traffic tool asks the daemon for one bounded refresh when
+        // stored analytics are stale. Inert until a tool call asks.
+        permagent::analytics_explain::register_drain_service(Arc::new(
+            crate::analytics_agent_bridge::DaemonDrain,
+        ));
         permagent::agents::platform_extensions::recipe_author::set_global_scheduler(
             agent_manager.scheduler(),
         );

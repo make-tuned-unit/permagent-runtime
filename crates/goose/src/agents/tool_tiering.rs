@@ -181,6 +181,9 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "search_people",
     "get_person",
     "finance_board",
+    // 2026-12-17: "why did my traffic drop" went to memory search and ended in
+    // "I cannot see recent analytics"; deferred, the right tool was never offered.
+    "analytics_explain_change",
     // detail on demand for the compact capability inventory in the prompt
     "describe_capability",
     // image generation: its extension is default-off, so this only matters

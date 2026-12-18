@@ -344,6 +344,9 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
     "list_meetings",
     "get_meeting",
     "list_follow_ups",
+    // traffic: how it is doing and why it moved (read-only; may ask the daemon
+    // for one bounded refresh of the site's analytics)
+    "analytics_explain_change",
     // scratch list + the one web read a quick factual question needs
     "todo_write",
     "read_webpage",
@@ -358,9 +361,10 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
 /// profile. Same pattern syntax as the allowlist.
 ///
 /// Read-only: Desktop Control's status, app list and UI snapshot, and
-/// `observe_app`, the local aggregate reader behind analytics and Grow ("how is
-/// traffic, and why did it change"); it opens no network connection and
-/// changes nothing.
+/// `observe_app`, the local aggregate reader for Grow, Finance, Spend, app
+/// surfaces, and plain analytics window totals (traffic changes and
+/// explanations use `analytics_explain_change` in the slim list); it opens no
+/// network connection and changes nothing.
 pub const DESKTOP_VOICE_READ_TOOLS: &[&str] = &[
     "desktop_status",
     "desktop_apps",
@@ -388,8 +392,8 @@ pub const DESKTOP_VOICE_CONFIRMED_TOOLS: &[&str] = &["save_pronunciation"];
 pub const TASK_WINDOW_SECS: i64 = 120;
 
 /// The most tools a voice turn should ever expose: the slim allowlist plus the
-/// desktop profile (37 + 8 = 45).
-pub const VOICE_MAX_TOOLS: usize = 45;
+/// desktop profile (38 + 8 = 46).
+pub const VOICE_MAX_TOOLS: usize = 46;
 
 pub(crate) fn pattern_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix('*') {
@@ -452,10 +456,11 @@ and desktop_type press a control or fill a field by the ref from the latest \
 desktop_tree. Never say you cannot reach the computer from voice: check \
 desktop_status first. To open an app use desktop_open_app, not a shell command; it \
 returns the app's window, so go straight on to the next step. For traffic, \
-visitors, referrers, campaigns or growth questions call observe_app with \
-surface analytics (and grow) and the project name FIRST, read the daily series \
-to say which day changed and by how much, and only then say what you could not \
-see. Never claim analytics are unavailable without calling it. Acting tools \
+visitors, pageviews, signups or why traffic changed, call \
+analytics_explain_change with the project name FIRST; never claim analytics \
+are unavailable without calling it. For growth recommendations, plain window \
+totals, finance or other app state, call observe_app (with surface grow, \
+analytics, finance, etc.). Acting tools \
 show a Confirm card on screen. A tap on a press or type card also covers further \
 presses or types on that same app until you finish this request (never opening an \
 app, never terminals, Finder or settings: those ask every time), so do the task \
@@ -951,6 +956,7 @@ const PRIVATE_OUTPUT_TOOLS: &[&str] = &[
     "desktop_tree",
     "desktop_open_app",
     "observe_app",
+    "analytics_explain_change",
     "chatrecall",
     "search_memory",
     "get_memory",
@@ -3186,6 +3192,7 @@ mod tests {
         assert!(!plain.contains("desktop_open_app"));
         for needle in [
             "desktop_open_app",
+            "analytics_explain_change",
             "observe_app",
             "Never say you cannot reach",
         ] {
@@ -3230,5 +3237,30 @@ mod tests {
             added.len()
         );
         assert!(bytes < 12_000, "{bytes} bytes");
+        // Also measure analytics_explain_change (slim list, bringing desktop cap
+        // from 45 to 46) beside the 8 desktop additions: measured 11,789 + 1,936
+        // = 13,725 bytes (~484 extra tokens for the dedicated explainer).
+        let analytics_tool: Vec<rmcp::model::Tool> = AppPerceptionClient::get_tools()
+            .into_iter()
+            .filter(|t| t.name.as_ref() == "analytics_explain_change")
+            .collect();
+        assert_eq!(analytics_tool.len(), 1);
+        let analytics_bytes = serde_json::to_string(&analytics_tool).unwrap().len();
+        assert!(analytics_bytes < 2_200, "{analytics_bytes} bytes");
+        let with_analytics: Vec<rmcp::model::Tool> = DesktopClient::get_tools()
+            .into_iter()
+            .chain(AppPerceptionClient::get_tools())
+            .chain(PronunciationClient::get_tools())
+            .filter(|t| {
+                is_desktop_voice_tool(&t.name) || t.name.as_ref() == "analytics_explain_change"
+            })
+            .collect();
+        assert_eq!(with_analytics.len(), added.len() + 1);
+        let total_bytes = serde_json::to_string(&with_analytics).unwrap().len();
+        eprintln!(
+            "desktop voice additions + analytics_explain_change: {} tools, {total_bytes} bytes (analytics alone: {analytics_bytes} bytes)",
+            with_analytics.len()
+        );
+        assert!(total_bytes < 14_500, "{total_bytes} bytes");
     }
 }
