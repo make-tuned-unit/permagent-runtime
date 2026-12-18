@@ -4157,6 +4157,17 @@ pub fn is_tool_visible_to_model(tool: &Tool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// Hold the process-wide environment lock without changing anything.
+    ///
+    /// Other tests set `PERMAGENT_PATH_ROOT`, `HOME` and friends under this lock
+    /// for the length of a test. A test that builds an `Agent`, opens a session
+    /// or reads config without taking it runs in parallel and sees those values
+    /// mid-run (and the temp dirs they name, deleted when that test ends).
+    fn hold_process_env() -> env_lock::EnvGuard<'static> {
+        env_lock::lock_env(Vec::<(&'static str, Option<&'static str>)>::new())
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -4243,6 +4254,7 @@ mod tests {
 
     #[test]
     fn strict_governor_bound_cannot_be_shrunk_by_caller_context_override() {
+        let _env = hold_process_env();
         let config =
             crate::model::ModelConfig::new_or_fail("gpt-5.4-mini").with_context_limit(Some(4_096));
         let strict =
@@ -4260,6 +4272,7 @@ mod tests {
     #[serial_test::serial(routing_env)]
     async fn headless_coordinator_prompt_rehydrates_fresh_model_roster_without_history(
     ) -> anyhow::Result<()> {
+        let _env = hold_process_env();
         use crate::cost_router::inventory::{
             build_snapshot, replace_decision_inputs_for_test, restore_snapshot_state_for_test,
             AdapterInput, InventoryInputs,
@@ -4649,6 +4662,7 @@ mod tests {
     /// mock provider actually received, not a comment.
     #[tokio::test]
     async fn stream_response_from_provider_sends_the_reserved_cap_to_the_provider() {
+        let _env = hold_process_env();
         let seen = Arc::new(Mutex::new(None));
         let provider: Arc<dyn Provider> = Arc::new(CapturingModelConfigProvider {
             model_config: ModelConfig {
@@ -4703,6 +4717,7 @@ mod tests {
 
     #[tokio::test]
     async fn al1_a_provider_whose_stream_future_never_resolves_is_bounded() {
+        let _env = hold_process_env();
         let provider: Arc<dyn Provider> = Arc::new(PendingPaidProvider {
             calls: Arc::new(AtomicUsize::new(0)),
             model_config: ModelConfig {
@@ -4738,6 +4753,7 @@ mod tests {
 
     #[tokio::test]
     async fn al1_a_normal_provider_is_unaffected_by_the_deadline() {
+        let _env = hold_process_env();
         let seen = Arc::new(Mutex::new(None));
         let provider: Arc<dyn Provider> = Arc::new(CapturingModelConfigProvider {
             model_config: ModelConfig {
@@ -4774,6 +4790,7 @@ mod tests {
     /// capped by a paid-only mechanism.
     #[tokio::test]
     async fn stream_response_from_provider_leaves_unpaid_calls_uncapped() {
+        let _env = hold_process_env();
         let seen = Arc::new(Mutex::new(None));
         let provider: Arc<dyn Provider> = Arc::new(CapturingModelConfigProvider {
             model_config: ModelConfig {
@@ -5817,6 +5834,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_success_settles_once_with_a_durable_task() {
+        let _env = hold_process_env();
         let fixture = FastAccountingProvider::paid(Usage {
             input_tokens: Some(12),
             output_tokens: Some(5),
@@ -5862,6 +5880,7 @@ mod tests {
     /// `run_decomposition` (`orchestrator.rs`) uses.
     #[tokio::test]
     async fn complete_accounted_with_purpose_records_planning_on_the_ledger() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage {
             input_tokens: Some(10),
             output_tokens: Some(4),
@@ -5897,6 +5916,7 @@ mod tests {
 
     #[tokio::test]
     async fn primary_stream_reservation_refuses_paid_dispatch_without_a_task() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, _completion) =
@@ -5925,6 +5945,7 @@ mod tests {
 
     #[tokio::test]
     async fn haiku_upper_bound_settlement_remains_estimated_and_accounts_for_cache_writes() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -5990,6 +6011,7 @@ mod tests {
 
     #[tokio::test]
     async fn haiku_complete_usage_settles_exactly_and_is_not_estimated() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6282,6 +6304,7 @@ mod tests {
 
     #[tokio::test]
     async fn primary_stream_settles_one_authoritative_snapshot_per_invocation() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6415,6 +6438,7 @@ mod tests {
     /// old behavior.
     #[tokio::test]
     async fn gate_auto_answer_retries_in_place_without_requeuing_the_goal() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6544,6 +6568,7 @@ mod tests {
     /// slot (see this function's own doc comment for why).
     #[tokio::test]
     async fn gate_auto_answer_is_a_no_op_when_not_headless() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6609,6 +6634,7 @@ mod tests {
     /// replacement path directly.
     #[tokio::test]
     async fn session_scoped_gate_auto_answer_lets_the_coordinator_continue_without_a_goal() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6796,6 +6822,7 @@ mod tests {
     /// and reuse the first still-open one.
     #[tokio::test]
     async fn session_scoped_gate_auto_answer_does_not_duplicate_the_decision_on_a_retry() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6900,6 +6927,7 @@ mod tests {
     /// leave any decision it raised open for a human, never auto-answer.
     #[tokio::test]
     async fn session_scoped_gate_auto_answer_is_a_no_op_when_not_headless() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6947,6 +6975,7 @@ mod tests {
     /// query in isolation from the rest of the auto-answer machinery.
     #[tokio::test]
     async fn session_scoped_gate_auto_answer_escalates_once_the_cap_is_reached() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -7060,6 +7089,7 @@ mod tests {
 
     #[tokio::test]
     async fn goal_scoped_gate_auto_answer_escalates_once_the_cap_is_reached() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture, true).await;
@@ -7135,6 +7165,7 @@ mod tests {
 
     #[tokio::test]
     async fn goal_scoped_gate_count_excludes_headless_escalation_answers() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture, true).await;
@@ -7167,6 +7198,7 @@ mod tests {
 
     #[tokio::test]
     async fn goal_scoped_gate_and_session_scoped_gate_counts_are_independent() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture, true).await;
@@ -7272,6 +7304,7 @@ mod tests {
     #[tokio::test]
     async fn reusable_gate_grant_invocation_id_lets_the_same_session_retry_without_a_new_gate_decision(
     ) {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -7337,6 +7370,7 @@ mod tests {
     /// completely untouched — session A can still consume it afterward.
     #[tokio::test]
     async fn reusable_gate_grant_invocation_id_is_none_for_a_different_session() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory_a, manager, session_a, _completion_a) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -7393,6 +7427,7 @@ mod tests {
     /// the ordinary gate/budget path runs again for it.
     #[tokio::test]
     async fn reusable_gate_grant_invocation_id_is_none_once_the_grant_has_expired() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -7532,6 +7567,7 @@ mod tests {
     /// AD2: a call that names a model is served by that model.
     #[tokio::test]
     async fn ad_keep_requested_model_calls_the_regular_model() {
+        let _env = hold_process_env();
         let (selected, served) = run_with_policy(FastModelPolicy::KeepRequestedModel).await;
         assert_eq!(selected, ["picked-strong-model"]);
         assert_eq!(served, "picked-strong-model");
@@ -7540,6 +7576,7 @@ mod tests {
     /// AD2: class (a) callers keep today's behaviour, the provider's fast model.
     #[tokio::test]
     async fn ad_use_provider_fast_model_calls_the_fast_model() {
+        let _env = hold_process_env();
         let (selected, served) = run_with_policy(FastModelPolicy::UseProviderFastModel).await;
         assert_eq!(selected, ["provider-small-model"]);
         assert_eq!(served, "provider-small-model");
@@ -7547,6 +7584,7 @@ mod tests {
 
     #[tokio::test]
     async fn coding_session_summary_bills_the_fast_model_as_context_maintenance() {
+        let _env = hold_process_env();
         let dir = TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
         let fixture = Arc::new(EchoServedModelProvider::new());
@@ -7586,6 +7624,7 @@ mod tests {
 
     #[tokio::test]
     async fn coding_session_summary_never_retries_a_failed_paid_call_on_the_full_model() {
+        let _env = hold_process_env();
         let dir = TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
         let mut fixture = FastAccountingProvider::paid(Usage::default());
@@ -7609,6 +7648,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_background_session_attaches_durable_budget_task_for_new_and_legacy_sessions() {
+        let _env = hold_process_env();
         let dir = tempfile::TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
 
@@ -7666,6 +7706,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_refuses_paid_dispatch_without_a_durable_task() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, _completion) =
@@ -7687,6 +7728,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_full_refuses_paid_dispatch_without_a_durable_task() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, _completion) =
@@ -7708,6 +7750,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_missing_usage_keeps_the_paid_hold_unknown() {
+        let _env = hold_process_env();
         let fixture = FastAccountingProvider::paid(Usage::default());
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, completion) =
@@ -7757,6 +7800,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_paid_failure_does_not_dispatch_the_regular_fallback() {
+        let _env = hold_process_env();
         let mut fixture = FastAccountingProvider::paid(Usage::default());
         fixture.fail = true;
         fixture.model_config = ModelConfig::new("claude-sonnet-4-5")
@@ -8160,6 +8204,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_spend_marker_survives_accounted_local_failure_and_blocks_fallback() {
+        let _env = hold_process_env();
         let fixture = LocalFastFallbackProvider::stopping_on_first_attempt();
         let calls = Arc::clone(&fixture.calls);
         let selected_models = Arc::clone(&fixture.selected_models);
@@ -8185,6 +8230,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_local_failure_retries_the_full_model_as_a_separate_attempt() {
+        let _env = hold_process_env();
         let fixture = LocalFastFallbackProvider::new();
         let calls = Arc::clone(&fixture.calls);
         let selected_models = Arc::clone(&fixture.selected_models);
@@ -8221,6 +8267,7 @@ mod tests {
     /// and carries the observed outcome of the complete response.
     #[tokio::test]
     async fn accounted_fast_local_fallback_row_is_labelled_retry_with_outcome() {
+        let _env = hold_process_env();
         let fixture = LocalFastFallbackProvider::new();
         let (_directory, manager, session, completion) =
             fast_accounting_fixture(Arc::new(fixture), false).await;
@@ -8350,6 +8397,7 @@ mod tests {
 
     #[tokio::test]
     async fn fast_unknown_drop_diagnostics_keep_the_original_cause_without_a_runtime() {
+        let _env = hold_process_env();
         let directory = TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
         // SQLx needs a runtime to construct the manager. Keep its owning Arc
@@ -8410,6 +8458,7 @@ mod tests {
     // must now say it ran, and carry the prompt count the seam was handed.
     #[tokio::test]
     async fn an_unpaid_call_logs_that_it_skipped_the_hold_and_what_it_counted() {
+        let _env = hold_process_env();
         let fixture = LocalFastFallbackProvider::new();
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(Arc::new(fixture.clone()), false).await;
@@ -8449,6 +8498,7 @@ mod tests {
     // the count it was given and the input the hold actually covers.
     #[tokio::test]
     async fn a_paid_call_logs_the_counted_prompt_and_the_input_it_reserved() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -8488,6 +8538,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_cancelled_paid_dispatch_keeps_the_hold_unknown() {
+        let _env = hold_process_env();
         let fixture = PendingPaidProvider {
             calls: Arc::new(AtomicUsize::new(0)),
             model_config: ModelConfig::new("claude-haiku-4-5")
@@ -8571,6 +8622,7 @@ mod tests {
     /// (it follows a switch) and volatile (it must not bust the cached prefix).
     #[tokio::test]
     async fn the_prompt_says_which_model_is_actually_serving() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         let agent = crate::agents::Agent::new();
         let session = agent
             .config
@@ -8666,6 +8718,7 @@ mod tests {
     /// - Anthropic's one tools breakpoint stays on the last core tool.
     #[tokio::test]
     async fn enabling_a_tool_appends_after_the_core_tools_20261117() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         use crate::agents::tool_tiering::{self, TierPlan};
         use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
 
@@ -8803,6 +8856,7 @@ mod tests {
     /// that is not interactive chat keeps the full catalog.
     #[tokio::test]
     async fn text_chat_prefix_is_slim_by_default_20261019() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         use crate::agents::tool_tiering::{self, TierPlan};
         use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
 
@@ -8997,6 +9051,7 @@ mod tests {
     /// not completed.
     #[tokio::test]
     async fn a_headless_session_prompt_never_offers_the_tour() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         const TOUR_TEXT: &str = "This user has not been shown around yet.";
         let tour_completed = crate::config::Config::global()
             .get_param::<bool>(crate::agents::self_knowledge::TOUR_COMPLETED_KEY)
@@ -9097,6 +9152,7 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_tools_returns_sorted_tools_including_frontend() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         let agent = crate::agents::Agent::new();
 
         let session = agent
@@ -9201,6 +9257,7 @@ mod tests {
 
     #[tokio::test]
     async fn categorize_tool_requests_keeps_thinking_when_not_previously_streamed() {
+        let _env = hold_process_env();
         let agent = crate::agents::Agent::new();
         let response = Message::assistant()
             .with_thinking("final-only reasoning", "")
@@ -9226,6 +9283,7 @@ mod tests {
 
     #[tokio::test]
     async fn categorize_tool_requests_drops_replayed_thinking_after_streaming() {
+        let _env = hold_process_env();
         let agent = crate::agents::Agent::new();
         let response = Message::assistant()
             .with_thinking("replayed reasoning", "")
@@ -9247,6 +9305,7 @@ mod tests {
 
     #[tokio::test]
     async fn categorize_tool_requests_skips_externally_dispatched_and_preserves_marker() {
+        let _env = hold_process_env();
         // External requests must (1) survive coercion with goose.external_dispatch
         // intact, (2) be excluded from both dispatch buckets, (3) stay in
         // filtered_message.
@@ -9436,6 +9495,7 @@ mod tests {
     /// `prompt_token_margin` is for — only that nothing sent is left out.
     #[tokio::test]
     async fn counted_prompt_never_undercounts_the_chat_token_estimator() {
+        let _env = hold_process_env();
         let system = "You are a careful coding agent. Follow the repository rules.";
         let messages = vec![
             Message::user().with_text("Fix the failing test in src/lib.rs and explain the cause."),
@@ -9476,6 +9536,7 @@ mod tests {
     /// capacity (`context - output`).
     #[tokio::test]
     async fn a_thirty_thousand_token_prompt_is_not_reserved_as_the_whole_window() {
+        let _env = hold_process_env();
         let body = "word ".repeat(30_000);
         let messages = vec![Message::user().with_text(body)];
         let counted = counted_prompt_tokens(&["system"], &messages, &[])
@@ -9760,6 +9821,7 @@ mod tests {
     /// exactly as before the pin existed.
     #[tokio::test]
     async fn compaction_unset_pin_uses_the_worker_providers_fast_model() {
+        let _env = hold_process_env();
         let worker = LocalFastFallbackProvider::new();
         let worker_models = Arc::clone(&worker.selected_models);
         let (_directory, manager, session, _completion) =
@@ -9788,6 +9850,7 @@ mod tests {
     /// `context_maintenance`.
     #[tokio::test]
     async fn compaction_pin_routes_to_the_pinned_provider_and_model() {
+        let _env = hold_process_env();
         let worker = LocalFastFallbackProvider::new();
         let worker_calls = Arc::clone(&worker.calls);
         let pinned = local_pinned_fixture();
@@ -9827,6 +9890,7 @@ mod tests {
     /// to the worker provider.
     #[tokio::test]
     async fn compaction_invalid_pin_fails_closed_without_dispatch() {
+        let _env = hold_process_env();
         let worker = LocalFastFallbackProvider::new();
         let worker_calls = Arc::clone(&worker.calls);
         let (_directory, manager, session, _completion) =
@@ -9849,6 +9913,7 @@ mod tests {
 
     #[tokio::test]
     async fn pinned_compaction_provider_unset_is_none_and_bad_pins_error() {
+        let _env = hold_process_env();
         use crate::cost_router::role_map::RoleModel;
         assert!(matches!(
             pinned_compaction_provider(Ok(None)).await,
