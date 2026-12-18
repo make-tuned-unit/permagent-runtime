@@ -19,6 +19,7 @@
 //! feature exists to replace.
 
 use super::metrics::{is_content_path, ANSWER_ENGINE_HOSTS, ANSWER_ENGINE_VISIT_EVENT};
+use super::swr;
 use chrono::{DateTime, Duration, Utc};
 use sqlx::{Pool, Sqlite};
 use std::collections::HashMap;
@@ -169,6 +170,33 @@ pub async fn segment_for(
     project_id: &str,
     now: DateTime<Utc>,
 ) -> ProjectSegment {
+    // Lenient reads never fail, so there is always an answer.
+    read_segment(pool, project_id, now, true)
+        .await
+        .unwrap_or(ProjectSegment {
+            tier: TrafficTier::Low,
+            shape: SiteShape::SinglePage,
+            channel: Channel::Direct,
+        })
+}
+
+/// A query result, with an error either turned into the empty result
+/// (`lenient`, what [`segment_for`] has always done) or handed back (so the
+/// cached path can refuse to store an answer built from a failed read).
+fn settle<T: Default>(read: Result<T, sqlx::Error>, lenient: bool) -> Result<T, sqlx::Error> {
+    match read {
+        Ok(v) => Ok(v),
+        Err(_) if lenient => Ok(T::default()),
+        Err(e) => Err(e),
+    }
+}
+
+async fn read_segment(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    now: DateTime<Utc>,
+    lenient: bool,
+) -> Result<ProjectSegment, sqlx::Error> {
     let since = (now - Duration::days(SEGMENT_DAYS))
         .date_naive()
         .format("%Y-%m-%d")
@@ -186,8 +214,8 @@ pub async fn segment_for(
     .bind(project_id)
     .bind(&since)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await;
+    let paths = settle(paths, lenient)?;
 
     let total: i64 = paths.iter().map(|(_, c)| *c).sum();
     let content: i64 = paths
@@ -226,8 +254,8 @@ pub async fn segment_for(
     .bind(project_id)
     .bind(&since)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await;
+    let sources = settle(sources, lenient)?;
     for (raw, count) in sources {
         *buckets.entry(channel_of(&raw)).or_insert(0) += count;
     }
@@ -236,7 +264,7 @@ pub async fn segment_for(
     // through the named event, and those visits are the whole reason the
     // AnswerEngine bucket exists — leaving them out would report a site cited
     // by ChatGPT as "mostly direct".
-    let aeo: i64 = sqlx::query_scalar(
+    let aeo: Result<i64, sqlx::Error> = sqlx::query_scalar(
         "SELECT count(*) FROM analytics_events
           WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = ?3
             AND date(created_at) >= ?2",
@@ -245,8 +273,8 @@ pub async fn segment_for(
     .bind(&since)
     .bind(ANSWER_ENGINE_VISIT_EVENT)
     .fetch_one(pool)
-    .await
-    .unwrap_or(0);
+    .await;
+    let aeo = settle(aeo, lenient)?;
     if aeo > 0 {
         *buckets.entry(Channel::AnswerEngine).or_insert(0) += aeo;
     }
@@ -257,11 +285,70 @@ pub async fn segment_for(
         .map(|(channel, _)| channel)
         .unwrap_or(Channel::Direct);
 
-    ProjectSegment {
+    Ok(ProjectSegment {
         tier,
         shape,
         channel,
+    })
+}
+
+/// How long a project's segment is reused.
+///
+/// A segment is a tier, a shape and a dominant channel read from twelve weeks
+/// of traffic; a few minutes of new rows cannot move it across a boundary
+/// except at the margin, and a later pass corrects that.
+#[derive(Debug, Clone, Copy)]
+pub struct SegmentReuse {
+    /// Served without any refresh while younger than this.
+    pub fresh: std::time::Duration,
+    /// Served (and refreshed in the background) while younger than this.
+    pub max_stale: std::time::Duration,
+}
+
+type SegmentCache = swr::StaleCache<ProjectSegment>;
+
+fn segment_cache() -> &'static std::sync::Arc<SegmentCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Arc<SegmentCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Arc::new(SegmentCache::new()))
+}
+
+/// [`segment_for`], answered from the last computation when there is one (see
+/// [`swr::StaleCache`]). The first call for a project computes; later ones
+/// return at once and refresh in the background.
+pub async fn segment_for_cached(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    now: DateTime<Utc>,
+    reuse: SegmentReuse,
+) -> ProjectSegment {
+    let work_pool = pool.clone();
+    let id = project_id.to_string();
+    let cached = segment_cache()
+        .get(
+            project_id,
+            reuse.fresh,
+            reuse.max_stale,
+            // A failed read is not an answer: nothing is stored.
+            move || async move { read_segment(&work_pool, &id, now, false).await.ok() },
+        )
+        .await;
+    match cached {
+        Some(segment) => segment,
+        // The read failed (or the shared computation panicked): answer from a
+        // direct, lenient read, and keep nothing.
+        None => segment_for(pool, project_id, now).await,
     }
+}
+
+/// Drop the reused segment of one project (it, or its analytics, was deleted).
+pub fn forget_segment(project_id: &str) {
+    segment_cache().invalidate(|key| key == project_id);
+}
+
+/// Keep every reused segment but refresh each on its next use (the retention
+/// prune removed rows from the window they were read from).
+pub fn mark_segments_stale() {
+    segment_cache().mark_stale(|_| true);
 }
 
 /// One measured action on another project, kept so a transfer claim can name
@@ -345,6 +432,19 @@ pub async fn pool_by_category(
     target: &ProjectSegment,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Vec<CategoryPool>> {
+    pool_by_category_with(pool, exclude_project_id, target, now, None).await
+}
+
+/// [`pool_by_category`] reading each contributing project's segment through
+/// [`segment_for_cached`] when `reuse` is given, so a panel open does not
+/// rescan every busy project's last twelve weeks of traffic.
+pub async fn pool_by_category_with(
+    pool: &Pool<Sqlite>,
+    exclude_project_id: &str,
+    target: &ProjectSegment,
+    now: DateTime<Utc>,
+    reuse: Option<SegmentReuse>,
+) -> anyhow::Result<Vec<CategoryPool>> {
     let rows = sqlx::query_as::<_, OutcomeJoin>(
         "SELECT o.action_id, o.window_days, o.verdict, o.delta_pct,
                 a.category, a.title, a.project_id, p.name
@@ -379,7 +479,11 @@ pub async fn pool_by_category(
     for row in &kept {
         let project_id = &row.6;
         if !segments.contains_key(project_id) {
-            segments.insert(project_id.clone(), segment_for(pool, project_id, now).await);
+            let segment = match reuse {
+                Some(reuse) => segment_for_cached(pool, project_id, now, reuse).await,
+                None => segment_for(pool, project_id, now).await,
+            };
+            segments.insert(project_id.clone(), segment);
         }
     }
 
@@ -874,5 +978,242 @@ mod tests {
         );
         assert!(text.contains("+18%"), "{text}");
         assert!(render_pool(&[], &target()).is_none());
+    }
+
+    // ── Reuse of the segment ────────────────────────────────────────────────
+
+    const REUSE: SegmentReuse = SegmentReuse {
+        fresh: std::time::Duration::from_secs(3600),
+        max_stale: std::time::Duration::from_secs(3600),
+    };
+
+    #[tokio::test]
+    async fn a_cached_segment_answers_without_reading_the_events_again() {
+        let pool = pool().await;
+        let id = project(&pool, "Busy", "active").await;
+        pageviews(&pool, &id, "/blog/a", "https://www.google.com/", 450).await;
+        let expected = segment_for(&pool, &id, now()).await;
+        let first = segment_for_cached(&pool, &id, now(), REUSE).await;
+        assert_eq!(
+            first, expected,
+            "the cache returns what segment_for computes"
+        );
+
+        // Remove every row: a fresh read now sees no traffic at all...
+        sqlx::query("DELETE FROM analytics_events")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_ne!(segment_for(&pool, &id, now()).await, expected);
+        // ...and the cached answer is still the one computed from the data.
+        assert_eq!(segment_for_cached(&pool, &id, now(), REUSE).await, expected);
+    }
+
+    #[tokio::test]
+    async fn pooling_with_reuse_gives_the_numbers_pooling_without_it_gives() {
+        let pool = pool().await;
+        let target = project(&pool, "Target", "active").await;
+        let other = project(&pool, "Other", "active").await;
+        pageviews(&pool, &other, "/blog/a", "https://www.google.com/", 450).await;
+        measured(
+            &pool,
+            &other,
+            "Add schema",
+            "technical",
+            &[(7, "helped", Some(0.2))],
+        )
+        .await;
+        let segment = segment_for(&pool, &target, now()).await;
+        let plain = pool_by_category(&pool, &target, &segment, now())
+            .await
+            .unwrap();
+        let reused = pool_by_category_with(&pool, &target, &segment, now(), Some(REUSE))
+            .await
+            .unwrap();
+        assert!(!plain.is_empty());
+        assert_eq!(plain, reused);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_not_cached_as_a_segment() {
+        // A database whose schema is not there yet: every read fails.
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let id = "flaky-failed-read";
+        let during = segment_for_cached(&pool, id, now(), REUSE).await;
+        assert_eq!(
+            during,
+            ProjectSegment {
+                tier: TrafficTier::Low,
+                shape: SiteShape::SinglePage,
+                channel: Channel::Direct
+            },
+            "the caller still gets an answer"
+        );
+        // The schema and the traffic arrive. The empty answer was not kept.
+        init_spectral_db(&pool).await.unwrap();
+        pageviews(&pool, id, "/blog/a", "https://www.google.com/", 450).await;
+        let expected = segment_for(&pool, id, now()).await;
+        assert_eq!(expected.channel, Channel::Search);
+        assert_eq!(segment_for_cached(&pool, id, now(), REUSE).await, expected);
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_segment_makes_the_next_call_read_again() {
+        let pool = pool().await;
+        let id = project(&pool, "Gone", "active").await;
+        pageviews(&pool, &id, "/blog/a", "https://www.google.com/", 450).await;
+        let expected = segment_for_cached(&pool, &id, now(), REUSE).await;
+        sqlx::query("DELETE FROM analytics_events")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(segment_for_cached(&pool, &id, now(), REUSE).await, expected);
+        forget_segment(&id);
+        assert_ne!(segment_for_cached(&pool, &id, now(), REUSE).await, expected);
+    }
+
+    // ── Benchmark on a synthetic busy project ───────────────────────────────
+
+    /// Build a database shaped like a busy install (about 1.8 M rows in one
+    /// project, 73% human, 75% of human rows in the last 30 days, 70 event
+    /// names, mixed `Z` / `+00:00` timestamps, thirteen small projects) with the
+    /// real schema, at `$PMG_BENCH_DB`. Never reads or copies a real database.
+    ///
+    /// ```text
+    /// PMG_BENCH_DB=/path/bench.db cargo test -p permagent --lib --release \
+    ///   growth::pooled::tests::synthetic_volume_bench -- --ignored --nocapture
+    /// ```
+    #[tokio::test]
+    #[ignore]
+    async fn synthetic_volume_bench() {
+        use sqlx::sqlite::SqliteConnectOptions;
+        use std::time::Instant;
+
+        let path = std::env::var("PMG_BENCH_DB").expect("set PMG_BENCH_DB to a scratch path");
+        let rows: i64 = std::env::var("PMG_BENCH_ROWS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1_770_000);
+        let fresh = !std::path::Path::new(&path).exists();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
+            )
+            .await
+            .unwrap();
+        init_spectral_db(&pool).await.unwrap();
+        let busy_id = match sqlx::query_scalar::<_, String>(
+            "SELECT id FROM projects WHERE name = 'Bench busy'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+        {
+            Some(id) => id,
+            None => project(&pool, "Bench busy", "active").await,
+        };
+        let busy = busy_id.as_str();
+        if fresh {
+            let t = Instant::now();
+            let quarter = rows / 4;
+            sqlx::query(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?2),
+                 t(i, ts) AS (
+                   SELECT i, CASE WHEN i < ?3
+                        THEN unixepoch('now') - 120*86400 + (i * 90*86400) / ?3
+                        ELSE unixepoch('now') - 30*86400 + ((i - ?3) * 30*86400) / (?2 - ?3) END
+                   FROM n)
+                 INSERT INTO analytics_events
+                   (project_id, kind, path, referrer, name, visitor_hash, session_id,
+                    utm_source, is_bot, device, properties, created_at)
+                 SELECT ?1,
+                        CASE WHEN i % 20 < 9 THEN 'event' ELSE 'pageview' END,
+                        '/p/' || ((i * 7919) % 3000),
+                        CASE i % 5 WHEN 0 THEN 'https://www.google.com/' WHEN 1 THEN ''
+                                   WHEN 2 THEN 'https://news.ycombinator.com/' ELSE NULL END,
+                        CASE WHEN i % 20 < 9 THEN 'event_' || (i % 70) END,
+                        'v' || (i % 4000), 's' || (i % 9000),
+                        CASE WHEN i % 11 = 0 THEN 'newsletter' ELSE '' END,
+                        CASE WHEN i % 100 < 27 THEN 1 ELSE 0 END,
+                        'desktop', NULL,
+                        strftime('%Y-%m-%dT%H:%M:%S', ts, 'unixepoch')
+                          || CASE WHEN i % 3 = 0 THEN '+00:00' ELSE 'Z' END
+                   FROM t",
+            )
+            .bind(busy)
+            .bind(rows)
+            .bind(quarter)
+            .execute(&pool)
+            .await
+            .unwrap();
+            for k in 0..13 {
+                let id = format!("small-{k}");
+                sqlx::query(
+                    "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 2000)
+                     INSERT INTO analytics_events (project_id, kind, path, is_bot, created_at)
+                     SELECT ?1, 'pageview', '/', 0,
+                            strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || (v % 20) || ' days')
+                     FROM n",
+                )
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            sqlx::query("ANALYZE").execute(&pool).await.unwrap();
+            println!("built {rows} rows in {:.1?}", t.elapsed());
+        }
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM analytics_events")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        println!("analytics_events rows: {n}");
+        let now = Utc::now();
+
+        let t = Instant::now();
+        let seg = segment_for(&pool, busy, now).await;
+        println!(
+            "segment_for (cold, 3 queries): {:.2?} -> {}",
+            t.elapsed(),
+            seg.label()
+        );
+
+        if std::env::var("PMG_BENCH_INDEX").is_ok() {
+            let t = Instant::now();
+            sqlx::query(
+                "CREATE INDEX IF NOT EXISTS idx_analytics_events_bench_cover
+                 ON analytics_events(project_id, is_bot, kind, created_at, path)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            println!("covering index built in {:.1?}", t.elapsed());
+            let t = Instant::now();
+            let seg = segment_for(&pool, busy, now).await;
+            println!(
+                "segment_for (covering index): {:.2?} -> {}",
+                t.elapsed(),
+                seg.label()
+            );
+        }
+
+        let reuse = SegmentReuse {
+            fresh: std::time::Duration::from_secs(600),
+            max_stale: std::time::Duration::from_secs(3600),
+        };
+        let t = Instant::now();
+        segment_for_cached(&pool, busy, now, reuse).await;
+        println!("segment_for_cached first call: {:.2?}", t.elapsed());
+        let t = Instant::now();
+        segment_for_cached(&pool, busy, now, reuse).await;
+        println!("segment_for_cached warm: {:.2?}", t.elapsed());
     }
 }

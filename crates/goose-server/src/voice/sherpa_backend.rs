@@ -84,13 +84,30 @@ const ENERGY_FRAME_SECS: f32 = 0.02;
 /// Pure (no model, no I/O) so the windowing logic is unit-testable on synthetic
 /// signals without the Moonshine assets.
 fn segment_ranges(samples: &[f32], sample_rate: u32) -> Vec<std::ops::Range<usize>> {
+    segment_ranges_with(
+        samples,
+        sample_rate,
+        MAX_SEGMENT_SECS,
+        SEGMENT_THRESHOLD_SECS,
+    )
+}
+
+/// [`segment_ranges`] with explicit limits, so a model with a longer single-pass
+/// ceiling (Parakeet decodes a full 60 s capture in one pass) can reuse the
+/// same quietest-frame cutting.
+pub(crate) fn segment_ranges_with(
+    samples: &[f32],
+    sample_rate: u32,
+    max_secs: f32,
+    threshold_secs: f32,
+) -> Vec<std::ops::Range<usize>> {
     let n = samples.len();
     if n == 0 {
         return Vec::new();
     }
     let sr = sample_rate.max(1) as f32;
-    let max_len = ((MAX_SEGMENT_SECS * sr) as usize).max(1);
-    let threshold_len = (SEGMENT_THRESHOLD_SECS * sr) as usize;
+    let max_len = ((max_secs * sr) as usize).max(1);
+    let threshold_len = (threshold_secs * sr) as usize;
     if n <= threshold_len {
         // A single whole-buffer window (the original single-pass path).
         return std::iter::once(0..n).collect();
@@ -152,16 +169,56 @@ impl SpeechToText for SherpaMoonshineStt {
         sample_rate: u32,
         _config: &SttConfig,
     ) -> anyhow::Result<String> {
+        let stats = crate::voice::parakeet::audio_stats(samples, sample_rate);
+        let windows = std::cell::Cell::new(0usize);
+        let empty_windows = std::cell::Cell::new(0usize);
+        let (text, exit_reason) =
+            crate::voice::parakeet::transcribe_conditioned(samples, sample_rate, |audio| {
+                self.transcribe_ranges(audio, sample_rate, &windows, &empty_windows)
+            })?;
+        // Numbers only: never audio, never text.
+        tracing::info!(
+            target: "permagentd::voice",
+            event = "stt_turn_stats",
+            peak_milli = (stats.peak * 1000.0) as u32,
+            crest_x10 = (stats.crest * 10.0) as u32,
+            clipped_samples = stats.clipped,
+            voiced_ms = (stats.voiced_secs * 1000.0) as u32,
+            decoder_windows = windows.get(),
+            empty_windows = empty_windows.get(),
+            exit_reason,
+            result_empty = text.is_empty(),
+            "Moonshine turn statistics"
+        );
+        Ok(text)
+    }
+}
+
+impl SherpaMoonshineStt {
+    fn transcribe_ranges(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        windows: &std::cell::Cell<usize>,
+        empty_windows: &std::cell::Cell<usize>,
+    ) -> anyhow::Result<String> {
         let ranges = segment_ranges(samples, sample_rate);
+        windows.set(windows.get() + ranges.len().max(1));
         // Short audio: one window, identical to the original single-pass path.
         if ranges.len() <= 1 {
-            return self.transcribe_window(samples, sample_rate);
+            let text = self.transcribe_window(samples, sample_rate)?;
+            if text.is_empty() {
+                empty_windows.set(empty_windows.get() + 1);
+            }
+            return Ok(text);
         }
         // Long audio: transcribe each window and join, so no clause is dropped.
         let mut parts: Vec<String> = Vec::with_capacity(ranges.len());
         for r in ranges {
             let text = self.transcribe_window(&samples[r], sample_rate)?;
-            if !text.is_empty() {
+            if text.is_empty() {
+                empty_windows.set(empty_windows.get() + 1);
+            } else {
                 parts.push(text);
             }
         }

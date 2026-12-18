@@ -24,21 +24,44 @@ type ExtensionLoadingTasks =
 /// deliberately not consulted by the bearer middleware for protected routes.
 #[derive(Clone, Default)]
 pub struct StreamTokenStore {
-    entries: Arc<StdMutex<HashMap<String, Instant>>>,
+    /// token -> (expiry, minted with the master daemon credential).
+    entries: Arc<StdMutex<HashMap<String, (Instant, bool)>>>,
 }
 
 impl StreamTokenStore {
+    /// Insert a token whose minter is unknown (treated as not master-minted).
+    #[cfg(test)]
     pub fn insert(&self, token: String, expires_at: Instant) {
+        self.insert_minted(token, expires_at, false);
+    }
+
+    /// Insert a token and record whether the MASTER daemon credential minted
+    /// it. A paired device can mint one too, so a stream token alone proves
+    /// nothing about who holds it; the desktop voice profile admits only
+    /// master-minted ones.
+    pub fn insert_minted(&self, token: String, expires_at: Instant, by_master: bool) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        entries.retain(|_, expiry| *expiry > now);
-        entries.insert(token, expires_at);
+        entries.retain(|_, (expiry, _)| *expiry > now);
+        entries.insert(token, (expires_at, by_master));
+    }
+
+    /// True when `provided` is a live token minted with the master credential.
+    pub fn minted_by_master(&self, provided: &str) -> bool {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let mut matched = subtle::Choice::from(0);
+        for (token, (expiry, master)) in entries.iter() {
+            let live = subtle::Choice::from((*expiry > now && *master) as u8);
+            matched |= subtle::ConstantTimeEq::ct_eq(token.as_bytes(), provided.as_bytes()) & live;
+        }
+        bool::from(matched)
     }
 
     pub fn contains_unexpired(&self, provided: &str) -> bool {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        entries.retain(|_, expiry| *expiry > now);
+        entries.retain(|_, (expiry, _)| *expiry > now);
 
         // Do not use HashMap::contains_key for a secret. Scan all live entries
         // and compare every candidate in constant time.
@@ -1258,10 +1281,16 @@ fn init_voice_providers(
     stt_paths: &crate::voice::sherpa_backend::VoiceModelPaths,
 ) -> VoiceProviders {
     // STT: sherpa-onnx Moonshine (no espeak dependency for recognition)
+    // Moonshine tiny is the default recognizer. The optional better model
+    // (Parakeet) is never loaded here: it loads lazily when a voice socket
+    // opens, only if the owner opted in, and is swapped in behind this switch.
     let stt: Option<Arc<dyn crate::voice::SpeechToText>> = if stt_paths.models_exist() {
         match crate::voice::sherpa_backend::SherpaMoonshineStt::new(&stt_paths.stt_model_dir, 4) {
-            Ok(s) => {
-                let batch: Arc<dyn crate::voice::SpeechToText> = Arc::new(s);
+            Ok(moonshine) => {
+                let switch = crate::voice::parakeet::SwitchableStt::new(Arc::new(moonshine));
+                crate::voice::parakeet::register_global_switch(switch.clone());
+                let batch: Arc<dyn crate::voice::SpeechToText> = switch;
+                let label = "Moonshine";
                 let online_paths = stt_paths.online_stt_model_dir();
                 if crate::voice::sherpa_backend::streaming_stt_opted_in()
                     && stt_paths.online_models_exist()
@@ -1274,7 +1303,7 @@ fn init_voice_providers(
                             let online = online.with_batch_fallback(batch.clone());
                             tracing::info!(
                                 target: "permagentd::voice",
-                                "STT loaded: opt-in sherpa-onnx online transducer with Moonshine batch fallback"
+                                "STT loaded: opt-in sherpa-onnx online transducer with batch fallback ({label})"
                             );
                             Some(Arc::new(online))
                         }
@@ -1289,7 +1318,7 @@ fn init_voice_providers(
                 } else {
                     tracing::info!(
                         target: "permagentd::voice",
-                        "STT loaded: Moonshine via sherpa-onnx"
+                        "STT loaded: {label} via sherpa-onnx"
                     );
                     Some(batch)
                 }

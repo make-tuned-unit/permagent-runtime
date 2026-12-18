@@ -59,12 +59,23 @@ export function departureDirection(target: string | undefined): PresenceDirectio
   return t === -1 || t > here ? 'right' : 'left';
 }
 
-/** The persistent orb shows while voice is live and Henry is not on screen. */
+/**
+ * The persistent orb shows while voice is live and no other surface shows a
+ * voice control: not the floating widget, not the seated World table, not a
+ * popped-out chat window, and not any registered surface (the dock, a chat
+ * panel; see lib/voiceSurfaces). A live microphone therefore always has
+ * exactly one visible way to end it.
+ */
 export function showPresenceOrb(opts: {
   voiceLive: boolean; phase: PresencePhase; worldConversation: boolean; chatOrbVisible: boolean;
   /** The floating Henry window is up: it stands in, so the in-app orb hides. */
   floatShown?: boolean;
+  /** Chat is popped out into its own window, which has its own voice control. */
+  chatWindowOpen?: boolean;
+  /** Some registered surface (dock, chat panel) shows a voice control. */
+  surfaceShown?: boolean;
 }): boolean {
-  return !opts.floatShown && opts.voiceLive && !opts.worldConversation && !opts.chatOrbVisible
-    && (opts.phase === 'away' || opts.phase === 'departing');
+  if (opts.floatShown || !opts.voiceLive || opts.worldConversation || opts.chatOrbVisible) return false;
+  if (opts.chatWindowOpen || opts.surfaceShown) return false;
+  return true;
 }

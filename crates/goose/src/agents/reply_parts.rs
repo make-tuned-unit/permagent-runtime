@@ -18,10 +18,12 @@ use crate::cost_router::cache::SystemPromptParts;
 #[cfg(test)]
 use crate::providers::base::stream_from_single_message;
 use crate::providers::base::{MessageStream, Provider, ProviderUsage};
-use crate::providers::canonical::published_prices::published_pricing_upper_bound;
+use crate::providers::canonical::published_prices::{
+    cache_savings_usd as exact_cache_savings_usd, exact_settlement, published_route_upper_bound,
+};
 use crate::providers::canonical::{
-    cache_hit_rate_of, cache_savings_of, canonical_name, cost_breakdown, maybe_get_pricing,
-    offpeak_factor_at, worst_case_pricing,
+    cache_hit_rate_of, canonical_name, cost_breakdown, maybe_get_pricing, offpeak_factor_at,
+    worst_case_pricing,
 };
 use crate::providers::errors::ProviderError;
 use crate::providers::toolshim::{
@@ -1305,7 +1307,8 @@ impl Agent {
         // text-chat turns on the same session are unaffected.
         let voice_turn = crate::events::voice_origin::is_voice_turn(session_id);
         if voice_turn {
-            tools.retain(|t| crate::events::voice_origin::voice_slim_tool_allowed(&t.name));
+            tools.retain(|t| crate::events::voice_origin::voice_tool_allowed(session_id, &t.name));
+            crate::events::voice_origin::cap_voice_tools(&mut tools, |t| t.name.as_ref());
         }
 
         #[cfg(feature = "code-mode")]
@@ -2038,10 +2041,16 @@ pub(crate) async fn record_provider_usage(
         .as_deref()
         .map(|p| offpeak_factor_at(p, &model, chrono::Utc::now()))
         .unwrap_or(1.0);
-    let breakdown = pricing
-        .as_ref()
-        .and_then(|p| cost_breakdown(&usage.usage, p))
-        .map(|b| b.scaled(offpeak_factor));
+    // Haiku 5.5 bills by prompt-length tier and cache-write TTL, which a flat
+    // `Pricing` cannot express, so it settles through its own exact function
+    // when the usage is complete. Incomplete usage falls through to the
+    // upper-bound estimate below, still marked `is_estimated`.
+    let settlement = provider
+        .as_deref()
+        .and_then(|p| exact_settlement(p, &model, &usage.usage, pricing.as_ref()));
+    // An assumed 1-hour cache-write share makes the row an estimate.
+    let settlement_estimated = settlement.is_some_and(|s| s.estimated);
+    let breakdown = settlement.map(|s| s.breakdown.scaled(offpeak_factor));
     if offpeak_factor != 1.0 {
         tracing::debug!(
             offpeak_factor,
@@ -2067,9 +2076,7 @@ pub(crate) async fn record_provider_usage(
     let estimated_breakdown = if cost_tier.is_chargeable() && breakdown.is_none() {
         provider
             .as_deref()
-            .and_then(|p| {
-                published_pricing_upper_bound(p, &model).or_else(|| worst_case_pricing(p))
-            })
+            .and_then(|p| published_route_upper_bound(p, &model).or_else(|| worst_case_pricing(p)))
             .and_then(|p| cost_breakdown(&usage.usage, &p))
     } else {
         None
@@ -2079,7 +2086,7 @@ pub(crate) async fn record_provider_usage(
             model = %model,
             provider = provider.as_deref().unwrap_or("unknown"),
             estimated_cost_usd = est.total_cost,
-            pricing_source = if provider.as_deref().and_then(|p| published_pricing_upper_bound(p, &model)).is_some() {
+            pricing_source = if provider.as_deref().and_then(|p| published_route_upper_bound(p, &model)).is_some() {
                 "published_upper_bound"
             } else {
                 "worst_case"
@@ -2098,7 +2105,7 @@ pub(crate) async fn record_provider_usage(
                 b.output_cost,
                 b.cache_read_cost,
                 b.cache_write_cost,
-                cache_write_detail_missing,
+                cache_write_detail_missing || settlement_estimated,
             ),
             (true, None, Some(b)) => (
                 b.total_cost,
@@ -2113,9 +2120,11 @@ pub(crate) async fn record_provider_usage(
             (true, None, None) => (0.0, 0.0, 0.0, 0.0, 0.0, true),
         };
     let cache_savings_usd = if cost_tier.is_chargeable() {
-        pricing
-            .as_ref()
-            .map(|p| cache_savings_of(&usage.usage, p) * offpeak_factor)
+        provider
+            .as_deref()
+            .map(|p| {
+                exact_cache_savings_usd(p, &model, &usage.usage, pricing.as_ref()) * offpeak_factor
+            })
             .unwrap_or(0.0)
     } else {
         0.0
@@ -6332,6 +6341,77 @@ mod tests {
         );
         assert!((cache_write - 0.1).abs() < 1e-12);
         assert!((cost - 0.1025005).abs() < 1e-12);
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn haiku_complete_usage_settles_exactly_and_is_not_estimated() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+        let config = ModelConfig {
+            model_name: "claude-haiku-5-5".to_string(),
+            context_limit: Some(128_000),
+            max_tokens: Some(4096),
+            ..ModelConfig::default()
+        };
+        let invocation = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            "anthropic",
+            CostTier::PaidApi,
+            config,
+            2,
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            CallProvenance::default(),
+        )
+        .await
+        .expect("published envelope should authorize within the existing fixture budget");
+        let usage = ProviderUsage::new(
+            "claude-haiku-5-5".to_string(),
+            Usage {
+                input_tokens: Some(50_000),
+                output_tokens: Some(1_000),
+                total_tokens: Some(51_000),
+                cache_read_input_tokens: Some(10_000),
+                cache_write_input_tokens: Some(20_000),
+                cache_write_1h_input_tokens: Some(5_000),
+            },
+        )
+        .with_invocation_id(invocation.invocation_id.clone());
+        record_provider_usage(
+            Arc::clone(&manager),
+            &session.id,
+            None,
+            &usage,
+            false,
+            Some(&invocation),
+            None,
+            CallOutcome::default(),
+            false,
+        )
+        .await
+        .unwrap();
+        let pool = manager.storage().pool().await.unwrap();
+        let (estimated, cost, cache_write): (bool, f64, f64) = sqlx::query_as(
+            "SELECT is_estimated, cost_usd, cache_write_cost FROM cost_ledger WHERE call_id = ?",
+        )
+        .bind(&invocation.invocation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(
+            !estimated,
+            "complete Haiku usage must settle exactly, not as an estimate"
+        );
+        // 5K 1-hour + 15K 5-minute writes, 20K fresh input, 10K read, 1K out,
+        // all at the short-prompt tier.
+        assert!(
+            (cache_write - (0.001875 + 0.001)).abs() < 1e-12,
+            "{cache_write}"
+        );
+        assert!((cost - 0.005475).abs() < 1e-12, "{cost}");
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
     }
 

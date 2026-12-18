@@ -914,7 +914,8 @@ async fn session_reply_inner(
         // ── Phase 3b: Ambient context from ContextBuilder ──
         {
             if let Some(digest) =
-                crate::brain_ops::inject_ambient_context(&task_state, &agent).await
+                crate::brain_ops::inject_ambient_context(&task_state, &agent, &task_session_id)
+                    .await
             {
                 // Emit ContextAttached so the frontend can show citation markers
                 if !digest.probed_memories.is_empty() || !digest.recalled_memories.is_empty() {

@@ -17,6 +17,7 @@ import { setFloatActive } from '../../lib/floatHenryState';
 
 const { storeState } = vi.hoisted(() => ({
   storeState: {
+    agentName: 'Henry',
     chatDockOpen: true,
     chatWindowOpen: false,
     worldConversationActive: false,

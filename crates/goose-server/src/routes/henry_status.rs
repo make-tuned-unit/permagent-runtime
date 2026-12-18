@@ -96,11 +96,12 @@ async fn henry_status(State(state): State<Arc<AppState>>) -> Json<HenryStatusRes
     };
     drop(persona);
 
-    // Sessions — active + totals. The HUD polls every second, so use only its
-    // scalar activity fields rather than History's JSON/project metadata.
+    // Sessions active in the last two minutes. The HUD polls every second, so
+    // read only those rows through the `updated_at` index (totals come from
+    // the spectral stats below), not the whole sessions table.
     let sessions = state
         .session_manager()
-        .list_session_activity_summaries()
+        .list_session_activity_since(two_min_ago, false)
         .await
         .unwrap_or_default();
 

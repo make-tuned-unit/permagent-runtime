@@ -259,6 +259,7 @@ mod tests {
             total_tokens: Some(2_000_000),
             cache_read_input_tokens: None,
             cache_write_input_tokens: None,
+            cache_write_1h_input_tokens: None,
         };
         let cost = cost_of(&usage, &c.cost).expect("glm-4.7 must be priced");
         // 1M in @ $0.60 + 1M out @ $2.20

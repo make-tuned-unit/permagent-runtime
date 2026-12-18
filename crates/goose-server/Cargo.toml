@@ -167,7 +167,7 @@ ctor = "1.0"
 # build. Same package as the [dependencies] entry, so Cargo.lock is unchanged.
 permagent = { path = "../goose", default-features = false, features = ["test-side-effect-gate"] }
 tower = "0.5.2"
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
 env-lock = { workspace = true }
 serial_test = { workspace = true }
 wiremock = { workspace = true }

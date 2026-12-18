@@ -2182,9 +2182,10 @@ export const api = {
     }),
 
   // The on-screen tap for a spoken side-effect (voice_confirm_requested card).
+  // `ran`/`detail`/`is_error` say what the held call did when the tap approved it.
   // 404 = the confirm expired or is unknown; the caller should dismiss the card.
   resolveVoiceConfirm: (confirmId: string, sessionId: string, decision: 'approve' | 'deny') =>
-    apiFetch<{ confirm_id: string; outcome: 'approved' | 'denied' }>(
+    apiFetch<VoiceConfirmResult>(
       `/api/voice/confirm/${encodeURIComponent(confirmId)}`,
       { method: 'POST', body: JSON.stringify({ decision, session_id: sessionId }) },
     ),
@@ -3669,3 +3670,11 @@ export const api = {
   // this hub; UI-less until now. See crates/goose-server/src/tunnel/mod.rs. ─
   getTunnelInfo: () => apiFetch<TunnelInfo>('/tunnel/status'),
 };
+
+export interface VoiceConfirmResult {
+  confirm_id: string;
+  outcome: 'approved' | 'denied';
+  ran?: boolean;
+  detail?: string | null;
+  is_error?: boolean;
+}

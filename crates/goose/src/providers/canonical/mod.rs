@@ -259,6 +259,13 @@ pub fn maybe_get_pricing(provider: &str, model: &str) -> Option<Pricing> {
     if published_prices::published_pricing_upper_bound(provider, model).is_some() {
         return None;
     }
+    // Any other route to Haiku 5.5 (`-latest`, dated ids, `anthropic/...`,
+    // Vertex, Bedrock, a proxy) would otherwise resolve to the catalog row's
+    // short-tier rates and settle as exact. It stays unpriced here, so it is
+    // reserved and settled at an upper bound and marked estimated.
+    if published_prices::resolves_to_haiku_55(provider, model) {
+        return None;
+    }
     let canonical_pricing = maybe_get_canonical_model(provider, model).map(|m| m.cost);
     resolve_pricing_with_fallback(
         provider,

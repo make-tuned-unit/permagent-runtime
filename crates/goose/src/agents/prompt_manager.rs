@@ -755,6 +755,11 @@ impl PromptManager {
         self.system_prompt_extras.shift_remove(key).is_some()
     }
 
+    /// The text of a standing prompt extra, if one is installed under `key`.
+    pub fn system_prompt_extra(&self, key: &str) -> Option<&str> {
+        self.system_prompt_extras.get(key).map(String::as_str)
+    }
+
     /// Add an additional instruction to the system prompt with a key
     /// Using the same key will replace the previous instruction
     pub fn add_system_prompt_extra(&mut self, key: String, instruction: String) {

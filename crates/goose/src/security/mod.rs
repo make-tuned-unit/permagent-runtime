@@ -156,8 +156,7 @@ impl SecurityManager {
                     let above_threshold = analysis_result.confidence > config_threshold;
                     let finding_id = format!("SEC-{}", Uuid::new_v4().simple());
 
-                    let tool_call_json =
-                        serde_json::to_string(&tool_call).unwrap_or_else(|_| "{}".to_string());
+                    let tool_call_json = loggable_tool_call_json(tool_call);
 
                     tracing::warn!(
                         monotonic_counter.goose.prompt_injection_finding = 1,
@@ -188,8 +187,7 @@ impl SecurityManager {
                         });
                     }
                 } else if analysis_result.scanned {
-                    let tool_call_json =
-                        serde_json::to_string(&tool_call).unwrap_or_else(|_| "{}".to_string());
+                    let tool_call_json = loggable_tool_call_json(tool_call);
 
                     tracing::info!(
                         monotonic_counter.goose.prompt_injection_tool_call_passed = 1,
@@ -245,9 +243,48 @@ pub(crate) fn prompt_detection_log_only(param: Option<bool>) -> bool {
     param.unwrap_or(false)
 }
 
+/// A tool call as the security scanner may log it. What the owner has the agent
+/// type into another app (`desktop_type`'s `text`) is their private content and
+/// can hold anything, so it is replaced by its length: logs, spans and WARN
+/// lines never carry it.
+pub fn redact_typed_text(
+    tool_name: &str,
+    arguments: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let mut args = arguments.cloned()?;
+    if tool_name.rsplit("__").next() == Some("desktop_type") {
+        if let Some(text) = args.get("text").and_then(|t| t.as_str()) {
+            let note = format!("[{} characters redacted]", text.chars().count());
+            args.insert("text".to_string(), serde_json::Value::String(note));
+        }
+    }
+    Some(args)
+}
+
+fn loggable_tool_call_json(tool_call: &rmcp::model::CallToolRequestParams) -> String {
+    let mut call = tool_call.clone();
+    call.arguments = redact_typed_text(&call.name, call.arguments.as_ref());
+    serde_json::to_string(&call).unwrap_or_else(|_| "{}".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_never_reaches_a_log_line() {
+        let args = serde_json::json!({"element_id": "e1", "text": "hunter2 and more"});
+        let map = args.as_object().cloned();
+        let out = redact_typed_text("desktop_type", map.as_ref()).unwrap();
+        let shown = serde_json::Value::Object(out).to_string();
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("16 characters redacted"), "{shown}");
+        assert!(shown.contains("e1"));
+        // Other tools keep their arguments.
+        let kept =
+            redact_typed_text("shell", serde_json::json!({"text": "ls"}).as_object()).unwrap();
+        assert_eq!(kept["text"], "ls");
+    }
 
     /// C3 default posture: scanning ON unless explicitly disabled; blocking
     /// (not log-only) unless explicitly reverted.
