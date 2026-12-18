@@ -1281,10 +1281,16 @@ fn init_voice_providers(
     stt_paths: &crate::voice::sherpa_backend::VoiceModelPaths,
 ) -> VoiceProviders {
     // STT: sherpa-onnx Moonshine (no espeak dependency for recognition)
+    // Moonshine tiny is the default recognizer. The optional better model
+    // (Parakeet) is never loaded here: it loads lazily when a voice socket
+    // opens, only if the owner opted in, and is swapped in behind this switch.
     let stt: Option<Arc<dyn crate::voice::SpeechToText>> = if stt_paths.models_exist() {
         match crate::voice::sherpa_backend::SherpaMoonshineStt::new(&stt_paths.stt_model_dir, 4) {
-            Ok(s) => {
-                let batch: Arc<dyn crate::voice::SpeechToText> = Arc::new(s);
+            Ok(moonshine) => {
+                let switch = crate::voice::parakeet::SwitchableStt::new(Arc::new(moonshine));
+                crate::voice::parakeet::register_global_switch(switch.clone());
+                let batch: Arc<dyn crate::voice::SpeechToText> = switch;
+                let label = "Moonshine";
                 let online_paths = stt_paths.online_stt_model_dir();
                 if crate::voice::sherpa_backend::streaming_stt_opted_in()
                     && stt_paths.online_models_exist()
@@ -1297,7 +1303,7 @@ fn init_voice_providers(
                             let online = online.with_batch_fallback(batch.clone());
                             tracing::info!(
                                 target: "permagentd::voice",
-                                "STT loaded: opt-in sherpa-onnx online transducer with Moonshine batch fallback"
+                                "STT loaded: opt-in sherpa-onnx online transducer with batch fallback ({label})"
                             );
                             Some(Arc::new(online))
                         }
@@ -1312,7 +1318,7 @@ fn init_voice_providers(
                 } else {
                     tracing::info!(
                         target: "permagentd::voice",
-                        "STT loaded: Moonshine via sherpa-onnx"
+                        "STT loaded: {label} via sherpa-onnx"
                     );
                     Some(batch)
                 }
