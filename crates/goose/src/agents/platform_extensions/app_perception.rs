@@ -1240,20 +1240,31 @@ impl AppPerceptionClient {
             Ok(v) => v,
             Err(e) => return unavailable("sessions", e),
         };
-        let sessions = match self
-            .context
-            .session_manager
-            .list_session_activity_summaries()
-            .await
-        {
-            Ok(rows) => rows,
-            Err(e) => return unavailable("sessions", format!("sessions query failed: {e}")),
-        };
         let cutoff = match window {
             AnalyticsWindow::Days(days) => {
                 Some(chrono::Utc::now() - chrono::Duration::days(i64::from(days)))
             }
             AnalyticsWindow::AllTime => None,
+        };
+        // A bounded window reads only its rows through the `updated_at`
+        // index; all-time genuinely needs every session.
+        let sessions = match cutoff {
+            Some(cutoff) => {
+                self.context
+                    .session_manager
+                    .list_session_activity_since(cutoff, true)
+                    .await
+            }
+            None => {
+                self.context
+                    .session_manager
+                    .list_session_activity_summaries()
+                    .await
+            }
+        };
+        let sessions = match sessions {
+            Ok(rows) => rows,
+            Err(e) => return unavailable("sessions", format!("sessions query failed: {e}")),
         };
         let sessions: Vec<_> = sessions
             .into_iter()
@@ -2119,11 +2130,7 @@ impl AppPerceptionClient {
     async fn observe_overview(&self, pool: &Pool<Sqlite>) -> Value {
         let projects = projects::list_projects(pool, None).await;
         let goals = cards::list_active_goals(pool).await;
-        let sessions = self
-            .context
-            .session_manager
-            .list_session_activity_summaries()
-            .await;
+        let sessions = self.context.session_manager.count_session_activity().await;
         let briefings = briefings::try_unacknowledged_count(pool).await;
         let spend = app_views::read_spend_rows(pool).await;
 
@@ -2137,7 +2144,7 @@ impl AppPerceptionClient {
         };
         let projects_view = count(projects.map(|v| v.len()));
         let goals_view = count(goals.map(|v| v.len()));
-        let sessions_view = count(sessions.map(|v| v.len()).map_err(|e| e.to_string()));
+        let sessions_view = count(sessions.map_err(|e| e.to_string()));
         let briefings_view = count(
             briefings
                 .map(|v| v.max(0) as usize)

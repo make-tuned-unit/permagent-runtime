@@ -18869,6 +18869,15 @@ impl McpClientTrait for OrchestratorClient {
     }
 
     async fn get_moim(&self, session_id: &str) -> Option<String> {
+        let moim = self.board_moim(session_id).await;
+        taint_for_board_moim(session_id, moim.as_deref());
+        moim
+    }
+}
+
+impl OrchestratorClient {
+    /// The board summary for this turn, or None when it is not due.
+    async fn board_moim(&self, session_id: &str) -> Option<String> {
         let mut cache = self.kanban_cache.lock().await;
         cache.turn_count += 1;
         let turn = cache.turn_count;
@@ -18911,6 +18920,17 @@ impl McpClientTrait for OrchestratorClient {
         }
 
         cache.cached_summary.clone()
+    }
+}
+
+/// The board summary (card titles, assignees, project names) is the owner's
+/// private data. When it is injected into a voice turn, mark the session so any
+/// network tool in it needs a card.
+pub(crate) fn taint_for_board_moim(session_id: &str, moim: Option<&str>) {
+    if moim.is_some_and(|m| !m.trim().is_empty())
+        && crate::events::voice_origin::is_voice_turn(session_id)
+    {
+        crate::events::voice_origin::mark_tainted(session_id);
     }
 }
 
@@ -76602,23 +76622,29 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 .unwrap_or(0)
                 .max(canonical_context),
         );
-        let bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
-            "anthropic",
-            &strict_model.model_name,
-            crate::session::CostTier::PaidApi,
-            &strict_model,
-            1,
-            None,
-        )
-        .unwrap()
-        .expect("fixture model has complete conservative pricing");
-        let cap_text = format!("{:.17}", bound.amount_usd + 0.0000001);
+        // The bound depends on the configured cache TTL (a process env var),
+        // so compute it under the env lock with the TTL pinned to the default.
+        let cap_text = {
+            let _ttl = env_lock::lock_env([("CLAUDE_CACHE_TTL", None::<&str>)]);
+            let bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
+                "anthropic",
+                &strict_model.model_name,
+                crate::session::CostTier::PaidApi,
+                &strict_model,
+                1,
+                None,
+            )
+            .unwrap()
+            .expect("fixture model has complete conservative pricing");
+            format!("{:.17}", bound.amount_usd + 0.0000001)
+        };
         let db = stop_db.to_string_lossy().into_owned();
         let _env = env_lock::lock_env([
             (DB_ENV, Some(db.as_str())),
             (SCOPE_ENV, Some("dispatch-stop-test")),
             (RUN_ID_ENV, Some("stopped-run")),
             (RUN_CEILING_ENV, Some(cap_text.as_str())),
+            ("CLAUDE_CACHE_TTL", None::<&str>),
             (AGGREGATE_CEILING_ENV, None::<&str>),
             (PROVIDER_CEILINGS_ENV, None::<&str>),
             (
@@ -109402,5 +109428,26 @@ mod scratch_root_tests {
             &project,
             &canon_sub.to_string_lossy()
         ));
+    }
+}
+
+#[cfg(test)]
+mod board_moim_taint_tests {
+    use super::taint_for_board_moim;
+    use crate::events::voice_origin::{begin, end, is_tainted, VoiceOrigin};
+
+    #[test]
+    fn a_board_summary_on_a_voice_turn_taints_the_session() {
+        let voice = "board-moim-voice";
+        let chat = "board-moim-chat";
+        begin(voice, VoiceOrigin::resolve(Some("desktop_voice"), None));
+        taint_for_board_moim(voice, None);
+        taint_for_board_moim(voice, Some("  "));
+        assert!(!is_tainted(voice), "nothing injected, nothing private");
+        taint_for_board_moim(chat, Some("Board: 3 cards"));
+        assert!(!is_tainted(chat), "a chat turn is not a voice turn");
+        taint_for_board_moim(voice, Some("Board: 3 cards, Ana owns \"Pay invoice\""));
+        assert!(is_tainted(voice));
+        end(voice);
     }
 }

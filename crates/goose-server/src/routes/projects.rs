@@ -486,6 +486,9 @@ async fn delete_project_handler(
             }
             (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()
         })?;
+    // Its cached analytics figures go with it.
+    crate::routes::first_party_analytics::invalidate_stats_cache(&project.id);
+    crate::routes::growth_actions::forget_project_figures(&project.id);
     // `projects::delete_project` emits `project_changed(deleted)`.
     Ok(Json(DeleteResponse { deleted }))
 }

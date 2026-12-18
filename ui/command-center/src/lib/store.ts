@@ -1156,7 +1156,7 @@ function readStoredProject(): string | null {
 }
 
 /** Extract the primary tool type from a workspace layout tree. */
-function primaryToolType(node: LayoutNode): ToolType | null {
+export function primaryToolType(node: LayoutNode): ToolType | null {
   if (node.type === 'panel') return node.tool;
   if (node.type === 'split' && node.children.length > 0) return primaryToolType(node.children[0]);
   return null;

@@ -45,8 +45,10 @@
 //! defect being fixed here; over-estimating by at most 2x makes the ceiling
 //! fire early, which is the safe direction.
 
+use super::cost::CostBreakdown;
 use super::model::Pricing;
 use crate::config::declarative_providers::{DeclarativeProviderConfig, ProviderEngine};
+use crate::providers::base::Usage;
 
 /// DeepSeek Flash at the PEAK rate, <https://api-docs.deepseek.com/quick_start/pricing>,
 /// read 2026-10-02 (`deepseek-flash`: $0.30 in, $1.20 out, $0.006 cache hit;
@@ -239,12 +241,12 @@ pub const PUBLISHED: &[Published] = &[
     Published {
         provider: "anthropic",
         model: "claude-fable-5-2",
-        read_on: "2026-12-07",
+        read_on: "2026-12-17",
         pricing: Pricing {
-            input: Some(10.0),
-            output: Some(50.0),
-            cache_read: Some(0.25),
-            cache_write: Some(12.50),
+            input: Some(8.0),
+            output: Some(40.0),
+            cache_read: Some(0.20),
+            cache_write: Some(10.0),
         },
         context: 1_000_000,
         output: 128_000,
@@ -579,30 +581,358 @@ pub fn first_party_identity(config: &DeclarativeProviderConfig) -> Option<&'stat
     host_matches.then_some(vendor)
 }
 
+/// A Claude model name reduced to one comparable spelling: vendor prefix,
+/// Vertex `@date`, `-latest` alias and `-YYYYMMDD` snapshot suffix removed,
+/// dots written as dashes (`claude-haiku-5.5` -> `claude-haiku-5-5`).
+fn normalized_claude_name(model: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let bare = bare.split('@').next().unwrap_or(bare);
+    // Bedrock ids carry a region/profile prefix before the vendor
+    // (`us.anthropic.claude-...`, `global.anthropic.claude-...`): drop
+    // everything up to and including the last `anthropic.`.
+    let bare = bare
+        .rsplit_once("anthropic.")
+        .map_or(bare, |(_, rest)| rest);
+    // Bedrock version suffix (`-v1:0`).
+    let bare = match bare.rsplit_once("-v") {
+        Some((head, tail))
+            if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit() || b == b':') =>
+        {
+            head
+        }
+        _ => bare,
+    };
+    let bare = bare.strip_suffix("-latest").unwrap_or(bare);
+    let bare = match bare.rsplit_once('-') {
+        Some((head, tail)) if tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => bare,
+    };
+    bare.replace('.', "-")
+}
+
+/// Does this model NAME mean Haiku 5.5 under any spelling (alias, dated id,
+/// vendor prefix)? Says nothing about who is billing it.
+pub fn is_haiku_55_name(model: &str) -> bool {
+    normalized_claude_name(model) == "claude-haiku-5-5"
+}
+
+/// Is this the direct Anthropic Haiku 5.5 (the first-party API, or a custom
+/// provider on api.anthropic.com), under any of its spellings? Do not infer an
+/// unrelated endpoint's price by name: OpenRouter, Vertex, Bedrock and
+/// unknown proxies bill their own rates.
+fn is_anthropic_haiku_55(provider: &str, model: &str) -> bool {
+    pricing_provider_identity(provider) == "anthropic" && is_haiku_55_name(model)
+}
+
+/// True when the (provider, model) pair is Haiku 5.5 by name OR resolves to
+/// the Haiku 5.5 catalog row. Such a pair must never be priced as a flat rate:
+/// the bill depends on prompt-length tier and cache TTL.
+pub fn resolves_to_haiku_55(provider: &str, model: &str) -> bool {
+    is_haiku_55_name(model)
+        || super::maybe_get_canonical_model(provider, model)
+            .is_some_and(|row| row_is_haiku_55(&row.id))
+}
+
+/// Is this catalog row id (`anthropic/claude-haiku-5.5`,
+/// `amazon-bedrock/us.anthropic.claude-haiku-5.5`, ...) Haiku 5.5?
+fn row_is_haiku_55(id: &str) -> bool {
+    is_haiku_55_name(id)
+}
+
+/// Premium over the first-party rates for a route that is not the first-party
+/// API (regional Bedrock/Vertex endpoints bill about 10% more; resellers add
+/// their own fees). Reservation and settlement for those routes use Haiku 5.5's
+/// long-tier price times this, marked estimated.
+const HAIKU_55_ROUTE_PREMIUM: f64 = 1.1;
+
+/// The upper-bound price for any route that serves Haiku 5.5: the first-party
+/// envelope for direct Anthropic ([`published_pricing_upper_bound`]), else
+/// Haiku 5.5's own long-tier price with the 1-hour write rate times
+/// [`HAIKU_55_ROUTE_PREMIUM`]. Without this a non-Anthropic Haiku route would
+/// fall to the provider's worst-case rate (OpenRouter $30/$180) and refuse
+/// ordinary turns under the default spend cap.
+pub fn published_route_upper_bound(provider: &str, model: &str) -> Option<Pricing> {
+    if let Some(direct) = published_pricing_upper_bound(provider, model) {
+        return Some(direct);
+    }
+    // An undeclared custom wrapper or unknown proxy has no billing identity:
+    // it fails closed (the caller falls to the provider worst case). A declared
+    // first-party wrapper already matched the direct path above.
+    if provider.starts_with("custom_") && pricing_provider_identity(provider) == provider {
+        return None;
+    }
+    if !resolves_to_haiku_55(provider, model) {
+        return None;
+    }
+    Some(Pricing {
+        input: Some(HAIKU_55_LONG.input * HAIKU_55_ROUTE_PREMIUM),
+        output: Some(HAIKU_55_LONG.output * HAIKU_55_ROUTE_PREMIUM),
+        cache_read: Some(HAIKU_55_LONG.cache_read * HAIKU_55_ROUTE_PREMIUM),
+        cache_write: Some(HAIKU_55_LONG.write_1h * HAIKU_55_ROUTE_PREMIUM),
+    })
+}
+
+/// 1-hour cache-write rates for the first-party Anthropic models, USD per
+/// million tokens, from the pricing page (read 2026-12-17). Names are in
+/// [`normalized_claude_name`] form. A model missing here has no known 1-hour
+/// rate and its 1-hour writes stay at the 5-minute rate in the flat price.
+const ANTHROPIC_1H_WRITE_PER_MTOK: &[(&str, f64)] = &[
+    ("claude-fable-5-2", 16.0),
+    ("claude-fable-5-1", 20.0),
+    ("claude-fable-5", 20.0),
+    ("claude-opus-5-5", 8.0),
+    ("claude-opus-5", 10.0),
+    ("claude-opus-4-8", 10.0),
+    ("claude-opus-4-7", 10.0),
+    ("claude-opus-4-6", 10.0),
+    ("claude-opus-4-5", 10.0),
+    ("claude-sonnet-5-5", 4.0),
+    ("claude-sonnet-5", 4.0),
+    ("claude-sonnet-4-6", 6.0),
+    ("claude-sonnet-4-5", 6.0),
+    ("claude-haiku-4-5", 2.0),
+];
+
+/// The published 1-hour cache-write rate, direct Anthropic only.
+pub fn anthropic_cache_write_1h_rate(provider: &str, model: &str) -> Option<f64> {
+    if pricing_provider_identity(provider) != "anthropic" {
+        return None;
+    }
+    let name = normalized_claude_name(model);
+    ANTHROPIC_1H_WRITE_PER_MTOK
+        .iter()
+        .find(|(m, _)| *m == name)
+        .map(|(_, rate)| *rate)
+}
+
+/// Prompts of MORE than this many tokens bill Haiku 5.5 at the long-prompt tier.
+pub const HAIKU_55_LONG_PROMPT_TOKENS: i64 = 100_000;
+
+/// One Haiku 5.5 prompt-length tier, USD per million tokens.
+struct HaikuTier {
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    write_5m: f64,
+    write_1h: f64,
+}
+
+/// Prompts up to 100,000 tokens: $0.10 in / $0.50 out; reads 0.1x input,
+/// 5-minute writes 1.25x, 1-hour writes 2x.
+const HAIKU_55_SHORT: HaikuTier = HaikuTier {
+    input: 0.10,
+    output: 0.50,
+    cache_read: 0.01,
+    write_5m: 0.125,
+    write_1h: 0.20,
+};
+
+/// Prompts over 100,000 tokens: $0.50 in / $2.50 out, same multipliers.
+const HAIKU_55_LONG: HaikuTier = HaikuTier {
+    input: 0.50,
+    output: 2.50,
+    cache_read: 0.05,
+    write_5m: 0.625,
+    write_1h: 1.0,
+};
+
 /// Conservative published envelope, not an exact billing rate. Never insert
 /// this into `maybe_get_pricing`: callers must retain estimated provenance.
+///
+/// Used ONLY where the response usage is not known yet (the pre-call
+/// reservation in `cost_router::reservation`) and as the fallback when a
+/// response's usage is incomplete. Once complete usage exists, settle with
+/// [`published_exact_settlement`] instead.
 ///
 /// Anthropic Haiku 5.5, verified 2026-11-12:
 /// <https://platform.claude.com/docs/en/models/haiku-5-5/overview>
 /// <https://platform.claude.com/docs/en/about-claude/pricing>
 /// Prompts over 100,000 tokens cost $0.50 input / $2.50 output per MTok;
 /// 5-minute writes cost $0.625, 1-hour writes $1, reads $0.05. The shorter
-/// prompt tier is cheaper in every category. Local token estimates cannot
-/// establish the billed tier, and aggregate cache-write usage does not carry
-/// TTL, so always use the upper tier and 1-hour write rate for this envelope.
+/// prompt tier is cheaper in every category. Before the call, the prompt size
+/// and cache TTL are unknown, so always use the upper tier and the 1-hour
+/// write rate for this envelope. It is a CEILING: it can over-state spend,
+/// never under-state it.
 /// Match only the direct Anthropic provider and official API / internal
 /// canonical spellings; do not infer an unrelated endpoint's price by name.
 pub fn published_pricing_upper_bound(provider: &str, model: &str) -> Option<Pricing> {
-    let identity = pricing_provider_identity(provider);
-    if identity != "anthropic" || !matches!(model, "claude-haiku-5-5" | "claude-haiku-5.5") {
+    if !is_anthropic_haiku_55(provider, model) {
         return None;
     }
     Some(Pricing {
-        input: Some(0.50),
-        output: Some(2.50),
-        cache_read: Some(0.05),
-        cache_write: Some(1.0),
+        input: Some(HAIKU_55_LONG.input),
+        output: Some(HAIKU_55_LONG.output),
+        cache_read: Some(HAIKU_55_LONG.cache_read),
+        cache_write: Some(HAIKU_55_LONG.write_1h),
     })
+}
+
+/// Exact settlement of one Haiku 5.5 response from its reported usage, or
+/// `None` when the usage cannot establish the bill (the caller then falls back
+/// to [`published_pricing_upper_bound`] and marks the row estimated).
+///
+/// Tier rule: the tier follows the PROMPT size, which is
+/// `input_tokens + cache_read + cache_write`. `Usage::input_tokens` already
+/// holds that whole sum (see `providers::formats::anthropic::get_usage`), so
+/// it is used directly: more than 100,000 prompt tokens bills the whole call
+/// (input, output, reads and writes) at the long-prompt tier. The tier
+/// boundary is "over 100,000"; exactly 100,000 is the short tier. This is the
+/// reading of the pricing page, re-checked 2026-12-17
+/// (<https://platform.claude.com/docs/en/about-claude/pricing>): "A request's
+/// prompt length counts all of its input tokens, including cache reads and
+/// cache writes", and a request over the threshold pays the higher prices even
+/// when part of its prompt is a cache hit. The raw API reports those as three
+/// separate counters; `get_usage` sums them into `Usage::input_tokens`.
+///
+/// Cache writes are priced per TTL from `cache_write_1h_input_tokens`; the
+/// remainder of `cache_write_input_tokens` is the 5-minute share. Writes with
+/// no TTL split are not exact, so they return `None`.
+pub fn published_exact_settlement(
+    provider: &str,
+    model: &str,
+    usage: &Usage,
+) -> Option<CostBreakdown> {
+    haiku_exact(provider, model, usage).map(|(breakdown, _)| breakdown)
+}
+
+/// Dollars saved by cache reads on an exactly-settled Haiku 5.5 response.
+pub fn published_exact_cache_savings(provider: &str, model: &str, usage: &Usage) -> Option<f64> {
+    haiku_exact(provider, model, usage).map(|(_, savings)| savings)
+}
+
+fn haiku_exact(provider: &str, model: &str, usage: &Usage) -> Option<(CostBreakdown, f64)> {
+    if !is_anthropic_haiku_55(provider, model) {
+        return None;
+    }
+    let prompt = i64::from(usage.input_tokens?);
+    let output = i64::from(usage.output_tokens?);
+    let read = i64::from(usage.cache_read_input_tokens?);
+    let write = i64::from(usage.cache_write_input_tokens?);
+    let write_1h = if write == 0 {
+        0
+    } else {
+        i64::from(usage.cache_write_1h_input_tokens?)
+    };
+    // A zero-token prompt is a response whose usage never arrived (a stream
+    // that reported only `message_delta`), not a free call: not exact.
+    if prompt == 0
+        || [prompt, output, read, write, write_1h]
+            .iter()
+            .any(|t| *t < 0)
+        || write_1h > write
+        || read + write > prompt
+    {
+        return None;
+    }
+    let write_5m = write - write_1h;
+    let tier = if prompt > HAIKU_55_LONG_PROMPT_TOKENS {
+        &HAIKU_55_LONG
+    } else {
+        &HAIKU_55_SHORT
+    };
+    let per_mtok = |tokens: i64, rate: f64| (tokens as f64 / 1_000_000.0) * rate;
+    let input_cost = per_mtok(prompt - read - write, tier.input);
+    let output_cost = per_mtok(output, tier.output);
+    let cache_read_cost = per_mtok(read, tier.cache_read);
+    let cache_write_cost = per_mtok(write_5m, tier.write_5m) + per_mtok(write_1h, tier.write_1h);
+    let breakdown = CostBreakdown {
+        input_cost,
+        output_cost,
+        cache_read_cost,
+        cache_write_cost,
+        total_cost: input_cost + output_cost + cache_read_cost + cache_write_cost,
+    };
+    Some((breakdown, per_mtok(read, tier.input - tier.cache_read)))
+}
+
+/// One response's cost and whether it is exact.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Settlement {
+    pub breakdown: CostBreakdown,
+    /// True when the 1-hour cache-write share had to be assumed (no TTL split
+    /// in the usage, or no published 1-hour rate for the model).
+    pub estimated: bool,
+}
+
+/// A 1-hour write rate for a first-party model missing from the table is the
+/// 5-minute rate times this (2.0x input over 1.25x input).
+const ONE_HOUR_OVER_FIVE_MINUTE: f64 = 1.6;
+
+/// The 1-hour cache-write rate to bill/reserve for a direct-Anthropic model
+/// whose 5-minute write rate is `write_5m`: the published table, else
+/// 1.6x the 5-minute rate. `None` off the first-party API.
+pub fn one_hour_write_rate_or_fallback(provider: &str, model: &str, write_5m: f64) -> Option<f64> {
+    // Haiku 5.5 settles and reserves through its own tier/TTL path.
+    if pricing_provider_identity(provider) != "anthropic" || is_haiku_55_name(model) {
+        return None;
+    }
+    Some(
+        anthropic_cache_write_1h_rate(provider, model)
+            .unwrap_or(write_5m * ONE_HOUR_OVER_FIVE_MINUTE),
+    )
+}
+
+/// The cost of one response, or `None` when the price or the usage cannot
+/// establish it: the flat `pricing` folded by [`super::cost_breakdown`] with
+/// 1-hour cache writes lifted to the published 1-hour rate, else the exact
+/// Haiku 5.5 tier settlement. Every ledger path settles through this.
+///
+/// On the first-party API, writes whose TTL split is unknown are billed at the
+/// 1-hour rate (the pessimistic reading) and the result is `estimated`; so is
+/// a 1-hour share priced by the 1.6x fallback instead of the table.
+pub fn exact_settlement(
+    provider: &str,
+    model: &str,
+    usage: &Usage,
+    pricing: Option<&Pricing>,
+) -> Option<Settlement> {
+    let flat = pricing.and_then(|p| {
+        let mut breakdown = super::cost_breakdown(usage, p)?;
+        let mut estimated = false;
+        let write = i64::from(usage.cache_write_input_tokens.unwrap_or(0).max(0));
+        if write > 0 {
+            if let Some(w5) = p.cache_write {
+                if let Some(rate_1h) = one_hour_write_rate_or_fallback(provider, model, w5) {
+                    let (one_hour, split_known) = match usage.cache_write_1h_input_tokens {
+                        Some(h) if (0..=write as i32).contains(&h) => (i64::from(h), true),
+                        _ => (write, false),
+                    };
+                    if one_hour > 0 {
+                        let extra = (one_hour as f64 / 1_000_000.0) * (rate_1h - w5).max(0.0);
+                        breakdown.cache_write_cost += extra;
+                        breakdown.total_cost += extra;
+                        estimated = !split_known
+                            || anthropic_cache_write_1h_rate(provider, model).is_none();
+                    }
+                }
+            }
+        }
+        Some(Settlement {
+            breakdown,
+            estimated,
+        })
+    });
+    flat.or_else(|| {
+        published_exact_settlement(provider, model, usage).map(|breakdown| Settlement {
+            breakdown,
+            estimated: false,
+        })
+    })
+}
+
+/// Dollars saved by cache reads for this response: the flat price's, else the
+/// exact Haiku 5.5 tier's.
+pub fn cache_savings_usd(
+    provider: &str,
+    model: &str,
+    usage: &Usage,
+    pricing: Option<&Pricing>,
+) -> f64 {
+    match pricing {
+        Some(p) => super::cache_savings_of(usage, p),
+        None => published_exact_cache_savings(provider, model, usage).unwrap_or(0.0),
+    }
 }
 
 /// The price the model pickers show, USD per million tokens. `long_context`
@@ -1281,7 +1611,8 @@ mod tests {
             ("claude-opus-5", 5.0, 25.0, 0.50, 6.25),
             ("claude-opus-5.5", 4.0, 20.0, 0.20, 5.0),
             ("claude-sonnet-5", 2.0, 10.0, 0.20, 2.50),
-            ("claude-sonnet-5.5", 2.0, 10.0, 0.20, 2.50),
+            ("claude-sonnet-5.5", 2.0, 10.0, 0.10, 2.50),
+            ("claude-fable-5-2", 8.0, 40.0, 0.20, 10.0),
             ("claude-haiku-4.5", 1.0, 5.0, 0.10, 1.25),
         ] {
             let p = super::super::maybe_get_pricing("anthropic", model)
@@ -1781,5 +2112,366 @@ mod tests {
         let flash =
             super::super::maybe_get_canonical_model("custom_deepseek", "deepseek-flash").unwrap();
         assert_eq!(flash.limit.output, Some(393_216));
+    }
+    fn haiku_usage(
+        prompt: i32,
+        output: i32,
+        read: i32,
+        write: i32,
+        write_1h: Option<i32>,
+    ) -> Usage {
+        Usage::new(Some(prompt), Some(output), None)
+            .with_cache_tokens(Some(read), Some(write))
+            .with_cache_write_1h(write_1h)
+    }
+
+    fn settle(usage: &Usage) -> Option<CostBreakdown> {
+        published_exact_settlement("anthropic", "claude-haiku-5-5", usage)
+    }
+
+    fn close(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-9, "{a} vs {b}");
+    }
+
+    /// The tier follows the prompt: more than 100,000 tokens is the long tier,
+    /// exactly 100,000 is not. The whole call moves tier, output included.
+    #[test]
+    fn haiku_settles_the_prompt_tier_at_100k_exactly() {
+        let short = settle(&haiku_usage(99_999, 1_000, 0, 0, None)).unwrap();
+        close(short.input_cost, 99_999.0 / 1e6 * 0.10);
+        close(short.output_cost, 1_000.0 / 1e6 * 0.50);
+        let edge = settle(&haiku_usage(100_000, 1_000, 0, 0, None)).unwrap();
+        close(edge.input_cost, 100_000.0 / 1e6 * 0.10);
+        let long = settle(&haiku_usage(100_001, 1_000, 0, 0, None)).unwrap();
+        close(long.input_cost, 100_001.0 / 1e6 * 0.50);
+        close(long.output_cost, 1_000.0 / 1e6 * 2.50);
+        close(long.total_cost, long.input_cost + long.output_cost);
+    }
+
+    /// Cache reads and writes count toward the prompt that picks the tier.
+    #[test]
+    fn haiku_tier_counts_cache_tokens_as_prompt() {
+        // 40K fresh + 30K read + 30K written = 100,000: still short.
+        let short = settle(&haiku_usage(100_000, 0, 30_000, 30_000, Some(0))).unwrap();
+        close(short.input_cost, 40_000.0 / 1e6 * 0.10);
+        close(short.cache_read_cost, 30_000.0 / 1e6 * 0.01);
+        close(short.cache_write_cost, 30_000.0 / 1e6 * 0.125);
+        // One more fresh token tips the whole call into the long tier.
+        let long = settle(&haiku_usage(100_001, 0, 30_000, 30_000, Some(0))).unwrap();
+        close(long.input_cost, 40_001.0 / 1e6 * 0.50);
+        close(long.cache_read_cost, 30_000.0 / 1e6 * 0.05);
+        close(long.cache_write_cost, 30_000.0 / 1e6 * 0.625);
+    }
+
+    /// 5-minute and 1-hour writes are priced separately, in both tiers.
+    #[test]
+    fn haiku_prices_five_minute_and_one_hour_writes_separately() {
+        let five = settle(&haiku_usage(10_000, 0, 0, 10_000, Some(0))).unwrap();
+        close(five.cache_write_cost, 10_000.0 / 1e6 * 0.125);
+        let hour = settle(&haiku_usage(10_000, 0, 0, 10_000, Some(10_000))).unwrap();
+        close(hour.cache_write_cost, 10_000.0 / 1e6 * 0.20);
+        let mixed = settle(&haiku_usage(10_000, 0, 0, 10_000, Some(4_000))).unwrap();
+        close(
+            mixed.cache_write_cost,
+            6_000.0 / 1e6 * 0.125 + 4_000.0 / 1e6 * 0.20,
+        );
+        let long_hour = settle(&haiku_usage(200_000, 0, 0, 150_000, Some(50_000))).unwrap();
+        close(
+            long_hour.cache_write_cost,
+            100_000.0 / 1e6 * 0.625 + 50_000.0 / 1e6 * 1.0,
+        );
+        // Cache writes never also bill as fresh input.
+        close(long_hour.input_cost, 50_000.0 / 1e6 * 0.50);
+    }
+
+    /// Anything that cannot establish the bill is not settled exactly; the
+    /// caller falls back to the upper bound and marks the row estimated.
+    #[test]
+    fn haiku_incomplete_usage_is_not_settled_exactly() {
+        // Writes with no TTL split.
+        assert!(settle(&haiku_usage(10_000, 0, 0, 10_000, None)).is_none());
+        // Split larger than the writes, or reads+writes larger than the prompt.
+        assert!(settle(&haiku_usage(10_000, 0, 0, 100, Some(200))).is_none());
+        assert!(settle(&haiku_usage(100, 0, 90, 90, Some(0))).is_none());
+        // Missing counts.
+        assert!(settle(&Usage::default()).is_none());
+        assert!(settle(&Usage::new(Some(10), Some(1), None)).is_none());
+        // No writes needs no split.
+        assert!(settle(&haiku_usage(10, 1, 0, 0, None)).is_some());
+        // Other providers and models never settle through this path.
+        let u = haiku_usage(10, 1, 0, 0, None);
+        assert!(published_exact_settlement("openrouter", "claude-haiku-5-5", &u).is_none());
+        assert!(published_exact_settlement("anthropic", "claude-haiku-4-5", &u).is_none());
+    }
+
+    /// The reservation envelope still covers every exact settlement.
+    #[test]
+    fn haiku_exact_settlement_never_exceeds_the_reservation_envelope() {
+        let upper = published_pricing_upper_bound("anthropic", "claude-haiku-5-5").unwrap();
+        for usage in [
+            haiku_usage(99_999, 500, 10_000, 10_000, Some(10_000)),
+            haiku_usage(100_001, 500, 10_000, 90_000, Some(90_000)),
+        ] {
+            let exact = settle(&usage).unwrap().total_cost;
+            let ceiling = super::super::cost_breakdown(&usage, &upper)
+                .unwrap()
+                .total_cost;
+            assert!(exact <= ceiling + 1e-12, "{exact} > {ceiling}");
+        }
+    }
+
+    /// Every model the Anthropic provider offers is priced with the right
+    /// cache rates through the entry point the ledger uses. Iterates the
+    /// provider's own list, so a new model cannot ship unpriced. Haiku 5.5 is
+    /// deliberately NOT a flat price: it settles by tier and TTL through
+    /// `published_exact_settlement`.
+    #[test]
+    fn every_current_first_party_claude_model_is_priced() {
+        // (normalized name, input, output, cache_read)
+        let expected = [
+            ("claude-fable-5-2", 8.0, 40.0, 0.20),
+            ("claude-fable-5-1", 10.0, 50.0, 0.25),
+            ("claude-fable-5", 10.0, 50.0, 1.0),
+            ("claude-opus-5-5", 4.0, 20.0, 0.20),
+            ("claude-opus-5", 5.0, 25.0, 0.50),
+            ("claude-opus-4-8", 5.0, 25.0, 0.50),
+            ("claude-opus-4-7", 5.0, 25.0, 0.50),
+            ("claude-opus-4-6", 5.0, 25.0, 0.50),
+            ("claude-opus-4-5", 5.0, 25.0, 0.50),
+            ("claude-sonnet-5-5", 2.0, 10.0, 0.10),
+            ("claude-sonnet-5", 2.0, 10.0, 0.20),
+            ("claude-sonnet-4-6", 3.0, 15.0, 0.30),
+            ("claude-sonnet-4-5", 3.0, 15.0, 0.30),
+            ("claude-haiku-4-5", 1.0, 5.0, 0.10),
+        ];
+        for model in crate::providers::anthropic::ANTHROPIC_KNOWN_MODELS {
+            if is_haiku_55_name(model) {
+                assert!(
+                    super::super::maybe_get_pricing("anthropic", model).is_none(),
+                    "{model} must not carry a flat price"
+                );
+                assert!(published_pricing_upper_bound("anthropic", model).is_some());
+                assert!(settle(&haiku_usage(1_000, 100, 0, 0, None)).is_some());
+                continue;
+            }
+            let name = normalized_claude_name(model);
+            let (_, input, output, cache_read) = expected
+                .iter()
+                .find(|(m, ..)| *m == name)
+                .unwrap_or_else(|| panic!("{model} is offered but has no expected price"));
+            let p = super::super::maybe_get_pricing("anthropic", model)
+                .unwrap_or_else(|| panic!("{model} must be priced"));
+            assert_eq!(
+                (p.input, p.output, p.cache_read),
+                (Some(*input), Some(*output), Some(*cache_read)),
+                "{model}"
+            );
+            let write = p
+                .cache_write
+                .unwrap_or_else(|| panic!("{model} cache write"));
+            assert!((write - input * 1.25).abs() < 1e-9, "{model} write {write}");
+            let hour = anthropic_cache_write_1h_rate("anthropic", model)
+                .unwrap_or_else(|| panic!("{model} 1-hour write rate"));
+            assert!((hour - input * 2.0).abs() < 1e-9, "{model} 1h {hour}");
+        }
+        // Every first-party anthropic row in the bundled catalog has rates
+        // except Haiku 5.5, whose catalog row is for display only.
+        for m in registry().get_all_models_for_provider("anthropic") {
+            assert!(
+                m.cost.input.is_some() && m.cost.output.is_some(),
+                "{} is unpriced",
+                m.id
+            );
+        }
+    }
+
+    /// Haiku 5.5 under any spelling or route: direct Anthropic spellings settle
+    /// by tier; every other route stays unpriced (no flat low-tier price), so
+    /// it reserves and settles at an upper bound, marked estimated.
+    #[test]
+    fn haiku_spellings_never_settle_at_a_flat_low_tier_price() {
+        // 150K prompt, 2K output: $0.075 + $0.005 at the long tier.
+        let big = haiku_usage(150_000, 2_000, 0, 0, None);
+        for model in [
+            "claude-haiku-5-5",
+            "claude-haiku-5.5",
+            "claude-haiku-5-5-latest",
+            "claude-haiku-5-5-20261007",
+            "anthropic/claude-haiku-5-5",
+        ] {
+            assert!(
+                super::super::maybe_get_pricing("anthropic", model).is_none(),
+                "{model}"
+            );
+            assert!(
+                published_pricing_upper_bound("anthropic", model).is_some(),
+                "{model}"
+            );
+            let exact = published_exact_settlement("anthropic", model, &big).unwrap();
+            close(exact.total_cost, 0.080);
+        }
+        for provider in ["openrouter", "gcp_vertex_ai", "databricks", "aws_bedrock"] {
+            for model in [
+                "claude-haiku-5-5",
+                "anthropic/claude-haiku-5-5",
+                "claude-haiku-5-5@20261007",
+                "anthropic.claude-haiku-5-5",
+                "claude-haiku-5-5-latest",
+            ] {
+                assert!(
+                    super::super::maybe_get_pricing(provider, model).is_none(),
+                    "{provider}/{model} must stay unpriced"
+                );
+                assert!(
+                    published_pricing_upper_bound(provider, model).is_none(),
+                    "{provider}/{model}"
+                );
+                assert!(
+                    published_exact_settlement(provider, model, &big).is_none(),
+                    "{provider}/{model}"
+                );
+            }
+        }
+    }
+
+    /// A zero-token prompt is usage that never arrived, not a free call.
+    #[test]
+    fn haiku_zero_prompt_is_not_settled_exactly() {
+        let zero = Usage::new(Some(0), Some(50), None)
+            .with_cache_tokens(Some(0), Some(0))
+            .with_cache_write_1h(None);
+        assert!(settle(&zero).is_none());
+    }
+
+    #[test]
+    fn haiku_cache_savings_use_the_settled_tier() {
+        let usage = haiku_usage(60_000, 0, 50_000, 0, None);
+        close(
+            published_exact_cache_savings("anthropic", "claude-haiku-5-5", &usage).unwrap(),
+            50_000.0 / 1e6 * (0.10 - 0.01),
+        );
+        let long = haiku_usage(150_000, 0, 120_000, 0, None);
+        close(
+            published_exact_cache_savings("anthropic", "claude-haiku-5-5", &long).unwrap(),
+            120_000.0 / 1e6 * (0.50 - 0.05),
+        );
+    }
+
+    /// 1-hour writes bill at the published 1-hour rate on first-party models,
+    /// not the 5-minute rate. Opus 5.5: a 100K write is $0.50 for 5 minutes,
+    /// $0.80 for 1 hour. A write with no TTL split is billed at the 1-hour rate
+    /// and flagged estimated; a model missing from the table uses 1.6x the
+    /// 5-minute rate, also flagged.
+    #[test]
+    fn one_hour_writes_use_the_published_one_hour_rate_on_other_models() {
+        let opus = super::super::maybe_get_pricing("anthropic", "claude-opus-5-5").unwrap();
+        let hour = haiku_usage(100_000, 0, 0, 100_000, Some(100_000));
+        let five = haiku_usage(100_000, 0, 0, 100_000, Some(0));
+        let unknown = haiku_usage(100_000, 0, 0, 100_000, None);
+        let settle_with = |u: &Usage, provider: &str| {
+            exact_settlement(provider, "claude-opus-5-5", u, Some(&opus)).unwrap()
+        };
+        let cost = |u: &Usage, provider: &str| settle_with(u, provider).breakdown.total_cost;
+        close(cost(&hour, "anthropic"), 0.80);
+        assert!(!settle_with(&hour, "anthropic").estimated);
+        close(cost(&five, "anthropic"), 0.50);
+        assert!(!settle_with(&five, "anthropic").estimated);
+        // Unknown split: the pessimistic 1-hour rate, flagged.
+        close(cost(&unknown, "anthropic"), 0.80);
+        assert!(settle_with(&unknown, "anthropic").estimated);
+        // Only the first-party table is trusted for the 1-hour rate.
+        close(cost(&hour, "openrouter"), 0.50);
+        assert!(!settle_with(&hour, "openrouter").estimated);
+        let mixed = haiku_usage(100_000, 0, 0, 100_000, Some(40_000));
+        close(cost(&mixed, "anthropic"), 0.60 * 0.5 + 0.40 * 0.8);
+        // A first-party model with no table entry: 1.6x the 5-minute rate.
+        let future = Pricing {
+            input: Some(3.0),
+            output: Some(15.0),
+            cache_read: Some(0.3),
+            cache_write: Some(3.75),
+        };
+        let s = exact_settlement("anthropic", "claude-zz-future-9", &hour, Some(&future)).unwrap();
+        close(s.breakdown.cache_write_cost, 100_000.0 / 1e6 * 3.75 * 1.6);
+        assert!(s.estimated);
+        // Haiku 5.5 settles through its own tier path, not estimated.
+        let h = exact_settlement(
+            "anthropic",
+            "claude-haiku-5-5",
+            &haiku_usage(10_000, 0, 0, 10_000, Some(10_000)),
+            None,
+        )
+        .unwrap();
+        close(h.breakdown.cache_write_cost, 10_000.0 / 1e6 * 0.20);
+        assert!(!h.estimated);
+    }
+
+    #[test]
+    fn bedrock_prefixed_haiku_names_are_recognised() {
+        for model in [
+            "us.anthropic.claude-haiku-5-5",
+            "eu.anthropic.claude-haiku-5-5-v1:0",
+            "global.anthropic.claude-haiku-5-5-20261007-v1:0",
+            "anthropic.claude-haiku-5-5",
+            "claude-haiku-5-5@20261007",
+        ] {
+            assert!(is_haiku_55_name(model), "{model}");
+        }
+        assert!(row_is_haiku_55(
+            "amazon-bedrock/us.anthropic.claude-haiku-5.5"
+        ));
+        assert!(row_is_haiku_55("anthropic/claude-haiku-5.5"));
+        assert!(!row_is_haiku_55(
+            "amazon-bedrock/us.anthropic.claude-haiku-4.5"
+        ));
+        assert!(!is_haiku_55_name(
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+        ));
+    }
+
+    /// Unknown endpoints fail closed; a declared first-party wrapper still
+    /// prices as Anthropic.
+    #[test]
+    fn undeclared_custom_wrappers_get_no_haiku_route_bound() {
+        assert!(published_route_upper_bound("custom_never_declared", "claude-haiku-5-5").is_none());
+        let live = wrapper_json("anthropic", "https://api.anthropic.com", Some("anthropic"));
+        with_custom_provider_file("custom_anthropic_haiku55", &live, || {
+            let p = published_route_upper_bound("custom_anthropic_haiku55", "claude-haiku-5-5")
+                .expect("declared wrapper prices as Anthropic");
+            close(p.input.unwrap(), 0.50);
+        });
+    }
+
+    /// Every non-first-party Haiku 5.5 route is bounded at Haiku's own long
+    /// tier x1.1 (not the provider worst case), and a small turn stays well
+    /// under the default task cap.
+    #[test]
+    fn non_anthropic_haiku_routes_get_haikus_own_upper_bound() {
+        for (provider, model) in [
+            ("openrouter", "anthropic/claude-haiku-5-5"),
+            ("gcp_vertex_ai", "claude-haiku-5-5@20261007"),
+            ("aws_bedrock", "us.anthropic.claude-haiku-5-5"),
+            ("databricks", "claude-haiku-5-5"),
+        ] {
+            let p = published_route_upper_bound(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model}"));
+            close(p.input.unwrap(), 0.55);
+            close(p.output.unwrap(), 2.75);
+            close(p.cache_read.unwrap(), 0.055);
+            close(p.cache_write.unwrap(), 1.1);
+            // 200K window, 4K output: still far below the $3 default task gate.
+            let usage = haiku_usage(200_000, 4_096, 0, 0, Some(0));
+            let ceiling = super::super::cost_breakdown(&usage, &p).unwrap().total_cost;
+            assert!(ceiling < 3.0, "{provider}: ${ceiling}");
+        }
+        // Direct Anthropic keeps the first-party envelope; other models get none.
+        close(
+            published_route_upper_bound("anthropic", "claude-haiku-5-5")
+                .unwrap()
+                .input
+                .unwrap(),
+            0.50,
+        );
+        assert!(published_route_upper_bound("openrouter", "anthropic/claude-opus-5-5").is_none());
     }
 }

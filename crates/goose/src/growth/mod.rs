@@ -58,6 +58,8 @@ pub mod recommendation;
 pub mod spend;
 pub mod store;
 pub mod sweep;
+/// Serve the last answer at once and refresh it in the background.
+pub mod swr;
 /// What an action is measured on from the moment the owner starts it: the
 /// claim, its scope and its guardrails (phase 4).
 pub mod tracking;

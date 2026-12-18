@@ -125,19 +125,15 @@ export function consumeVoiceInterrupt(): boolean { return consumeCmd(INTERRUPT_K
 // The floating widget is a mirror like the popped-out chat orb: it reads the
 // live feed above and sends commands back. No engine, no second socket.
 const FLOAT_CHAT_KEY = 'permagent-float-chat';
-const FLOAT_PIN_KEY = 'permagent-float-pin';
-const FLOAT_UNPIN_KEY = 'permagent-float-unpin';
+const FLOAT_CLOSE_KEY = 'permagent-float-close';
 const FLOAT_READY_KEY = 'permagent-float-ready';
 
 /** Bring Permagent forward to the conversation (chat dock). */
 export function requestFloatChat(): void { requestCmd(FLOAT_CHAT_KEY); }
 export function consumeFloatChat(): boolean { return consumeCmd(FLOAT_CHAT_KEY); }
-/** Keep Henry visible on the desktop while voice is idle. */
-export function requestFloatPin(): void { requestCmd(FLOAT_PIN_KEY); }
-export function consumeFloatPin(): boolean { return consumeCmd(FLOAT_PIN_KEY); }
-/** Return Henry to voice-only visibility. */
-export function requestFloatUnpin(): void { requestCmd(FLOAT_UNPIN_KEY); }
-export function consumeFloatUnpin(): boolean { return consumeCmd(FLOAT_UNPIN_KEY); }
+/** The widget's own close button: ask the main window to hide Henry (the widget has no permission to hide itself). */
+export function requestFloatClose(): void { requestCmd(FLOAT_CLOSE_KEY); }
+export function consumeFloatClose(): boolean { return consumeCmd(FLOAT_CLOSE_KEY); }
 /** Child widget announces a usable body surface for the matching open attempt. */
 export function requestFloatReady(token: string): void {
   try { localStorage.setItem(FLOAT_READY_KEY, JSON.stringify({ token, at: Date.now() })); } catch { /* private mode */ }
@@ -152,6 +148,18 @@ export function consumeFloatReady(token: string): boolean {
     localStorage.removeItem(FLOAT_READY_KEY);
     return true;
   } catch { return false; }
+}
+
+/** Consume a fresh readiness announcement from ANY open attempt (a widget that reloaded asks to be revealed again). */
+export function consumeAnyFloatReady(): string | null {
+  try {
+    const raw = localStorage.getItem(FLOAT_READY_KEY);
+    if (!raw) return null;
+    const ready = JSON.parse(raw) as { token?: string; at?: number };
+    localStorage.removeItem(FLOAT_READY_KEY);
+    if (typeof ready.token !== 'string' || typeof ready.at !== 'number' || Date.now() - ready.at > CMD_FRESH_MS) return null;
+    return ready.token;
+  } catch { return null; }
 }
 
 /** Read any active microphone fault relayed by VoiceHost (`permagent-voice-verdict`)

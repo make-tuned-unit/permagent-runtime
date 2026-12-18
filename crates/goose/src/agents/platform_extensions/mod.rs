@@ -614,7 +614,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: desktop::EXTENSION_NAME,
                 display_name: "Desktop Control",
                 description:
-                    "Ground and act on native desktop apps through the macOS accessibility tree — check permission and flag state (desktop_status), list running apps (desktop_apps), snapshot an app's real UI elements as stable refs (desktop_tree), and press a control (desktop_click) or replace an editable field's text (desktop_type) by element ref. Pass window to scope desktop_tree",
+                    "Ground and act on native desktop apps through the macOS accessibility tree — check permission and flag state (desktop_status), list running apps (desktop_apps), snapshot an app's real UI elements as stable refs (desktop_tree), open or switch to an app by name (desktop_open_app), and press a control (desktop_click) or replace an editable field's text (desktop_type) by element ref. Pass window to scope desktop_tree",
                 default_enabled: false,
                 unprefixed_tools: true,
                 hidden: false,

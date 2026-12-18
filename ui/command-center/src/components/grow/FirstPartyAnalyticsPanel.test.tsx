@@ -61,6 +61,13 @@ describe('FirstPartyAnalyticsPanel - loading is not empty', () => {
     expect(onRefresh).toHaveBeenCalled();
   });
 
+  it('a failed request outranks "refreshing" on the same figures', async () => {
+    const live = { ...empty, enabled: true, receiving: true, pageviews: 12, eventsLast5m: 2, computedAt: '2026-12-16T13:05:00Z', refreshing: true } as unknown as FirstPartyStats;
+    await render(live, 'error');
+    expect(container.textContent).toContain('refresh failed');
+    expect(container.textContent).not.toContain('refreshing');
+  });
+
   it('reports no data only after a successful answer that says so', async () => {
     await render(empty, 'ready');
     expect(container.textContent).toContain(NONE);

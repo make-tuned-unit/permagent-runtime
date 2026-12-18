@@ -18,7 +18,7 @@
 
 use crate::model::ModelConfig;
 use crate::providers::canonical::published_prices::{
-    cache_write_reservation_factor, published_pricing_upper_bound,
+    cache_write_reservation_factor, one_hour_write_rate_or_fallback, published_route_upper_bound,
 };
 use crate::providers::canonical::{maybe_get_pricing, worst_case_pricing, Pricing};
 use crate::session::CostTier;
@@ -484,7 +484,7 @@ pub fn plan_reservation_bound_for_prompt(
     calculate_bound_for_prompt(
         model_config,
         max_physical_attempts,
-        reservation_pricing(provider, pricing),
+        reservation_pricing_for_model(provider, model, model_config, pricing),
         provenance,
         counted_prompt_tokens,
     )
@@ -495,7 +495,7 @@ pub(crate) fn resolve_pricing(
     provider: &str,
     model: &str,
 ) -> Result<(Pricing, PricingProvenance), ReservationBoundError> {
-    if let Some(pricing) = published_pricing_upper_bound(provider, model) {
+    if let Some(pricing) = published_route_upper_bound(provider, model) {
         return Ok((pricing, PricingProvenance::PublishedUpperBound));
     }
     if let Some(pricing) = maybe_get_pricing(provider, model) {
@@ -559,6 +559,29 @@ fn reservation_pricing(provider: &str, mut pricing: Pricing) -> Pricing {
     if pricing.cache_write.is_none() {
         if let Some(input) = pricing.input.filter(|rate| rate.is_finite() && *rate > 0.0) {
             pricing.cache_write = Some(input * cache_write_reservation_factor(provider));
+        }
+    }
+    pricing
+}
+
+/// [`reservation_pricing`] plus the first-party 1-hour cache-write rate: a
+/// direct-Anthropic call may write its cache with the 1-hour TTL, which bills
+/// above the 5-minute rate, so the hold must cover it (the published table,
+/// else 1.6x the 5-minute rate), but only when the 1-hour TTL is configured
+/// (`cache_ttl`); the default is 5 minutes. Other routes are unchanged.
+fn reservation_pricing_for_model(
+    provider: &str,
+    model: &str,
+    model_config: &ModelConfig,
+    pricing: Pricing,
+) -> Pricing {
+    let mut pricing = reservation_pricing(provider, pricing);
+    if !crate::providers::formats::anthropic::cache_ttl(model_config).is_extended() {
+        return pricing;
+    }
+    if let Some(w5) = pricing.cache_write.filter(|w| w.is_finite() && *w > 0.0) {
+        if let Some(w1) = one_hour_write_rate_or_fallback(provider, model, w5) {
+            pricing.cache_write = Some(w5.max(w1));
         }
     }
     pricing
@@ -835,6 +858,89 @@ mod tests {
         assert!(
             bound.amount_usd < 1.0,
             "a 'hi' turn must reserve well under the cap: {bound:?}"
+        );
+    }
+
+    /// Non-Anthropic routes to Haiku 5.5 reserve at Haiku's own price x1.1,
+    /// not the provider worst case ($30/$180 on OpenRouter), so an ordinary
+    /// turn stays under the $6 task cap.
+    #[test]
+    fn hi_on_non_anthropic_haiku_routes_reserves_under_the_task_cap() {
+        let cfg = ModelConfig {
+            model_name: "claude-haiku-5-5".to_string(),
+            context_limit: Some(1_000_000),
+            max_tokens: Some(4_096),
+            ..ModelConfig::default()
+        };
+        for (provider, model) in [
+            ("openrouter", "anthropic/claude-haiku-5-5"),
+            ("gcp_vertex_ai", "claude-haiku-5-5@20261007"),
+            ("aws_bedrock", "us.anthropic.claude-haiku-5-5"),
+            ("databricks", "claude-haiku-5-5"),
+        ] {
+            let (_, provenance) = resolve_pricing(provider, model).unwrap();
+            assert_eq!(
+                provenance,
+                PricingProvenance::PublishedUpperBound,
+                "{provider}"
+            );
+            let bound = plan_reservation_bound_for_prompt(
+                provider,
+                model,
+                CostTier::PaidApi,
+                &cfg,
+                DEFAULT_RESERVED_ATTEMPTS,
+                Some(55_310),
+            )
+            .unwrap()
+            .expect("a paid model needs a hold");
+            assert!(
+                bound.amount_usd < 1.0,
+                "{provider}: a small turn must reserve well under the cap: {bound:?}"
+            );
+        }
+    }
+
+    /// A direct-Anthropic hold covers 1-hour cache writes only when the
+    /// extended TTL is configured: the published 1-hour rate, else 1.6x the
+    /// 5-minute rate. The default TTL and other routes keep the 5-minute rate.
+    #[test]
+    fn direct_anthropic_reservation_covers_one_hour_writes_only_when_configured() {
+        let five_min = Pricing {
+            input: Some(4.0),
+            output: Some(20.0),
+            cache_read: Some(0.2),
+            cache_write: Some(5.0),
+        };
+        // The TTL comes from the request params, which win over the process
+        // env, so this test never touches shared env state.
+        let with_ttl = |ttl: &str| ModelConfig {
+            request_params: Some(std::collections::HashMap::from([(
+                "cache_ttl".to_string(),
+                serde_json::json!(ttl),
+            )])),
+            ..config(Some(100_000), Some(10_000))
+        };
+        let default_ttl = with_ttl("5m");
+        let cfg = with_ttl("1h");
+        assert_eq!(
+            reservation_pricing_for_model("anthropic", "claude-opus-5-5", &default_ttl, five_min)
+                .cache_write,
+            Some(5.0)
+        );
+        assert_eq!(
+            reservation_pricing_for_model("anthropic", "claude-opus-5-5", &cfg, five_min)
+                .cache_write,
+            Some(8.0)
+        );
+        let fallback =
+            reservation_pricing_for_model("anthropic", "claude-zz-future-9", &cfg, five_min)
+                .cache_write;
+        assert!((fallback.unwrap() - 8.0).abs() < 1e-9);
+        assert_eq!(
+            reservation_pricing_for_model("openrouter", "claude-opus-5-5", &cfg, five_min)
+                .cache_write,
+            Some(5.0)
         );
     }
 

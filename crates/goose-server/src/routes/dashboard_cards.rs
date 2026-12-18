@@ -1396,13 +1396,17 @@ async fn get_henry_status(State(state): State<Arc<AppState>>) -> Json<CardData> 
     let name = persona.first_name.clone();
     drop(persona);
 
-    let sessions = state
-        .session_manager()
-        .list_session_activity_summaries()
-        .await
-        .unwrap_or_default();
     let now = chrono::Utc::now();
     let two_min_ago = now - chrono::Duration::seconds(120);
+    let today_midnight = now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc();
+    // Both figures below (active now, created today) fall inside this window,
+    // so the indexed query suffices; it reaches back past midnight so a
+    // session touched just before it still counts as active.
+    let sessions = state
+        .session_manager()
+        .list_session_activity_since(two_min_ago.min(today_midnight), false)
+        .await
+        .unwrap_or_default();
     let active_count = sessions
         .iter()
         .filter(|s| {
@@ -1414,7 +1418,6 @@ async fn get_henry_status(State(state): State<Arc<AppState>>) -> Json<CardData> 
                 )
         })
         .count();
-    let today_midnight = now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc();
     let sessions_today = sessions
         .iter()
         .filter(|s| s.created_at >= today_midnight)
@@ -1807,12 +1810,12 @@ async fn get_week_headline(State(state): State<Arc<AppState>>) -> Json<CardData>
             "Week headline is unavailable — the runtime database isn't reachable",
         ));
     };
+    let since = chrono::Utc::now() - chrono::Duration::days(7);
     let sessions = state
         .session_manager()
-        .list_session_activity_summaries()
+        .list_session_activity_since(since, false)
         .await
         .unwrap_or_default();
-    let since = chrono::Utc::now() - chrono::Duration::days(7);
     let sessions_this_week = sessions.iter().filter(|s| s.created_at >= since).count();
     if sessions_this_week == 0 {
         return Json(CardData::note(
@@ -1839,14 +1842,14 @@ async fn get_week_headline(State(state): State<Arc<AppState>>) -> Json<CardData>
 }
 
 async fn get_week_small_multiples(State(state): State<Arc<AppState>>) -> Json<CardData> {
-    let sessions = state
-        .session_manager()
-        .list_session_activity_summaries()
-        .await
-        .unwrap_or_default();
     let now = chrono::Utc::now();
     let this_week_start = now - chrono::Duration::days(7);
     let last_week_start = now - chrono::Duration::days(14);
+    let sessions = state
+        .session_manager()
+        .list_session_activity_since(last_week_start, false)
+        .await
+        .unwrap_or_default();
     let this_week = sessions
         .iter()
         .filter(|s| s.created_at >= this_week_start)

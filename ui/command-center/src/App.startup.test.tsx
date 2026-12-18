@@ -70,6 +70,7 @@ vi.mock('./components/workspaces/WorkspaceSaveErrorChip', () => ({ WorkspaceSave
 vi.mock('./components/chat/ChatLauncher', () => ({ ChatLauncher: () => null }));
 vi.mock('./components/chat/ChatDock', () => ({ ChatDock: () => null }));
 vi.mock('./components/voice/VoiceHost', () => ({ VoiceHost: () => null }));
+vi.mock('./components/voice/FloatHenryHost', () => ({ FloatHenryHost: () => null }));
 vi.mock('./components/voice/VoiceConfirmCard', () => ({ VoiceConfirmCard: () => null }));
 vi.mock('./components/goals/GoalDetailModal', () => ({ GoalDetailModalHost: () => null }));
 vi.mock('./components/projects/PersonDetailModal', () => ({ PersonDetailModalHost: () => null }));
