@@ -7660,6 +7660,9 @@ impl Agent {
     /// and any transient-failover record is cleared. If the owner saved a
     /// different model meanwhile, theirs stands. An unreadable session counts
     /// as "nothing saved meanwhile". In memory only.
+    // Known gaps, left for a follow-up: the saved-model check and the switch
+    // back are not under one lock, and the borrow flag is set slightly before
+    // the snapshot is stored.
     pub async fn end_voice_borrow(&self, session_id: &str, original: Option<Arc<dyn Provider>>) {
         self.voice_borrow_active
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -8166,6 +8169,9 @@ impl Agent {
                     "chat was saved on the voice model; keeping the default chat model"
                 );
                 self.update_provider(live, &session.id).await?;
+                // true: the saved session changed, so a caller such as
+                // /agent/resume re-reads it and shows the healed model.
+                return Ok(true);
             }
             return Ok(false);
         }

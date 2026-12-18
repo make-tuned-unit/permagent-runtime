@@ -447,6 +447,11 @@ pub fn saved_on_voice_model(
         && saved_model == Some(voice_model)
 }
 
+/// Write the stamp now if it does not exist yet (called at daemon startup).
+pub fn record_voice_heal_stamp() {
+    voice_heal_stamp();
+}
+
 /// This build's first-start stamp: read, or written now the first time.
 fn voice_heal_stamp() -> i64 {
     let config = crate::config::Config::global();
@@ -1017,6 +1022,38 @@ mod voice_heal_tests {
         let first = super::voice_heal_stamp();
         assert_ne!(first, i64::MIN, "the stamp must be recorded");
         assert_eq!(super::voice_heal_stamp(), first);
+    }
+
+    /// The daemon records the stamp at startup, before any restore.
+    #[test]
+    fn the_daemon_records_the_stamp_at_startup_before_any_restore() {
+        super::record_voice_heal_stamp();
+        let config = crate::config::Config::global();
+        assert!(config.get_param::<i64>(super::VOICE_HEAL_STAMP_KEY).is_ok());
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let startup = squash(include_str!("../../../goose-server/src/commands/agent.rs"));
+        let stamp = startup
+            .find("permagent::execution::manager::record_voice_heal_stamp();")
+            .unwrap();
+        let state = startup.find("state::AppState::new(settings.tls)").unwrap();
+        assert!(stamp < state);
+    }
+
+    /// The heal reports a change, and /agent/resume re-reads the session when
+    /// the restore reports one, so its response carries the healed model.
+    #[test]
+    fn a_healed_resume_reports_a_change_and_the_route_refetches() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let agent = squash(include_str!("../agents/agent.rs"));
+        let from = agent
+            .find("pubasyncfnrestore_provider_from_session(")
+            .unwrap();
+        let body = &agent[from..from + 900];
+        assert!(body.contains("self.update_provider(live,&session.id).await?;return Ok(true);"));
+        let route = squash(include_str!("../../../goose-server/src/routes/agent.rs"));
+        assert!(route.contains(
+            "letsession=ifprovider_changed{state.session_manager().get_session(&payload.session_id,true)"
+        ));
     }
 
     /// Every caller (agent build, /agent/resume, restart) heals through
