@@ -1844,6 +1844,7 @@ mod tests {
         assert!(tool_allowed_for_session(sid, "shell"));
         begin(sid, VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone")));
         assert!(tool_allowed_for_session(sid, "shell"));
+        end(sid);
         begin(
             sid,
             VoiceOrigin::resolve(Some("watch_voice"), Some("iPhone Watch")).with_voice_only(),

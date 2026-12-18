@@ -30,6 +30,7 @@ pub struct StreamTokenStore {
 
 impl StreamTokenStore {
     /// Insert a token whose minter is unknown (treated as not master-minted).
+    #[cfg(test)]
     pub fn insert(&self, token: String, expires_at: Instant) {
         self.insert_minted(token, expires_at, false);
     }
