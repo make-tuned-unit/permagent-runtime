@@ -405,7 +405,8 @@ fn source_group(
     4
 }
 
-/// Visitor-controlled text made safe to print: no control characters, bounded.
+/// Visitor-controlled text made safe to print: no control, line-break, or bidi
+/// override characters, and bounded in length.
 fn clean(s: &str, max: usize) -> String {
     let mut out = String::new();
     for c in s.chars() {
@@ -413,7 +414,12 @@ fn clean(s: &str, max: usize) -> String {
             out.push('~');
             break;
         }
-        out.push(if c.is_control() { ' ' } else { c });
+        let unsafe_char = c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            );
+        out.push(if unsafe_char { ' ' } else { c });
     }
     out.trim().to_string()
 }
@@ -742,11 +748,13 @@ async fn count_between(
     q.fetch_one(pool).await.ok()
 }
 
-/// Newest stored human event, normalized across RFC 3339 offsets and legacy
-/// space-separated timestamps while staying on the covering index.
+/// Newest stored human event, normalized across RFC 3339 offsets, fractional
+/// seconds, and legacy space-separated timestamps while staying on the covering
+/// index. Falls back to an unbounded covering-index scan if a corrupt
+/// `created_at` string poisons the lexicographic `MAX(created_at)` bound.
 async fn newest_event(pool: &Pool<Sqlite>, project_id: &str) -> Option<DateTime<Utc>> {
-    let raw: Option<String> = sqlx::query_scalar(
-        "SELECT MAX(datetime(created_at)) FROM analytics_events \
+    let bounded: Option<String> = sqlx::query_scalar(
+        "SELECT MAX(strftime('%Y-%m-%dT%H:%M:%fZ', created_at)) FROM analytics_events \
          WHERE project_id = ?1 AND is_bot = 0 \
            AND created_at >= date(substr((SELECT MAX(created_at) FROM analytics_events \
                WHERE project_id = ?1 AND is_bot = 0), 1, 10), '-2 days')",
@@ -756,7 +764,19 @@ async fn newest_event(pool: &Pool<Sqlite>, project_id: &str) -> Option<DateTime<
     .await
     .ok()
     .flatten();
-    parse_event_time(&raw?)
+    if let Some(parsed) = bounded.as_deref().and_then(parse_event_time) {
+        return Some(parsed);
+    }
+    let fallback: Option<String> = sqlx::query_scalar(
+        "SELECT MAX(strftime('%Y-%m-%dT%H:%M:%fZ', created_at)) FROM analytics_events \
+         WHERE project_id = ?1 AND is_bot = 0",
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .ok()
+    .flatten();
+    parse_event_time(&fallback?)
 }
 
 /// The event names actually present, for a metric that matched nothing.
@@ -899,8 +919,9 @@ fn movers_for(map: &HashMap<String, Vec<u32>>, keep: usize) -> Vec<Mover> {
 }
 
 /// Wait for an owned analytics read permit and run `compute` under one shared
-/// deadline, holding the permit until the spawned task has completely exited
-/// (including unwinding after a timeout abort) — matching Grow's SingleFlight.
+/// deadline. The permit is shared via `Arc` with `compute` so callers can also
+/// move a clone into `spawn_blocking` work; the permit cannot return to the
+/// semaphore until both the spawned async task and any blocking thread exit.
 async fn run_with_permit<T, F, Fut>(
     permits: Arc<tokio::sync::Semaphore>,
     limit: Duration,
@@ -908,22 +929,23 @@ async fn run_with_permit<T, F, Fut>(
 ) -> Result<T, String>
 where
     T: Send + 'static,
-    F: FnOnce() -> Fut + Send + 'static,
+    F: FnOnce(Arc<tokio::sync::OwnedSemaphorePermit>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
 {
     const BUSY: &str = "The analytics store was too busy to answer; try again shortly.";
     let deadline = tokio::time::Instant::now() + limit;
     let permit = match tokio::time::timeout_at(deadline, permits.acquire_owned()).await {
-        Ok(Ok(permit)) => permit,
+        Ok(Ok(permit)) => Arc::new(permit),
         _ => return Err(BUSY.into()),
     };
-    let work = tokio::spawn(compute());
+    let work_permit = Arc::clone(&permit);
+    let work = tokio::spawn(compute(work_permit));
     let abort = work.abort_handle();
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let joined = work.await;
-        // Release the permit only after the spawned task has exited so a new
-        // read cannot overlap a statement or blocking work still unwinding.
+        // Drop the outer clone only after `work` has exited; any clone moved
+        // into `spawn_blocking` keeps the permit alive until that thread exits.
         drop(permit);
         let _ = done_tx.send(joined);
     });
@@ -954,7 +976,7 @@ pub async fn explain_change(
     let report = run_with_permit(
         Arc::clone(analytics_read_permits()),
         crate::app_views::ANALYTICS_READ_LIMIT,
-        move || build_report(pool, project, metric, freshness, now, tz),
+        move |permit| build_report(pool, project, metric, freshness, now, tz, permit),
     )
     .await?;
     Ok(render(&report))
@@ -967,16 +989,18 @@ async fn build_report(
     freshness: Freshness,
     now: DateTime<Utc>,
     tz: FixedOffset,
+    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Report, String> {
     let newest = newest_event(&pool, &project.id).await;
     let lag = drain_lag(&project);
     let drained = last_drain_at(&project);
     // The horizon: everything up to here is stored. The newest stored event is
-    // always safe. The last pull's time counts only when the relay's newest id
-    // equals our cursor (a pull that stopped at a page cap stamps its time too).
+    // always safe (clamped to `now`). The last pull's time counts only when the
+    // relay's newest id equals our cursor (a pull that stopped at a page cap
+    // stamps its time too).
     let horizon = match (lag, drained, newest) {
         (Some(0), Some(d), n) => Some(n.map_or(d, |n| n.max(d)).min(now)),
-        (_, _, n) => n,
+        (_, _, n) => n.map(|t| t.min(now)),
     };
     let mut report = Report {
         project_name: project.name.clone(),
@@ -1016,9 +1040,13 @@ async fn build_report(
     let rows = fetch_rows(&pool, &project.id, &metric, table_lo, table_hi).await?;
     let distinct = metric == Metric::Visitors;
     let own = own_host(&project);
-    let agg = tokio::task::spawn_blocking(move || aggregate(rows, first_table, tz, distinct, own))
-        .await
-        .map_err(|e| e.to_string())?;
+    let blocking_permit = Arc::clone(&permit);
+    let agg = tokio::task::spawn_blocking(move || {
+        let _hold = blocking_permit;
+        aggregate(rows, first_table, tz, distinct, own)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     // Older history grouped by local day in SQLite (`date(created_at, ?tz)`).
     // Distinct visitors cannot be summed across days without scanning rows, so
@@ -1059,9 +1087,9 @@ async fn build_report(
     } else {
         (Call::TooLittle, None)
     };
-    if daily.iter().filter(|v| **v > 0).count() >= 56 {
+    let n = series.len();
+    if n >= 56 && daily[n - 56..n].iter().filter(|v| **v > 0).count() >= 56 {
         let tail = |r: std::ops::Range<usize>| series[r].iter().sum::<f64>() as u64;
-        let n = series.len();
         report.month = Some((tail(n - 56..n - 28), tail(n - 28..n)));
     }
     report.movers = [
@@ -1251,6 +1279,9 @@ fn render_with(r: &Report, top: usize, with_country: bool, with_pages: bool) -> 
     }
     if r.days.is_empty() {
         out.push_str(&format!("As of {}; {}.", local(r.as_of), freshness_text(r)));
+        if let Some(err) = &r.last_error {
+            out.push_str(&format!(" Last pull failed: {err}."));
+        }
         if !r.caveats.is_empty() {
             out.push_str(&format!("\nCaveats: {}.", r.caveats.join("; ")));
         }
@@ -2308,7 +2339,16 @@ mod tests {
     async fn volatile_large_unflagged_change_renders_not_a_clear_change_end_to_end() {
         let pool = test_pool().await;
         let now = at("2026-12-17", "14:00:00");
-        let p = make_project(&pool, "Volatile", "volatile", Some(now), Some(0), None).await;
+        let p = project(
+            &pool,
+            "Volatile",
+            Some(Meta {
+                last_drain: Some(now),
+                ids: Some((0, 0)),
+                error: None,
+            }),
+        )
+        .await;
         // Ten weeks of volatile +-30% weekly totals, ending on a -27% week.
         let weeks = [105, 140, 84, 133, 70, 140, 77, 133, 105, 77];
         let mut tx = pool.begin().await.unwrap();
@@ -2349,20 +2389,23 @@ mod tests {
     #[tokio::test]
     async fn non_utc_offsets_and_space_timestamps_agree_across_daily_today_and_newest() {
         let pool = test_pool().await;
-        let p = make_project(&pool, "Zones", "zones", None, None, None).await;
+        let p = project(&pool, "Zones", None).await;
         let tz = FixedOffset::west_opt(4 * 3600).unwrap();
-        // Mix of Z, +02:00, -04:00, and legacy space-separated naive UTC:
-        // - 2026-12-16T01:30:00Z        => 2026-12-15 21:30 local
-        // - 2026-12-15T22:30:00-04:00   => 2026-12-15 22:30 local (2026-12-16 02:30Z)
-        // - 2026-12-15 22:30:00         => 2026-12-15 18:30 local (2026-12-15 22:30Z)
-        // - 2026-12-17T10:00:00+02:00   => 2026-12-17 04:00 local (08:00Z)
-        // - 2026-12-17T09:00:00Z        => 2026-12-17 05:00 local (09:00Z — true newest)
+        // Mix of Z, +14:00, -12:00, -04:00, fractional seconds, legacy
+        // space-separated naive UTC, AND a corrupt string sorting above '2':
+        // - 2026-12-16T01:30:00Z          => 2026-12-15 21:30 local
+        // - 2026-12-15T22:30:00-04:00     => 2026-12-15 22:30 local (12-16 02:30Z)
+        // - 2026-12-15 22:30:00.250       => 2026-12-15 18:30 local (12-15 22:30Z)
+        // - 2026-12-17T22:00:00+14:00     => 2026-12-17 04:00 local (12-17 08:00Z)
+        // - 2026-12-16T21:00:00.750-12:00 => 2026-12-17 05:00 local (12-17 09:00:00.750Z — true newest)
+        // - not-a-timestamp               => corrupt; must not poison newest_event or crash day_counts
         for (i, ts) in [
             "2026-12-16T01:30:00Z",
             "2026-12-15T22:30:00-04:00",
-            "2026-12-15 22:30:00",
-            "2026-12-17T10:00:00+02:00",
-            "2026-12-17T09:00:00Z",
+            "2026-12-15 22:30:00.250",
+            "2026-12-17T22:00:00+14:00",
+            "2026-12-16T21:00:00.750-12:00",
+            "not-a-timestamp",
         ]
         .iter()
         .enumerate()
@@ -2381,8 +2424,12 @@ mod tests {
         }
         assert_eq!(
             newest_event(&pool, &p.id).await,
-            Some(at("2026-12-17", "09:00:00")),
-            "09:00Z outranks 10:00+02:00 (08:00Z)"
+            Some(
+                DateTime::parse_from_rfc3339("2026-12-17T09:00:00.750Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            ),
+            "true newest survives +14/-12 offsets, fractional seconds, and a corrupt row"
         );
         let lo = local_midnight_utc(date("2026-12-15"), tz);
         let hi = local_midnight_utc(date("2026-12-18"), tz);
@@ -2401,25 +2448,35 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(counts, vec![3, 0, 2]);
+        let rows = fetch_rows(&pool, &p.id, &Metric::Pageviews, lo, hi)
+            .await
+            .unwrap();
+        let agg = aggregate(rows, date("2026-12-15"), tz, false, None);
+        assert_eq!(&agg.total[..3], counts.as_slice());
         let between = count_between(
             &pool,
             &p.id,
             &Metric::Pageviews,
             at("2026-12-17", "08:00:00"),
-            at("2026-12-17", "09:00:00"),
+            DateTime::parse_from_rfc3339("2026-12-17T09:00:00.750Z")
+                .unwrap()
+                .with_timezone(&Utc),
         )
         .await;
         assert_eq!(between, Some(2));
     }
 
     #[tokio::test]
-    async fn run_with_permit_waits_times_out_and_holds_permit_until_aborted_task_exits() {
+    async fn run_with_permit_waits_times_out_and_holds_permit_until_blocking_work_exits() {
         let permits = Arc::new(tokio::sync::Semaphore::new(1));
         let held = Arc::clone(&permits).acquire_owned().await.unwrap();
         // Waiting succeeds once the permit is released within the budget.
         let p2 = Arc::clone(&permits);
         let waiter = tokio::spawn(async move {
-            run_with_permit(p2, Duration::from_secs(2), || async { Ok::<_, String>(42) }).await
+            run_with_permit(p2, Duration::from_secs(2), |_permit| async {
+                Ok::<_, String>(42)
+            })
+            .await
         });
         tokio::time::sleep(Duration::from_millis(25)).await;
         drop(held);
@@ -2427,27 +2484,51 @@ mod tests {
 
         // Waiting times out cleanly when permits remain held.
         let held2 = Arc::clone(&permits).acquire_owned().await.unwrap();
-        let err = run_with_permit(Arc::clone(&permits), Duration::from_millis(40), || async {
-            Ok::<_, String>(1)
-        })
+        let err = run_with_permit(
+            Arc::clone(&permits),
+            Duration::from_millis(40),
+            |_permit| async { Ok::<_, String>(1) },
+        )
         .await
         .unwrap_err();
         assert!(err.contains("too busy"), "{err}");
         drop(held2);
 
-        // On timeout during work, the permit stays held until the aborted task unwinds.
-        let err = run_with_permit(Arc::clone(&permits), Duration::from_millis(30), || async {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            Ok::<_, String>(1)
-        })
+        // On timeout while inside `spawn_blocking`, the permit stays held until
+        // the blocking thread finishes (not released early on async abort).
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let err = run_with_permit(
+            Arc::clone(&permits),
+            Duration::from_millis(50),
+            move |permit| async move {
+                let blocking_permit = Arc::clone(&permit);
+                tokio::task::spawn_blocking(move || {
+                    let _hold = blocking_permit;
+                    let _ = started_tx.send(());
+                    let _ = release_rx.recv();
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                Ok::<_, String>(1)
+            },
+        )
         .await
         .unwrap_err();
         assert!(err.contains("too busy"), "{err}");
-        // Once the aborted task finishes unwinding, the permit returns to the pool.
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        // Give the aborted async wrapper a moment to run: permit must STILL be held.
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(permits.available_permits(), 0);
+        // Unblock the blocking thread: now the permit returns.
+        let _ = release_tx.send(());
         let regained =
             tokio::time::timeout(Duration::from_secs(1), Arc::clone(&permits).acquire_owned())
                 .await;
-        assert!(regained.is_ok(), "permit must return after abort unwind");
+        assert!(
+            regained.is_ok(),
+            "permit must return once blocking work exits"
+        );
     }
 
     #[test]

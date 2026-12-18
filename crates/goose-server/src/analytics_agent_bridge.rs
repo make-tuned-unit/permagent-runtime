@@ -3,7 +3,7 @@
 //! The tool lives in the goose crate, which cannot call this crate. The one
 //! thing it needs from the daemon is "pull this project's analytics now", which
 //! is exactly what the Grow panel's Refresh does. All pacing (stale after 15
-//! minutes, once per five minutes per project, a bounded wait) is decided on
+//! minutes, once per 15 minutes per project, a bounded wait) is decided on
 //! the goose side; this only performs the pull.
 
 use permagent::analytics_explain::AnalyticsDrainService;
