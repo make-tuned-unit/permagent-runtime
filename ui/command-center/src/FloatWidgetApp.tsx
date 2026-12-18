@@ -253,7 +253,7 @@ export default function FloatWidgetApp() {
           <button type="button" className="float-btn float-voice" data-ring={ring} data-live={state === 'recording' || state === 'playing' ? 'true' : 'false'} title={voiceTitle} aria-label={voiceLabel} onClick={voiceActive ? requestVoiceEnd : requestVoiceStart}>
             {voiceActive ? <FiMicOff aria-hidden="true" size={20} /> : <FiMic aria-hidden="true" size={20} />}
           </button>
-          <span className="float-sep" aria-hidden style={{ marginLeft: 8, marginRight: 4 }} />
+          <span className="float-sep" aria-hidden style={{ marginLeft: space.md, marginRight: space.xs }} />
           <button type="button" className="float-btn" aria-label="Close the floating avatar" title="Close" onClick={requestFloatClose}>
             <FiX aria-hidden="true" size={18} />
           </button>

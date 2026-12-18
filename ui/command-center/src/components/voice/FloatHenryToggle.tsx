@@ -30,7 +30,7 @@ export function FloatHenryToggle({ variant = 'labelled', className, style }: { v
     return (
       <Tooltip content={tip}>
         <Button
-          size="legacy"
+          size="large"
           colors={colors}
           className={className}
           aria-label={label}

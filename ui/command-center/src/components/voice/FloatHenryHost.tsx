@@ -36,7 +36,7 @@ async function revealWidget(win?: { setIgnoreCursorEvents: (v: boolean) => Promi
   for (let attempt = 0; attempt < 2; attempt++) {
     try { await target?.setIgnoreCursorEvents(false); failure = undefined; break; } catch (error) {
       failure = error;
-      console.warn('Henry float: could not make the window clickable', error);
+      console.warn('Floating avatar: could not make the window clickable', error);
     }
   }
   if (failure) throw failure;
@@ -47,7 +47,8 @@ async function revealWidget(win?: { setIgnoreCursorEvents: (v: boolean) => Promi
 /** A failed open simply stays closed: un-press the control and tell the owner. */
 function failOpen(): void {
   setFloatOpen(false);
-  toast('Henry could not open on your desktop', 'Try the desktop button again in a moment.', undefined, { tone: 'danger', force: true });
+  const name = useCommandCenter.getState().agentName?.trim() || 'The assistant';
+  toast(`${name} could not open on your desktop`, 'Try the desktop button again in a moment.', undefined, { tone: 'danger', force: true });
 }
 
 async function openWidget(stillWanted: () => boolean): Promise<void> {

@@ -1192,7 +1192,7 @@ pub fn authorize_execution(
     let name = app_name.unwrap_or("that app");
     if tool == "desktop_type" && blocks_voice_typing(bundle, app_name) {
         return Err(format!(
-            "voice_typing_refused: Henry never types into {name} from voice; it would run what is typed. Nothing was typed."
+            "voice_typing_refused: Voice never types into {name}; it would run what is typed. Nothing was typed."
         ));
     }
     let not_approved = || {
@@ -1442,7 +1442,7 @@ pub fn gate_tool_call_for(
             .unwrap_or((None, None));
         if blocks_voice_typing(bundle, name) {
             return VoiceGate::Refused(format!(
-                "Henry never types into {} from voice, because what is typed there runs as a command. Say you will leave that to the owner at the keyboard.",
+                "Voice never types into {}, because what is typed there runs as a command. Say you will leave that to the owner at the keyboard.",
                 name.unwrap_or("that app")
             ));
         }
@@ -1454,7 +1454,7 @@ pub fn gate_tool_call_for(
             .map_or(0, |t| t.chars().count());
         if len > MAX_TYPED_CHARS {
             return VoiceGate::Refused(format!(
-                "That is {len} characters; from voice Henry types at most {MAX_TYPED_CHARS} at a time. Split it up or leave it to the owner."
+                "That is {len} characters; from voice you can type at most {MAX_TYPED_CHARS} at a time. Split it up or leave it to the owner."
             ));
         }
     }
@@ -1707,7 +1707,7 @@ pub fn card_summary(
             })
             .unwrap_or_else(|| "the internet".to_string());
         return format!(
-            "Let Henry contact {} from voice? Private data was read in this conversation.",
+            "Allow contacting {} from voice? Private data was read in this conversation.",
             flat(&host, 80)
         );
     }
@@ -1734,7 +1734,7 @@ pub fn card_summary(
             .map(|a| flat(a, 40))
             .unwrap_or_else(|| "that app".to_string());
         summary.push_str(&format!(
-            " Also lets Henry keep {verb} in {app} until he finishes this request."
+            " Also allows further {verb} in {app} until this request finishes."
         ));
     }
     summary
@@ -2411,7 +2411,7 @@ mod tests {
         let req = confirm(sid, "desktop_click", &click, &t);
         assert!(
             req.summary
-                .contains("Also lets Henry keep clicking in Notes until he finishes this request."),
+                .contains("Also allows further clicking in Notes until this request finishes."),
             "{}",
             req.summary
         );
@@ -2506,7 +2506,7 @@ mod tests {
             let t = target(name, bundle, "press \"Run\"");
             let req = confirm(sid, "desktop_click", &click, &t);
             assert!(
-                !req.summary.contains("Also lets"),
+                !req.summary.contains("Also allows"),
                 "{name}: {}",
                 req.summary
             );
@@ -2813,7 +2813,7 @@ mod tests {
         );
         t.consequential = true;
         let req = confirm(sid, "desktop_click", &click, &t);
-        assert!(!req.summary.contains("Also lets"), "{}", req.summary);
+        assert!(!req.summary.contains("Also allows"), "{}", req.summary);
         assert!(approve_confirmation(sid, &req.confirm_id));
         assert!(asks(sid, "desktop_click", &click, Some(&t)));
         end(sid);
