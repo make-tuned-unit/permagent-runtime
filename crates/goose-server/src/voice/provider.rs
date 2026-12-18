@@ -64,10 +64,6 @@ impl PronunciationLexicon {
             .map(String::as_str)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// Largest key word-count, for greedy longest-phrase matching.
     pub fn max_phrase_words(&self) -> usize {
         self.entries
