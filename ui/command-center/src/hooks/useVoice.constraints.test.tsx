@@ -15,6 +15,7 @@ import {
   useVoice,
 } from './useVoice';
 import { FloatHenryHost } from '../components/voice/FloatHenryHost';
+import { setFloatActive } from '../lib/floatHenryState';
 import { requestFloatChat } from '../lib/voiceHandoff';
 import { useCommandCenter } from '../lib/store';
 
@@ -254,12 +255,14 @@ describe('failed hands-free activation and floating Henry chat entry', () => {
       openChatDock,
     } as never);
     try {
+      setFloatActive(true);
       act(() => { root.render(<FloatHenryHost />); });
       requestFloatChat();
       await act(async () => { vi.advanceTimersByTime(350); });
       expect(openChatDock).toHaveBeenCalledTimes(1);
       return exitVoice;
     } finally {
+      setFloatActive(false);
       useCommandCenter.setState({ voiceConversation: null, openChatDock: prevOpenChatDock } as never);
     }
   }

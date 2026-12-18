@@ -23,22 +23,6 @@ fn approval_value_is_yes(v: Option<&str>) -> bool {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::approval_value_is_yes;
-
-    #[test]
-    fn install_requires_an_explicit_yes() {
-        assert!(!approval_value_is_yes(None));
-        assert!(!approval_value_is_yes(Some("")));
-        assert!(!approval_value_is_yes(Some("0")));
-        assert!(!approval_value_is_yes(Some("maybe")));
-        for yes in ["1", "true", "TRUE", " yes "] {
-            assert!(approval_value_is_yes(Some(yes)), "{yes}");
-        }
-    }
-}
-
 pub fn is_peekaboo_installed() -> bool {
     std::process::Command::new("which")
         .arg("peekaboo")
@@ -114,5 +98,21 @@ pub fn auto_install_peekaboo() -> Result<(), String> {
                 format!("\n{}", stdout.trim())
             }
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::approval_value_is_yes;
+
+    #[test]
+    fn install_requires_an_explicit_yes() {
+        assert!(!approval_value_is_yes(None));
+        assert!(!approval_value_is_yes(Some("")));
+        assert!(!approval_value_is_yes(Some("0")));
+        assert!(!approval_value_is_yes(Some("maybe")));
+        for yes in ["1", "true", "TRUE", " yes "] {
+            assert!(approval_value_is_yes(Some(yes)), "{yes}");
+        }
     }
 }

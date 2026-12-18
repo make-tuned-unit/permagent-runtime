@@ -427,12 +427,22 @@ describe('FloatHenryHost', () => {
 
   it('never reveals a click-through window: two failures stay closed and tell the owner', async () => {
     ignoreFailures = 2;
+    useCommandCenter.setState({ agentName: 'Aria' } as never);
     await mount();
     act(() => setFloatOpen(true)); await settle(800);
     expect(calls).not.toContain('emit:henry-float-enter');
     expect(getFloatOpen()).toBe(false);
     expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith('Aria could not open on your desktop', expect.any(String), undefined, expect.objectContaining({ tone: 'danger', force: true }));
     expect(isFloatActive()).toBe(false);
+  });
+
+  it('falls back to a neutral label in the failed-open toast when agentName is blank', async () => {
+    ignoreFailures = 2;
+    useCommandCenter.setState({ agentName: '   ' } as never);
+    await mount();
+    act(() => setFloatOpen(true)); await settle(800);
+    expect(toast).toHaveBeenCalledWith('The assistant could not open on your desktop', expect.any(String), undefined, expect.objectContaining({ tone: 'danger', force: true }));
   });
 
   it('answers a reloaded widget through the queue and never reveals after a close', async () => {

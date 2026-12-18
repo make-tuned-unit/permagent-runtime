@@ -827,7 +827,7 @@ pub fn voice_target(
             Some(VoiceTarget {
                 app_name: Some(cap_chars(app, DESCRIBE_LABEL_MAX)),
                 card_summary: Some(format!(
-                    "Let Henry read what's on screen in {}?",
+                    "Allow reading what's on screen in {}?",
                     cap_chars(app, DESCRIBE_LABEL_MAX)
                 )),
                 ..Default::default()
