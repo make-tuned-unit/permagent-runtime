@@ -475,6 +475,7 @@ pub fn preserve_real_toolchain_homes() {
 #[ctor::ctor(unsafe)]
 fn pin_config_for_this_crates_tests() {
     pin_config_to_temp_root_for_tests();
+    crate::session::session_manager::pin_spectral_db_path_for_tests();
 }
 
 impl Default for Config {
