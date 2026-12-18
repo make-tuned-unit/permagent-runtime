@@ -262,36 +262,43 @@ mod tests {
     }
 
     /// Round-trip through the real config layer, not just the pure resolver: the
-    /// keys the Settings UI writes are the keys the voice path reads. The test
-    /// binary's config root is pinned to a temp dir by `config::base`'s ctor, so
-    /// this never touches a developer's `~/.permagent/config.yaml`.
+    /// keys the Settings UI writes are the keys the voice path reads. It uses its
+    /// own `Config` over a temp file, not the process-global one, which other
+    /// tests in this binary read and write concurrently.
     #[test]
     fn config_round_trip_writes_and_reads_the_same_two_keys() {
-        let config = crate::config::Config::global();
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::new_with_file_secrets(
+            dir.path().join("config.yaml"),
+            dir.path().join("secrets.yaml"),
+        )
+        .unwrap();
+        let route_now = || {
+            resolve_voice_model_in(
+                |key| config.get_param::<String>(key).ok(),
+                &ProviderAvailability::all(),
+            )
+        };
 
         config.set_param(VOICE_PROVIDER_KEY, "minimax").unwrap();
         config
             .set_param(VOICE_MODEL_KEY, "MiniMax-M2.7-highspeed")
             .unwrap();
-        let (route, source) = voice_model_from_config().expect("configured route");
+        let (route, source) = route_now().expect("configured route");
         assert_eq!(route.provider, "minimax");
         assert_eq!(route.model, "MiniMax-M2.7-highspeed");
         assert_eq!(source, VoiceModelSource::Configured);
 
         config.set_param(VOICE_MODEL_KEY, "session").unwrap();
         assert_eq!(
-            voice_model_from_config(),
+            route_now(),
             None,
             "`session` written through the config layer must turn the voice model off"
         );
 
         config.delete(VOICE_PROVIDER_KEY).unwrap();
         config.delete(VOICE_MODEL_KEY).unwrap();
-        let (route, source) = resolve_voice_model_in(
-            |key| config.get_param::<String>(key).ok(),
-            &ProviderAvailability::all(),
-        )
-        .expect("default applies once cleared");
+        let (route, source) = route_now().expect("default applies once cleared");
         assert_eq!(route, default_voice_model());
         assert_eq!(source, VoiceModelSource::Default);
     }

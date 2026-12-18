@@ -144,7 +144,10 @@ pub const VOICE_REPLY_STYLE: &str =
      short sentence first or alongside it — 'Let me check.', 'One sec, pulling that \
      up.' — and only then call the tool. A turn that begins with a bare tool call and \
      no words is dead air in the user's ear for the whole round trip, and they cannot \
-     tell it from a crash.";
+     tell it from a crash. \
+     When you use a tool, you may say a brief sentence first. If no tool can express \
+     what the user asked for, say so instead of guessing. Do not include internal or \
+     system XML tags in your response.";
 
 // ── The voice model (#voice-latency): which model answers a spoken turn ──────
 
@@ -185,7 +188,8 @@ async fn voice_provider_cache() -> &'static tokio::sync::Mutex<Option<CachedVoic
 /// emits a disable-thinking field for a non-Claude model
 /// (`formats::anthropic::thinking_type` returns `Disabled` and writes nothing),
 /// MiniMax documents that it ignores `thinking: {"type": "disabled"}`, and Claude
-/// only thinks when asked. So the `reasoning` flag stays whatever the canonical
+/// thinks only when asked (the exception is Sonnet 5.5, which thinks when the
+/// field is omitted; the Anthropic provider switches that off per voice request). So the `reasoning` flag stays whatever the canonical
 /// table says the chosen model actually does — the request log then tells the
 /// truth about it. The way to stop a voice turn thinking is to configure a model
 /// that does not think; see `docs/research/VOICE_MODEL_BENCH_2026-08-25.md`.
@@ -217,10 +221,28 @@ fn voice_model_config(
     }
 }
 
-async fn apply_voice_model(
+/// `(thinking type, effort)` as the request will carry them, for the timing line.
+fn thinking_and_effort(config: &permagent::model::ModelConfig) -> (String, String) {
+    use permagent::providers::formats::anthropic::{thinking_effort, thinking_type, ThinkingType};
+    // `config` is what the provider will send (see `request_model_config`), so
+    // the timing line reports the thinking mode that actually went out.
+    let thinking = thinking_type(config);
+    let effort = match thinking {
+        ThinkingType::Adaptive | ThinkingType::BetweenTools => thinking_effort(config).to_string(),
+        _ => "n/a".to_string(),
+    };
+    (thinking.to_string(), effort)
+}
+
+/// The voice route and the provider built for it, without touching the agent
+/// or the session. `None` when no voice model is configured, the id is unusable
+/// or the provider cannot be built (the turn then runs on the session model).
+async fn resolve_voice_provider(
     agent: &Arc<permagent::agents::Agent>,
-    session_id: &str,
-) -> Option<permagent::config::VoiceModel> {
+) -> Option<(
+    permagent::config::VoiceModel,
+    Arc<dyn permagent::providers::base::Provider>,
+)> {
     let (route, source) = permagent::config::voice_model_from_config()?;
     if source == permagent::config::VoiceModelSource::HalfConfigured {
         tracing::warn!(
@@ -260,19 +282,129 @@ async fn apply_voice_model(
             }
         }
     };
-    drop(cached);
+    Some((route, provider))
+}
 
-    if let Err(e) = agent.update_provider(provider, session_id).await {
-        tracing::warn!(
-            target: "permagentd::voice",
-            voice_provider = %route.provider,
-            voice_model = %route.model,
-            error = %e,
-            "could not switch this session to the voice model; running on the session model"
-        );
-        return None;
-    }
+/// Borrow the voice model for this turn: switched in MEMORY only. Nothing is
+/// saved to the session, so a daemon death mid-turn leaves the chat on the model
+/// it had, and a pending failover timer is not cleared. The provider that was
+/// live is kept in the snapshot, and the one installed is remembered so the
+/// restore only undoes its own switch.
+async fn apply_voice_model(
+    agent: &Arc<permagent::agents::Agent>,
+    hold: &VoiceSnapshotSlot,
+) -> Option<permagent::config::VoiceModel> {
+    let (route, provider) = resolve_voice_provider(agent).await?;
+    install_voice_provider(agent, hold, provider).await;
     Some(route)
+}
+
+async fn install_voice_provider(
+    agent: &Arc<permagent::agents::Agent>,
+    _hold: &VoiceSnapshotSlot,
+    provider: Arc<dyn permagent::providers::base::Provider>,
+) {
+    agent.switch_provider_in_memory(provider).await;
+}
+
+/// What a voice turn (or a prewarm) changed on the shared agent, so it can be
+/// put back: the provider that was live, the voice provider it installed, and
+/// the voice prompt extras. After a voice turn, a typed turn in the same chat
+/// runs as if voice had never been used.
+struct VoiceSessionSnapshot {
+    agent: Arc<permagent::agents::Agent>,
+    session_id: String,
+    provider: Option<Arc<dyn permagent::providers::base::Provider>>,
+}
+
+/// What a voice turn is holding: the snapshot to restore and the session's
+/// voice lock. The wrapper restores THEN releases the lock, so the next voice
+/// turn's setup can never be undone by this turn's restore.
+#[derive(Default)]
+struct VoiceTurnHold {
+    snapshot: std::sync::Mutex<Option<VoiceSessionSnapshot>>,
+    lock: std::sync::Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
+}
+
+type VoiceSnapshotSlot = Arc<VoiceTurnHold>;
+
+async fn take_voice_snapshot(
+    agent: &Arc<permagent::agents::Agent>,
+    session_id: &str,
+    slot: &VoiceSnapshotSlot,
+    end_pending_fallback: bool,
+) {
+    // A transient fallback still pending on the chat is ended first, as a new
+    // reply would, so the snapshot is the chat's own model and the restore can
+    // never make a stand-in permanent.
+    if end_pending_fallback {
+        agent.end_transient_failover_now(session_id).await;
+    }
+    agent.begin_voice_borrow();
+    let snapshot = VoiceSessionSnapshot {
+        agent: Arc::clone(agent),
+        session_id: session_id.to_string(),
+        provider: agent.provider().await.ok(),
+    };
+    *slot.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+}
+
+impl VoiceSessionSnapshot {
+    async fn restore(self) {
+        self.agent
+            .remove_system_prompt_extension("voice_reply_style")
+            .await;
+        self.agent
+            .remove_system_prompt_extension("voice_origin")
+            .await;
+        // The chat model goes back live whatever stand-in is live now, unless
+        // the owner SAVED a different model during the turn.
+        self.agent
+            .end_voice_borrow(&self.session_id, self.provider)
+            .await;
+    }
+}
+
+/// Put the session back as the snapshot found it. Taking the snapshot out of
+/// the slot makes this safe to call twice.
+async fn restore_voice_snapshot(slot: &VoiceSnapshotSlot) {
+    let snapshot = slot
+        .snapshot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(snapshot) = snapshot {
+        snapshot.restore().await;
+    }
+}
+
+/// Restores if the turn or prewarm ended any way other than the normal one (a
+/// panic, an abort, a dropped future). The restore runs in a task that OWNS the
+/// session's voice lock for its whole run, so it cannot interleave with the
+/// next voice turn's setup.
+struct VoiceSnapshotGuard(VoiceSnapshotSlot);
+
+impl Drop for VoiceSnapshotGuard {
+    fn drop(&mut self) {
+        let snapshot = self
+            .0
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some(snapshot) = snapshot else { return };
+        let held = self.0.lock.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            let _lock = match held {
+                Some(guard) => guard,
+                None => voice_session_lock(&snapshot.session_id).lock_owned().await,
+            };
+            snapshot.restore().await;
+        });
+    }
 }
 
 // ── User pronunciation lexicon (#516 follow-through: the never-spell rule) ──
@@ -1854,9 +1986,10 @@ fn spawn_resident_tts_warm(state: &AppState) {
         crate::voice::tts_warm::warm_join_current_tts_slot(
             &state.voice_tts,
             || FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed),
-            voice_id,
+            voice_id.clone(),
         )
         .await;
+        warm_ack_phrases(&state, voice_id).await;
     });
 }
 
@@ -2421,6 +2554,265 @@ impl Drop for ClipboardInterceptGuard {
 
 /// Drop the per-turn voice origin so a later text turn on the same session
 /// is not stuck thinking the user is still on the phone.
+/// One lock per voice session, taken by a reply for its whole run and by a
+/// prompt-cache pre-warm for its whole run. A pre-warm sets up the shared agent
+/// exactly as a reply does (voice model, voice prompt extras, voice origin), so
+/// the two must never overlap: a reply that starts mid-pre-warm waits for it
+/// (bounded by `PREWARM_TIMEOUT`), and a pre-warm never starts while a reply runs.
+static VOICE_SESSION_LOCKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn voice_session_lock(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = VOICE_SESSION_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(session_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// Prewarms in flight, by session, so a reply that starts can cancel one rather
+/// than wait for it.
+static VOICE_PREWARM_CANCELS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// The longest a second reply waits for the session's voice lock before it is
+/// refused with a short message.
+const VOICE_TURN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Drop lock entries nobody holds or waits on, so the map does not grow with
+/// every session the daemon ever served.
+fn prune_voice_session_locks() {
+    let mut map = VOICE_SESSION_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, lock| Arc::strong_count(lock) > 1);
+}
+
+/// A reply takes the session's voice lock for its whole run. A prewarm that is
+/// running is told to cancel first: if its request has not been sent yet it
+/// stops at once and releases its hold; if it has, it finishes within its own
+/// few-second budget, so the reply waits at most that long and then reads the
+/// cache it wrote. A second reply waits for the first for at most
+/// [`VOICE_TURN_LOCK_WAIT`] and is then refused (`None`): running two voice
+/// replies on one agent would corrupt each other's snapshot and restore.
+async fn enter_voice_turn(session_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    enter_voice_turn_within(session_id, VOICE_TURN_LOCK_WAIT).await
+}
+
+async fn enter_voice_turn_within(
+    session_id: &str,
+    wait: std::time::Duration,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    prune_voice_session_locks();
+    if let Some(token) = VOICE_PREWARM_CANCELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+    {
+        token.cancel();
+    }
+    match tokio::time::timeout(wait, voice_session_lock(session_id).lock_owned()).await {
+        Ok(guard) => Some(guard),
+        Err(_) => {
+            tracing::warn!(
+                target: "permagentd::voice",
+                event = "voice_turn_lock_wait_expired",
+                "another voice reply on this session did not finish in time; this one is refused"
+            );
+            None
+        }
+    }
+}
+
+/// A pre-warm takes the lock only if no reply (or other pre-warm) holds it.
+fn try_enter_voice_prewarm(session_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    voice_session_lock(session_id).try_lock_owned().ok()
+}
+
+/// A pre-warm that takes longer than this is dropped.
+const PREWARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Rebuild a probably-cold prompt cache before the first turn needs it, with one
+/// zero-output request over the exact prefix the turn will send. Gated by
+/// `voice::prewarm` (cache likely cold, not already running, no turn active),
+/// off the socket path, and logged either way. Never an error to the owner: a
+/// failed pre-warm only means the turn pays the cold prefill it would have paid.
+fn spawn_prompt_cache_prewarm(
+    state: &AppState,
+    session_id: Option<&str>,
+    origin: &permagent::events::voice_origin::VoiceOrigin,
+    surface: VoiceSurface,
+    trigger: &'static str,
+) {
+    let Some(session_id) = session_id.map(str::to_string) else {
+        return;
+    };
+    let Some(session_guard) = try_enter_voice_prewarm(&session_id) else {
+        tracing::debug!(
+            target: "permagentd::voice",
+            event = "voice_prompt_prewarm",
+            trigger,
+            decision = crate::voice::prewarm::Decision::SkipTurnActive.as_str(),
+            "prompt-cache prewarm not needed"
+        );
+        return;
+    };
+    let decision = crate::voice::prewarm::try_begin(&session_id, std::time::Instant::now(), false);
+    if decision != crate::voice::prewarm::Decision::Run {
+        tracing::debug!(
+            target: "permagentd::voice",
+            event = "voice_prompt_prewarm",
+            trigger,
+            decision = decision.as_str(),
+            "prompt-cache prewarm not needed"
+        );
+        return;
+    }
+    let state = state.clone();
+    let origin = origin.clone();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    VOICE_PREWARM_CANCELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(session_id.clone(), cancel.clone());
+    tokio::spawn(async move {
+        // The session's voice lock lives in the hold, with the snapshot, so a
+        // panic or abort restores the chat from a task that owns the lock.
+        let hold: VoiceSnapshotSlot = Arc::default();
+        *hold.lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_guard);
+        let _restore_on_drop = VoiceSnapshotGuard(Arc::clone(&hold));
+        let started = std::time::Instant::now();
+        // A reply that starts cancels the prewarm only up to the moment its
+        // request is sent (`cancel` is checked there, and the hold released as
+        // not sent). Once sent, it is left to finish within a few seconds so
+        // the reply reads the cache it wrote and the cost is recorded.
+        let outcome = match tokio::time::timeout(
+            PREWARM_TIMEOUT,
+            run_prompt_cache_prewarm(&state, &session_id, &origin, surface, &cancel, &hold),
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(_) => Err(anyhow::anyhow!("prewarm timed out")),
+        };
+        // Put the chat back as it was BEFORE the session lock is released, so a
+        // reply waiting on it starts from a clean session.
+        restore_voice_snapshot(&hold).await;
+        hold.lock.lock().unwrap_or_else(|e| e.into_inner()).take();
+        VOICE_PREWARM_CANCELS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&session_id);
+        let ok = matches!(outcome, Ok(PrewarmOutcome::Warmed(_)));
+        let skipped = matches!(outcome, Ok(PrewarmOutcome::Skipped(_)));
+        crate::voice::prewarm::finish(&session_id, std::time::Instant::now(), ok, skipped);
+        match outcome {
+            Ok(PrewarmOutcome::Warmed(usage)) => tracing::info!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "run",
+                outcome = "warmed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                input_tokens = usage.input_tokens,
+                cache_write_tokens = usage.cache_write_input_tokens,
+                cache_read_tokens = usage.cache_read_input_tokens,
+                "prompt cache prewarmed"
+            ),
+            Ok(PrewarmOutcome::Skipped(reason)) => tracing::debug!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "skip",
+                reason,
+                "prompt-cache prewarm skipped"
+            ),
+            Err(error) => tracing::debug!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "run",
+                outcome = "failed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "prompt-cache prewarm did not complete; the first turn pays the cold prefill"
+            ),
+        }
+    });
+}
+
+/// What a prewarm attempt came to.
+enum PrewarmOutcome {
+    Warmed(permagent::providers::base::Usage),
+    /// Nothing was sent, and nothing about the session was changed: the budget
+    /// said no, there is no voice route, or the provider has no prewarm.
+    Skipped(&'static str),
+}
+
+async fn run_prompt_cache_prewarm(
+    state: &AppState,
+    session_id: &str,
+    origin: &permagent::events::voice_origin::VoiceOrigin,
+    surface: VoiceSurface,
+    cancel: &tokio_util::sync::CancellationToken,
+    hold: &VoiceSnapshotSlot,
+) -> anyhow::Result<PrewarmOutcome> {
+    let sid = match resolve_voice_turn_session(state.session_manager(), Some(session_id)).await {
+        Ok(id) => id,
+        Err(VoiceTurnSessionError::Lookup(error)) => return Err(error),
+        Err(_) => return Ok(PrewarmOutcome::Skipped("no_session")),
+    };
+    let agent = state
+        .get_agent(sid.clone())
+        .await
+        .map_err(|e| anyhow::anyhow!("no agent: {e}"))?;
+    // Everything that can say no comes before anything touches the session:
+    // is there a voice provider, does its endpoint support a prewarm (decided
+    // by host alone), and does the budget allow it.
+    let Some((_route, provider)) = resolve_voice_provider(&agent).await else {
+        return Ok(PrewarmOutcome::Skipped("no_voice_route"));
+    };
+    if !provider.prewarm_supported() {
+        return Ok(PrewarmOutcome::Skipped("not_first_party_endpoint"));
+    }
+    if !agent.prewarm_gate_open(&sid).await? {
+        return Ok(PrewarmOutcome::Skipped("budget"));
+    }
+    // The prewarm needs the agent set up exactly as the turn will have it
+    // (voice provider, voice prompt, voice origin) to build the same prefix.
+    // That is a change to a shared agent, so it is snapshotted first and put
+    // back by the caller whatever happens; the session voice lock (held by the
+    // caller) keeps any voice reply out meanwhile.
+    if agent.has_transient_failover().await {
+        return Ok(PrewarmOutcome::Skipped("fallback_pending"));
+    }
+    ensure_voice_session_extensions(state, &agent, &sid).await;
+    take_voice_snapshot(&agent, &sid, hold, false).await;
+    install_voice_provider(&agent, hold, provider).await;
+    agent
+        .extend_system_prompt(
+            "voice_reply_style".to_string(),
+            voice_style_for(surface, origin.client),
+        )
+        .await;
+    agent
+        .extend_system_prompt("voice_origin".to_string(), origin.prompt_block())
+        .await;
+    // The voice tool profile and history compaction key off the origin binding.
+    let _origin_guard = VoiceOriginGuard(sid.clone());
+    permagent::events::voice_origin::begin(&sid, origin.clone());
+    Ok(match agent.prewarm_prompt_cache(&sid, cancel).await? {
+        Some(usage) => PrewarmOutcome::Warmed(usage),
+        None => PrewarmOutcome::Skipped("cancelled_or_unsupported"),
+    })
+}
+
 struct VoiceOriginGuard(String);
 
 impl Drop for VoiceOriginGuard {
@@ -3396,6 +3788,17 @@ async fn handle_voice_socket(
                         }
                         let start = sanitize_start(start_raw);
                         spawn_resident_tts_warm(state.as_ref());
+                        // The owner is about to speak for seconds: the best
+                        // moment to rebuild a cold prompt cache.
+                        spawn_prompt_cache_prewarm(
+                            state.as_ref(),
+                            session_id.as_deref(),
+                            &origin,
+                            VoiceSurface::parse(
+                                client_hello.as_ref().and_then(|h| h.surface.as_deref()),
+                            ),
+                            "capture_start",
+                        );
                         if note_missing_hello_warning(
                             client_hello.is_some(),
                             &mut warned_missing_hello,
@@ -3567,6 +3970,7 @@ async fn handle_voice_socket(
                             )
                         });
                         telemetry.set_client_stop(stop.clone());
+                        telemetry.timing.set_speech_end(pipeline_start);
                         let capture_truncated_now = std::mem::take(&mut capture_truncated);
                         telemetry.set_stop_reason(if capture_truncated_now {
                             "capture_limit_truncated"
@@ -3937,6 +4341,9 @@ async fn handle_voice_socket(
                         };
                         let stt_ms = stt_start.elapsed().as_millis();
                         telemetry.stt_ms = Some(stt_ms);
+                        telemetry
+                            .timing
+                            .mark(crate::voice::turn_timing::Stage::SttDone);
                         telemetry.log_stage("stt", stt_start);
 
                         let transcript = match transcript {
@@ -5280,6 +5687,9 @@ struct VoiceTurnTelemetry {
     client_audio_revision: Option<u64>,
     client_stop: Option<VoiceClientStop>,
     outcome_logged: bool,
+    /// Every stage from end of speech to first audio, logged once per turn as
+    /// `voice_turn_timing`.
+    timing: crate::voice::turn_timing::TurnTiming,
 }
 
 impl VoiceTurnTelemetry {
@@ -5311,6 +5721,7 @@ impl VoiceTurnTelemetry {
             client_audio_revision: None,
             client_stop: None,
             outcome_logged: false,
+            timing: crate::voice::turn_timing::TurnTiming::new(std::time::Instant::now()),
         }
     }
 
@@ -5459,6 +5870,12 @@ impl VoiceTurnTelemetry {
         }
         self.outcome_logged = true;
         let total_ms = self.elapsed_ms();
+        self.timing.log(
+            self.turn_id,
+            self.socket_epoch,
+            self.session_id.as_deref().unwrap_or("voice-anon"),
+            outcome,
+        );
         let classification =
             classify_voice_latency(self.stt_ms, self.ttft_ms, self.first_audio_ms, total_ms);
         tracing::info!(
@@ -5706,6 +6123,23 @@ async fn stream_reply_with_tts(
     ctx: &mut VoiceReplyCtx<'_>,
     socket: &mut WebSocket,
 ) -> anyhow::Result<()> {
+    // A voice turn switches the shared agent to the voice model and adds voice
+    // prompt extras. Whatever the way out (done, error, barge-in, abort), put
+    // them back, so a typed turn in the same chat is exactly as before.
+    let slot: VoiceSnapshotSlot = Arc::default();
+    let _guard = VoiceSnapshotGuard(Arc::clone(&slot));
+    let result = stream_reply_with_tts_inner(ctx, socket, &slot).await;
+    restore_voice_snapshot(&slot).await;
+    // Only now may another voice reply on this session start.
+    slot.lock.lock().unwrap_or_else(|e| e.into_inner()).take();
+    result
+}
+
+async fn stream_reply_with_tts_inner(
+    ctx: &mut VoiceReplyCtx<'_>,
+    socket: &mut WebSocket,
+    snapshot_slot: &VoiceSnapshotSlot,
+) -> anyhow::Result<()> {
     use futures::StreamExt;
     use permagent::agents::{AgentEvent, SessionConfig};
     use permagent::conversation::message::{Message as ChatMessage, MessageContent};
@@ -5746,6 +6180,11 @@ async fn stream_reply_with_tts(
     // We forward them down THIS socket after the narration, and the client fires
     // them only once audio playback drains. The guard removes the interceptor on
     // every exit path, including mid-stream disconnect.
+    let Some(held) = enter_voice_turn(&sid).await else {
+        ctx.telemetry.log_outcome("voice_turn_busy");
+        return Err(anyhow::anyhow!("Still finishing the last answer"));
+    };
+    *snapshot_slot.lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
     permagent::events::nav_intercept::begin(&sid);
     let _nav_guard = NavInterceptGuard(sid.clone());
     permagent::events::clipboard_intercept::begin(&sid);
@@ -5763,11 +6202,12 @@ async fn stream_reply_with_tts(
         }
     };
     ensure_voice_session_extensions(state, &agent, &sid).await;
+    take_voice_snapshot(&agent, &sid, snapshot_slot, true).await;
 
     // Voice turns may answer on a different model than chat — the whole point of
     // the knob. Unconfigured or unreachable falls through to the session model.
     let routing_started_at = std::time::Instant::now();
-    let voice_route = apply_voice_model(&agent, &sid).await;
+    let voice_route = apply_voice_model(&agent, snapshot_slot).await;
     ctx.telemetry.log_stage("routing", routing_started_at);
     match voice_route {
         Some(route) => tracing::info!(
@@ -5869,6 +6309,17 @@ async fn stream_reply_with_tts(
     // Voice proposes; a tap commits. A transcript is not the owner's own typed
     // instruction (any voice in earshot, or a recording, can produce one), so it
     // is never marked as a human submission.
+    ctx.telemetry
+        .timing
+        .mark(crate::voice::turn_timing::Stage::LlmCallStarted);
+    if let Ok(provider) = agent.provider().await {
+        let (thinking, effort) =
+            thinking_and_effort(&provider.request_model_config(&provider.get_model_config(), &sid));
+        ctx.telemetry.timing.thinking = Some(thinking);
+        ctx.telemetry.timing.effort = Some(effort);
+    }
+    // The request that follows keeps the provider's prompt cache warm.
+    crate::voice::prewarm::note_request(&sid, std::time::Instant::now());
     let stream_result = agent
         .reply_agent_authored(user_msg, session_config, None)
         .await;
@@ -5914,6 +6365,9 @@ async fn stream_reply_with_tts(
     );
     let mut total_tts_ms: u128 = 0;
     let mut first_audio_sent = false;
+    let mut tool_syntax = crate::voice::tool_syntax::ToolSyntaxFilter::new();
+    // The tool-call acknowledgement was queued this turn (at most one).
+    let mut acked = false;
     let mut first_tts_enqueue_at: Option<std::time::Instant> = None;
     let mut next_segment_id = 0u64;
     let mut first_token_logged = false;
@@ -5976,15 +6430,23 @@ async fn stream_reply_with_tts(
                 }
                 ctx.telemetry
                     .log_stage("tts_enqueue", tts_enqueue_started_at);
+                if !chunk.bridge && ctx.telemetry.timing.first_chunk_words.is_none() {
+                    ctx.telemetry.timing.first_chunk_words =
+                        Some(chunk.speech.split_whitespace().count() as u32);
+                }
+                if !chunk.premade {
+                    ctx.telemetry
+                        .timing
+                        .mark(crate::voice::turn_timing::Stage::FirstSentenceReady);
+                }
                 // No unknown-word stop here any more (D5, V-09): the TTS
                 // layer substitutes a best-guess reading and the reply
                 // keeps going.
                 inflight = Some(InflightSynth {
-                    handle: spawn_synth(
+                    handle: spawn_chunk_synth(
+                        &chunk,
                         tts.clone(),
-                        chunk.speech.clone(),
                         voice_id.clone(),
-                        chunk.speed,
                         cancelled.clone(),
                         Some(synth_scope.clone()),
                     ),
@@ -6015,6 +6477,11 @@ async fn stream_reply_with_tts(
                 total_tts_ms += chunk_tts_ms;
                 ctx.telemetry.tts_total_ms = ctx.telemetry.tts_total_ms.saturating_add(chunk_tts_ms);
                 ctx.telemetry.log_stage("tts_synthesis", started);
+                if !chunk.premade {
+                    ctx.telemetry
+                        .timing
+                        .mark(crate::voice::turn_timing::Stage::FirstTtsChunk);
+                }
                 match drain_client_messages(socket, ctx) {
                     DrainOutcome::Continue => {}
                     DrainOutcome::Interrupted(interrupt) => {
@@ -6098,6 +6565,14 @@ async fn stream_reply_with_tts(
                                 Some(pipeline_start.elapsed().as_millis());
                             first_audio_sent = true;
                         }
+                        // The acknowledgement is not the answer: it is recorded
+                        // on its own stage so first-answer latency on a tool
+                        // turn stays honest (first mark of each stage wins).
+                        ctx.telemetry.timing.mark(if chunk.premade {
+                            crate::voice::turn_timing::Stage::AckAudioSent
+                        } else {
+                            crate::voice::turn_timing::Stage::FirstAudioSent
+                        });
                         ctx.telemetry.playback_estimate_ms = ctx
                             .telemetry
                             .playback_estimate_ms
@@ -6162,11 +6637,10 @@ async fn stream_reply_with_tts(
                                 );
                                 let retry_chunk = SpokenChunk { speech: plain, ..chunk };
                                 inflight = Some(InflightSynth {
-                                    handle: spawn_synth(
+                                    handle: spawn_chunk_synth(
+                                        &retry_chunk,
                                         tts.clone(),
-                                        retry_chunk.speech.clone(),
                                         voice_id.clone(),
-                                        retry_chunk.speed,
                                         cancelled.clone(),
                                         Some(synth_scope.clone()),
                                     ),
@@ -6203,6 +6677,13 @@ async fn stream_reply_with_tts(
                 match event {
                     None => {
                         stream_ended = true;
+                        let before = tool_syntax.dropped();
+                        text_buf.push_str(&tool_syntax.finish());
+                        log_tool_syntax_drop(
+                            ctx.turn_id,
+                            ctx.session_id,
+                            tool_syntax.dropped() - before,
+                        );
                         enqueue_remainder(&mut text_buf, &mut queue, &mut budget);
                         if let Some(bridge) = budget.bridge_if_natural() {
                             log_budget_reached(ctx.turn_id, ctx.session_id, &budget, "reply_end");
@@ -6213,10 +6694,42 @@ async fn stream_reply_with_tts(
                         if msg.role == rmcp::model::Role::Assistant =>
                     {
                         for content in &msg.content {
+                            if let MessageContent::ToolRequest(request) = content {
+                                // A turn that begins with a tool call is silent
+                                // until the tool returns: play the pre-made
+                                // acknowledgement now, once.
+                                ctx.telemetry
+                                    .timing
+                                    .mark(crate::voice::turn_timing::Stage::FirstToolRequest);
+                                let tool_name = request
+                                    .tool_call
+                                    .as_ref()
+                                    .map(|call| call.name.to_string())
+                                    .unwrap_or_default();
+                                let state = crate::voice::ack::TurnState {
+                                    text_seen: !full_reply.is_empty(),
+                                    speech_started: first_audio_sent
+                                        || !queue.is_empty()
+                                        || inflight.is_some(),
+                                    acked,
+                                };
+                                if crate::voice::ack::should_ack(state) {
+                                    if let Some(phrase) =
+                                        crate::voice::ack::phrase_for_tool(&tool_name)
+                                    {
+                                        acked = true;
+                                        ctx.telemetry.timing.ack_phrase = Some(phrase);
+                                        queue.push_back(SpokenChunk::ack(phrase));
+                                    }
+                                }
+                            }
                             if let MessageContent::Text(text_content) = content {
                                 if !first_token_logged {
                                     let ttft_ms = stream_start.elapsed().as_millis();
                                     ctx.telemetry.ttft_ms = Some(ttft_ms);
+                                    ctx.telemetry
+                                        .timing
+                                        .mark(crate::voice::turn_timing::Stage::FirstToken);
                                     tracing::info!(
                                         target: "permagentd::voice",
                                         event = "voice_latency_stage",
@@ -6254,7 +6767,16 @@ async fn stream_reply_with_tts(
                                 if msg.id.is_some() {
                                     last_text_msg_id = msg.id.clone();
                                 }
-                                text_buf.push_str(&text_content.text);
+                                // Tool-call syntax or tags a thinking-off model
+                                // wrote into its text never reach the speaker;
+                                // the on-screen reply keeps the text as written.
+                                let before = tool_syntax.dropped();
+                                text_buf.push_str(&tool_syntax.push(&text_content.text));
+                                log_tool_syntax_drop(
+                                    ctx.turn_id,
+                                    ctx.session_id,
+                                    tool_syntax.dropped() - before,
+                                );
                                 full_reply.push_str(&text_content.text);
                                 if long_tag.observe(&full_reply) {
                                     let secs = max_long_spoken_seconds();
@@ -6813,6 +7335,101 @@ async fn maybe_send_feedback_playback(
     }
 }
 
+/// Warn (never with the text) when tool-call syntax or a tag was kept off the speaker.
+fn log_tool_syntax_drop(turn_id: u64, session_id: Option<&str>, spans: u32) {
+    if spans > 0 {
+        tracing::warn!(
+            target: "permagentd::voice",
+            event = "voice_tool_syntax_dropped",
+            turn_id,
+            session_id = session_id.unwrap_or("voice-anon"),
+            spans,
+            "tool-call syntax or tags in the reply were dropped before speech"
+        );
+    }
+}
+
+/// Synthesize one queued chunk. The tool-call acknowledgement comes from the
+/// warm-up cache (memory, no inference) when the current voice has it; every
+/// other chunk, and an acknowledgement that missed the cache, is synthesized.
+fn spawn_chunk_synth(
+    chunk: &SpokenChunk,
+    tts: Arc<dyn crate::voice::TextToSpeech>,
+    voice_id: Option<String>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    scope: Option<crate::voice::oov_log::ReplyScope>,
+) -> tokio::task::JoinHandle<anyhow::Result<AudioOutput>> {
+    if chunk.premade {
+        let key = crate::voice::tts_warm::generation_key(
+            FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed),
+            voice_id.clone(),
+        );
+        if let Some(audio) = crate::voice::ack::cached(&key, &chunk.speech) {
+            return tokio::spawn(async move { Ok((*audio).clone()) });
+        }
+    }
+    spawn_synth(
+        tts,
+        chunk.speech.clone(),
+        voice_id,
+        chunk.speed,
+        cancelled,
+        scope,
+    )
+}
+
+/// Synthesize the acknowledgement phrases for the current voice, once, after the
+/// provider warm. Never on the socket path and never retried on failure: a
+/// missing phrase only costs the normal synthesis time on its first use.
+async fn warm_ack_phrases(state: &AppState, voice_id: Option<String>) {
+    let generation = FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+    let key = crate::voice::tts_warm::generation_key(generation, voice_id.clone());
+    let missing = crate::voice::ack::missing(&key);
+    if missing.is_empty() {
+        return;
+    }
+    let Some(tts) = state.voice_tts.read().await.clone() else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let mut stored = 0u32;
+    for phrase in missing {
+        let Some((speech, speed)) = prepare_spoken(phrase) else {
+            continue;
+        };
+        let never_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        match spawn_synth(
+            tts.clone(),
+            speech,
+            voice_id.clone(),
+            speed,
+            never_cancelled,
+            None,
+        )
+        .await
+        {
+            Ok(Ok(audio)) => {
+                // The provider may have been swapped while this ran.
+                if FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+                    == generation
+                {
+                    crate::voice::ack::store(&key, phrase, audio);
+                    stored += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    tracing::info!(
+        target: "permagentd::voice",
+        event = "voice_ack_warm",
+        generation_key = key.as_str(),
+        phrases_stored = stored,
+        warm_ms = started.elapsed().as_millis() as u64,
+        "tool-call acknowledgement phrases synthesized"
+    );
+}
+
 fn spawn_synth(
     tts: Arc<dyn crate::voice::TextToSpeech>,
     text: String,
@@ -6852,6 +7469,9 @@ struct SpokenChunk {
     estimate_ms: u64,
     /// The spoken-budget bridge line, not reply content.
     bridge: bool,
+    /// Played from the warm-up cache when it holds this phrase (the tool-call
+    /// acknowledgement), synthesized like any other line when it does not.
+    premade: bool,
 }
 
 impl SpokenChunk {
@@ -6861,6 +7481,16 @@ impl SpokenChunk {
             speed: 1.0,
             estimate_ms: 0,
             bridge: true,
+            premade: false,
+        }
+    }
+
+    /// The acknowledgement before a tool call. A bridge for budget purposes
+    /// (it is not reply content and is never charged to the spoken budget).
+    fn ack(phrase: &'static str) -> Self {
+        Self {
+            premade: true,
+            ..Self::bridge(phrase)
         }
     }
 }
@@ -6985,6 +7615,7 @@ fn push_spoken(
         speed,
         estimate_ms,
         bridge: false,
+        premade: false,
     });
 }
 
@@ -7090,6 +7721,9 @@ async fn ensure_voice_session_extensions(
     }
 }
 
+/// Words the first spoken clause must hold before a comma may end it.
+pub const FIRST_CLAUSE_MIN_WORDS: usize = 4;
+
 /// Find the earliest speakable boundary in the buffer.
 ///
 /// Returns `(end_inclusive, next_start)` — both valid byte indices.
@@ -7107,7 +7741,12 @@ async fn ensure_voice_session_extensions(
 /// on, rather than a re-implementation that would drift from it.
 pub fn find_speakable_boundary(text: &str, first_chunk: bool) -> Option<(usize, usize)> {
     let sentence_min = if first_chunk { 3 } else { 5 };
-    let clause_min = if first_chunk { 12 } else { 25 };
+    // Later chunks wait for a real clause (25 characters) so a sentence is not
+    // chopped into fragments. The FIRST chunk is the one the owner waits for, so
+    // it leaves at the first comma, semicolon, dash or colon once it holds
+    // `FIRST_CLAUSE_MIN_WORDS` words: "Sure, I can" is too short to sound like
+    // speech, "Sure, I can do that," is not.
+    let clause_min = if first_chunk { 0 } else { 25 };
 
     // First pass: sentence boundary (strongest break, lowest minimum)
     let mut iter = text.char_indices().peekable();
@@ -7126,6 +7765,14 @@ pub fn find_speakable_boundary(text: &str, first_chunk: bool) -> Option<(usize, 
     let mut iter = text.char_indices().peekable();
     while let Some((i, ch)) = iter.next() {
         if i < clause_min {
+            continue;
+        }
+        if first_chunk
+            && text
+                .get(..i)
+                .map_or(0, |head| head.split_whitespace().count())
+                < FIRST_CLAUSE_MIN_WORDS
+        {
             continue;
         }
         let next_byte = i + ch.len_utf8();
@@ -8330,6 +8977,318 @@ mod tests {
         );
     }
 
+    /// A reply that starts while a pre-warm runs waits for it, and a pre-warm
+    /// never starts while a reply runs: they cannot overlap on the shared agent.
+    #[tokio::test]
+    async fn a_turn_started_during_a_prewarm_waits_and_a_prewarm_never_starts_during_a_turn() {
+        let sid = "voice-lock-test-session";
+        let prewarm = try_enter_voice_prewarm(sid).expect("idle session lets a prewarm start");
+        // A second prewarm (or a trigger firing twice) does not start.
+        assert!(try_enter_voice_prewarm(sid).is_none());
+        // The turn begins mid-prewarm: it must not get the lock yet.
+        let turn = tokio::spawn(async move { enter_voice_turn(sid).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!turn.is_finished(), "the turn ran during the prewarm");
+        drop(prewarm);
+        let turn_guard = tokio::time::timeout(std::time::Duration::from_secs(2), turn)
+            .await
+            .expect("the turn proceeds once the prewarm ends")
+            .expect("task");
+        // While the turn runs, no prewarm starts.
+        assert!(try_enter_voice_prewarm(sid).is_none());
+        drop(turn_guard);
+        assert!(try_enter_voice_prewarm(sid).is_some());
+    }
+
+    /// A reply that starts during a prewarm cancels it instead of waiting out
+    /// its network call.
+    #[tokio::test]
+    async fn a_reply_cancels_a_running_prewarm_instead_of_waiting_for_it() {
+        let sid = "voice-cancel-test-session";
+        let prewarm = try_enter_voice_prewarm(sid).expect("idle session lets a prewarm start");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        VOICE_PREWARM_CANCELS
+            .lock()
+            .unwrap()
+            .insert(sid.to_string(), cancel.clone());
+        // The prewarm task: holds the lock until it sees the cancel.
+        let task = tokio::spawn({
+            let cancel = cancel.clone();
+            async move {
+                cancel.cancelled().await;
+                drop(prewarm);
+            }
+        });
+        let guard = tokio::time::timeout(std::time::Duration::from_secs(2), enter_voice_turn(sid))
+            .await
+            .expect("the reply does not wait out the prewarm");
+        assert!(guard.is_some());
+        assert!(cancel.is_cancelled());
+        task.await.unwrap();
+        VOICE_PREWARM_CANCELS.lock().unwrap().remove(sid);
+    }
+
+    #[tokio::test]
+    async fn idle_session_locks_are_pruned() {
+        let sid = "voice-prune-test-session";
+        drop(enter_voice_turn(sid).await);
+        assert!(VOICE_SESSION_LOCKS.lock().unwrap().contains_key(sid));
+        prune_voice_session_locks();
+        assert!(!VOICE_SESSION_LOCKS.lock().unwrap().contains_key(sid));
+    }
+
+    /// A provider that never answers, only has a name and a model.
+    struct NamedProvider {
+        name: &'static str,
+        model: permagent::model::ModelConfig,
+    }
+
+    #[async_trait::async_trait]
+    impl permagent::providers::base::Provider for NamedProvider {
+        fn get_name(&self) -> &str {
+            self.name
+        }
+
+        fn get_model_config(&self) -> permagent::model::ModelConfig {
+            self.model.clone()
+        }
+
+        async fn stream(
+            &self,
+            _model_config: &permagent::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[permagent::conversation::message::Message],
+            _tools: &[rmcp::model::Tool],
+        ) -> Result<
+            permagent::providers::base::MessageStream,
+            permagent::providers::errors::ProviderError,
+        > {
+            Err(permagent::providers::errors::ProviderError::NotImplemented(
+                "test provider".to_string(),
+            ))
+        }
+    }
+
+    fn named(name: &'static str, model: &str) -> Arc<dyn permagent::providers::base::Provider> {
+        Arc::new(NamedProvider {
+            name,
+            model: permagent::model::ModelConfig::new(model).expect("config"),
+        })
+    }
+
+    async fn live_model(agent: &Arc<permagent::agents::Agent>) -> String {
+        agent
+            .provider()
+            .await
+            .unwrap()
+            .get_model_config()
+            .model_name
+    }
+
+    /// Connect, prewarm, voice turn: after each, a typed turn in the chat has
+    /// the chat's own model and none of the voice prompt extras.
+    #[tokio::test]
+    async fn after_a_prewarm_or_a_voice_turn_the_chat_has_its_own_model_and_no_voice_extras() {
+        let chat = named("anthropic", "claude-opus-5-5");
+        let voice = named("anthropic", "claude-sonnet-5-5");
+        let agent = Arc::new(permagent::agents::Agent::new());
+        agent.switch_provider_in_memory(Arc::clone(&chat)).await;
+
+        // The prewarm path and the voice-turn path both do this.
+        for _round in 0..2 {
+            let hold: VoiceSnapshotSlot = Arc::default();
+            take_voice_snapshot(&agent, "restore-test", &hold, true).await;
+            install_voice_provider(&agent, &hold, Arc::clone(&voice)).await;
+            agent
+                .extend_system_prompt("voice_reply_style".to_string(), "voice style".to_string())
+                .await;
+            agent
+                .extend_system_prompt("voice_origin".to_string(), "voice origin".to_string())
+                .await;
+            assert_eq!(live_model(&agent).await, "claude-sonnet-5-5");
+
+            restore_voice_snapshot(&hold).await;
+
+            // The typed turn that follows: the chat's own model, no extras.
+            assert!(Arc::ptr_eq(&agent.provider().await.unwrap(), &chat));
+            assert!(
+                !agent
+                    .remove_system_prompt_extension("voice_reply_style")
+                    .await
+            );
+            assert!(!agent.remove_system_prompt_extension("voice_origin").await);
+            // Restoring twice is harmless.
+            restore_voice_snapshot(&hold).await;
+        }
+    }
+
+    /// The voice model is borrowed in memory and never written to the session,
+    /// so a crash mid-turn or a failover timer cannot make it permanent.
+    #[test]
+    #[allow(clippy::string_slice)]
+    fn the_voice_model_is_never_saved_to_the_session() {
+        let source = include_str!("voice.rs");
+        let end = source
+            .find(concat!("#[cfg(test)]", "\nmod tests"))
+            .expect("tests module");
+        assert_eq!(
+            source[..end]
+                .matches(concat!("update_", "provider("))
+                .count(),
+            0
+        );
+        assert!(source[..end].contains(concat!("switch_provider_", "in_memory(")));
+    }
+
+    /// A panic in a turn or a prewarm restores the chat from a task that owns
+    /// the session lock, so the next voice turn only ever sees a clean session.
+    #[tokio::test]
+    async fn a_panic_in_a_turn_or_a_prewarm_still_restores_the_chat_under_the_lock() {
+        for (flavor, sid) in [
+            ("turn", "panic-turn-session"),
+            ("prewarm", "panic-prewarm-session"),
+        ] {
+            let chat = named("anthropic", "claude-opus-5-5");
+            let voice = named("anthropic", "claude-sonnet-5-5");
+            let agent = Arc::new(permagent::agents::Agent::new());
+            agent.switch_provider_in_memory(Arc::clone(&chat)).await;
+
+            let hold: VoiceSnapshotSlot = Arc::default();
+            let guard = if flavor == "turn" {
+                enter_voice_turn(sid).await.expect("idle")
+            } else {
+                try_enter_voice_prewarm(sid).expect("idle")
+            };
+            *hold.lock.lock().unwrap() = Some(guard);
+            take_voice_snapshot(&agent, sid, &hold, true).await;
+            install_voice_provider(&agent, &hold, voice).await;
+            agent
+                .extend_system_prompt("voice_reply_style".to_string(), "voice style".to_string())
+                .await;
+
+            let task_hold = Arc::clone(&hold);
+            let task = tokio::spawn(async move {
+                let _restore_on_drop = VoiceSnapshotGuard(task_hold);
+                panic!("simulated {flavor} panic");
+            });
+            drop(hold);
+            assert!(task.await.is_err());
+
+            // The next voice turn can only enter after the restore finished.
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(5), enter_voice_turn(sid))
+                    .await
+                    .expect("the restore task releases the lock")
+                    .expect("lock");
+            assert!(
+                Arc::ptr_eq(&agent.provider().await.unwrap(), &chat),
+                "{flavor}"
+            );
+            assert!(
+                !agent
+                    .remove_system_prompt_extension("voice_reply_style")
+                    .await,
+                "{flavor}"
+            );
+            drop(next);
+        }
+    }
+
+    /// A second voice reply that cannot get the session within the wait is
+    /// refused, never run beside the first.
+    #[tokio::test]
+    async fn a_second_reply_is_refused_when_the_first_does_not_finish() {
+        let sid = "busy-test-session";
+        let first = enter_voice_turn(sid).await.expect("idle");
+        let second = enter_voice_turn_within(sid, std::time::Duration::from_millis(50)).await;
+        assert!(second.is_none());
+        drop(first);
+        assert!(
+            enter_voice_turn_within(sid, std::time::Duration::from_millis(50))
+                .await
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_voice_effort_key_defaults_to_medium_and_accepts_low_and_high() {
+        use permagent::providers::formats::anthropic::voice_effort_from;
+        assert_eq!(voice_effort_from(None), "medium");
+        assert_eq!(voice_effort_from(Some("low")), "low");
+        assert_eq!(voice_effort_from(Some(" HIGH ")), "high");
+        assert_eq!(voice_effort_from(Some("max")), "medium");
+        assert_eq!(voice_effort_from(Some("fast")), "medium");
+    }
+
+    #[test]
+    fn the_voice_style_carries_the_thinking_off_guidance_and_no_reasoning_rule() {
+        assert!(VOICE_REPLY_STYLE.contains(
+            "When you use a tool, you may say a brief sentence first. If no tool can express \
+             what the user asked for, say so instead of guessing. Do not include internal or \
+             system XML tags in your response."
+        ));
+        let lower = VOICE_REPLY_STYLE.to_lowercase();
+        for banned in [
+            "don't think",
+            "do not think",
+            "don't reason",
+            "do not reason",
+            "<thinking",
+            "thinking tag",
+        ] {
+            assert!(!lower.contains(banned), "{banned}");
+        }
+    }
+
+    #[test]
+    fn the_voice_route_config_never_carries_the_thinking_off_switch() {
+        // The session saves its model config; a typed turn in the same chat
+        // must not inherit thinking-off from the voice route.
+        let route = permagent::config::VoiceModel {
+            provider: "anthropic".to_string(),
+            model: "claude-sonnet-5-5".to_string(),
+        };
+        let config = voice_model_config(&route).expect("sonnet builds");
+        assert!(config
+            .request_params
+            .as_ref()
+            .is_none_or(|p| !p.contains_key("thinking_type") && !p.contains_key("effort")));
+    }
+
+    #[test]
+    fn a_sonnet_55_voice_turn_has_thinking_off_and_typed_turns_and_other_models_do_not() {
+        use permagent::providers::formats::anthropic::voice_latency_config_with_effort;
+        let sonnet = permagent::model::ModelConfig::new("claude-sonnet-5-5").expect("config");
+        let voice = voice_latency_config_with_effort(&sonnet, "medium");
+        let params = voice.request_params.expect("voice sets request params");
+        assert_eq!(params["thinking_type"], serde_json::json!("between_tools"));
+        assert_eq!(params["effort"], serde_json::json!("medium"));
+        // A typed turn (not a voice turn) keeps the saved config as it is.
+        let typed = permagent::providers::formats::anthropic::voice_latency_config(&sonnet, false);
+        assert!(typed.request_params.is_none());
+        let opus = permagent::model::ModelConfig::new("claude-opus-5-5").expect("config");
+        let other = voice_latency_config_with_effort(&opus, "medium");
+        assert!(other
+            .request_params
+            .as_ref()
+            .is_none_or(|p| !p.contains_key("thinking_type")));
+    }
+
+    #[test]
+    fn the_timing_line_reports_the_thinking_mode_a_voice_request_carries() {
+        let sonnet = permagent::providers::formats::anthropic::voice_latency_config_with_effort(
+            &permagent::model::ModelConfig::new("claude-sonnet-5-5").expect("config"),
+            "medium",
+        );
+        let (thinking, effort) = thinking_and_effort(&sonnet);
+        assert_eq!(thinking, "between_tools");
+        assert!(
+            ["low", "medium", "high"].contains(&effort.as_str()),
+            "{effort}"
+        );
+    }
+
     /// Turning it off is the way back to one model for everything.
     #[test]
     fn session_turns_the_voice_model_off_entirely() {
@@ -8401,6 +9360,24 @@ mod tests {
         );
         let (end, _) = hit.unwrap();
         assert_eq!("Yes.".get(..=end), Some("Yes."));
+    }
+
+    #[test]
+    fn the_first_clause_leaves_at_a_comma_after_four_words() {
+        // Three words and a comma is too short to sound like speech.
+        assert!(find_speakable_boundary("Sure, I can, ", true).is_none());
+        assert!(find_speakable_boundary("Sure thing, ", true).is_none());
+        // Four words end the clause at the comma, with no 12-character floor in the way.
+        let text = "I do it, then";
+        assert!(find_speakable_boundary(text, true).is_none(), "three words");
+        let text = "Yes I can do, then more";
+        let (end, next) = find_speakable_boundary(text, true).expect("four words and a comma");
+        assert_eq!(text.get(..=end), Some("Yes I can do,"));
+        assert_eq!(text.get(next..), Some(" then more"));
+        // A short complete sentence still goes at once.
+        assert!(find_speakable_boundary("Yes.", true).is_some());
+        // Later chunks keep their sentence-sized rule.
+        assert!(find_speakable_boundary("Yes I can do, ", false).is_none());
     }
 
     #[test]
@@ -9971,5 +10948,174 @@ mod tests {
         let expected = crate::voice::speakable::speakable(&plan.speech)
             .unwrap_or_else(|| TTS_PROVIDER_WARM_SENTENCE.to_string());
         assert_eq!(warm_text, expected);
+    }
+}
+
+/// The voice route's latency features are wired in by call sites that no unit
+/// test of a helper would notice losing. These read this file's own production
+/// source (everything before the first test module) so that removing a call
+/// site fails a test. Needles are built from pieces so the test text itself
+/// never matches them.
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
+#[cfg(test)]
+mod wiring_tests {
+    fn production_source() -> &'static str {
+        let source = include_str!("voice.rs");
+        let end = source
+            .find(concat!("#[cfg(test)]", "\nmod tests"))
+            .expect("tests module");
+        &source[..end]
+    }
+
+    fn count(needle: &str) -> usize {
+        production_source().matches(needle).count()
+    }
+
+    /// Like `count`, ignoring all whitespace, for call sites rustfmt wraps.
+    fn count_squashed(needle: &str) -> usize {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        squash(production_source())
+            .matches(squash(needle).as_str())
+            .count()
+    }
+
+    #[test]
+    fn a_prewarm_starts_only_when_the_owner_starts_speaking() {
+        // One definition and exactly one call, at capture start. A prewarm on
+        // connect would set up a voice turn in chats nobody spoke in.
+        assert_eq!(count(concat!("spawn_prompt_cache", "_prewarm(")), 2);
+        assert_eq!(count(concat!("\"capture_", "start\",")), 1);
+        assert_eq!(count(concat!("\"con", "nect\",")), 0);
+    }
+
+    #[test]
+    fn everything_that_can_refuse_a_prewarm_runs_before_the_session_is_touched() {
+        let source = production_source();
+        let body = &source[source
+            .find(concat!("async fn run_prompt_cache", "_prewarm("))
+            .unwrap()..];
+        let body = &body[..body.find(concat!("struct VoiceOrigin", "Guard")).unwrap()];
+        let provider = body
+            .find(concat!("resolve_voice_", "provider("))
+            .expect("provider");
+        let host = body
+            .find(concat!("prewarm_", "supported()"))
+            .expect("host check");
+        let gate = body.find(concat!("prewarm_gate", "_open(")).expect("gate");
+        assert!(provider < host && host < gate);
+        for later in [
+            concat!("ensure_voice_session_", "extensions("),
+            concat!("take_voice_", "snapshot("),
+            concat!("install_voice_", "provider("),
+            concat!("extend_system_", "prompt("),
+            concat!("voice_origin::", "begin("),
+        ] {
+            assert!(gate < body.find(later).expect(later), "gate before {later}");
+        }
+        // It never calls the turn's own switch, and a refused prewarm never
+        // reaches a snapshot.
+        assert!(!body.contains(concat!("apply_voice_", "model(")));
+    }
+
+    #[test]
+    fn the_turn_and_the_prewarm_both_snapshot_and_restore_the_chat() {
+        assert_eq!(count(concat!("take_voice_", "snapshot(")), 3); // def + turn + prewarm
+        assert!(count(concat!("restore_voice_", "snapshot(")) >= 3); // def + turn + prewarm
+                                                                     // The restore runs before the session lock is released.
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let source = squash(production_source());
+        let start = source
+            .find(&squash(concat!("async fn stream_reply_with", "_tts(ctx")))
+            .unwrap();
+        let body = &source[start..];
+        let restore = body
+            .find(&squash(concat!("restore_voice_", "snapshot(&slot)")))
+            .unwrap();
+        let release = body.find(&squash(concat!("slot.lock", ".lock()"))).unwrap();
+        assert!(restore < release);
+    }
+
+    #[test]
+    fn every_reply_takes_the_session_lock_and_the_voice_route_never_stores_thinking_off() {
+        assert_eq!(count(concat!("enter_voice_turn(&sid)", ".await")), 1);
+        // The refusal at the call site: no turn runs without the lock.
+        assert_eq!(
+            count_squashed(concat!(
+                "let Some(held) = enter_voice_turn(&sid)",
+                ".await else { ctx.telemetry.log_outcome(\"voice_turn_busy\"); return Err(anyhow::anyhow!(\"Still finishing the last answer\")); };"
+            )),
+            1
+        );
+        assert_eq!(count_squashed(concat!("= Some(held)", ";")), 1);
+        // A reply ends a pending fallback; a prewarm skips instead of ending it
+        // (and saving the notice).
+        assert_eq!(
+            count_squashed(concat!(
+                "take_voice_snapshot(&agent, &sid, snapshot_slot, ",
+                "true)"
+            )),
+            1
+        );
+        assert_eq!(
+            count_squashed(concat!(
+                "take_voice_snapshot(&agent, &sid, hold, ",
+                "false)"
+            )),
+            1
+        );
+        assert_eq!(
+            count_squashed(concat!(
+                "if end_pending_fallback { agent.end_transient_failover_",
+                "now(session_id).await; }"
+            )),
+            1
+        );
+        assert_eq!(
+            count_squashed(concat!(
+                "if agent.has_transient_failover().await { return Ok(PrewarmOutcome::Skipped(",
+                "\"fallback_pending\")); }"
+            )),
+            1
+        );
+        assert_eq!(count(concat!("with_voice_latency", "_params")), 0);
+        // A reply cancels a prewarm and waits a bounded time for the lock.
+        assert_eq!(count(concat!("token.", "cancel()")), 1);
+        assert_eq!(count(concat!("VOICE_TURN_LOCK_", "WAIT)")), 1);
+        // The cancel token is registered when the prewarm spawns, and passed on.
+        assert_eq!(
+            count_squashed(concat!(
+                "VOICE_PREWARM_CANCELS.lock()",
+                ".unwrap_or_else(|e| e.into_inner()).insert("
+            )),
+            1
+        );
+        assert_eq!(count_squashed(concat!("&cancel, ", "&hold")), 1);
+    }
+
+    #[test]
+    fn the_reply_stream_queues_the_ack_filters_speech_and_marks_every_stage() {
+        assert_eq!(count(concat!("SpokenChunk::", "ack(phrase)")), 1);
+        // The acknowledgement never counts as the answer's first sentence or
+        // first synthesized chunk.
+        assert_eq!(count(concat!("if !chunk.", "premade {")), 2);
+        assert_eq!(count(concat!("if chunk.", "premade {")), 2);
+        assert_eq!(count(concat!("tool_syntax.", "push(")), 1);
+        assert_eq!(count(concat!("tool_syntax.", "finish()")), 1);
+        assert_eq!(count(concat!("note_", "request(&sid")), 1);
+        for stage in [
+            "SttDone",
+            "LlmCallStarted",
+            "FirstToken",
+            "FirstSentenceReady",
+            "FirstTtsChunk",
+            "FirstAudioSent",
+            "FirstToolRequest",
+            "AckAudioSent",
+        ] {
+            assert!(
+                production_source().contains(&format!("Stage::{stage}")),
+                "{stage} is never marked"
+            );
+        }
     }
 }
