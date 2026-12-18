@@ -10145,6 +10145,7 @@ mod tests {
     /// `prewarm_one` must use the one-token hold, one attempt and the three
     /// second budget, and must check for a cancel before it dispatches.
     #[test]
+    #[allow(clippy::string_slice)]
     fn prewarm_one_uses_the_hold_the_attempt_count_and_the_cancel_check() {
         let squash = |text: &str| text.split_whitespace().collect::<String>();
         let source = squash(include_str!("reply_parts.rs"));

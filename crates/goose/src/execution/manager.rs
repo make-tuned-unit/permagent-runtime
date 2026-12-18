@@ -955,6 +955,7 @@ mod tests {
     }
 }
 
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
 #[cfg(test)]
 mod voice_heal_tests {
     use super::saved_on_voice_model;

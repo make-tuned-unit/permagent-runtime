@@ -235,7 +235,7 @@ impl ToolSyntaxFilter {
                 } else if let Some(end) = balanced_object_end(&self.pending) {
                     let object = std::mem::take(&mut self.pending);
                     self.mode = Mode::Text;
-                    if looks_like_tool_json(&object[..end]) {
+                    if object.get(..end).is_some_and(looks_like_tool_json) {
                         self.dropped += 1;
                     } else {
                         out.push_str(&object);

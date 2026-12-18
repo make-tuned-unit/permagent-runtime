@@ -850,6 +850,7 @@ mod voice_request_tests {
 
     /// Slice of this file's production source from the first `start` to the
     /// next `end`, whitespace-squashed (rustfmt wraps lines).
+    #[allow(clippy::string_slice)]
     fn region(start: &str, end: &str) -> String {
         let squash = |text: &str| text.split_whitespace().collect::<String>();
         let source = include_str!("anthropic.rs");
@@ -870,6 +871,7 @@ mod voice_request_tests {
     /// The real call sites, not just the helpers, are what the owner's turns
     /// go through. Each assertion fails if its wiring is reverted.
     #[test]
+    #[allow(clippy::string_slice)]
     fn the_request_paths_use_the_per_request_payloads_and_a_single_logged_attempt() {
         let stream = region("async fn stream_split(", "async fn complete_split(");
         assert!(stream.contains(

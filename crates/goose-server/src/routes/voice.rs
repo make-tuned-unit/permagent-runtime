@@ -8702,6 +8702,7 @@ mod tests {
     /// The voice model is borrowed in memory and never written to the session,
     /// so a crash mid-turn or a failover timer cannot make it permanent.
     #[test]
+    #[allow(clippy::string_slice)]
     fn the_voice_model_is_never_saved_to_the_session() {
         let source = include_str!("voice.rs");
         let end = source
@@ -10531,6 +10532,7 @@ mod tests {
 /// source (everything before the first test module) so that removing a call
 /// site fails a test. Needles are built from pieces so the test text itself
 /// never matches them.
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
 #[cfg(test)]
 mod wiring_tests {
     fn production_source() -> &'static str {

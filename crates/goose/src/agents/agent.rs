@@ -11931,6 +11931,7 @@ mod tool_inspection_history_tests {
     }
 }
 
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
 #[cfg(test)]
 mod prewarm_wiring_tests {
     /// The prewarm must go through the spend gate: losing the call would turn an
@@ -11957,6 +11958,7 @@ mod prewarm_wiring_tests {
     }
 }
 
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
 #[cfg(test)]
 mod voice_borrow_tests {
     use super::*;
