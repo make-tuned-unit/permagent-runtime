@@ -164,6 +164,20 @@ describe('ToolApprovalActions', () => {
     expect(q('tool-approval-outcome')!.textContent).toContain('Approved');
   });
 
+  it('finds its decision among 11+ open items (the default page holds only 10)', async () => {
+    const others = Array.from({ length: 14 }, (_, i) => ({ ...decision(`other-${i}`), id: `dec-other-${i}`, kind: 'risk_gate' }));
+    const mine = decision('call-1');
+    const list = vi.fn(async (opts?: { all?: boolean }) => (
+      { decisions: opts?.all ? [...others, mine] : others.slice(0, 10) }) as never);
+    const client = fakeClient({ list: list as never });
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />); });
+    await flush();
+    await arm();
+    expect(list).toHaveBeenCalledWith({ all: true });
+    expect(q('tool-approval-missing')).toBeNull();
+    expect(q('tool-approval-approve')!.disabled).toBe(false);
+  });
+
   it('when no request is found it points to the Decision Inbox instead of dead buttons', async () => {
     vi.useFakeTimers();
     try {

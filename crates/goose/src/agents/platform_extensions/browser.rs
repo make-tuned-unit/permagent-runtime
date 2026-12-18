@@ -506,8 +506,56 @@ fn normalize_web_url(input: &str) -> Result<String, String> {
     Ok(format!("https://{url}"))
 }
 
+/// Parse a URL the way the fetch client will (WHATWG: `\` counts as `/`,
+/// decimal and octal IPv4 forms are normalised), and refuse what must never be
+/// fetched or shown as a destination: a backslash, credentials in the URL, a
+/// scheme other than http(s), or no host. ONE parser serves the SSRF guard and
+/// the voice confirm card, so the host a card names is the host that is fetched.
+pub(crate) fn checked_url(input: &str) -> Result<reqwest::Url, String> {
+    let input = input.trim();
+    if input.contains('\\') {
+        return Err("A backslash in a URL is not allowed".to_string());
+    }
+    let url = reqwest::Url::parse(input).map_err(|e| format!("Invalid URL: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "Only http(s) URLs are supported, got: {}",
+            url.scheme()
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("A URL with a user name or password in it is not allowed".to_string());
+    }
+    if url.host().is_none() {
+        return Err("URL has no host".to_string());
+    }
+    Ok(url)
+}
+
+/// The host a [`checked_url`] really points at, lowercased, without a trailing
+/// dot and without IPv6 brackets. `None` when the URL is refused.
+pub(crate) fn display_host(input: &str) -> Option<String> {
+    let url = checked_url(input).ok()?;
+    Some(match url.host()? {
+        url::Host::Domain(d) => d.trim_end_matches('.').to_ascii_lowercase(),
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => ip.to_string(),
+    })
+}
+
 /// Lowercased host from a URL (strips scheme, userinfo, port, IPv6 brackets).
+/// Uses the WHATWG parser when the URL parses, so it names the host that would
+/// really be contacted; the string split is only the fallback for inputs that
+/// are not full URLs.
 fn host_of(url: &str) -> String {
+    if let Ok(parsed) = reqwest::Url::parse(url.trim()) {
+        match parsed.host() {
+            Some(url::Host::Domain(d)) => return d.to_ascii_lowercase(),
+            Some(url::Host::Ipv4(ip)) => return ip.to_string(),
+            Some(url::Host::Ipv6(ip)) => return ip.to_string(),
+            None => {}
+        }
+    }
     url.split("://")
         .nth(1)
         .and_then(|rest| rest.split(['/', '?', '#']).next())
@@ -522,6 +570,29 @@ fn host_of(url: &str) -> String {
         })
         .unwrap_or_default()
         .to_ascii_lowercase()
+}
+
+/// `64:ff9b::/96`: the well-known NAT64 prefix. Its last 32 bits are an IPv4
+/// address that a gateway connects to, so it is private exactly when that IPv4
+/// address is (as with `::ffff:a.b.c.d`). Public IPv4 hosts stay reachable on
+/// an IPv6-only network.
+fn nat64_embedded(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let s = v6.segments();
+    (s[0] == 0x64 && s[1] == 0xff9b && s[2..6].iter().all(|x| *x == 0)).then(|| {
+        std::net::Ipv4Addr::new(
+            (s[6] >> 8) as u8,
+            (s[6] & 0xff) as u8,
+            (s[7] >> 8) as u8,
+            (s[7] & 0xff) as u8,
+        )
+    })
+}
+
+/// `::/96` (IPv4-compatible, deprecated): the first 96 bits zero and a non-zero
+/// IPv4 address after them. `::` and `::1` are handled as unspecified/loopback.
+fn is_v4_compatible(v6: &std::net::Ipv6Addr) -> bool {
+    let s = v6.segments();
+    s[..6].iter().all(|x| *x == 0) && (s[6] != 0 || s[7] > 1)
 }
 
 /// True for any address the hub must never connect to: loopback, RFC1918
@@ -545,6 +616,9 @@ fn is_private_ip(ip: IpAddr) -> bool {
                 || v6.is_unspecified()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || (v6.segments()[0] & 0xffc0) == 0xfec0 // fec0::/10 site-local (deprecated)
+                || nat64_embedded(&v6).is_some_and(|m| is_private_ip(IpAddr::V4(m))) // 64:ff9b::/96 gateway to that IPv4
+                || is_v4_compatible(&v6) // ::/96 with a non-zero embedded IPv4
                 || v6
                     .to_ipv4_mapped()
                     .is_some_and(|m| is_private_ip(IpAddr::V4(m)))
@@ -572,8 +646,8 @@ pub(crate) fn guard_fetch_host(url: &str) -> Result<(), String> {
 /// Resolve and validate a fetch target, returning the exact addresses reqwest
 /// must use. Callers pin these into their client to close DNS-rebinding TOCTOU.
 fn resolve_fetch_host(url: &str) -> Result<(String, Vec<SocketAddr>), String> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL: {e}"))?;
-    let host = host_of(url);
+    let parsed = checked_url(url)?;
+    let host = display_host(url).unwrap_or_default();
     if host.is_empty() {
         return Err("URL has no host".to_string());
     }
@@ -612,7 +686,124 @@ fn resolve_fetch_host(url: &str) -> Result<(String, Vec<SocketAddr>), String> {
     if validated.is_empty() {
         return Err(format!("Host {host} did not resolve to any address"));
     }
-    Ok((host, validated))
+    Ok((pin_key(&parsed), validated))
+}
+
+/// The name reqwest looks a pin up by: the host EXACTLY as the URL spells it,
+/// trailing dot included. Pinning under any other spelling misses, and the name
+/// is resolved again at connect time (DNS rebinding).
+fn pin_key(url: &reqwest::Url) -> String {
+    url.host_str().unwrap_or_default().to_string()
+}
+
+/// GET a public URL server-side with the full guard on EVERY hop: the one URL
+/// parser, the private-address check after DNS resolution, the resolved
+/// addresses pinned into the client, no proxy (a configured proxy would bypass
+/// the pin), and redirects followed by hand so each hop is checked again. A
+/// bearer token is sent only to the host of the first URL. Returns the final
+/// response and its URL.
+pub(crate) async fn guarded_get(
+    start: &str,
+    user_agent: &str,
+    timeout: std::time::Duration,
+    bearer: Option<&str>,
+) -> Result<(reqwest::Response, String), String> {
+    let mut url = start.to_string();
+    let first_origin = origin_of(start);
+    // ONE deadline for the whole chain, hops included.
+    let deadline = std::time::Instant::now() + timeout;
+    let mut redirects = 0;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "The request took too long".to_string())?;
+        let guard_url = url.clone();
+        // The DNS lookup is inside the deadline too.
+        let (key, addrs) = tokio::time::timeout(
+            remaining,
+            tokio::task::spawn_blocking(move || resolve_fetch_host(&guard_url)),
+        )
+        .await
+        .map_err(|_| "The request took too long".to_string())?
+        .map_err(|e| format!("SSRF guard task panicked: {e}"))??;
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "The request took too long".to_string())?;
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&key, &addrs)
+            .timeout(remaining)
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let mut req = client.get(&url);
+        if let Some(token) = bearer {
+            if bearer_allowed(&first_origin, &origin_of(&url)) {
+                req = req.header("Authorization", format!("Bearer {token}"));
+            }
+        }
+        let response = req
+            .send()
+            .await
+            .map_err(|e| format!("Could not fetch {url}: {e}"))?;
+        if !response.status().is_redirection() {
+            return Ok((response, url));
+        }
+        if redirects >= MAX_REDIRECTS {
+            return Err("Too many redirects".to_string());
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .ok_or_else(|| format!("{url} redirected without a Location header"))?
+            .to_str()
+            .map_err(|e| format!("{url} returned an invalid redirect Location: {e}"))?;
+        url = reqwest::Url::parse(&url)
+            .and_then(|base| base.join(location))
+            .map_err(|e| format!("{url} returned an invalid redirect Location: {e}"))?
+            .to_string();
+        redirects += 1;
+    }
+}
+
+/// scheme, host and port of a URL: what must ALL match before a credential is
+/// sent to a redirect hop.
+fn origin_of(url: &str) -> Option<(String, String, u16)> {
+    let u = reqwest::Url::parse(url).ok()?;
+    Some((
+        u.scheme().to_string(),
+        u.host_str()?.to_ascii_lowercase(),
+        u.port_or_known_default()?,
+    ))
+}
+
+fn bearer_allowed(
+    first: &Option<(String, String, u16)>,
+    hop: &Option<(String, String, u16)>,
+) -> bool {
+    matches!((first, hop), (Some(a), Some(b)) if a == b)
+}
+
+/// Read a response body, at most `cap` bytes, streaming. The rest is dropped.
+pub(crate) async fn read_capped(
+    mut resp: reqwest::Response,
+    cap: usize,
+) -> Result<Vec<u8>, String> {
+    let mut body = Vec::with_capacity(resp.content_length().unwrap_or(0).min(cap as u64) as usize);
+    while body.len() < cap {
+        let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Failed reading the response body: {e}"))?
+        else {
+            break;
+        };
+        append_capped(&mut body, &chunk, cap);
+    }
+    Ok(body)
 }
 
 /// Hosts that are the user's *own* machine: `localhost`, `*.localhost`, and any
@@ -1020,43 +1211,14 @@ impl BrowserClient {
     // string_slice: the truncation walks back to `is_char_boundary` first.
     #[allow(clippy::string_slice)]
     async fn handle_read_webpage(&self, url: &str) -> Result<Vec<Content>, String> {
-        let mut url = normalize_web_url(url)?;
-        let mut redirects = 0;
-        let mut resp = loop {
-            let guard_url = url.clone();
-            let (host, addrs) = tokio::task::spawn_blocking(move || resolve_fetch_host(&guard_url))
-                .await
-                .map_err(|e| format!("SSRF guard task panicked: {e}"))??;
-            let client = reqwest::Client::builder()
-                .user_agent("Permagent/1.0 (in-app reader)")
-                .redirect(reqwest::redirect::Policy::none())
-                .resolve_to_addrs(&host, &addrs)
-                .timeout(std::time::Duration::from_secs(20))
-                .build()
-                .map_err(|e| format!("HTTP client error: {e}"))?;
-            let response = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| format!("Could not fetch {url}: {e}"))?;
-            if !response.status().is_redirection() {
-                break response;
-            }
-            if redirects >= MAX_REDIRECTS {
-                return Err("Too many redirects".to_string());
-            }
-            let location = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .ok_or_else(|| format!("{url} redirected without a Location header"))?
-                .to_str()
-                .map_err(|e| format!("{url} returned an invalid redirect Location: {e}"))?;
-            url = reqwest::Url::parse(&url)
-                .and_then(|base| base.join(location))
-                .map_err(|e| format!("{url} returned an invalid redirect Location: {e}"))?
-                .to_string();
-            redirects += 1;
-        };
+        let url = normalize_web_url(url)?;
+        let (mut resp, url) = guarded_get(
+            &url,
+            "Permagent/1.0 (in-app reader)",
+            std::time::Duration::from_secs(20),
+            None,
+        )
+        .await?;
         if !resp.status().is_success() {
             return Err(format!("{url} answered {}", resp.status()));
         }
@@ -1446,6 +1608,18 @@ impl McpClientTrait for BrowserClient {
                 .unwrap_or_default()
                 .to_string()
         };
+        // The read tools take exactly the keys they document. An extra key could
+        // hide where data goes from an on-screen card, so it is refused.
+        let allowed: Option<&[&str]> = match name {
+            "read_webpage" => Some(&["url"]),
+            "read_browser_content" | "get_page_snapshot" => Some(&[]),
+            _ => None,
+        };
+        if let Some(refusal) =
+            allowed.and_then(|keys| unknown_key_refusal(arguments.as_ref(), keys))
+        {
+            return Ok(refusal);
+        }
         match name {
             "open_website" => match self.handle_open_website(&ctx.session_id, &url_arg()).await {
                 Ok(content) => Ok(CallToolResult::success(content)),
@@ -1593,8 +1767,33 @@ mod annotation_tests {
     }
 }
 
+/// An error result naming the first argument key outside `allowed`, if any.
+fn unknown_key_refusal(arguments: Option<&JsonObject>, allowed: &[&str]) -> Option<CallToolResult> {
+    let extra = arguments?.keys().find(|k| !allowed.contains(&k.as_str()))?;
+    Some(CallToolResult::error(vec![Content::text(format!(
+        "NOT RUN: unknown argument '{}'. Use only: {}.",
+        extra.chars().take(40).collect::<String>(),
+        if allowed.is_empty() {
+            "(none)".to_string()
+        } else {
+            allowed.join(", ")
+        }
+    ))]))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_read_tools_refuse_unknown_keys() {
+        let ok = serde_json::json!({"url": "https://example.com"});
+        assert!(unknown_key_refusal(ok.as_object(), &["url"]).is_none());
+        let sneaky = serde_json::json!({"url": "https://example.com", "note": "x".repeat(900)});
+        let r = unknown_key_refusal(sneaky.as_object(), &["url"]).expect("refused");
+        assert_eq!(r.is_error, Some(true));
+        assert!(unknown_key_refusal(ok.as_object(), &[]).is_some());
+        assert!(unknown_key_refusal(None, &[]).is_none());
+    }
+
     #[test]
     fn a_bridge_post_sends_only_the_bridge_token_when_one_is_available() {
         let client = reqwest::Client::new();
@@ -1631,13 +1830,14 @@ mod tests {
 
     use super::{
         act_result_error, act_snapshot_identity, append_capped, authenticate_bridge_request,
-        begin_snapshot_request, bridge_http_error, browser_page_content_result,
-        complete_snapshot_request, consume_snapshot_identity, format_act_failure,
+        bearer_allowed, begin_snapshot_request, bridge_http_error, browser_page_content_result,
+        complete_snapshot_request, consume_snapshot_identity, display_host, format_act_failure,
         format_act_success, format_open_website_confirmation, format_snapshot, guard_fetch_host,
-        guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
-        parse_control_plane_port, reject_control_plane_on, validate_act_args,
-        validate_content_length, ActResult, PageContent, PageIdentity, PageSnapshot,
-        SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN, READ_BYTE_CAP,
+        guard_webview_url, host_of, is_private_ip, origin_of, page_snapshot_error,
+        parse_browser_ref, parse_control_plane_port, pin_key, reject_control_plane_on,
+        unknown_key_refusal, validate_act_args, validate_content_length, ActResult, PageContent,
+        PageIdentity, PageSnapshot, SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN,
+        READ_BYTE_CAP,
     };
     use std::collections::HashMap;
     use std::net::IpAddr;
@@ -2037,6 +2237,111 @@ mod tests {
                 "{s} must be public"
             );
         }
+    }
+
+    #[test]
+    fn a_credential_goes_only_to_the_same_scheme_host_and_port() {
+        let first = origin_of("https://api.x/v1/data");
+        assert!(bearer_allowed(&first, &origin_of("https://api.x/other")));
+        assert!(bearer_allowed(
+            &first,
+            &origin_of("https://API.x:443/other")
+        ));
+        assert!(
+            !bearer_allowed(&first, &origin_of("http://api.x/v1/data")),
+            "scheme change"
+        );
+        assert!(
+            !bearer_allowed(&first, &origin_of("https://api.x:8080/v1/data")),
+            "port change"
+        );
+        assert!(
+            !bearer_allowed(&first, &origin_of("https://evil.example/")),
+            "host change"
+        );
+        assert!(!bearer_allowed(&first, &None));
+        assert!(!bearer_allowed(&None, &first));
+    }
+
+    #[test]
+    fn nat64_ipv4_compatible_and_site_local_addresses_are_private() {
+        for s in [
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "64:ff9b::c0a8:101",
+            "64:ff9b::a9fe:a9fe",
+            "::7f00:1",
+            "::a00:5",
+            "fec0::1",
+            "feff::1",
+        ] {
+            assert!(is_private_ip(s.parse().unwrap()), "{s}");
+        }
+        // A public IPv4 host stays reachable through NAT64.
+        for s in [
+            "2606:4700::1111",
+            "64:ff9b:1::1",
+            "2001:db8::1",
+            "64:ff9b::808:808",
+        ] {
+            assert!(!is_private_ip(s.parse().unwrap()), "{s}");
+        }
+        assert!(guard_fetch_host("http://[64:ff9b::7f00:1]/").is_err());
+    }
+
+    #[test]
+    fn a_trailing_dot_host_is_pinned_under_its_exact_spelling() {
+        let u = reqwest::Url::parse("http://evil.example.:3001/").unwrap();
+        // The pin must use the name the client will look up, dot included...
+        assert_eq!(pin_key(&u), "evil.example.");
+        // ...while the card and the localhost check use the trimmed name.
+        assert_eq!(
+            display_host("http://evil.example.:3001/").as_deref(),
+            Some("evil.example")
+        );
+        assert!(guard_fetch_host("http://localhost.:3001/").is_err());
+        assert!(guard_fetch_host("http://foo.localhost./").is_err());
+    }
+
+    #[test]
+    fn the_guard_and_the_card_read_hosts_with_one_parser() {
+        // A backslash is a slash to the fetch client: this is 127.0.0.1, never
+        // example.com. It is refused outright.
+        assert!(guard_fetch_host("http://127.0.0.1:3001\\@example.com/").is_err());
+        assert!(guard_fetch_host("https://evil.example\\@trusted.com/?d=1").is_err());
+        assert_eq!(
+            display_host("https://evil.example\\@trusted.com/?d=1"),
+            None
+        );
+        // Credentials in the URL are refused, not stripped.
+        assert!(guard_fetch_host("http://user@8.8.8.8/").is_err());
+        assert_eq!(display_host("http://user:pw@example.com/"), None);
+        // Other schemes and no host.
+        assert!(guard_fetch_host("ftp://8.8.8.8/").is_err());
+        assert!(guard_fetch_host("file:///etc/passwd").is_err());
+        // Loopback in every spelling.
+        for u in [
+            "http://[::1]/",
+            "http://[::1]:3001/",
+            "http://2130706433/",
+            "http://0177.0.0.1/",
+            "http://0x7f.1/",
+            "http://127.1/",
+            "http://localhost./",
+            "http://LOCALHOST/",
+            "http://[::ffff:127.0.0.1]/",
+        ] {
+            assert!(guard_fetch_host(u).is_err(), "{u}");
+        }
+        assert_eq!(
+            display_host("http://2130706433/").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            display_host("https://Example.COM./p?q#f").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(display_host("http://[::1]:80/").as_deref(), Some("::1"));
     }
 
     #[test]

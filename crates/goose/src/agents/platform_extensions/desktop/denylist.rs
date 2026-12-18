@@ -40,6 +40,11 @@ pub const DEFAULT_APP_RULES: &[(&str, &str)] = &[
     ("ai.permagent.*", "Permagent itself"),
     ("Permagent*", "Permagent itself"),
     ("permagentd", "Permagent itself"),
+    // Apps whose whole purpose is to run what is typed into them.
+    ("com.apple.scripteditor2", "script runner"),
+    ("Script Editor", "script runner"),
+    ("com.apple.automator", "script runner"),
+    ("Automator", "script runner"),
     ("com.apple.systempreferences", "System Settings"),
     ("com.apple.systemsettings", "System Settings"),
     ("System Settings", "System Settings"),
@@ -187,6 +192,18 @@ pub fn denied_error(reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_runners_are_denied_by_default() {
+        let p = DenyPolicy::default();
+        assert!(p
+            .check_app("Script Editor", Some("com.apple.ScriptEditor2"))
+            .is_some());
+        assert!(p
+            .check_app("Automator", Some("com.apple.Automator"))
+            .is_some());
+        assert!(p.check_app("Notes", Some("com.apple.Notes")).is_none());
+    }
 
     #[test]
     fn glob_basics() {

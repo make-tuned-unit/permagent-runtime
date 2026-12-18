@@ -37,6 +37,7 @@ pub mod focus_guard;
 pub mod gate;
 pub mod geometry;
 pub mod matching;
+pub mod open_app;
 pub mod plan;
 pub mod settle;
 pub mod tree;
@@ -110,6 +111,10 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 pub static EXTENSION_NAME: &str = "desktop";
+
+/// How long `desktop_open_app` waits for the app's first window.
+const OPEN_READY_TRIES: usize = 15;
+const OPEN_READY_POLL: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Decides, from a window's title, whether the platform walk should skip
 /// descending into it (outside the requested scope, or denied).
@@ -210,6 +215,14 @@ struct AppsParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OpenAppParams {
+    /// The app to open or switch to: its name (e.g. "Notes") or its bundle id
+    /// (e.g. "com.apple.Notes"). Not a path.
+    app: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct TreeParams {
     /// Which app to snapshot: an app name (e.g. "TextEdit") or a pid from
     /// desktop_apps.
@@ -233,6 +246,7 @@ struct TreeParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ClickParams {
     /// An element ref (e.g. "e12") from the latest desktop_tree snapshot.
     element_id: String,
@@ -243,6 +257,7 @@ struct ClickParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct TypeParams {
     /// An element ref (e.g. "e12") from the latest desktop_tree snapshot.
     element_id: String,
@@ -374,6 +389,25 @@ impl DesktopClient {
                 Some(false),
             )),
             Tool::new(
+                "desktop_open_app".to_string(),
+                "Open an app, or switch to it if it is already running, by name \
+                 (\"Notes\") or bundle id (\"com.apple.Notes\"). Use this instead of a \
+                 shell command. Waits for the app's window and returns its UI \
+                 snapshot (refs for desktop_click / desktop_type), so the next step \
+                 can act at once. Refuses password managers, Keychain Access, \
+                 System Settings and Permagent itself; opening an app changes none \
+                 of the user's data."
+                    .to_string(),
+                schema::<OpenAppParams>(),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("Open desktop app".to_string()),
+                None,
+                Some(false),
+                Some(true),
+                Some(false),
+            )),
+            Tool::new(
                 "desktop_click".to_string(),
                 "Press a UI element (button, menu item, link, checkbox...) in another \
                  app, by its ref from the LATEST desktop_tree snapshot. Element-grounded \
@@ -477,6 +511,7 @@ impl DesktopClient {
     async fn handle_tree(
         &self,
         session_id: &str,
+        rid: Option<&str>,
         arguments: Option<JsonObject>,
     ) -> std::result::Result<String, String> {
         let params: TreeParams = Self::parse(arguments)?;
@@ -504,6 +539,15 @@ impl DesktopClient {
         if let Some(why) = policy.check_app(&app_name, bundle_id.as_deref()) {
             return Err(denylist::denied_error(&why));
         }
+        // Voice: Messages, Mail and credential apps are read only after a tap.
+        crate::events::voice_origin::authorize_execution(
+            session_id,
+            "desktop_tree",
+            rid,
+            bundle_id.as_deref(),
+            Some(&app_name),
+            None,
+        )?;
 
         let scope = params
             .window
@@ -547,14 +591,105 @@ impl DesktopClient {
         Ok(rendered)
     }
 
+    async fn handle_open_app(
+        &self,
+        session_id: &str,
+        rid: Option<&str>,
+        arguments: Option<JsonObject>,
+    ) -> std::result::Result<String, String> {
+        let params: OpenAppParams = Self::parse(arguments)?;
+        // Validate, resolve and deny-check BEFORE anything is started.
+        let asked = params.app.clone();
+        let resolved = tokio::task::spawn_blocking(move || {
+            open_app::resolve_and_check(
+                &asked,
+                &open_app::default_app_roots(),
+                &denylist::DenyPolicy::from_config(),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        // Voice: opening an app runs only after the owner's tap.
+        crate::events::voice_origin::authorize_execution(
+            session_id,
+            "desktop_open_app",
+            rid,
+            resolved.bundle_id.as_deref(),
+            Some(&resolved.name),
+            None,
+        )?;
+        let to_launch = resolved.clone();
+        tokio::task::spawn_blocking(move || open_app::launch(&to_launch))
+            .await
+            .map_err(|e| e.to_string())??;
+
+        // Wait for the app to be running, then for its first window, and hand
+        // back that window's snapshot so the next step can act on it.
+        let mut last = format!("Opened {}.", resolved.name);
+        for attempt in 0..OPEN_READY_TRIES {
+            if attempt > 0 {
+                tokio::time::sleep(OPEN_READY_POLL).await;
+            }
+            let (want_name, want_bundle) = (resolved.name.clone(), resolved.bundle_id.clone());
+            let running = tokio::task::spawn_blocking(move || platform::list_apps(false))
+                .await
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            let Some(app) = running.iter().find(|a| {
+                want_bundle
+                    .as_deref()
+                    .zip(a.bundle_id.as_deref())
+                    .is_some_and(|(w, b)| w.eq_ignore_ascii_case(b))
+                    || a.name.eq_ignore_ascii_case(&want_name)
+            }) else {
+                continue;
+            };
+            let mut args = JsonObject::new();
+            args.insert("app".to_string(), serde_json::json!(app.pid.to_string()));
+            match self.handle_tree(session_id, rid, Some(args)).await {
+                Ok(rendered) if !rendered.contains("(no windows") => {
+                    return Ok(format!("Opened {}.\n{rendered}", resolved.name));
+                }
+                Ok(rendered) => {
+                    last = format!("Opened {}, no window yet.\n{rendered}", resolved.name)
+                }
+                Err(e) => {
+                    // Running but unreadable (no Accessibility, denied window):
+                    // say so rather than pretend it is ready.
+                    return Ok(format!(
+                        "Opened {}, but its window could not be read: {e}",
+                        resolved.name
+                    ));
+                }
+            }
+        }
+        Ok(last)
+    }
+
     async fn handle_click(
         &self,
         session_id: &str,
+        rid: Option<&str>,
         arguments: Option<JsonObject>,
         focus: gate::FocusPolicy,
     ) -> std::result::Result<String, String> {
         let params: ClickParams = Self::parse(arguments)?;
         let target = gate::resolve(session_id, &params.element_id)?;
+        // Voice: the app this ref resolves to NOW must be one the owner approved.
+        crate::events::voice_origin::authorize_execution(
+            session_id,
+            "desktop_click",
+            rid,
+            target.bundle_id.as_deref(),
+            Some(&target.app_name),
+            Some(&crate::events::voice_origin::ResolvedElement {
+                generation: target.generation,
+                pid: target.pid,
+                bundle_id: target.bundle_id.as_deref(),
+                fingerprint: gate::fingerprint(&target),
+                consequential: gate::classify_locator("desktop_click", &target.locator).is_some(),
+            }),
+        )?;
         let locator = &target.locator;
         if !locator.pressable {
             return Err(format!(
@@ -581,11 +716,26 @@ impl DesktopClient {
     async fn handle_type(
         &self,
         session_id: &str,
+        rid: Option<&str>,
         arguments: Option<JsonObject>,
         focus: gate::FocusPolicy,
     ) -> std::result::Result<String, String> {
         let params: TypeParams = Self::parse(arguments)?;
         let target = gate::resolve(session_id, &params.element_id)?;
+        crate::events::voice_origin::authorize_execution(
+            session_id,
+            "desktop_type",
+            rid,
+            target.bundle_id.as_deref(),
+            Some(&target.app_name),
+            Some(&crate::events::voice_origin::ResolvedElement {
+                generation: target.generation,
+                pid: target.pid,
+                bundle_id: target.bundle_id.as_deref(),
+                fingerprint: gate::fingerprint(&target),
+                consequential: gate::classify_locator("desktop_type", &target.locator).is_some(),
+            }),
+        )?;
         if let Some(refusal) = type_refusal(&params.element_id, &target.locator) {
             return Err(refusal);
         }
@@ -647,6 +797,7 @@ impl McpClientTrait for DesktopClient {
         cancellation_token: CancellationToken,
     ) -> std::result::Result<CallToolResult, Error> {
         let session_id = &ctx.session_id;
+        let rid = ctx.tool_call_request_id.as_deref();
         // Only a click or type whose approval was JUST delivered may wait for
         // its target to come back to the front; anything else refuses at once.
         let focus = gate::FocusPolicy {
@@ -658,15 +809,17 @@ impl McpClientTrait for DesktopClient {
         // list can never act through a disabled capability.
         let result = match name {
             "desktop_status" => self.handle_status().await,
-            "desktop_apps" | "desktop_tree" | "desktop_click" | "desktop_type"
+            "desktop_apps" | "desktop_tree" | "desktop_open_app" | "desktop_click"
+            | "desktop_type"
                 if !flag_enabled() =>
             {
                 Err(disabled_message())
             }
             "desktop_apps" => self.handle_apps(arguments).await,
-            "desktop_tree" => self.handle_tree(session_id, arguments).await,
-            "desktop_click" => self.handle_click(session_id, arguments, focus).await,
-            "desktop_type" => self.handle_type(session_id, arguments, focus).await,
+            "desktop_tree" => self.handle_tree(session_id, rid, arguments).await,
+            "desktop_open_app" => self.handle_open_app(session_id, rid, arguments).await,
+            "desktop_click" => self.handle_click(session_id, rid, arguments, focus).await,
+            "desktop_type" => self.handle_type(session_id, rid, arguments, focus).await,
             _ => Err(format!("Unknown tool: {name}")),
         };
 
@@ -688,7 +841,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn full_inventory_has_the_five_tools() {
+    fn full_inventory_has_the_six_tools() {
         let names: Vec<_> = DesktopClient::get_tools()
             .iter()
             .map(|t| t.name.to_string())
@@ -699,6 +852,7 @@ mod tests {
                 "desktop_status",
                 "desktop_apps",
                 "desktop_tree",
+                "desktop_open_app",
                 "desktop_click",
                 "desktop_type"
             ]
@@ -712,7 +866,7 @@ mod tests {
             .map(|t| t.name.to_string())
             .collect();
         assert_eq!(names, vec!["desktop_status"]);
-        assert_eq!(DesktopClient::tools_for(true).len(), 5);
+        assert_eq!(DesktopClient::tools_for(true).len(), 6);
     }
 
     #[test]
@@ -726,6 +880,12 @@ mod tests {
                     assert_eq!(ann.read_only_hint, Some(false), "{}", tool.name);
                     assert_eq!(ann.destructive_hint, Some(true), "{}", tool.name);
                     assert_eq!(ann.open_world_hint, Some(true), "{}", tool.name);
+                }
+                "desktop_open_app" => {
+                    // Not read-only (it starts a process) but not destructive and
+                    // not open-world: chat does not ask about it.
+                    assert_eq!(ann.destructive_hint, Some(false));
+                    assert_eq!(ann.open_world_hint, Some(false));
                 }
                 _ => {
                     assert_eq!(ann.read_only_hint, Some(true), "{}", tool.name);

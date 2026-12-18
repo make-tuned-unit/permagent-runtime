@@ -148,7 +148,7 @@ fn redacted_tool_input_summary(
     crate::privacy::redact(
         &serde_json::json!({
             "tool": tool_name,
-            "arguments": arguments,
+            "arguments": crate::security::redact_typed_text(tool_name, arguments),
         })
         .to_string(),
     )
@@ -2707,6 +2707,19 @@ impl Agent {
         cancellation_token: Option<CancellationToken>,
         session: &Session,
     ) -> (String, Result<ToolCallResult, ErrorData>) {
+        // Request ids that start with `voice-confirm-` belong to the confirm
+        // route, which runs a tapped call under its own ticket. A model-made
+        // call must never carry one.
+        if request_id.starts_with(crate::events::voice_origin::CONFIRM_REQUEST_PREFIX) {
+            return (
+                request_id,
+                Err(ErrorData::new(
+                    ErrorCode::INVALID_PARAMS,
+                    "That request id is reserved.".to_string(),
+                    None,
+                )),
+            );
+        }
         if self.config.headless_coding_coordinator
             && !headless_coding_coordinator_allows_tool(&tool_call.name)
         {
@@ -2747,10 +2760,16 @@ impl Agent {
                 .as_ref()
                 .map(|a| Value::Object(a.clone()))
                 .unwrap_or(Value::Null);
-            match crate::events::voice_origin::gate_tool_call(
+            let voice_target = crate::agents::platform_extensions::desktop::gate::voice_target(
+                &session.id,
+                &tool_call.name,
+                Some(&args_json),
+            );
+            match crate::events::voice_origin::gate_tool_call_for(
                 &session.id,
                 &tool_call.name,
                 &args_json,
+                voice_target.as_ref(),
             ) {
                 crate::events::voice_origin::VoiceGate::Allow => {}
                 crate::events::voice_origin::VoiceGate::Unavailable => {
@@ -2763,14 +2782,21 @@ impl Agent {
                         )),
                     );
                 }
+                crate::events::voice_origin::VoiceGate::Refused(why) => {
+                    // The refusal reason goes back to the model as the tool result.
+                    let result =
+                        CallToolResult::error(vec![Content::text(format!("NOT RUN: {why}"))]);
+                    return (request_id, Ok(ToolCallResult::from(Ok(result))));
+                }
                 crate::events::voice_origin::VoiceGate::NeedsConfirmation(confirm) => {
                     crate::events::emit(crate::events::voice_confirm_requested(&confirm));
                     let text = format!(
-                        "NOT RUN: '{}' changes things, and voice turns need on-screen confirmation \
-                         first. A Confirm card (id {}) is now on the user's screen. Tell the user \
-                         in one short sentence to tap Confirm; do not say it is done. Only if they \
-                         explicitly asked for this and confirm it, call the same tool again with \
-                         the same arguments.",
+                        "NOT RUN YET: '{}' changes things, and voice turns need an on-screen \
+                         Confirm first. A Confirm card (id {}) is now on the user's screen. Tell \
+                         the user in one short sentence to tap Confirm; do not say it is done. \
+                         Their tap runs this exact call for them: do not call the tool again, and \
+                         do not ask them to say yes as well. If they already asked for this, that \
+                         instruction is their confirmation and the tap is the only step left.",
                         tool_call.name, confirm.confirm_id
                     );
                     let mut result = CallToolResult::success(vec![Content::text(text)]);
@@ -3514,8 +3540,10 @@ impl Agent {
         // V-13: a voice turn sees the slim voice tool set, never the coding
         // surface (data-driven: `voice_origin::VOICE_TOOL_ALLOWLIST`).
         if crate::events::voice_origin::is_voice_turn(session_id) {
-            prefixed_tools
-                .retain(|tool| crate::events::voice_origin::voice_slim_tool_allowed(&tool.name));
+            prefixed_tools.retain(|tool| {
+                crate::events::voice_origin::voice_tool_allowed(session_id, &tool.name)
+            });
+            crate::events::voice_origin::cap_voice_tools(&mut prefixed_tools, |t| t.name.as_ref());
         }
 
         prefixed_tools
@@ -3820,7 +3848,11 @@ impl Agent {
         // is the PROVENANCE the owner-instruction pass reads, set only for a
         // human-typed submission.
         let mut user_message = user_message;
-        user_message.metadata.user_turn_start = starts_new_turn;
+        // A spoken turn is a turn start on ANY session type: the voice gate and
+        // the desktop inspector read the boundary to tell a transcript from a
+        // typed message, and not every voice session counts as "interactive".
+        user_message.metadata.user_turn_start =
+            starts_new_turn || crate::events::voice_origin::is_voice_turn(&session_config.id);
         user_message.metadata.owner_typed = starts_new_turn && human_submitted;
         if starts_new_turn {
             session_manager
@@ -4408,6 +4440,29 @@ impl Agent {
                         &working_dir,
                     ).await
                 };
+                // What an earlier turn (or an earlier run of the daemon) read
+                // privately is still in this conversation: derive the taint from
+                // it, so the "no web call after a private read without a card"
+                // rule survives a restart.
+                if crate::events::voice_origin::is_voice_turn(&session_config.id) {
+                    crate::events::voice_origin::taint_from_history(
+                        &session_config.id,
+                        conversation.messages(),
+                    );
+                    // An earlier recall or ambient block can still sit in the
+                    // prompt after the in-memory mark lapsed.
+                    let carries_private = {
+                        let pm = self.prompt_manager.lock().await;
+                        ["memory_recall", "ambient_context"].iter().any(|k| {
+                            pm.system_prompt_extra(k).is_some_and(|t| {
+                                crate::events::voice_origin::prompt_extra_is_private(k, t)
+                            })
+                        })
+                    };
+                    if carries_private {
+                        crate::events::voice_origin::mark_tainted(&session_config.id);
+                    }
+                }
                 // Voice turns carry earlier tool results at most 2 KB each
                 // (the current turn's own results are untouched).
                 let conversation_with_moim =
