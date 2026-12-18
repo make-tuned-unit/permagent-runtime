@@ -591,10 +591,9 @@ fn normalized_claude_name(model: &str) -> String {
     // Bedrock ids carry a region/profile prefix before the vendor
     // (`us.anthropic.claude-...`, `global.anthropic.claude-...`): drop
     // everything up to and including the last `anthropic.`.
-    let bare = match bare.rfind("anthropic.") {
-        Some(i) => &bare[i + "anthropic.".len()..],
-        None => bare,
-    };
+    let bare = bare
+        .rsplit_once("anthropic.")
+        .map_or(bare, |(_, rest)| rest);
     // Bedrock version suffix (`-v1:0`).
     let bare = match bare.rsplit_once("-v") {
         Some((head, tail))
