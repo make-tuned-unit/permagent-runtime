@@ -1,16 +1,17 @@
 /**
  * The floating Henry widget: pure policy so it is testable without a renderer.
- * When voice is live and Henry is not on screen (the owner left World, or the
- * main window is hidden / minimised) his full-body avatar floats in a small
- * transparent always-on-top window. The voice engine stays in VoiceHost; the
- * widget only mirrors it (lib/voiceHandoff).
+ * His full-body avatar floats in a small transparent always-on-top window for
+ * exactly as long as the owner has it open. The voice engine stays in
+ * VoiceHost; the widget only mirrors it (lib/voiceHandoff).
  */
-import type { PresencePhase } from './voicePresence';
+import { useSyncExternalStore } from 'react';
 
 export const FLOAT_LABEL = 'henry-float';
+/** Old keys: read once to migrate, never written again. */
 export const FLOAT_ENABLED_KEY = 'permagent.floatHenry';
 export const FLOAT_MODE_KEY = 'permagent.floatHenry.mode';
-export type FloatMode = 'off' | 'voice-only' | 'pinned';
+/** The one owner-controlled state: 'true' = the avatar is open on the desktop. */
+export const FLOAT_OPEN_KEY = 'permagent.floatHenry.open';
 export const FLOAT_POS_KEY = 'permagent.floatHenry.pos';
 
 /** Window options for the widget. Never activates, never in the Dock. */
@@ -29,62 +30,49 @@ export const FLOAT_WINDOW = {
   visibleOnAllWorkspaces: true,
 } as const;
 
-export function floatEnabled(): boolean { return getFloatMode() !== 'off'; }
-export function setFloatEnabled(on: boolean): void { setFloatMode(on ? 'voice-only' : 'off'); }
-export function getFloatMode(): FloatMode {
+/**
+ * Whether the owner has Henry open on the desktop. Only the owner changes it
+ * (chat control, World header, Settings, the widget's own close button).
+ * Focus, voice state, presence and World never touch it. First read migrates
+ * the old three-way mode: `pinned` becomes open, anything else closed.
+ */
+export function getFloatOpen(): boolean {
   try {
-    const mode = localStorage.getItem(FLOAT_MODE_KEY);
-    if (mode === 'off' || mode === 'voice-only' || mode === 'pinned') return mode;
-    // Migrate the existing boolean without changing prior opt-out/voice-only choices.
-    return localStorage.getItem(FLOAT_ENABLED_KEY) === 'false' ? 'off' : 'voice-only';
-  } catch { return 'voice-only'; }
+    const stored = localStorage.getItem(FLOAT_OPEN_KEY);
+    if (stored === 'true' || stored === 'false') return stored === 'true';
+    const open = localStorage.getItem(FLOAT_MODE_KEY) === 'pinned';
+    localStorage.setItem(FLOAT_OPEN_KEY, String(open));
+    return open;
+  } catch { return false; }
 }
-export function setFloatMode(mode: FloatMode): void {
-  try { localStorage.setItem(FLOAT_MODE_KEY, mode); localStorage.setItem(FLOAT_ENABLED_KEY, mode === 'off' ? 'false' : 'true'); } catch { /* private mode */ }
+export function setFloatOpen(open: boolean): void {
+  try { localStorage.setItem(FLOAT_OPEN_KEY, String(open)); } catch { /* private mode */ }
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('permagent-float-setting'));
 }
 
-export function subscribeFloatMode(onChange: () => void): () => void {
+export function subscribeFloatOpen(onChange: () => void): () => void {
   if (typeof window === 'undefined') return () => undefined;
   window.addEventListener('permagent-float-setting', onChange);
   window.addEventListener('storage', onChange);
   return () => { window.removeEventListener('permagent-float-setting', onChange); window.removeEventListener('storage', onChange); };
 }
 
-export interface FloatInputs {
-  enabled: boolean;
-  mode?: FloatMode;
-  voiceLive: boolean;
-  phase: PresencePhase;
-  /** The main window is hidden or minimised (document.visibilityState). */
-  windowHidden: boolean;
-  /** Actual ForumView visibility, independent of seated conversation state. */
-  worldVisible?: boolean;
-  /** This live session has observed the World as its visible surface. */
-  worldSession?: boolean;
+/** Live value for any control; re-renders when the owner toggles it anywhere. */
+export function useFloatOpen(): boolean {
+  return useSyncExternalStore(subscribeFloatOpen, getFloatOpen, getFloatOpen);
 }
 
-/** Whether the widget should be on screen right now. */
-export function shouldFloat(i: FloatInputs): boolean {
-  if (!i.enabled) return false;
-  // Pinned stays visible when idle and in other apps; World owns its own Henry.
-  if (i.mode === 'pinned') return !i.worldVisible || i.windowHidden;
-  if (!i.voiceLive) return false;
-  // A live session that was started on the visible World follows actual World
-  // visibility, including dock voice with no seated conversation. This avoids
-  // guessing from workspace identity or floating unrelated voice sessions.
-  if (i.worldSession) return !i.worldVisible || i.windowHidden;
-  if (i.phase === 'returning') return false;
-  return i.phase === 'away' || i.windowHidden;
-}
-
-/** Once a live session visits visible World, its later departures can float. */
-export function observesWorldForVoiceSession(voiceLive: boolean, worldVisible: boolean): boolean {
-  return voiceLive && worldVisible;
+/**
+ * Whether the native widget should be on screen. The owner's choice decides,
+ * with one approved exception: it fades away while World is on screen (World
+ * shows its own Henry) and returns when the owner leaves.
+ */
+export function floatWanted(open: boolean, worldVisible: boolean): boolean {
+  return open && !worldVisible;
 }
 
 /** Serialize asynchronous native window transitions and reconcile stale opens. */
-export function createFloatWindowController(ops: { open: () => Promise<void>; close: () => Promise<void>; active: (v: boolean) => void }) {
+export function createFloatWindowController(ops: { open: (stillWanted: () => boolean) => Promise<void>; close: () => Promise<void>; active: (v: boolean) => void; openFailed?: () => void }) {
   let wanted = false;
   let opened = false;
   let queue = Promise.resolve();
@@ -98,7 +86,7 @@ export function createFloatWindowController(ops: { open: () => Promise<void>; cl
       }
       if (opened) { ops.active(true); return; }
       try {
-        await ops.open();
+        await ops.open(() => wanted);
         opened = true;
         if (wanted) ops.active(true);
         else {
@@ -106,7 +94,11 @@ export function createFloatWindowController(ops: { open: () => Promise<void>; cl
           try { await ops.close(); } catch { /* swallowed so a subsequent open can run */ }
           opened = false;
         }
-      } catch { ops.active(false); }
+      } catch {
+        ops.active(false);
+        // A failed open simply stays closed; the owner can try again.
+        if (wanted) ops.openFailed?.();
+      }
     };
     // Keep the queue usable even if an injected/native operation rejects.
     queue = queue.then(run, run).catch(() => undefined);
@@ -117,6 +109,11 @@ export function createFloatWindowController(ops: { open: () => Promise<void>; cl
     // Effect cleanup makes the current owner unwanted, but StrictMode may
     // immediately set up the same component again; this controller is reusable.
     dispose() { wanted = false; return reconcile(); },
+    /** Run a task in order with opens and closes, so it can never interleave with one. */
+    enqueue(task: () => Promise<void>) {
+      queue = queue.then(task, task).catch(() => undefined);
+      return queue;
+    },
   };
 }
 

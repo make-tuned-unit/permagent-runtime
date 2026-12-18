@@ -53,11 +53,12 @@ pub fn spawn(state: Arc<AppState>) {
 async fn derive_henry_hud_state(state: &AppState) -> &'static str {
     let runtime = permagent::events::agent_runtime_state("henry");
 
-    // Scalar activity projection — this 2s check only needs id/type/updated_at.
+    // Indexed activity projection: this 2s check only needs the few sessions
+    // updated in the last two minutes (id/type), never the whole table.
     let two_min_ago = chrono::Utc::now() - chrono::Duration::seconds(ACTIVE_WINDOW_SECS);
     let sessions = state
         .session_manager()
-        .list_session_activity_summaries()
+        .list_session_activity_since(two_min_ago, false)
         .await
         .unwrap_or_default();
 

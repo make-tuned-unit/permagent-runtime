@@ -70,12 +70,12 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -93,17 +93,31 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -1172,12 +1186,12 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -1195,17 +1209,31 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -2274,12 +2302,12 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -2297,17 +2325,31 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -3376,12 +3418,12 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -3399,17 +3441,31 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -4478,12 +4534,12 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -4501,17 +4557,31 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -5580,12 +5650,12 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -5603,17 +5673,31 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -6682,12 +6766,12 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -6705,17 +6789,31 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -7784,12 +7882,12 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -7807,17 +7905,31 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -8886,12 +8998,12 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -8909,17 +9021,31 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -9990,12 +10116,12 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -10013,17 +10139,31 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -11094,12 +11234,12 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -11117,17 +11257,31 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -12198,12 +12352,12 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -12221,17 +12375,31 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -13302,12 +13470,12 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -13325,17 +13493,31 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -14406,12 +14588,12 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -14429,17 +14611,31 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -15510,12 +15706,12 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -15533,17 +15729,31 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -16614,12 +16824,12 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -16637,17 +16847,31 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -17718,12 +17942,12 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -17741,17 +17965,31 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -18618,12 +18856,12 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -18641,17 +18879,31 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -19518,12 +19770,12 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -19541,17 +19793,31 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -20418,12 +20684,12 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -20441,17 +20707,31 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -21318,12 +21598,12 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -21341,17 +21621,31 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -22218,12 +22512,12 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -22241,17 +22535,31 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -23118,12 +23426,12 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -23141,17 +23449,31 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -24018,12 +24340,12 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -24041,17 +24363,31 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -24939,12 +25275,12 @@ exports[`DOM World loading, cover up 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -24962,17 +25298,31 @@ exports[`DOM World loading, cover up 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -26043,12 +26393,12 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -26066,17 +26416,31 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -27146,12 +27510,12 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -27169,17 +27533,31 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -28249,12 +28627,12 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -28272,17 +28650,31 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -29352,12 +29744,12 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -29375,17 +29767,31 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -30455,12 +30861,12 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -30478,17 +30884,31 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -31558,12 +31978,12 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -31581,17 +32001,31 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -32661,12 +33095,12 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -32684,17 +33118,31 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -33764,12 +34212,12 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -33787,17 +34235,31 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -34867,12 +35329,12 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -34890,17 +35352,31 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -35766,12 +36242,12 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -35789,17 +36265,31 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -36665,12 +37155,12 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -36688,17 +37178,31 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -37564,12 +38068,12 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -37587,17 +38091,31 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -38463,12 +38981,12 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -38486,17 +39004,31 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -39362,12 +39894,12 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -39385,17 +39917,31 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -40261,12 +40807,12 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -40284,17 +40830,31 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>
@@ -41160,12 +41720,12 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
             </p>
           </div>
           <button
-            aria-label="Pin avatar on the desktop"
+            aria-label="Float Agent outside World"
             aria-pressed="false"
             class="pa-btn pa-btn--ghost"
             data-size="small"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 10px; height: 20px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; pointer-events: auto; margin-left: auto; flex-shrink: 0;"
-            title="Pin avatar on the desktop"
+            title="Show Agent on your desktop"
             type="button"
           >
             <span
@@ -41183,17 +41743,31 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
                 width="14"
                 xmlns="http://www.w3.org/2000/svg"
               >
-                <path
-                  d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="20"
+                  x="2"
+                  y="3"
                 />
-                <circle
-                  cx="12"
-                  cy="10"
-                  r="3"
+                <line
+                  x1="8"
+                  x2="16"
+                  y1="21"
+                  y2="21"
+                />
+                <line
+                  x1="12"
+                  x2="12"
+                  y1="17"
+                  y2="21"
                 />
               </svg>
               <span>
-                Pin avatar
+                Float 
+                Agent
+                 outside World
               </span>
             </span>
           </button>

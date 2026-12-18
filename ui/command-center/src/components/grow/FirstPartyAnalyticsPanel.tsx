@@ -27,13 +27,30 @@ import type {
   FirstPartySetup, FirstPartyStats, LoadState, SnippetOptionsView, VerifyResponse,
 } from './growTypes';
 
+/** What follows "as of": a failure outranks everything (a failed request, or
+ *  the server saying its last background refresh failed), then a refresh in
+ *  progress, then a refresh the page has stopped watching. */
+function refreshNote(statsState: LoadState, stats: FirstPartyStats | null, pollExhausted: boolean): string {
+  if (statsState === 'error') return ' · refresh failed';
+  if (stats?.refreshError) {
+    const at = new Date(stats.refreshError);
+    const when = Number.isNaN(at.getTime())
+      ? ''
+      : ` at ${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    return ` · refresh failed${when}`;
+  }
+  if (statsState === 'loading') return ' · refreshing…';
+  if (stats?.refreshing) return pollExhausted ? ' · Refresh to update' : ' · refreshing…';
+  return '';
+}
+
 // ── First-party analytics panel (#23) ────────────────────────────────────────
 // The self-hosted path: enable → copy the agent prompt (a coding agent adds
 // the snippet to the site) → come back and the panel flips live on the first
 // beacon. No third-party dependency; the daemon is the collector.
 
 export function FirstPartyAnalyticsPanel({
-  colors, projectId, stats, statsState = 'ready', onRefresh, deltaBadge,
+  colors, projectId, stats, statsState = 'ready', onRefresh, deltaBadge, pollExhausted = false,
 }: {
   colors: ThemeColors;
   projectId: string;
@@ -46,6 +63,9 @@ export function FirstPartyAnalyticsPanel({
    *  request is already running. */
   onRefresh: (opts?: { poll?: boolean }) => void;
   deltaBadge?: ReactNode;
+  /** The parent has stopped asking the server whether its refresh finished:
+   *  the label must not go on claiming the figures are about to change. */
+  pollExhausted?: boolean;
 }) {
   const [setup, setSetup] = useState<(FirstPartySetup & SnippetOptionsView) | null>(null);
   const [setupState, setSetupState] = useState<LoadState>('loading');
@@ -297,10 +317,13 @@ export function FirstPartyAnalyticsPanel({
         <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
           Self-hosted analytics
           {receiving && (
-            <span style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono }}>
-              ● live{stats && stats.eventsLast5m > 0 ? ` · ${stats.eventsLast5m} events / 5m` : ''}
+            <span
+              data-stats-state={statsState}
+              style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono }}
+            >
+              ● live{stats && (stats.eventsLast5m ?? 0) > 0 ? ` · ${stats.eventsLast5m} events / 5m` : ''}
               {stats?.computedAt ? ` · as of ${new Date(stats.computedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}
-              {statsState === 'loading' ? ' · refreshing…' : statsState === 'error' ? ' · refresh failed' : ''}
+              {refreshNote(statsState, stats, pollExhausted)}
             </span>
           )}
         </div>

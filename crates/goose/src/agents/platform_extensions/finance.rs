@@ -1445,6 +1445,7 @@ mod tests {
             scan_date: Some("2026-12-09".into()),
             results: Some(12),
             detail: None,
+            ..Default::default()
         };
         let status_text = format_picker_status(&running);
         assert!(

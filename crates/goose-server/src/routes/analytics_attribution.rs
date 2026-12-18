@@ -108,7 +108,7 @@ pub async fn rollup_traffic_sources(
 pub async fn rollup_traffic_sources_on_window(
     conn: &mut sqlx::SqliteConnection,
     include_bots: bool,
-) -> TrafficSourceRollup {
+) -> Result<TrafficSourceRollup, sqlx::Error> {
     let bot_filter = if include_bots { "" } else { " AND is_bot = 0" };
     let table = permagent::app_views::ANALYTICS_WINDOW_TABLE;
     let attr_rows = sqlx::query_as::<_, AttributionEventRow>(sqlx::AssertSqlSafe(format!(
@@ -117,25 +117,22 @@ pub async fn rollup_traffic_sources_on_window(
          ORDER BY id ASC"
     )))
     .fetch_all(&mut *conn)
-    .await
-    .unwrap_or_default();
+    .await?;
     let pv_rows = sqlx::query_as::<_, PageviewRow>(sqlx::AssertSqlSafe(format!(
         "SELECT session_id, referrer, utm_source, utm_medium, id FROM {table}
          WHERE kind = 'pageview'{bot_filter}
          ORDER BY id ASC"
     )))
     .fetch_all(&mut *conn)
-    .await
-    .unwrap_or_default();
+    .await?;
     let aeo_event_rows = sqlx::query_as::<_, AnswerEngineRow>(sqlx::AssertSqlSafe(format!(
         "SELECT session_id, properties FROM {table}
              WHERE kind = 'event' AND name = '{ANSWER_ENGINE_VISIT_EVENT}'{bot_filter}
              ORDER BY id ASC"
     )))
     .fetch_all(&mut *conn)
-    .await
-    .unwrap_or_default();
-    rollup_from_rows(attr_rows, pv_rows, aeo_event_rows)
+    .await?;
+    Ok(rollup_from_rows(attr_rows, pv_rows, aeo_event_rows))
 }
 
 type AttributionEventRow = (Option<String>, Option<String>, i64);

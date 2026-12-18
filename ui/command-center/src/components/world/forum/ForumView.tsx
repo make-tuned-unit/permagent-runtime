@@ -21,7 +21,7 @@ import { HABITAT_ARRIVAL, HABITAT_PLACES, HABITAT_START, ORCHESTRATOR_TABLE_SEAT
 import { nextAgentFocus } from './agentFocus';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { HeroGardenDecor, HeroGardenAgents } from './HeroGardenKit';
-import { FloatPinButton } from '../../voice/FloatPinButton';
+import { FloatHenryToggle } from '../../voice/FloatHenryToggle';
 import { HabitatLearning } from './HabitatLearning';
 import { applyForumSurfaceMaterials } from './ForumSurfaceMaterials';
 import { Suspense, useEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
@@ -76,7 +76,7 @@ import { ForumAuthNotice } from './ForumAuthNotice';
 import { HeroAgentPortrait } from './HeroAgentPortrait';
 import { AgentDeskProfile } from './AgentDeskProfile';
 import { ReaderDeskPanel } from './ReaderDeskPanel';
-import { setWorldInstanceVisible } from '../../../lib/floatHenryState';
+import { setWorldInstanceVisible, setWorldPanelOpen } from '../../../lib/floatHenryState';
 import {
   acceptsAgentsKitManifestVersion,
   acceptsHeroKitManifestVersion,
@@ -360,6 +360,11 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     setWorldInstanceVisible(visibilityToken.current, active);
     return () => { setWorldInstanceVisible(visibilityToken.current, false); };
   }, [active]);
+  const panelToken = useRef(Symbol('forum-world-panel'));
+  useEffect(() => {
+    setWorldPanelOpen(panelToken.current, onPanel);
+    return () => { setWorldPanelOpen(panelToken.current, false); };
+  }, [onPanel]);
   const [stageState, setStageState] = useState<ForumStageState>('loading');
   const [stageAttempt, setStageAttempt] = useState(0);
   const [revealed, setRevealed] = useState(false);
@@ -853,7 +858,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
             <h1 style={typeRamp.display}>The Solar Forum</h1>
             <p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p>
           </div>
-          <FloatPinButton style={{ pointerEvents: 'auto', marginLeft: 'auto', flexShrink: 0 }} />
+          <FloatHenryToggle style={{ pointerEvents: 'auto', marginLeft: 'auto', flexShrink: 0 }} />
         </header>
       )}
       {!agoraOpen && <ForumPlaceRail

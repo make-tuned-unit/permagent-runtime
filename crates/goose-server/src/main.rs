@@ -5,6 +5,7 @@ mod analytics_drain;
 mod analytics_sessions;
 mod app_catalog;
 mod automation;
+mod grow_prewarm;
 pub(crate) use permagent::backup;
 mod brain_ops;
 mod chat_model;

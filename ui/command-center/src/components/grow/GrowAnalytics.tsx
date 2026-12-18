@@ -79,6 +79,11 @@ function deltaChipTone(delta: DeltaResult): 'success' | 'danger' | 'neutral' {
 // exposes without goal config (signups, retention) keep their honest "no
 // source" hints rather than faking a number.
 
+/** While the server refreshes an older computation: how often to ask again, and
+ *  how long to keep asking. */
+export const FP_REFRESH_POLL_MS = 5_000;
+export const FP_REFRESH_POLL_LIMIT_MS = 120_000;
+
 export function GrowAnalytics({
   project, posts, colors,
 }: {
@@ -158,7 +163,13 @@ export function GrowAnalytics({
   // the server was left computing dozens of identical aggregates. Only the
   // poll skips; `force` (Refresh, Retry, Enable, Set drain, Rotate secret)
   // replaces the request in flight so fresh data always appears.
-  const loadFpStats = useCallback((id: string, force = false) => {
+  //
+  // `fresh` (Refresh, Retry) asks the server to compute now rather than answer
+  // from its last computation; the first load and the follow-up polls never do,
+  // so the panel opens at once on a project with a lot of data. `quiet` keeps
+  // a follow-up poll from flashing "refreshing…" over a panel that already
+  // says it.
+  const loadFpStats = useCallback((id: string, force = false, fresh = false, quiet = false) => {
     if (fpAbort.current && !force) return;
     fpAbort.current?.abort();
     const controller = new AbortController();
@@ -167,8 +178,9 @@ export function GrowAnalytics({
     // Keep showing the last good figures while refreshing; only a first load
     // shows the loading state.
     if (!fpHasStats.current) setFpState('loading');
-    else setFpRefreshing(true);
-    apiFetch<FirstPartyStats>(`/api/projects/${encodeURIComponent(id)}/analytics/first_party/stats`, { signal: controller.signal })
+    else if (!quiet) setFpRefreshing(true);
+    const query = fresh ? '?fresh=1' : '';
+    apiFetch<FirstPartyStats>(`/api/projects/${encodeURIComponent(id)}/analytics/first_party/stats${query}`, { signal: controller.signal })
       .then((s) => {
         if (generation !== fpRequestGeneration.current) return;
         fpAbort.current = null;
@@ -198,6 +210,28 @@ export function GrowAnalytics({
       fpAbort.current = null;
     };
   }, [project.id, loadFpStats]);
+
+  // The server answered from an older computation and is refreshing it: ask
+  // again every 5 s, for at most 2 minutes, until it is done. The figures are
+  // replaced in place; nothing else on the screen moves.
+  const fpServerRefreshing = !!fpStats?.refreshing;
+  // Past the limit the page has stopped asking: the panel says "Refresh to
+  // update" instead of claiming the figures are about to change.
+  const [fpPollExhausted, setFpPollExhausted] = useState(false);
+  useEffect(() => {
+    setFpPollExhausted(false);
+    if (!fpServerRefreshing) return;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt >= FP_REFRESH_POLL_LIMIT_MS) {
+        clearInterval(timer);
+        setFpPollExhausted(true);
+        return;
+      }
+      loadFpStats(project.id, false, false, true);
+    }, FP_REFRESH_POLL_MS);
+    return () => clearInterval(timer);
+  }, [fpServerRefreshing, project.id, loadFpStats]);
 
   const connected = conn?.connected ?? false;
   const providerLabel = conn?.provider ? (PROVIDER_LABELS[conn.provider] ?? conn.provider) : null;
@@ -334,7 +368,8 @@ export function GrowAnalytics({
       projectId={project.id}
       stats={fpStats}
       statsState={fpRefreshing ? 'loading' : fpState}
-      onRefresh={(opts) => loadFpStats(project.id, !opts?.poll)}
+      pollExhausted={fpPollExhausted}
+      onRefresh={(opts) => loadFpStats(project.id, !opts?.poll, !opts?.poll)}
     />
   );
 
@@ -348,7 +383,7 @@ export function GrowAnalytics({
         Analytics for <strong style={{ color: colors.text }}>{project.name}</strong>.{' '}
         {sourceDescription}{' '}
         Missing measures stay unknown. Recommendations live in <strong style={{ color: colors.text }}>Actions</strong>.
-        {(connState === 'error' || fpState === 'error') && <Button colors={colors} variant="bare" size="small" onClick={() => { loadConnection(project.id); loadFpStats(project.id, true); }}>Retry analytics</Button>}
+        {(connState === 'error' || fpState === 'error') && <Button colors={colors} variant="bare" size="small" onClick={() => { loadConnection(project.id); loadFpStats(project.id, true, true); }}>Retry analytics</Button>}
       </div>
 
       {/* When live, the chart leads. Until then the source setup stays below
