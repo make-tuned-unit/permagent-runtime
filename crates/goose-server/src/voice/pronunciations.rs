@@ -80,7 +80,7 @@ fn cardinal_words(n: usize) -> String {
         0..=19 => ONES[n].to_string(),
         20..=99 => {
             let tens = TENS[n / 10];
-            if n % 10 == 0 {
+            if n.is_multiple_of(10) {
                 tens.to_string()
             } else {
                 format!("{tens} {}", ONES[n % 10])
@@ -112,7 +112,9 @@ fn ordinal_words(n: usize) -> String {
         "eight" => "eighth".to_string(),
         "nine" => "ninth".to_string(),
         "twelve" => "twelfth".to_string(),
-        w if w.ends_with('y') => format!("{}ieth", &w[..w.len() - 1]),
+        w if w.strip_suffix('y').is_some() => {
+            format!("{}ieth", w.strip_suffix('y').unwrap_or(w))
+        }
         w => format!("{w}th"),
     };
     format!("{head}{ord}")
@@ -149,7 +151,8 @@ pub fn speak_numbers(text: &str) -> String {
         let frac = c.get(3).map(|m| m.as_str());
         // The scale word is whatever followed the number, if anything.
         let full = c.get(0).map_or("", |m| m.as_str());
-        let tail = full[c[1].len() + c[2].len() + frac.map_or(0, |f| f.len() + 1)..].trim();
+        let offset = c[1].len() + c[2].len() + frac.map_or(0, |f| f.len() + 1);
+        let tail = full.get(offset..).unwrap_or("").trim();
         if !tail.is_empty() {
             let scale = magnitude(tail);
             let number = match frac {
