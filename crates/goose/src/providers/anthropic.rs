@@ -33,7 +33,7 @@ use rmcp::model::Tool;
 const ANTHROPIC_PROVIDER_NAME: &str = "anthropic";
 pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-5-5";
-const ANTHROPIC_KNOWN_MODELS: &[&str] = &[
+pub(crate) const ANTHROPIC_KNOWN_MODELS: &[&str] = &[
     // Frontier / current generation
     "claude-fable-5-2",
     "claude-opus-5-5",

@@ -672,6 +672,28 @@ pub fn response_to_message(response: &Value) -> Result<Message> {
     Ok(message)
 }
 
+/// The 1-hour share of the cache writes, from `usage.cache_creation`
+/// (`ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens`). `None` when the
+/// response carries no TTL breakdown, or one that does not add up to
+/// `cache_creation_input_tokens` (then the split cannot be trusted).
+fn cache_write_1h_tokens(usage: &Value, cache_creation_tokens: u64) -> Option<i32> {
+    let creation = usage.get("cache_creation")?;
+    let one_hour = creation
+        .get("ephemeral_1h_input_tokens")
+        .and_then(|v| v.as_u64());
+    let five_min = creation
+        .get("ephemeral_5m_input_tokens")
+        .and_then(|v| v.as_u64());
+    let (one_hour, five_min) = match (one_hour, five_min) {
+        (Some(h), Some(m)) => (h, m),
+        (Some(h), None) => (h, cache_creation_tokens.checked_sub(h)?),
+        (None, Some(m)) => (cache_creation_tokens.checked_sub(m)?, m),
+        (None, None) => return None,
+    };
+    (one_hour.checked_add(five_min)? == cache_creation_tokens)
+        .then(|| one_hour.min(i32::MAX as u64) as i32)
+}
+
 /// Extract usage information from Anthropic's API response
 pub fn get_usage(data: &Value) -> Result<Usage> {
     // Extract usage data if available
@@ -719,7 +741,8 @@ pub fn get_usage(data: &Value) -> Result<Usage> {
         .with_cache_tokens(
             Some(cache_read_tokens.min(i32::MAX as u64) as i32),
             Some(cache_creation_tokens.min(i32::MAX as u64) as i32),
-        ))
+        )
+        .with_cache_write_1h(cache_write_1h_tokens(usage, cache_creation_tokens)))
     } else if data.as_object().is_some() {
         // Check if the data itself is the usage object (for message_delta events that might have usage at top level)
         let input_tokens = data
@@ -768,7 +791,8 @@ pub fn get_usage(data: &Value) -> Result<Usage> {
             .with_cache_tokens(
                 Some(cache_read_tokens.min(i32::MAX as u64) as i32),
                 Some(cache_creation_tokens.min(i32::MAX as u64) as i32),
-            ))
+            )
+            .with_cache_write_1h(cache_write_1h_tokens(data, cache_creation_tokens)))
         } else {
             tracing::debug!("🔍 Anthropic no token data found in object");
             Ok(Usage::new(None, None, None))
@@ -1350,7 +1374,13 @@ where
                                 merged_output,
                                 merged_total,
                             )
-                            .with_cache_tokens(merged_cache_read, merged_cache_write);
+                            .with_cache_tokens(merged_cache_read, merged_cache_write)
+                            .with_cache_write_1h(
+                                existing_usage
+                                    .usage
+                                    .cache_write_1h_input_tokens
+                                    .or(delta_usage.cache_write_1h_input_tokens),
+                            );
                             final_usage = Some(crate::providers::base::ProviderUsage::new(existing_usage.model.clone(), merged_usage)
                                 .with_served_model_observed(if served_model_conflicted {
                                     None
@@ -1409,6 +1439,10 @@ where
                                         .or(usage.cache_read_input_tokens),
                                     existing.usage.cache_write_input_tokens
                                         .or(usage.cache_write_input_tokens),
+                                )
+                                .with_cache_write_1h(
+                                    existing.usage.cache_write_1h_input_tokens
+                                        .or(usage.cache_write_1h_input_tokens),
                                 );
                                 let model = if model == "unknown" { existing.model } else { model };
                                 let served = if served_model_conflicted {
@@ -1664,6 +1698,107 @@ mod tests {
         assert_eq!(spec_array[0]["type"], "text");
         assert_eq!(spec_array[0]["text"], system);
         assert!(spec_array[0].get("cache_control").is_some());
+    }
+
+    #[test]
+    fn usage_carries_the_cache_write_ttl_split_only_when_it_adds_up() {
+        let with = |creation: serde_json::Value| {
+            json!({"usage": {
+                "input_tokens": 7, "output_tokens": 3,
+                "cache_creation_input_tokens": 10000,
+                "cache_read_input_tokens": 0,
+                "cache_creation": creation,
+            }})
+        };
+        let usage = get_usage(&with(
+            json!({"ephemeral_5m_input_tokens": 6000, "ephemeral_1h_input_tokens": 4000}),
+        ))
+        .unwrap();
+        assert_eq!(usage.cache_write_input_tokens, Some(10000));
+        assert_eq!(usage.cache_write_1h_input_tokens, Some(4000));
+        // No breakdown object, or one that does not sum to the total: unknown.
+        let none = get_usage(&json!({"usage": {
+            "input_tokens": 7, "output_tokens": 3, "cache_creation_input_tokens": 10000
+        }}))
+        .unwrap();
+        assert_eq!(none.cache_write_1h_input_tokens, None);
+        let bad = get_usage(&with(
+            json!({"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2}),
+        ))
+        .unwrap();
+        assert_eq!(bad.cache_write_1h_input_tokens, None);
+    }
+
+    #[tokio::test]
+    async fn streaming_keeps_the_cache_write_ttl_split_from_message_start() {
+        let events = concat!(
+            r#"data: {"type":"message_start","message":{"id":"msg_ttl","role":"assistant","content":[],"model":"claude-haiku-5-5","usage":{"input_tokens":7,"output_tokens":0,"cache_creation_input_tokens":10000,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":2500,"ephemeral_1h_input_tokens":7500}}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+        let parts = collect_stream(events).await;
+        let usage = parts.usage.expect("stream should yield final usage").usage;
+        assert_eq!(usage.cache_write_input_tokens, Some(10000));
+        assert_eq!(usage.cache_write_1h_input_tokens, Some(7500));
+    }
+
+    /// A stream whose usage arrives only in `message_delta` yields a zero-token
+    /// prompt, and a `message_start` with cache writes but no `cache_creation`
+    /// object has no TTL split. Neither may settle as exact.
+    #[tokio::test]
+    async fn partial_streamed_usage_is_not_settled_exactly() {
+        use crate::providers::canonical::published_prices::published_exact_settlement;
+        let only_delta = concat!(
+            r#"data: {"type":"message_start","message":{"id":"m","role":"assistant","content":[],"model":"claude-haiku-5-5"}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+        let usage = collect_stream(only_delta).await.usage.unwrap().usage;
+        assert!(published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).is_none());
+
+        let no_split = concat!(
+            r#"data: {"type":"message_start","message":{"id":"m","role":"assistant","content":[],"model":"claude-haiku-5-5","usage":{"input_tokens":7,"output_tokens":0,"cache_creation_input_tokens":10000,"cache_read_input_tokens":0}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+        let usage = collect_stream(no_split).await.usage.unwrap().usage;
+        assert_eq!(usage.cache_write_input_tokens, Some(10000));
+        assert!(published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).is_none());
+    }
+
+    /// The raw API's `input_tokens` excludes cache reads and writes; the tier
+    /// must see their sum. 10 fresh tokens + 100,000 cache-read tokens is a
+    /// 100,010-token prompt, so Haiku 5.5 bills the long tier.
+    #[test]
+    fn haiku_tier_sees_cache_reads_in_the_prompt_size() {
+        use crate::providers::canonical::published_prices::published_exact_settlement;
+        let usage = get_usage(&json!({"usage": {
+            "input_tokens": 10, "output_tokens": 1000,
+            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 100_000
+        }}))
+        .unwrap();
+        assert_eq!(usage.input_tokens, Some(100_010));
+        let cost = published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).unwrap();
+        assert!((cost.input_cost - 10.0 / 1e6 * 0.50).abs() < 1e-12);
+        assert!((cost.cache_read_cost - 100_000.0 / 1e6 * 0.05).abs() < 1e-12);
+        assert!((cost.output_cost - 1000.0 / 1e6 * 2.50).abs() < 1e-12);
+        // Same shape through writes, and just under the line stays short.
+        let writes = get_usage(&json!({"usage": {
+            "input_tokens": 10, "output_tokens": 0,
+            "cache_creation_input_tokens": 99_990,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 99_990, "ephemeral_1h_input_tokens": 0}
+        }}))
+        .unwrap();
+        assert_eq!(writes.input_tokens, Some(100_000));
+        let short = published_exact_settlement("anthropic", "claude-haiku-5-5", &writes).unwrap();
+        assert!((short.cache_write_cost - 99_990.0 / 1e6 * 0.125).abs() < 1e-12);
     }
 
     #[test]

@@ -671,6 +671,12 @@ pub struct Usage {
     pub total_tokens: Option<i32>,
     pub cache_read_input_tokens: Option<i32>,
     pub cache_write_input_tokens: Option<i32>,
+    /// The part of `cache_write_input_tokens` written with the 1-hour TTL
+    /// (Anthropic `usage.cache_creation.ephemeral_1h_input_tokens`). `None`
+    /// means the provider did not break the writes down by TTL; `Some(0)` means
+    /// it did and none were 1-hour. The 5-minute part is the difference.
+    #[serde(default)]
+    pub cache_write_1h_input_tokens: Option<i32>,
 }
 
 fn sum_optionals<T>(a: Option<T>, b: Option<T>) -> Option<T>
@@ -700,6 +706,13 @@ impl Add for Usage {
                 self.cache_write_input_tokens,
                 other.cache_write_input_tokens,
             ),
+        )
+        .with_cache_write_1h(
+            match (self.cache_write_1h_known(), other.cache_write_1h_known()) {
+                // A sum is broken down only when every addend with writes is.
+                (Some(a), Some(b)) => Some(a + b),
+                _ => None,
+            },
         )
     }
 }
@@ -733,6 +746,26 @@ impl Usage {
             total_tokens: calculated_total,
             cache_read_input_tokens: None,
             cache_write_input_tokens: None,
+            cache_write_1h_input_tokens: None,
+        }
+    }
+
+    /// Record the 1-hour share of the cache writes (see the field docs).
+    pub fn with_cache_write_1h(mut self, cache_write_1h_input_tokens: Option<i32>) -> Self {
+        self.cache_write_1h_input_tokens = cache_write_1h_input_tokens;
+        self
+    }
+
+    /// The 1-hour cache-write tokens, when that split is knowable: either the
+    /// provider reported it, or there were no cache writes to split.
+    fn cache_write_1h_known(&self) -> Option<i32> {
+        match (
+            self.cache_write_1h_input_tokens,
+            self.cache_write_input_tokens,
+        ) {
+            (Some(h), _) => Some(h),
+            (None, None | Some(0)) => Some(0),
+            (None, Some(_)) => None,
         }
     }
 
