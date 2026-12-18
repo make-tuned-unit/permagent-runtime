@@ -6011,6 +6011,7 @@ mod tests {
 
     #[tokio::test]
     async fn haiku_complete_usage_settles_exactly_and_is_not_estimated() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -7566,6 +7567,7 @@ mod tests {
     /// AD2: a call that names a model is served by that model.
     #[tokio::test]
     async fn ad_keep_requested_model_calls_the_regular_model() {
+        let _env = hold_process_env();
         let (selected, served) = run_with_policy(FastModelPolicy::KeepRequestedModel).await;
         assert_eq!(selected, ["picked-strong-model"]);
         assert_eq!(served, "picked-strong-model");
@@ -7574,6 +7576,7 @@ mod tests {
     /// AD2: class (a) callers keep today's behaviour, the provider's fast model.
     #[tokio::test]
     async fn ad_use_provider_fast_model_calls_the_fast_model() {
+        let _env = hold_process_env();
         let (selected, served) = run_with_policy(FastModelPolicy::UseProviderFastModel).await;
         assert_eq!(selected, ["provider-small-model"]);
         assert_eq!(served, "provider-small-model");
@@ -9910,6 +9913,7 @@ mod tests {
 
     #[tokio::test]
     async fn pinned_compaction_provider_unset_is_none_and_bad_pins_error() {
+        let _env = hold_process_env();
         use crate::cost_router::role_map::RoleModel;
         assert!(matches!(
             pinned_compaction_provider(Ok(None)).await,
