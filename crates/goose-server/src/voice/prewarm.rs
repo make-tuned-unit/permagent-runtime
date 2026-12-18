@@ -15,6 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long the provider keeps a cache entry after its last read.
+#[cfg(test)]
 pub const CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// A cache read or write younger than this is still live with a margin for the
@@ -67,6 +68,7 @@ pub struct SessionGate {
 }
 
 impl SessionGate {
+    #[cfg(test)]
     pub fn decide(&self, now: Instant, turn_active: bool) -> Decision {
         self.decide_with(now, turn_active, false)
     }

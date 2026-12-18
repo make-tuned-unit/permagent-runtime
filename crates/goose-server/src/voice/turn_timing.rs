@@ -100,6 +100,7 @@ impl TurnTiming {
     }
 
     /// Every field of the line, for the log and for tests.
+    #[cfg(test)]
     pub fn fields(&self) -> serde_json::Value {
         let mut map = serde_json::Map::new();
         map.insert("end_of_speech_ms".into(), 0.into());
