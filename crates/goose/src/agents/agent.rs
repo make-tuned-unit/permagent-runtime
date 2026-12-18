@@ -8168,9 +8168,9 @@ impl Agent {
                     session_id = %session.id,
                     "chat was saved on the voice model; keeping the default chat model"
                 );
-                self.update_provider(live, &session.id).await?;
-                // true: the saved session changed, so a caller such as
+                // Returns true: the saved session changed, so a caller such as
                 // /agent/resume re-reads it and shows the healed model.
+                self.update_provider(live, &session.id).await?;
                 return Ok(true);
             }
             return Ok(false);
