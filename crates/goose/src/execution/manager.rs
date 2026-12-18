@@ -1049,7 +1049,7 @@ mod voice_heal_tests {
             .find("pubasyncfnrestore_provider_from_session(")
             .unwrap();
         let body = &agent[from..from + 2500];
-        assert!(body.contains("self.update_provider(live,&session.id).await?;return Ok(true);"));
+        assert!(body.contains("self.update_provider(live,&session.id).await?;returnOk(true);"));
         let route = squash(include_str!("../../../goose-server/src/routes/agent.rs"));
         assert!(route.contains(
             "letsession=ifprovider_changed{state.session_manager().get_session(&payload.session_id,true)"
