@@ -3237,7 +3237,16 @@ mod tests {
             added.len()
         );
         assert!(bytes < 12_000, "{bytes} bytes");
-        // Also measure with analytics_explain_change (slim list, brings total cap to 46).
+        // Also measure analytics_explain_change (slim list, bringing desktop cap
+        // from 45 to 46) beside the 8 desktop additions: measured 11,789 + 1,936
+        // = 13,725 bytes (~484 extra tokens for the dedicated explainer).
+        let analytics_tool: Vec<rmcp::model::Tool> = AppPerceptionClient::get_tools()
+            .into_iter()
+            .filter(|t| t.name.as_ref() == "analytics_explain_change")
+            .collect();
+        assert_eq!(analytics_tool.len(), 1);
+        let analytics_bytes = serde_json::to_string(&analytics_tool).unwrap().len();
+        assert!(analytics_bytes < 2_200, "{analytics_bytes} bytes");
         let with_analytics: Vec<rmcp::model::Tool> = DesktopClient::get_tools()
             .into_iter()
             .chain(AppPerceptionClient::get_tools())
@@ -3246,11 +3255,12 @@ mod tests {
                 is_desktop_voice_tool(&t.name) || t.name.as_ref() == "analytics_explain_change"
             })
             .collect();
+        assert_eq!(with_analytics.len(), added.len() + 1);
         let total_bytes = serde_json::to_string(&with_analytics).unwrap().len();
         eprintln!(
-            "desktop voice additions + analytics_explain_change: {} tools, {total_bytes} bytes",
+            "desktop voice additions + analytics_explain_change: {} tools, {total_bytes} bytes (analytics alone: {analytics_bytes} bytes)",
             with_analytics.len()
         );
-        assert!(total_bytes < 12_000, "{total_bytes} bytes");
+        assert!(total_bytes < 14_500, "{total_bytes} bytes");
     }
 }
