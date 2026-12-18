@@ -754,6 +754,7 @@ mod voice_request_tests {
                 client: VoiceClient::Desktop,
                 device_name: None,
                 voice_only: false,
+                desktop_abilities: false,
             },
         );
         let (_, voice_stream) = p
@@ -803,6 +804,7 @@ mod voice_request_tests {
                 client: VoiceClient::Desktop,
                 device_name: None,
                 voice_only: false,
+                desktop_abilities: false,
             },
         );
         let host = Some("gateway-remember.example");
