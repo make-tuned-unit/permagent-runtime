@@ -1,0 +1,12 @@
+{
+  "schema": "permagent.forum.hdr-environment.v1",
+  "appearance": "day",
+  "file": "sky.hdr",
+  "width": 2048,
+  "height": 1024,
+  "intensity": 1.0,
+  "source": {
+    "engine": "Blender 4.2.8 LTS Cycles (OPTIX:Tesla T4, Tesla T4)",
+    "samples": 192
+  }
+}

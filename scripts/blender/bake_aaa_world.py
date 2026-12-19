@@ -986,22 +986,27 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
     if fetch_ph:
         fetch_missing_polyhaven(root)
     blend_path = root / "assets/world/forum/solar-forum.blend"
+    scratch = out_dir / "_campus_scratch"
+    scratch_blend = scratch / "assets" / "solar-forum.blend"
     if not blend_path.exists():
-        build_script = root / "scripts/blender/build_solar_forum.py"
-        if not build_script.exists():
-            print("[stage:campus] Skipping: neither solar-forum.blend nor build_solar_forum.py present", flush=True)
-            return
-        print("[stage:campus] Building solar-forum.blend via build_solar_forum.py --blend-only...", flush=True)
-        scratch = out_dir / "_campus_scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
-        env["FORUM_SCRATCH"] = str(scratch)
-        subprocess.run(
-            [bpy.app.binary_path, "--background", "--factory-startup", "--python-exit-code", "1", "--python", str(build_script), "--", "--blend-only"],
-            env=env,
-            check=True,
-        )
-        blend_path = scratch / "assets" / "solar-forum.blend"
+        if scratch_blend.exists():
+            print(f"[stage:campus] Reusing existing {scratch_blend}...", flush=True)
+            blend_path = scratch_blend
+        else:
+            build_script = root / "scripts/blender/build_solar_forum.py"
+            if not build_script.exists():
+                print("[stage:campus] Skipping: neither solar-forum.blend nor build_solar_forum.py present", flush=True)
+                return
+            print("[stage:campus] Building solar-forum.blend via build_solar_forum.py --blend-only...", flush=True)
+            scratch.mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ)
+            env["FORUM_SCRATCH"] = str(scratch)
+            subprocess.run(
+                [bpy.app.binary_path, "--background", "--factory-startup", "--python-exit-code", "1", "--python", str(build_script), "--", "--blend-only"],
+                env=env,
+                check=True,
+            )
+            blend_path = scratch_blend
 
     bpy.ops.wm.open_mainfile(filepath=str(blend_path))
     scene = bpy.context.scene
@@ -1022,14 +1027,14 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
 
     # Batch by first material identically to build_solar_forum.py so runtime
     # material hooks, collision BVH, and mesh-count budgets stay intact.
-    arch_meshes = []
-    seen_mats = []
+    # Pre-group before calling join() so removed StructRNA objects are never re-read.
+    groups_by_mat: dict[bpy.types.Material, list[bpy.types.Object]] = {}
     for o in raw_arch:
         mat = o.data.materials[0]
-        if mat is not None and mat not in seen_mats:
-            seen_mats.append(mat)
-    for mat in seen_mats:
-        group = [o for o in raw_arch if o.data.materials and o.data.materials[0] == mat]
+        if mat is not None:
+            groups_by_mat.setdefault(mat, []).append(o)
+    arch_meshes = []
+    for mat, group in groups_by_mat.items():
         if not group:
             continue
         bpy.ops.object.select_all(action="DESELECT")
@@ -1039,6 +1044,8 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
         if len(group) > 1:
             bpy.ops.object.join()
         batched = bpy.context.active_object
+        if batched.data.users > 1:
+            batched.data = batched.data.copy()
         batched.name = "Forum_" + mat.name.replace(" ", "_")
         arch_meshes.append(batched)
 
@@ -1055,6 +1062,15 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
             PREF_MARGIN_DIV=0.12,
         ),
     )
+    # Clamp LightmapUV strictly into [0, 1] so gltf-transform quantizes TEXCOORD_1 cleanly.
+    for o in arch_meshes:
+        lm_uv = o.data.uv_layers.get("LightmapUV")
+        if lm_uv is None or len(lm_uv.data) == 0:
+            continue
+        uvs = np.empty(len(lm_uv.data) * 2, dtype=np.float32)
+        lm_uv.data.foreach_get("uv", uvs)
+        np.clip(uvs, 0.0, 1.0, out=uvs)
+        lm_uv.data.foreach_set("uv", uvs)
 
     lm_dir = out_dir / "world" / "lightmaps" / "forum"
     lm_dir.mkdir(parents=True, exist_ok=True)
@@ -1175,6 +1191,8 @@ def stage_crafted(root: Path, out_dir: Path, preset: dict, gltf_transform_bin: s
     dst_dir.mkdir(parents=True, exist_ok=True)
     size = preset["crafted_size"]
     for glb in sorted(src_dir.glob("*.glb")):
+        if glb.name.startswith("."):
+            continue
         print(f"[stage:crafted] Baking Cycles AO for {glb.name}...", flush=True)
         scene = reset_scene()
         configure_cycles_gpu(scene)
@@ -1243,7 +1261,12 @@ def stage_crafted(root: Path, out_dir: Path, preset: dict, gltf_transform_bin: s
             export_animations=False,
         )
         if shutil.which(gltf_transform_bin):
-            compress_glb(raw_out, final_out, gltf_transform_bin)
+            # Re-encode textures only (no position quantization) on crafted props so
+            # sub-millimeter collider containment checks stay exact.
+            subprocess.run(
+                [gltf_transform_bin, "jpeg", str(raw_out), str(final_out), "--quality", "88"],
+                check=True,
+            )
             raw_out.unlink(missing_ok=True)
         else:
             raw_out.rename(final_out)

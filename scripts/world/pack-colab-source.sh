@@ -48,6 +48,6 @@ copy_rel "docs/design/solar-forum/environment-sources.json"
 copy_rel "ui/command-center/public/world/garden-crafted"
 
 mkdir -p "$(dirname "$OUT")"
-tar -czf "$OUT" -C "$STAGE" .
+COPYFILE_DISABLE=1 tar -czf "$OUT" -C "$STAGE" .
 SIZE="$(du -h "$OUT" | awk '{print $1}')"
 echo "Packed Colab source bundle -> $OUT ($SIZE)"
