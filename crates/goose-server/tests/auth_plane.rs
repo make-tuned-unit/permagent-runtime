@@ -459,5 +459,60 @@ async fn control_plane_requires_token_and_our_origin() {
         other => panic!("tokenless /voice upgrade must fail with 401, got {other:?}"),
     }
 
+    // ── POST /debug/panic: unmounted by default, bearer + origin gated when enabled ──
+    let resp = app
+        .clone()
+        .oneshot(req("POST", "/debug/panic", Some(&token), None, None, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "/debug/panic must not exist unless PERMAGENT_DEBUG_PANIC_ENDPOINT=1"
+    );
+
+    std::env::set_var("PERMAGENT_DEBUG_PANIC_ENDPOINT", "1");
+    let panic_app = permagent_daemon::routes::configure(state.clone());
+    std::env::remove_var("PERMAGENT_DEBUG_PANIC_ENDPOINT");
+
+    for (label, request, expected) in [
+        (
+            "no token",
+            req("POST", "/debug/panic", None, None, None, None),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "wrong bearer",
+            req(
+                "POST",
+                "/debug/panic",
+                Some("not-the-token"),
+                None,
+                None,
+                None,
+            ),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "foreign origin with valid token",
+            req(
+                "POST",
+                "/debug/panic",
+                Some(&token),
+                Some("https://evil.example"),
+                Some("127.0.0.1:3001"),
+                None,
+            ),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let resp = panic_app.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            expected,
+            "/debug/panic ({label}) must fail closed before reaching handler"
+        );
+    }
+
     eprintln!("✓ control plane rejects anonymous + foreign-origin access and admits the daemon token on every rail.");
 }
