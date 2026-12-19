@@ -1,0 +1,14 @@
+{
+  "schema": "permagent.forum.campus-lightmap.v1",
+  "day": "day-gi.webp",
+  "night": "night-gi.webp",
+  "ao": "contact-ao.webp",
+  "dayIntensity": 1.35,
+  "nightIntensity": 1.65,
+  "aoIntensity": 0.75,
+  "source": {
+    "engine": "Blender 4.2.8 LTS Cycles (OPTIX:Tesla T4, Tesla T4)",
+    "resolution": 4096,
+    "samples": 256
+  }
+}

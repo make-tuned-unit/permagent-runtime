@@ -4,7 +4,11 @@ import {
   environmentIntensity,
   environmentPath,
   faceUrls,
+  hdrEnvironmentIntensity,
+  hdrEnvironmentUrl,
+  isSafeAssetFilename,
   loadEnvironmentManifest,
+  loadHdrEnvironmentManifest,
 } from './bakedEnvironment';
 
 const complete = {
@@ -68,5 +72,48 @@ describe('the Unreal-baked environment', () => {
   it('lights night more gently than day', () => {
     expect(environmentIntensity('night')).toBeLessThan(environmentIntensity('day'));
     expect(environmentIntensity('day')).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('the optional HDR equirectangular sky bake', () => {
+  const validHdr = {
+    schema: 'permagent.forum.hdr-environment.v1',
+    appearance: 'day' as const,
+    file: 'sky.hdr',
+    width: 2048,
+    height: 1024,
+    intensity: 1.15,
+  };
+
+  it('loads a valid HDR manifest and resolves its URL', async () => {
+    const manifest = await loadHdrEnvironmentManifest('/ui/', 'day', fetcherReturning(validHdr));
+    expect(manifest).toEqual(validHdr);
+    expect(hdrEnvironmentUrl('/ui/', 'day', manifest!.file)).toBe('/ui/world/env/day/sky.hdr');
+    expect(hdrEnvironmentIntensity('day', manifest)).toBeCloseTo(1.15);
+  });
+
+  it('rejects path traversal, URL schemes, wrong schema, or wrong appearance', async () => {
+    expect(isSafeAssetFilename('sky.hdr', ['.hdr'])).toBe(true);
+    expect(isSafeAssetFilename('../secret.hdr', ['.hdr'])).toBe(false);
+    expect(isSafeAssetFilename('/etc/passwd.hdr', ['.hdr'])).toBe(false);
+    expect(isSafeAssetFilename('https://evil.test/sky.hdr', ['.hdr'])).toBe(false);
+    expect(isSafeAssetFilename('sky.png', ['.hdr'])).toBe(false);
+
+    expect(
+      await loadHdrEnvironmentManifest('/ui/', 'day', fetcherReturning({ ...validHdr, file: '../sky.hdr' })),
+    ).toBeNull();
+    expect(
+      await loadHdrEnvironmentManifest('/ui/', 'night', fetcherReturning(validHdr)),
+    ).toBeNull();
+    expect(
+      await loadHdrEnvironmentManifest('/ui/', 'day', fetcherReturning({ ...validHdr, schema: 'wrong' })),
+    ).toBeNull();
+    expect(await loadHdrEnvironmentManifest('/ui/', 'day', fetcherReturning(null, false))).toBeNull();
+  });
+
+  it('clamps out-of-range intensity and keeps night gentler than day by default', async () => {
+    const hot = await loadHdrEnvironmentManifest('/ui/', 'day', fetcherReturning({ ...validHdr, intensity: 99 }));
+    expect(hot?.intensity).toBe(2.5);
+    expect(hdrEnvironmentIntensity('night', null)).toBeLessThan(hdrEnvironmentIntensity('day', null));
   });
 });

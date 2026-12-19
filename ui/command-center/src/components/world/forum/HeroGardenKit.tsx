@@ -32,10 +32,10 @@ import { HERO_KIT_URL, agentKitUrl, applyPoseToPivots, buildHeroRobot, disposeHe
 let flowerCount = 0;
 const decorPlacements = HABITAT_DECOR.filter(p => p.asset !== 'flowers' || flowerCount++ % 8 === 0);
 const craftedDecor = [
-  {asset:'table',file:'table-v1.glb',hash:'7b1136d250a1'},
-  {asset:'planter',file:'planter-v2.glb',hash:'b7f512af50ce'},
-  {asset:'instrument',file:'instrument-v1.glb',hash:'db902c9726a8'},
-  {asset:'bench',file:'bench-v1.glb',hash:'9fc2dbcc56f5'},
+  {asset:'table',file:'table-v1.glb',hash:'16f3b0596e91'},
+  {asset:'planter',file:'planter-v2.glb',hash:'2cc1122dfa67'},
+  {asset:'instrument',file:'instrument-v1.glb',hash:'987b0b741ce2'},
+  {asset:'bench',file:'bench-v1.glb',hash:'e3c6d5eca5c0'},
 ].map(asset=>({...asset,url:`${import.meta.env.BASE_URL}world/garden-crafted/${asset.file}?v=${asset.hash}`,placements:decorPlacements.filter(p=>p.asset===asset.asset)}));
 const fernPlacements=decorPlacements.filter(p=>p.asset==='fern');
 const otherPlacements = decorPlacements.filter(p => p.asset!=='fern'&&!craftedDecor.some(asset=>asset.asset===p.asset));

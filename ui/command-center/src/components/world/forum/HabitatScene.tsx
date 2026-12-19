@@ -42,7 +42,7 @@ export function HabitatScene({directing,onDirected,onReady,onArchitecture,onPlan
   const direct=(e:ThreeEvent<MouseEvent>)=>{if(!directing)return;e.stopPropagation();const p:Point3=[e.point.x,habitatElevation(e.point.x,e.point.z),e.point.z];onDirected(p,commandHabitatAgent(directing,p));};
   return <group onClick={direct}>
     {built&&<mesh geometry={built.ground} position={[0,-.06,0]} receiveShadow><meshStandardMaterial color="#ac9f87" roughness={1}/></mesh>}
-    <Suspense fallback={null}><HabitatArchitecture onReady={onArchitecture}/></Suspense><Suspense fallback={null}><HabitatPlanting night={night} onReady={onPlanting}/></Suspense><HabitatWater night={night}/>
+    <Suspense fallback={null}><HabitatArchitecture night={night} onReady={onArchitecture}/></Suspense><Suspense fallback={null}><HabitatPlanting night={night} onReady={onPlanting}/></Suspense><HabitatWater night={night}/>
     <GardenLights night={night}/>
   </group>;
 }
