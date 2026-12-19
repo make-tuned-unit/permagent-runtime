@@ -447,177 +447,60 @@ pub async fn reply(
     let task_cancel = cancel_token.clone();
     let task_tx = tx.clone();
 
-    drop(tokio::spawn(async move {
-        let agent = match state.get_agent(session_id.clone()).await {
-            Ok(agent) => agent,
-            Err(e) => {
-                tracing::error!("Failed to get session agent: {}", e);
-                let _ = stream_event(
-                    MessageEvent::Error {
-                        error: format!("Failed to get session agent: {}", e),
-                    },
-                    &task_tx,
-                    &task_cancel,
-                )
-                .await;
-                return;
-            }
-        };
-
-        apply_chat_model(&agent, &session_id).await;
-
-        let session = match state.session_manager().get_session(&session_id, true).await {
-            Ok(metadata) => metadata,
-            Err(e) => {
-                tracing::error!("Failed to read session for {}: {}", session_id, e);
-                let _ = stream_event(
-                    MessageEvent::Error {
-                        error: format!("Failed to read session: {}", e),
-                    },
-                    &task_tx,
-                    &cancel_token,
-                )
-                .await;
-                return;
-            }
-        };
-
-        // No model configured: keep the accepted user message and say what to
-        // do. Without this the turn died inside the agent with a bare
-        // "Provider not set" and the message was lost (nothing was appended).
-        if agent.provider().await.is_err() {
-            if let Err(e) = state
-                .session_manager()
-                .add_message(&session_id, &user_message)
-                .await
-            {
-                tracing::warn!(
-                    "Failed to persist user message for {} while no provider is set: {}",
-                    session_id,
-                    e
-                );
-            }
-            stream_event(
-                MessageEvent::Error {
-                    error: NO_PROVIDER_MESSAGE.to_string(),
-                },
-                &task_tx,
-                &cancel_token,
-            )
-            .await;
-            return;
-        }
-
-        let session_config = SessionConfig {
-            id: session_id.clone(),
-            schedule_id: session.schedule_id.clone(),
-            max_turns: None,
-            retry_config: None,
-        };
-
-        let mut all_messages = match override_conversation {
-            Some(history) => {
-                let conv = Conversation::new_unvalidated(history);
-                if let Err(e) = state
-                    .session_manager()
-                    .replace_conversation(&session_id, &conv)
-                    .await
-                {
-                    tracing::warn!(
-                        "Failed to replace session conversation for {}: {}",
-                        session_id,
-                        e
-                    );
-                }
-                conv
-            }
-            None => session.conversation.unwrap_or_default(),
-        };
-        all_messages.push(user_message.clone());
-
-        // ── Phase 3b: Ambient context from ContextBuilder ──
-        {
-            if let Some(digest) =
-                crate::brain_ops::inject_ambient_context(&state, &agent, &session_id).await
-            {
-                // Emit ContextAttached so the frontend can show citation markers
-                if !digest.probed_memories.is_empty() || !digest.recalled_memories.is_empty() {
-                    let probed: Vec<ProbedMemoryRef> = digest
-                        .probed_memories
-                        .iter()
-                        .map(|m| ProbedMemoryRef {
-                            id: m.id.clone(),
-                            key: m.key.clone(),
-                            content_summary: m.content.chars().take(200).collect(),
-                            relevance: m.relevance,
-                            wing: m.wing.clone(),
-                        })
-                        .collect();
-                    let recalled: Vec<RecalledMemoryRef> = digest
-                        .recalled_memories
-                        .iter()
-                        .map(|m| RecalledMemoryRef {
-                            id: m.source.clone().unwrap_or_default(),
-                            signal_score: m.signal_score,
-                            content_summary: m.content.chars().take(200).collect(),
-                        })
-                        .collect();
-                    stream_event(
-                        MessageEvent::ContextAttached {
-                            probed_memories: probed,
-                            recalled_memories: recalled,
+    drop(tokio::spawn(
+        permagent::events::voice_origin::scope_non_voice(async move {
+            let agent = match state.get_agent(session_id.clone()).await {
+                Ok(agent) => agent,
+                Err(e) => {
+                    tracing::error!("Failed to get session agent: {}", e);
+                    let _ = stream_event(
+                        MessageEvent::Error {
+                            error: format!("Failed to get session agent: {}", e),
                         },
                         &task_tx,
                         &task_cancel,
                     )
                     .await;
+                    return;
                 }
-            }
-        }
+            };
 
-        // ── Phase 3: Recall from brain before model invocation ──
-        let recall_trace = if let Some(brain) = state.brain.as_ref() {
-            let user_query = user_message.as_concat_text();
-            let recognition_ctx = state.build_recognition_context(Some(&session_id));
-            let recognition_pool = state.session_manager().pool_clone().await.ok();
-            crate::brain_ops::inject_recall(
-                brain,
-                &agent,
-                &user_query,
-                recognition_ctx,
-                recognition_pool,
-            )
-            .await
-        } else {
-            crate::brain_ops::RecallInjection::default()
-        };
+            apply_chat_model(&agent, &session_id).await;
 
-        let persisted = timeout(Duration::from_millis(250), recall_trace.wait_persisted())
-            .await
-            .unwrap_or(false);
-        if !persisted {
-            tracing::debug!(
-                target: "permagentd::recognition",
-                "recognition row did not commit before reply settlement; attribution gap retained"
-            );
-        }
-        let recognition_retrieval_id = recall_trace.retrieval_id().map(str::to_owned);
-        let mut stream = match agent
-            .reply_with_origin(
-                user_message.clone(),
-                session_config,
-                Some(task_cancel.clone()),
-                recognition_retrieval_id,
-                human_origin,
-            )
-            .await
-        {
-            Ok(stream) => stream,
-            Err(e) => {
-                tracing::error!("Failed to start reply stream: {:?}", e);
+            let session = match state.session_manager().get_session(&session_id, true).await {
+                Ok(metadata) => metadata,
+                Err(e) => {
+                    tracing::error!("Failed to read session for {}: {}", session_id, e);
+                    let _ = stream_event(
+                        MessageEvent::Error {
+                            error: format!("Failed to read session: {}", e),
+                        },
+                        &task_tx,
+                        &cancel_token,
+                    )
+                    .await;
+                    return;
+                }
+            };
+
+            // No model configured: keep the accepted user message and say what to
+            // do. Without this the turn died inside the agent with a bare
+            // "Provider not set" and the message was lost (nothing was appended).
+            if agent.provider().await.is_err() {
+                if let Err(e) = state
+                    .session_manager()
+                    .add_message(&session_id, &user_message)
+                    .await
+                {
+                    tracing::warn!(
+                        "Failed to persist user message for {} while no provider is set: {}",
+                        session_id,
+                        e
+                    );
+                }
                 stream_event(
                     MessageEvent::Error {
-                        error: e.to_string(),
+                        error: NO_PROVIDER_MESSAGE.to_string(),
                     },
                     &task_tx,
                     &cancel_token,
@@ -625,190 +508,312 @@ pub async fn reply(
                 .await;
                 return;
             }
-        };
 
-        let mut heartbeat_interval = tokio::time::interval(Duration::from_millis(500));
-        // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
-        // turn streamed, plus how the stream ended — `all_messages` holds one
-        // message per delta and the previous turns' answers.
-        let mut turn_messages: Vec<Message> = Vec::new();
-        let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
-        loop {
-            tokio::select! {
-                _ = task_cancel.cancelled() => {
-                    tracing::info!("Agent task cancelled");
-                    turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
-                    break;
+            let session_config = SessionConfig {
+                id: session_id.clone(),
+                schedule_id: session.schedule_id.clone(),
+                max_turns: None,
+                retry_config: None,
+            };
+
+            let mut all_messages = match override_conversation {
+                Some(history) => {
+                    let conv = Conversation::new_unvalidated(history);
+                    if let Err(e) = state
+                        .session_manager()
+                        .replace_conversation(&session_id, &conv)
+                        .await
+                    {
+                        tracing::warn!(
+                            "Failed to replace session conversation for {}: {}",
+                            session_id,
+                            e
+                        );
+                    }
+                    conv
                 }
-                _ = heartbeat_interval.tick() => {
-                    stream_event(MessageEvent::Ping, &tx, &cancel_token).await;
+                None => session.conversation.unwrap_or_default(),
+            };
+            all_messages.push(user_message.clone());
+
+            // ── Phase 3b: Ambient context from ContextBuilder ──
+            {
+                if let Some(digest) =
+                    crate::brain_ops::inject_ambient_context(&state, &agent, &session_id).await
+                {
+                    // Emit ContextAttached so the frontend can show citation markers
+                    if !digest.probed_memories.is_empty() || !digest.recalled_memories.is_empty() {
+                        let probed: Vec<ProbedMemoryRef> = digest
+                            .probed_memories
+                            .iter()
+                            .map(|m| ProbedMemoryRef {
+                                id: m.id.clone(),
+                                key: m.key.clone(),
+                                content_summary: m.content.chars().take(200).collect(),
+                                relevance: m.relevance,
+                                wing: m.wing.clone(),
+                            })
+                            .collect();
+                        let recalled: Vec<RecalledMemoryRef> = digest
+                            .recalled_memories
+                            .iter()
+                            .map(|m| RecalledMemoryRef {
+                                id: m.source.clone().unwrap_or_default(),
+                                signal_score: m.signal_score,
+                                content_summary: m.content.chars().take(200).collect(),
+                            })
+                            .collect();
+                        stream_event(
+                            MessageEvent::ContextAttached {
+                                probed_memories: probed,
+                                recalled_memories: recalled,
+                            },
+                            &task_tx,
+                            &task_cancel,
+                        )
+                        .await;
+                    }
                 }
-                response = timeout(Duration::from_millis(500), stream.next()) => {
-                    match response {
-                        Ok(Some(Ok(AgentEvent::Message(message)))) => {
-                            for content in &message.content {
-                                track_tool_telemetry(content, all_messages.messages());
+            }
+
+            // ── Phase 3: Recall from brain before model invocation ──
+            let recall_trace = if let Some(brain) = state.brain.as_ref() {
+                let user_query = user_message.as_concat_text();
+                let recognition_ctx = state.build_recognition_context(Some(&session_id));
+                let recognition_pool = state.session_manager().pool_clone().await.ok();
+                crate::brain_ops::inject_recall(
+                    brain,
+                    &agent,
+                    &user_query,
+                    recognition_ctx,
+                    recognition_pool,
+                )
+                .await
+            } else {
+                crate::brain_ops::RecallInjection::default()
+            };
+
+            let persisted = timeout(Duration::from_millis(250), recall_trace.wait_persisted())
+                .await
+                .unwrap_or(false);
+            if !persisted {
+                tracing::debug!(
+                    target: "permagentd::recognition",
+                    "recognition row did not commit before reply settlement; attribution gap retained"
+                );
+            }
+            let recognition_retrieval_id = recall_trace.retrieval_id().map(str::to_owned);
+            let mut stream = match agent
+                .reply_with_origin(
+                    user_message.clone(),
+                    session_config,
+                    Some(task_cancel.clone()),
+                    recognition_retrieval_id,
+                    human_origin,
+                )
+                .await
+            {
+                Ok(stream) => stream,
+                Err(e) => {
+                    tracing::error!("Failed to start reply stream: {:?}", e);
+                    stream_event(
+                        MessageEvent::Error {
+                            error: e.to_string(),
+                        },
+                        &task_tx,
+                        &cancel_token,
+                    )
+                    .await;
+                    return;
+                }
+            };
+
+            let mut heartbeat_interval = tokio::time::interval(Duration::from_millis(500));
+            // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
+            // turn streamed, plus how the stream ended — `all_messages` holds one
+            // message per delta and the previous turns' answers.
+            let mut turn_messages: Vec<Message> = Vec::new();
+            let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
+            loop {
+                tokio::select! {
+                    _ = task_cancel.cancelled() => {
+                        tracing::info!("Agent task cancelled");
+                        turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
+                        break;
+                    }
+                    _ = heartbeat_interval.tick() => {
+                        stream_event(MessageEvent::Ping, &tx, &cancel_token).await;
+                    }
+                    response = timeout(Duration::from_millis(500), stream.next()) => {
+                        match response {
+                            Ok(Some(Ok(AgentEvent::Message(message)))) => {
+                                for content in &message.content {
+                                    track_tool_telemetry(content, all_messages.messages());
+                                }
+
+                                all_messages.push(message.clone());
+                                turn_messages.push(message.clone());
+
+                                let token_state = get_token_state(state.session_manager(), &session_id).await;
+
+                                stream_event(MessageEvent::Message { message, token_state }, &tx, &cancel_token).await;
                             }
+                            Ok(Some(Ok(AgentEvent::HistoryReplaced(new_messages)))) => {
+                                all_messages = new_messages.clone();
+                                stream_event(MessageEvent::UpdateConversation {conversation: new_messages}, &tx, &cancel_token).await;
 
-                            all_messages.push(message.clone());
-                            turn_messages.push(message.clone());
+                            }
+                            Ok(Some(Ok(AgentEvent::McpNotification((request_id, n))))) => {
+                                stream_event(MessageEvent::Notification{
+                                    request_id: request_id.clone(),
+                                    message: n,
+                                }, &tx, &cancel_token).await;
+                            }
+                            Ok(Some(Ok(AgentEvent::RuntimeOutcome(_)))) => {}
 
-                            let token_state = get_token_state(state.session_manager(), &session_id).await;
-
-                            stream_event(MessageEvent::Message { message, token_state }, &tx, &cancel_token).await;
-                        }
-                        Ok(Some(Ok(AgentEvent::HistoryReplaced(new_messages)))) => {
-                            all_messages = new_messages.clone();
-                            stream_event(MessageEvent::UpdateConversation {conversation: new_messages}, &tx, &cancel_token).await;
-
-                        }
-                        Ok(Some(Ok(AgentEvent::McpNotification((request_id, n))))) => {
-                            stream_event(MessageEvent::Notification{
-                                request_id: request_id.clone(),
-                                message: n,
-                            }, &tx, &cancel_token).await;
-                        }
-                        Ok(Some(Ok(AgentEvent::RuntimeOutcome(_)))) => {}
-
-                        Ok(Some(Err(e))) => {
-                            tracing::error!("Error processing message: {}", e);
-                            turn_outcome = crate::brain_ops::TurnOutcome::Errored;
-                            stream_event(
-                                MessageEvent::Error {
-                                    error: e.to_string(),
-                                },
-                                &tx,
-                                &cancel_token,
-                            ).await;
-                            break;
-                        }
-                        Ok(None) => {
-                            break;
-                        }
-                        Err(_) => {
-                            if tx.is_closed() {
-                                // The client went away mid-turn: whatever was
-                                // streamed is a partial answer.
-                                turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
+                            Ok(Some(Err(e))) => {
+                                tracing::error!("Error processing message: {}", e);
+                                turn_outcome = crate::brain_ops::TurnOutcome::Errored;
+                                stream_event(
+                                    MessageEvent::Error {
+                                        error: e.to_string(),
+                                    },
+                                    &tx,
+                                    &cancel_token,
+                                ).await;
                                 break;
                             }
-                            continue;
+                            Ok(None) => {
+                                break;
+                            }
+                            Err(_) => {
+                                if tx.is_closed() {
+                                    // The client went away mid-turn: whatever was
+                                    // streamed is a partial answer.
+                                    turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
+                                    break;
+                                }
+                                continue;
+                            }
                         }
                     }
                 }
             }
-        }
 
-        let traced_assistant_reply = crate::brain_ops::assemble_turn_assistant_text(&turn_messages);
-        recall_trace.finish(traced_assistant_reply);
+            let traced_assistant_reply =
+                crate::brain_ops::assemble_turn_assistant_text(&turn_messages);
+            recall_trace.finish(traced_assistant_reply);
 
-        // ── Phase 4: Remember turn after response completes ──
-        if let Some(brain) = state.brain.as_ref() {
-            let user_text = user_message.as_concat_text();
-            // This turn's chunks only; nothing when it produced no answer, and
-            // a cut-off answer is marked incomplete (QA 2026-11-06 B5/B6).
-            let assistant_text =
-                crate::brain_ops::chat_turn_memory_text(&turn_messages, turn_outcome)
-                    .unwrap_or_default();
-            let turn_idx = all_messages.len();
+            // ── Phase 4: Remember turn after response completes ──
+            if let Some(brain) = state.brain.as_ref() {
+                let user_text = user_message.as_concat_text();
+                // This turn's chunks only; nothing when it produced no answer, and
+                // a cut-off answer is marked incomplete (QA 2026-11-06 B5/B6).
+                let assistant_text =
+                    crate::brain_ops::chat_turn_memory_text(&turn_messages, turn_outcome)
+                        .unwrap_or_default();
+                let turn_idx = all_messages.len();
 
-            if !user_text.is_empty() && !assistant_text.is_empty() {
-                // This turn's tool calls, read here because they are gone by
-                // the time the memory is read back — the corroboration check
-                // in `permagent::session_wing` uses them to recognise a turn
-                // that worked inside a project without naming it.
-                let tool_text = crate::brain_ops::turn_tool_call_text(all_messages.messages());
-                let pool = state.session_manager().pool_clone().await.ok();
-                if let Err(error) = crate::brain_ops::persist_chat_turn(
-                    brain.clone(),
-                    pool,
-                    session_id.clone(),
-                    turn_idx,
-                    user_message.created,
-                    user_text,
-                    assistant_text,
-                    tool_text,
-                    true,
-                )
-                .await
-                {
-                    tracing::warn!(target: "permagentd::brain", "chat memory enqueue failed: {error}");
+                if !user_text.is_empty() && !assistant_text.is_empty() {
+                    // This turn's tool calls, read here because they are gone by
+                    // the time the memory is read back — the corroboration check
+                    // in `permagent::session_wing` uses them to recognise a turn
+                    // that worked inside a project without naming it.
+                    let tool_text = crate::brain_ops::turn_tool_call_text(all_messages.messages());
+                    let pool = state.session_manager().pool_clone().await.ok();
+                    if let Err(error) = crate::brain_ops::persist_chat_turn(
+                        brain.clone(),
+                        pool,
+                        session_id.clone(),
+                        turn_idx,
+                        user_message.created,
+                        user_text,
+                        assistant_text,
+                        tool_text,
+                        true,
+                    )
+                    .await
+                    {
+                        tracing::warn!(target: "permagentd::brain", "chat memory enqueue failed: {error}");
+                    }
                 }
             }
-        }
 
-        let session_duration = session_start.elapsed();
+            let session_duration = session_start.elapsed();
 
-        if let Ok(session) = state.session_manager().get_session(&session_id, true).await {
-            let total_tokens = session.total_tokens.unwrap_or(0);
-            tracing::info!(
-                monotonic_counter.goose.session_completions = 1,
-                session_type = "app",
-                interface = "ui",
-                exit_type = "normal",
-                duration_ms = session_duration.as_millis() as u64,
-                total_tokens = total_tokens,
-                message_count = session.message_count,
-                "Session completed"
-            );
-
-            tracing::info!(
-                monotonic_counter.goose.session_duration_ms = session_duration.as_millis() as u64,
-                session_type = "app",
-                interface = "ui",
-                "Session duration"
-            );
-
-            if total_tokens > 0 {
+            if let Ok(session) = state.session_manager().get_session(&session_id, true).await {
+                let total_tokens = session.total_tokens.unwrap_or(0);
                 tracing::info!(
-                    monotonic_counter.goose.session_tokens = total_tokens,
+                    monotonic_counter.goose.session_completions = 1,
                     session_type = "app",
                     interface = "ui",
-                    "Session tokens"
+                    exit_type = "normal",
+                    duration_ms = session_duration.as_millis() as u64,
+                    total_tokens = total_tokens,
+                    message_count = session.message_count,
+                    "Session completed"
+                );
+
+                tracing::info!(
+                    monotonic_counter.goose.session_duration_ms =
+                        session_duration.as_millis() as u64,
+                    session_type = "app",
+                    interface = "ui",
+                    "Session duration"
+                );
+
+                if total_tokens > 0 {
+                    tracing::info!(
+                        monotonic_counter.goose.session_tokens = total_tokens,
+                        session_type = "app",
+                        interface = "ui",
+                        "Session tokens"
+                    );
+                }
+            } else {
+                tracing::info!(
+                    monotonic_counter.goose.session_completions = 1,
+                    session_type = "app",
+                    interface = "ui",
+                    exit_type = "normal",
+                    duration_ms = session_duration.as_millis() as u64,
+                    total_tokens = 0u64,
+                    message_count = all_messages.len(),
+                    "Session completed"
+                );
+
+                tracing::info!(
+                    monotonic_counter.goose.session_duration_ms =
+                        session_duration.as_millis() as u64,
+                    session_type = "app",
+                    interface = "ui",
+                    "Session duration"
                 );
             }
-        } else {
-            tracing::info!(
-                monotonic_counter.goose.session_completions = 1,
-                session_type = "app",
-                interface = "ui",
-                exit_type = "normal",
-                duration_ms = session_duration.as_millis() as u64,
-                total_tokens = 0u64,
-                message_count = all_messages.len(),
-                "Session completed"
+
+            let final_token_state = get_token_state(state.session_manager(), &session_id).await;
+
+            // Activity: chat turn completed
+            permagent::events::activity::emit_activity(
+                permagent::events::activity::chat_turn_completed(
+                    &session_id,
+                    session_start.elapsed().as_millis() as u64,
+                    final_token_state.input_tokens,
+                    final_token_state.output_tokens,
+                ),
             );
 
-            tracing::info!(
-                monotonic_counter.goose.session_duration_ms = session_duration.as_millis() as u64,
-                session_type = "app",
-                interface = "ui",
-                "Session duration"
-            );
-        }
-
-        let final_token_state = get_token_state(state.session_manager(), &session_id).await;
-
-        // Activity: chat turn completed
-        permagent::events::activity::emit_activity(
-            permagent::events::activity::chat_turn_completed(
-                &session_id,
-                session_start.elapsed().as_millis() as u64,
-                final_token_state.input_tokens,
-                final_token_state.output_tokens,
-            ),
-        );
-
-        let _ = stream_event(
-            MessageEvent::Finish {
-                reason: "stop".to_string(),
-                token_state: final_token_state,
-            },
-            &task_tx,
-            &cancel_token,
-        )
-        .await;
-    }));
+            let _ = stream_event(
+                MessageEvent::Finish {
+                    reason: "stop".to_string(),
+                    token_state: final_token_state,
+                },
+                &task_tx,
+                &cancel_token,
+            )
+            .await;
+        }),
+    ));
     Ok(SseResponse::new(stream))
 }
 

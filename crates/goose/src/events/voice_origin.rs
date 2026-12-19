@@ -14,7 +14,8 @@
 //! tools behave as before.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::future::Future;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The surface that opened the `/voice` socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +166,111 @@ impl VoiceOrigin {
     }
 }
 
+/// Per-request voice execution state, scoped to ONE async turn or prewarm task.
+///
+/// Keeping the borrowed voice provider and voice prompt extras on the request
+/// itself — instead of mutating shared `Agent::provider` or
+/// `Agent::prompt_manager` — guarantees a concurrent typed chat turn on the
+/// same session never inherits the voice model, voice reply style, voice tool
+/// restrictions, or voice thinking-off settings.
+pub struct VoiceTurnContext {
+    pub session_id: String,
+    pub origin: VoiceOrigin,
+    /// Instance id of the `Agent` this voice request targets (`Agent::instance_id`),
+    /// so a voice turn touching a different `Agent` (e.g. a helper) does not leak
+    /// its voice provider or prompt extras onto that other agent.
+    pub agent_instance_id: Option<u64>,
+    /// Per-request provider slot. Initialized to the configured voice provider
+    /// (or `None` when no voice route is configured, falling back to the agent's
+    /// session provider). Mid-turn failovers during a voice turn update ONLY this
+    /// slot, never the shared `Agent::provider` or SQLite.
+    pub provider: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::providers::base::Provider>>>>,
+    /// Per-request prompt extras (e.g. `voice_reply_style`, `voice_origin`) that
+    /// ride ONLY this voice request's `SystemPromptBuilder`.
+    pub prompt_extras: Vec<(String, String)>,
+}
+
+impl VoiceTurnContext {
+    pub fn for_agent(
+        session_id: impl Into<String>,
+        origin: VoiceOrigin,
+        agent_instance_id: u64,
+        provider: Option<Arc<dyn crate::providers::base::Provider>>,
+        prompt_extras: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            session_id: session_id.into(),
+            origin,
+            agent_instance_id: Some(agent_instance_id),
+            provider: Arc::new(tokio::sync::Mutex::new(provider)),
+            prompt_extras,
+        }
+    }
+
+    pub fn matches_agent(&self, agent_instance_id: u64) -> bool {
+        self.agent_instance_id
+            .is_none_or(|id| id == agent_instance_id)
+    }
+}
+
+#[derive(Clone)]
+enum RequestVoiceScope {
+    Voice(Arc<VoiceTurnContext>),
+    NonVoice,
+}
+
+tokio::task_local! {
+    static REQUEST_VOICE_SCOPE: RequestVoiceScope;
+}
+
+/// Run `fut` under a request-scoped voice turn/prewarm context.
+pub async fn scope_voice<F: Future>(ctx: Arc<VoiceTurnContext>, fut: F) -> F::Output {
+    REQUEST_VOICE_SCOPE
+        .scope(RequestVoiceScope::Voice(ctx), fut)
+        .await
+}
+
+/// Run `fut` explicitly marked as a non-voice request (typed chat turn,
+/// background session naming, etc.), isolating it from any concurrent voice
+/// turn bound to the same `session_id`.
+pub async fn scope_non_voice<F: Future>(fut: F) -> F::Output {
+    REQUEST_VOICE_SCOPE
+        .scope(RequestVoiceScope::NonVoice, fut)
+        .await
+}
+
+/// Active request-scoped voice context, if the current task is inside
+/// [`scope_voice`]. When `session_id` is `Some`, matches only that session.
+pub fn current_voice_context(session_id: Option<&str>) -> Option<Arc<VoiceTurnContext>> {
+    REQUEST_VOICE_SCOPE
+        .try_with(|scope| match scope {
+            RequestVoiceScope::Voice(ctx) if session_id.is_none_or(|sid| ctx.session_id == sid) => {
+                Some(Arc::clone(ctx))
+            }
+            _ => None,
+        })
+        .ok()
+        .flatten()
+}
+
+/// True when the current task is explicitly running inside [`scope_non_voice`].
+pub fn is_explicitly_non_voice() -> bool {
+    REQUEST_VOICE_SCOPE
+        .try_with(|scope| matches!(scope, RequestVoiceScope::NonVoice))
+        .unwrap_or(false)
+}
+
+/// True when `session_id` currently has an active voice socket binding in the
+/// session registry, regardless of the caller's own task scope. Used by
+/// session-eviction checks so an ambient config sync does not evict a cached
+/// agent out from under a live voice turn.
+pub fn has_active_session_binding(session_id: &str) -> bool {
+    REGISTRY
+        .lock()
+        .ok()
+        .is_some_and(|reg| reg.contains_key(session_id))
+}
+
 /// session -> (merged origin, number of sockets bound). ONE lock covers both,
 /// so a `begin` that merges into an entry and an `end` that removes it can never
 /// interleave. Lock order: REGISTRY, then TURNS, then GRANTS.
@@ -216,6 +322,23 @@ pub fn begin(session_id: &str, origin: VoiceOrigin) {
 }
 
 pub fn current(session_id: &str) -> Option<VoiceOrigin> {
+    if let Ok(resolved) = REQUEST_VOICE_SCOPE.try_with(|scope| match scope {
+        RequestVoiceScope::Voice(ctx) if ctx.session_id == session_id => {
+            let mut origin = ctx.origin.clone();
+            // When two voice sockets share one session (e.g. desktop + watch),
+            // preserve the narrower merged security profile recorded by `begin`.
+            if let Ok(reg) = REGISTRY.lock() {
+                if let Some((bound, _)) = reg.get(session_id) {
+                    origin.desktop_abilities = origin.desktop_abilities && bound.desktop_abilities;
+                    origin.voice_only = origin.voice_only || bound.voice_only;
+                }
+            }
+            Some(origin)
+        }
+        RequestVoiceScope::Voice(_) | RequestVoiceScope::NonVoice => None,
+    }) {
+        return resolved;
+    }
     REGISTRY
         .lock()
         .ok()
@@ -3262,5 +3385,82 @@ mod tests {
             with_analytics.len()
         );
         assert!(total_bytes < 14_500, "{total_bytes} bytes");
+    }
+
+    #[tokio::test]
+    async fn scope_non_voice_isolates_typed_turn_from_active_voice_binding() {
+        let sid = "sess-scope-isolation-1";
+        let origin = VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone"));
+        begin(sid, origin.clone());
+
+        // Outside any request scope (e.g. out-of-task confirm route), REGISTRY still applies.
+        assert!(is_voice_turn(sid));
+        assert!(has_active_session_binding(sid));
+
+        // Inside `scope_non_voice`, the same session is NOT a voice turn.
+        scope_non_voice(async {
+            assert!(!is_voice_turn(sid));
+            assert!(current(sid).is_none());
+            assert!(!is_voice_only(sid));
+            assert!(is_explicitly_non_voice());
+            assert!(has_active_session_binding(sid));
+            assert_eq!(
+                gate_tool_call(sid, "developer__shell", &serde_json::json!({})),
+                VoiceGate::Allow
+            );
+        })
+        .await;
+
+        end(sid);
+        assert!(!has_active_session_binding(sid));
+    }
+
+    #[tokio::test]
+    async fn scope_voice_applies_only_to_its_own_session_without_touching_registry() {
+        let voice_sid = "sess-scope-voice-only-a";
+        let other_sid = "sess-scope-voice-only-b";
+        let origin = VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities();
+        let ctx = Arc::new(VoiceTurnContext::for_agent(
+            voice_sid,
+            origin.clone(),
+            42,
+            None,
+            vec![("voice_reply_style".to_string(), "speak briefly".to_string())],
+        ));
+
+        scope_voice(ctx, async {
+            assert!(is_voice_turn(voice_sid));
+            assert_eq!(current(voice_sid), Some(origin));
+            assert!(has_desktop_abilities(voice_sid));
+            assert!(!is_voice_turn(other_sid));
+            assert!(!has_active_session_binding(voice_sid));
+            let active = current_voice_context(Some(voice_sid)).expect("voice ctx");
+            assert!(active.matches_agent(42));
+            assert!(!active.matches_agent(99));
+            assert!(current_voice_context(Some(other_sid)).is_none());
+        })
+        .await;
+
+        assert!(!is_voice_turn(voice_sid));
+    }
+
+    #[tokio::test]
+    async fn scope_voice_preserves_narrower_merged_socket_abilities() {
+        let sid = "sess-scope-voice-narrow-merge";
+        let desktop = VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities();
+        let watch = VoiceOrigin::resolve(Some("watch_voice"), Some("Watch")).with_voice_only();
+        begin(sid, desktop.clone());
+        begin(sid, watch);
+
+        let ctx = Arc::new(VoiceTurnContext::for_agent(sid, desktop, 7, None, vec![]));
+        scope_voice(ctx, async {
+            assert!(is_voice_turn(sid));
+            assert!(is_voice_only(sid));
+            assert!(!has_desktop_abilities(sid));
+        })
+        .await;
+
+        end(sid);
+        end(sid);
     }
 }

@@ -49,7 +49,13 @@ pub fn begin(session_id: &str) {
 /// when captured (caller should NOT emit to the global bus), `false` when no
 /// interception is active (caller should emit as normal). Atomic under the lock,
 /// so there is no check-then-act gap with the emit decision.
+///
+/// An explicitly non-voice turn (`voice_origin::scope_non_voice`) never has its
+/// navigations swallowed by a concurrent voice turn on the same session.
 pub fn capture(session_id: &str, intent: NavIntent) -> bool {
+    if super::voice_origin::is_explicitly_non_voice() {
+        return false;
+    }
     if let Ok(mut reg) = REGISTRY.lock() {
         if let Some(buf) = reg.get_mut(session_id) {
             buf.push(intent);
@@ -112,6 +118,17 @@ mod tests {
         assert!(capture(sid, intent("Brain")));
         assert_eq!(take(sid).len(), 1);
         // Second take (e.g. from a Drop guard) returns empty, never panics.
+        assert!(take(sid).is_empty());
+    }
+
+    #[tokio::test]
+    async fn non_voice_request_is_not_captured_while_voice_intercept_is_active() {
+        let sid = "sess-voice-concurrent-typed";
+        begin(sid);
+        let captured =
+            super::super::voice_origin::scope_non_voice(async { capture(sid, intent("Settings")) })
+                .await;
+        assert!(!captured);
         assert!(take(sid).is_empty());
     }
 }
