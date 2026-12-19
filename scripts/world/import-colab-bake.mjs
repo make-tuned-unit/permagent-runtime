@@ -39,6 +39,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
 const PUBLIC_WORLD = resolve(ROOT, 'ui/command-center/public/world');
 const MAX_GLB_BYTES = 20 * 1024 * 1024;
+const MAX_HDR_BYTES = 12 * 1024 * 1024;
 
 const ALLOWED_PATTERNS = [
   /^world\/env\/(day|night)\/(sky\.hdr|hdr-manifest\.json)$/,
@@ -160,6 +161,11 @@ try {
         throw new Error(`solar-forum.glb exceeds 20 MB budget (${lst.size} bytes)`);
       }
     }
+    if (rel.endsWith('/sky.hdr')) {
+      if (lst.size >= MAX_HDR_BYTES) {
+        throw new Error(`${rel} exceeds 12 MB budget (${lst.size} bytes)`);
+      }
+    }
     if (rel.endsWith('hdr-manifest.json')) {
       const expectedAppearance = rel.includes('/day/') ? 'day' : 'night';
       const m = JSON.parse(readFileSync(abs, 'utf8'));
@@ -173,8 +179,8 @@ try {
         throw new Error(`HDR manifest ${rel} has unsafe file name: ${String(m.file)}`);
       }
       if (
-        typeof m.width !== 'number' || !Number.isFinite(m.width) || m.width < 64 || m.width > 8192 ||
-        typeof m.height !== 'number' || !Number.isFinite(m.height) || m.height < 32 || m.height > 4096
+        !Number.isInteger(m.width) || m.width < 64 || m.width > 8192 ||
+        !Number.isInteger(m.height) || m.height < 32 || m.height > 4096
       ) {
         throw new Error(`HDR manifest ${rel} has invalid dimensions`);
       }

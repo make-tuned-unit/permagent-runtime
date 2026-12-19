@@ -50,11 +50,12 @@ PRESETS = {
         "hdr_samples": 64,
         "habitat_size": 1024,
         "habitat_gi_samples": 128,
-        "habitat_ao_samples": 64,
+        "habitat_ao_samples": 32,
         "campus_size": 2048,
         "campus_samples": 96,
+        "campus_ao_samples": 32,
         "crafted_size": 512,
-        "crafted_samples": 64,
+        "crafted_samples": 32,
     },
     "aaa": {
         "hdr_w": 2048,
@@ -62,11 +63,12 @@ PRESETS = {
         "hdr_samples": 192,
         "habitat_size": 2048,
         "habitat_gi_samples": 512,
-        "habitat_ao_samples": 192,
+        "habitat_ao_samples": 64,
         "campus_size": 4096,
         "campus_samples": 256,
+        "campus_ao_samples": 64,
         "crafted_size": 1024,
-        "crafted_samples": 128,
+        "crafted_samples": 64,
     },
     "ultra": {
         "hdr_w": 4096,
@@ -74,11 +76,12 @@ PRESETS = {
         "hdr_samples": 384,
         "habitat_size": 4096,
         "habitat_gi_samples": 768,
-        "habitat_ao_samples": 256,
+        "habitat_ao_samples": 96,
         "campus_size": 4096,
         "campus_samples": 512,
+        "campus_ao_samples": 96,
         "crafted_size": 2048,
-        "crafted_samples": 192,
+        "crafted_samples": 96,
     },
 }
 
@@ -277,28 +280,46 @@ def save_ao_image(bl_img: bpy.types.Image, dest_path: Path, prefer_webp: bool = 
     return save_gray_array(gray_u8, dest_path, prefer_webp=prefer_webp)
 
 
-def build_day_world_nodes(world: bpy.types.World, sun_dir_three: list[float]) -> None:
-    """Physically-based Nishita golden-hour sky aligned with Three.js HABITAT_SUN_DIR."""
+def build_day_world_nodes(
+    world: bpy.types.World,
+    sun_dir_three: list[float],
+    sun_disc: bool = True,
+) -> None:
+    """Physically-based Nishita golden-hour sky aligned with Three.js HABITAT_SUN_DIR.
+
+    Set `sun_disc=False` when baking indirect GI alongside an explicit Cycles SUN lamp
+    so direct solar energy is never double-counted.
+    """
     world.use_nodes = True
     nt = world.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputWorld")
     bg = nt.nodes.new("ShaderNodeBackground")
     sky = nt.nodes.new("ShaderNodeTexSky")
-    sky.sky_type = "NISHITA"
-    sky.sun_disc = True
+    sky_enums = {item.identifier for item in sky.bl_rna.properties["sky_type"].enum_items}
+    if "NISHITA" in sky_enums:
+        sky.sky_type = "NISHITA"
+    elif "MULTIPLE_SCATTERING" in sky_enums:
+        sky.sky_type = "MULTIPLE_SCATTERING"
+    sky.sun_disc = sun_disc
     sun_bl = three_to_blender(sun_dir_three).normalized()
     elev = math.asin(max(-0.99, min(0.99, sun_bl.z)))
-    # Blender Nishita sun_rotation = 0 points toward -Y and rotates CCW around +Z.
-    azim = math.atan2(-sun_bl.x, -sun_bl.y)
+    # Empirically verified in Blender 4.x/5.x: sun_rotation=0 points along +Y, +90deg along +X
+    # (x = sin(rot), y = cos(rot)), so atan2(sun_bl.x, sun_bl.y) places the sun disc exactly at sun_bl.
+    azim = math.atan2(sun_bl.x, sun_bl.y)
     sky.sun_elevation = max(0.06, elev)
     sky.sun_rotation = azim
     sky.sun_intensity = 0.85
     sky.sun_size = math.radians(1.1)
     sky.altitude = 120.0
-    sky.air_density = 1.35
-    sky.dust_density = 1.75
-    sky.ozone_density = 1.3
+    if hasattr(sky, "air_density"):
+        sky.air_density = 1.35
+    if hasattr(sky, "dust_density"):
+        sky.dust_density = 1.75
+    elif hasattr(sky, "aerosol_density"):
+        sky.aerosol_density = 1.75
+    if hasattr(sky, "ozone_density"):
+        sky.ozone_density = 1.3
 
     # Warm coastal ground bounce below the horizon so lower-hemisphere reflections
     # carry warm sandstone + teal sea tones instead of flat grey.
@@ -408,12 +429,24 @@ def add_volumetric_cloud_shell(scene: bpy.types.Scene) -> None:
 
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
     # Generated Z is 0 at bottom of ellipsoid, 0.5 at equator, 1.0 at zenith.
-    # Place wispy clouds between 0.58 and 0.90 so the low sunrise sun stays clear.
+    # Band wispy clouds between 0.58 and 0.94 so both the low sunrise sun and zenith stay clear.
     lower_fade = nt.nodes.new("ShaderNodeMapRange")
+    lower_fade.clamp = True
     lower_fade.inputs["From Min"].default_value = 0.58
     lower_fade.inputs["From Max"].default_value = 0.72
 
+    upper_fade = nt.nodes.new("ShaderNodeMapRange")
+    upper_fade.clamp = True
+    upper_fade.inputs["From Min"].default_value = 0.84
+    upper_fade.inputs["From Max"].default_value = 0.96
+    upper_fade.inputs["To Min"].default_value = 1.0
+    upper_fade.inputs["To Max"].default_value = 0.0
+
+    band_mul = nt.nodes.new("ShaderNodeMath")
+    band_mul.operation = "MULTIPLY"
+
     thresh = nt.nodes.new("ShaderNodeMapRange")
+    thresh.clamp = True
     thresh.inputs["From Min"].default_value = 0.58
     thresh.inputs["From Max"].default_value = 0.82
     thresh.inputs["To Min"].default_value = 0.0
@@ -425,9 +458,12 @@ def add_volumetric_cloud_shell(scene: bpy.types.Scene) -> None:
     nt.links.new(tc.outputs["Generated"], noise.inputs["Vector"])
     nt.links.new(tc.outputs["Generated"], sep.inputs["Vector"])
     nt.links.new(sep.outputs["Z"], lower_fade.inputs["Value"])
+    nt.links.new(sep.outputs["Z"], upper_fade.inputs["Value"])
+    nt.links.new(lower_fade.outputs["Result"], band_mul.inputs[0])
+    nt.links.new(upper_fade.outputs["Result"], band_mul.inputs[1])
     nt.links.new(noise.outputs["Fac"], thresh.inputs["Value"])
     nt.links.new(thresh.outputs["Result"], mul.inputs[0])
-    nt.links.new(lower_fade.outputs["Result"], mul.inputs[1])
+    nt.links.new(band_mul.outputs["Value"], mul.inputs[1])
     nt.links.new(mul.outputs["Value"], vol.inputs["Density"])
     nt.links.new(vol.outputs["Volume"], out.inputs["Volume"])
     dome.data.materials.append(mat)
@@ -447,14 +483,16 @@ def stage_hdr(spec: dict, out_dir: Path, preset: dict) -> None:
         world = bpy.data.worlds.new(f"ForumHdr_{appearance}")
         scene.world = world
         if appearance == "day":
-            build_day_world_nodes(world, spec["sunDirThree"])
+            build_day_world_nodes(world, spec["sunDirThree"], sun_disc=True)
             add_volumetric_cloud_shell(scene)
         else:
             build_night_world_nodes(world)
 
         bpy.ops.object.camera_add(location=(0.0, 0.0, 6.0))
         cam = bpy.context.active_object
-        cam.rotation_euler = (math.radians(90.0), 0.0, 0.0)
+        # Three.js equirectUv(dir) maps +X to u=0.50 and +Z (Blender -Y) to u=0.75.
+        # Rotating the Blender panoramic camera -90deg around Z aligns forward (+X) to u=0.50.
+        cam.rotation_euler = (math.radians(90.0), 0.0, math.radians(-90.0))
         cam.data.type = "PANO"
         cam.data.panorama_type = "EQUIRECTANGULAR"
         scene.camera = cam
@@ -708,7 +746,7 @@ def bake_distance_ao(
     targets: list[bpy.types.Object],
     bl_img: bpy.types.Image,
     ao_distance: float = 2.8,
-    ao_node_samples: int = 16,
+    ao_node_samples: int = 4,
 ) -> None:
     """Blender 4.2+ safe distance-bounded Contact AO bake using ShaderNodeAmbientOcclusion -> EMIT.
 
@@ -772,14 +810,14 @@ def stage_habitat(spec: dict, out_dir: Path, preset: dict) -> None:
     # 1. Distance-bounded Contact AO (2.8 m)
     scene.cycles.samples = preset["habitat_ao_samples"]
     ao_img = bpy.data.images.new("habitat_contact_ao", width=size, height=size, alpha=False, float_buffer=True)
-    bake_distance_ao(scene, [target], ao_img, ao_distance=2.8, ao_node_samples=16)
+    bake_distance_ao(scene, [target], ao_img, ao_distance=2.8, ao_node_samples=4)
     ao_out = save_ao_image(ao_img, lm_dir / "contact-ao")
     bpy.data.images.remove(ao_img)
     print(f"[stage:habitat] Wrote {ao_out}", flush=True)
 
-    # 2. Day Multi-Bounce Indirect GI (Nishita sky + golden sunrise sun, indirect-only pass)
+    # 2. Day Multi-Bounce Indirect GI (Nishita sky without disc + explicit golden sunrise sun)
     scene.cycles.samples = preset["habitat_gi_samples"]
-    build_day_world_nodes(world, spec["sunDirThree"])
+    build_day_world_nodes(world, spec["sunDirThree"], sun_disc=False)
     bpy.ops.object.light_add(type="SUN", location=(0, 0, 30))
     day_sun = bpy.context.active_object
     sun_bl = three_to_blender(spec["sunDirThree"]).normalized()
@@ -907,14 +945,34 @@ def run_edit_uv_op(objects: list[bpy.types.Object], op_fn) -> None:
         bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def ensure_uv2_slot(obj: bpy.types.Object, uv2_name: str) -> bpy.types.MeshUVLoopLayer:
-    """Guarantee UV0 exists for primary surface maps and `uv2_name` sits at index 1 (`TEXCOORD_1`)."""
+def ensure_uv2_slot(
+    obj: bpy.types.Object,
+    uv2_name: str,
+    primary_uv_name: str | None = None,
+    strict_slot1: bool = True,
+) -> bpy.types.MeshUVLoopLayer:
+    """Ensure a clean bake UV layer without destroying named primary UVs or existing GLB channels.
+
+    - When `primary_uv_name` (e.g. `ForumSurfaceUV`) is present, promote it to index 0
+      by removing unused default layers rather than dropping `primary_uv_name`.
+    - When `strict_slot1=True` (Campus lightmap atlas), place `uv2_name` at index 1 (`TEXCOORD_1`).
+    - When `strict_slot1=False` (Crafted GLB props using explicit `ShaderNodeUVMap`), preserve
+      all existing UV layers and append/replace only `uv2_name`.
+    """
     layers = obj.data.uv_layers
-    if len(layers) == 0:
+    if primary_uv_name and layers.get(primary_uv_name) is not None:
+        for layer in [l for l in list(layers) if l.name != primary_uv_name]:
+            layers.remove(layer)
+    elif len(layers) == 0:
         layers.new(name="UVMap")
-    # Remove any extra UV layers past slot 1 so `uv2_name` is deterministically slot 1.
-    while len(layers) > 1:
-        layers.remove(layers[-1])
+    elif strict_slot1:
+        while len(layers) > 1:
+            layers.remove(layers[-1])
+    else:
+        existing = layers.get(uv2_name)
+        if existing is not None:
+            layers.remove(existing)
+
     lm_uv = layers.new(name=uv2_name)
     # Keep UV0 as active_render for material sampling; set uv2 as active bake target.
     layers[0].active_render = True
@@ -985,7 +1043,7 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
         arch_meshes.append(batched)
 
     for o in arch_meshes:
-        ensure_uv2_slot(o, "LightmapUV")
+        ensure_uv2_slot(o, "LightmapUV", primary_uv_name="ForumSurfaceUV", strict_slot1=True)
 
     run_edit_uv_op(
         arch_meshes,
@@ -1025,15 +1083,17 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
             mat.node_tree.nodes.remove(node)
         return img
 
-    # 1. Contact AO (2.8m Cycles AO node)
+    # 1. Contact AO (2.8m Cycles AO node with OIDN denoising)
+    scene.cycles.samples = preset["campus_ao_samples"]
     select_arch()
     ao_img = bpy.data.images.new("campus_ao", width=size, height=size, alpha=False, float_buffer=True)
-    bake_distance_ao(scene, arch_meshes, ao_img, ao_distance=2.8, ao_node_samples=16)
+    bake_distance_ao(scene, arch_meshes, ao_img, ao_distance=2.8, ao_node_samples=4)
     ao_out = save_ao_image(ao_img, lm_dir / "contact-ao")
     bpy.data.images.remove(ao_img)
 
-    # 2. Day GI (Nishita sky + low sunrise sun, indirect bounce only)
-    build_day_world_nodes(scene.world, spec["sunDirThree"])
+    # 2. Day GI (Nishita sky without disc + explicit low sunrise sun, indirect bounce only)
+    scene.cycles.samples = preset["campus_samples"]
+    build_day_world_nodes(scene.world, spec["sunDirThree"], sun_disc=False)
     bpy.ops.object.light_add(type="SUN", location=(0, 0, 40))
     day_sun = bpy.context.active_object
     sun_bl = three_to_blender(spec["sunDirThree"]).normalized()
@@ -1124,7 +1184,7 @@ def stage_crafted(root: Path, out_dir: Path, preset: dict, gltf_transform_bin: s
         if not meshes:
             continue
         for o in meshes:
-            ensure_uv2_slot(o, "AoUV")
+            ensure_uv2_slot(o, "AoUV", strict_slot1=False)
         run_edit_uv_op(
             meshes,
             lambda: bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.02),
@@ -1137,7 +1197,7 @@ def stage_crafted(root: Path, out_dir: Path, preset: dict, gltf_transform_bin: s
         for o in meshes:
             o.select_set(True)
         bpy.context.view_layer.objects.active = meshes[0]
-        bake_distance_ao(scene, meshes, ao_img, ao_distance=1.2, ao_node_samples=16)
+        bake_distance_ao(scene, meshes, ao_img, ao_distance=1.2, ao_node_samples=4)
 
         # Save clamped 8-bit grayscale AO image and reload cleanly for glTF packing.
         ao_png = save_ao_image(ao_img, dst_dir / f"_{glb.stem}_ao", prefer_webp=False)

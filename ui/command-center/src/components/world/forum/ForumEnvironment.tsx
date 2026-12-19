@@ -108,6 +108,7 @@ export function ForumEnvironment({ appearance, active = true, attempt = 0, reque
       return true;
       });
     };
+    const startedAt = Date.now();
     let hdrTimer: number | null = null;
     const clearHdrTimer = () => { if (hdrTimer !== null) { window.clearTimeout(hdrTimer); hdrTimer = null; } };
     const loadCube = (manifest: Awaited<ReturnType<typeof loadEnvironmentManifest>>) => {
@@ -127,11 +128,12 @@ export function ForumEnvironment({ appearance, active = true, attempt = 0, reque
       if (!hdrManifest) { loadCube(cubeManifest); return; }
       let hdrSettled = false;
       // If a large HDR download stalls, degrade to the local cubemap before the outer 5s deadline.
+      const hdrBudgetMs = Math.min(3500, Math.max(500, 4500 - (Date.now() - startedAt)));
       hdrTimer = window.setTimeout(() => {
         if (hdrSettled || !current()) return;
         hdrSettled = true;
         loadCube(cubeManifest);
-      }, 3500);
+      }, hdrBudgetMs);
       try {
         const { HDRLoader } = await import('three/examples/jsm/loaders/HDRLoader.js');
         if (hdrSettled || !current()) return;
