@@ -113,8 +113,8 @@ const spec = {
     pad: OBSERVATORY_PAD,
     plinth: OBSERVATORY_PLINTH,
     benches: [
-      { x: -1.5, z: -48.5 },
-      { x: 9.5, z: -48.5 },
+      { x: OBSERVATORY_PAD.cx - 6, z: OBSERVATORY_PAD.cz - 4.8 },
+      { x: OBSERVATORY_PAD.cx + 6, z: OBSERVATORY_PAD.cz - 4.8 },
     ],
   },
   greatArch: { z: -12, radiusX: 12.5, radiusY: 11.0, baseY: 0.8, thickness: 1.65 },

@@ -3,11 +3,15 @@
  * Safely validate and install a `permagent-world-aaa-bake.tar.gz` bundle
  * produced on Google Colab into `ui/command-center/public/world/`.
  *
- * Security & contract checks:
- * - Rejects any tar entry with absolute paths, `..`, symlinks, or files outside
- *   the allowed `world/` asset allowlist.
- * - Validates every manifest JSON schema (`hdr-environment.v1`,
- *   `habitat-lightmap.v1`, `campus-lightmap.v1`).
+ * Security & contract checks (fail-closed across both BSD/macOS and GNU tar):
+ * - Uses `tar -tvzf` mode prefixes to reject ANY non-regular/non-directory
+ *   entry (symlinks, hardlinks, devices, FIFOs) and fails closed if line counts
+ *   disagree with `tar -tzf`.
+ * - Validates every entry path from `tar -tzf` against a strict allowlist
+ *   (no absolute paths, no `..`, no backslashes) and extracts ONLY the exact
+ *   verified raw entry names.
+ * - Validates every manifest JSON schema, safe relative filenames, dimensions,
+ *   appearance, and bounds before touching the local filesystem.
  * - Enforces the 20 MB budget on `solar-forum.glb` and updates
  *   `ui/command-center/src/components/world/forum/assetRevision.ts` when changed.
  *
@@ -19,6 +23,7 @@ import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -46,6 +51,22 @@ const ALLOWED_PATTERNS = [
   /^previews\/[a-z0-9_-]+\.(png|webp)$/,
 ];
 
+function isSafeFilename(file, extensions) {
+  if (typeof file !== 'string' || file.length === 0 || file.length > 128) return false;
+  if (
+    file.includes('..') ||
+    file.includes('/') ||
+    file.includes('\\') ||
+    file.includes(':') ||
+    file.includes('?') ||
+    file.includes('#')
+  ) {
+    return false;
+  }
+  const lower = file.toLowerCase();
+  return extensions.some((ext) => lower.endsWith(ext) && lower.length > ext.length);
+}
+
 const argv = process.argv.slice(2);
 const dryRun = argv.includes('--dry-run');
 const archiveArg = argv.find((a) => !a.startsWith('--'));
@@ -59,71 +80,103 @@ if (!existsSync(archivePath)) {
   process.exit(1);
 }
 
-// 1. Inspect archive entries before extracting anything.
-const listing = spawnSync('tar', ['-tvzf', archivePath], { encoding: 'utf8' });
-if (listing.status !== 0) {
-  console.error('Failed to inspect tar archive:', listing.stderr);
+// 1. Inspect archive paths (`-tzf`, platform-independent) and file modes (`-tvzf`, fail-closed).
+const namesRes = spawnSync('tar', ['-tzf', archivePath], { encoding: 'utf8' });
+if (namesRes.status !== 0) {
+  console.error('Failed to list tar archive:', namesRes.stderr);
+  process.exit(1);
+}
+const verboseRes = spawnSync('tar', ['-tvzf', archivePath], { encoding: 'utf8' });
+if (verboseRes.status !== 0) {
+  console.error('Failed to inspect tar archive modes:', verboseRes.stderr);
   process.exit(1);
 }
 
-const files = [];
-for (const line of listing.stdout.split('\n')) {
-  if (!line.trim()) continue;
-  const mode = line[0];
-  // Extract path from tar -tvzf output (after the 8th whitespace column).
-  const match = line.match(/^(?:[^\s]+\s+){8}(.+)$/);
-  if (!match) continue;
-  const rawName = match[1].trim();
-  const norm = rawName.replace(/^\.\//, '');
-  if (mode === 'd') {
-    if (norm.includes('..') || norm.startsWith('/')) {
-      console.error(`Refusing unsafe directory entry: ${rawName}`);
-      process.exit(1);
-    }
-    continue;
-  }
-  if (mode !== '-') {
+const nameLines = namesRes.stdout.split('\n').filter((l) => l.length > 0);
+const verboseLines = verboseRes.stdout.split('\n').filter((l) => l.length > 0);
+if (nameLines.length === 0 || nameLines.length !== verboseLines.length) {
+  console.error(
+    `Refusing archive: entry listing mismatch (names=${nameLines.length}, modes=${verboseLines.length})`,
+  );
+  process.exit(1);
+}
+
+const verifiedEntries = [];
+for (let i = 0; i < nameLines.length; i++) {
+  const rawName = nameLines[i];
+  const vLine = verboseLines[i];
+  const mode = vLine[0];
+  if (mode !== '-' && mode !== 'd') {
     console.error(`Refusing non-regular file entry (${mode}): ${rawName}`);
     process.exit(1);
   }
-  if (norm.includes('..') || norm.startsWith('/') || norm.includes('\\')) {
+  if (vLine.includes(' -> ')) {
+    console.error(`Refusing link entry: ${rawName}`);
+    process.exit(1);
+  }
+  const norm = rawName.replace(/^\.\//, '');
+  if (norm.includes('..') || norm.startsWith('/') || norm.includes('\\') || norm.includes('\0')) {
     console.error(`Refusing unsafe path entry: ${rawName}`);
     process.exit(1);
+  }
+  if (mode === 'd' || norm.endsWith('/') || norm === '.' || norm === '') {
+    continue;
   }
   if (!ALLOWED_PATTERNS.some((re) => re.test(norm))) {
     console.error(`Refusing unexpected archive entry outside allowlist: ${norm}`);
     process.exit(1);
   }
-  files.push(norm);
+  verifiedEntries.push({ rawName, norm });
 }
 
-if (files.length === 0) {
+if (verifiedEntries.length === 0) {
   console.error('Archive contained no recognized baked world files.');
   process.exit(1);
 }
 
 const stage = mkdtempSync(join(tmpdir(), 'permagent-colab-import-'));
 try {
-  const extract = spawnSync('tar', ['-xzf', archivePath, '-C', stage], { encoding: 'utf8' });
+  // Extract ONLY the explicitly verified regular-file entries (never unvalidated archive members).
+  const extract = spawnSync(
+    'tar',
+    ['-xzf', archivePath, '-C', stage, '--', ...verifiedEntries.map((e) => e.rawName)],
+    { encoding: 'utf8' },
+  );
   if (extract.status !== 0) {
-    console.error('Failed to extract tar archive:', extract.stderr);
+    console.error('Failed to extract verified tar entries:', extract.stderr);
     process.exit(1);
   }
 
-  // 2. Validate manifests and budgets.
-  const worldFiles = files.filter((f) => f.startsWith('world/'));
+  // 2. Validate every extracted file is a real regular file, plus manifest schemas and budgets.
+  const worldFiles = verifiedEntries.map((e) => e.norm).filter((f) => f.startsWith('world/'));
   for (const rel of worldFiles) {
     const abs = join(stage, rel);
+    const lst = lstatSync(abs);
+    if (!lst.isFile() || lst.isSymbolicLink()) {
+      throw new Error(`Extracted entry is not a regular file: ${rel}`);
+    }
     if (rel === 'world/solar-forum.glb') {
-      const size = statSync(abs).size;
-      if (size >= MAX_GLB_BYTES) {
-        throw new Error(`solar-forum.glb exceeds 20 MB budget (${size} bytes)`);
+      if (lst.size >= MAX_GLB_BYTES) {
+        throw new Error(`solar-forum.glb exceeds 20 MB budget (${lst.size} bytes)`);
       }
     }
     if (rel.endsWith('hdr-manifest.json')) {
+      const expectedAppearance = rel.includes('/day/') ? 'day' : 'night';
       const m = JSON.parse(readFileSync(abs, 'utf8'));
       if (m.schema !== 'permagent.forum.hdr-environment.v1') {
         throw new Error(`Invalid HDR manifest schema in ${rel}: ${m.schema}`);
+      }
+      if (m.appearance !== expectedAppearance) {
+        throw new Error(`HDR manifest ${rel} appearance mismatch: ${m.appearance}`);
+      }
+      if (!isSafeFilename(m.file, ['.hdr'])) {
+        throw new Error(`HDR manifest ${rel} has unsafe file name: ${String(m.file)}`);
+      }
+      if (
+        typeof m.width !== 'number' || !Number.isFinite(m.width) || m.width < 64 || m.width > 8192 ||
+        typeof m.height !== 'number' || !Number.isFinite(m.height) || m.height < 32 || m.height > 4096
+      ) {
+        throw new Error(`HDR manifest ${rel} has invalid dimensions`);
       }
       if (!existsSync(join(dirname(abs), m.file))) {
         throw new Error(`HDR manifest ${rel} references missing file ${m.file}`);
@@ -134,7 +187,21 @@ try {
       if (m.schema !== 'permagent.forum.habitat-lightmap.v1') {
         throw new Error(`Invalid habitat lightmap schema: ${m.schema}`);
       }
+      const b = m.bounds;
+      if (
+        !b ||
+        typeof b.minX !== 'number' || typeof b.maxX !== 'number' ||
+        typeof b.minZ !== 'number' || typeof b.maxZ !== 'number' ||
+        !Number.isFinite(b.minX) || !Number.isFinite(b.maxX) ||
+        !Number.isFinite(b.minZ) || !Number.isFinite(b.maxZ) ||
+        b.maxX <= b.minX || b.maxZ <= b.minZ
+      ) {
+        throw new Error('Habitat lightmap manifest has invalid bounds');
+      }
       for (const key of ['day', 'night', 'ao']) {
+        if (!isSafeFilename(m[key], ['.webp', '.png'])) {
+          throw new Error(`Habitat lightmap manifest has unsafe ${key}: ${String(m[key])}`);
+        }
         if (!existsSync(join(dirname(abs), m[key]))) {
           throw new Error(`Habitat lightmap manifest missing ${key}: ${m[key]}`);
         }
@@ -146,6 +213,9 @@ try {
         throw new Error(`Invalid campus lightmap schema: ${m.schema}`);
       }
       for (const key of ['day', 'night', 'ao']) {
+        if (!isSafeFilename(m[key], ['.webp', '.png'])) {
+          throw new Error(`Campus lightmap manifest has unsafe ${key}: ${String(m[key])}`);
+        }
         if (!existsSync(join(dirname(abs), m[key]))) {
           throw new Error(`Campus lightmap manifest missing ${key}: ${m[key]}`);
         }

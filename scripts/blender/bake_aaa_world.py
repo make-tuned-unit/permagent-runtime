@@ -7,11 +7,12 @@ Triple-A lighting and material assets shipped inside `ui/command-center/public/w
   1. `hdr`     — 32-bit float equirectangular Radiance HDR skies (`day` + `night`) with
                  physically-based Nishita atmosphere, volumetric golden-hour cumulus clouds,
                  starlit galactic night dome, and verified `hdr-manifest.json`.
-  2. `habitat` — Path-traced multi-bounce Day GI, Night lantern GI, and Contact AO maps
+  2. `habitat` — Path-traced multi-bounce Day GI, Night lantern GI, and 2.8m Contact AO maps
                  for the default Compact Habitat (`world/lightmaps/habitat/`), pixel-aligned
                  to Three.js world XZ coordinates via `habitat-bake-scene.json`.
-  3. `campus`  — Full Solar Forum (`solar-forum.glb`) UV2 Lightmap Atlas (Day GI, Night GI,
-                 Contact AO) plus re-exported `uv1`-bearing GLB compressed with meshopt.
+  3. `campus`  — Full Solar Forum (`solar-forum.glb`) UV2 Lightmap Atlas (sRGB Day GI,
+                 sRGB Night GI, Contact AO) plus re-exported `uv1`-bearing GLB compressed
+                 with meshopt under the 20 MB runtime budget.
   4. `crafted` — High-sample Cycles Ambient Occlusion maps baked into the glTF 2.0
                  `occlusionTexture` slot of each `garden-crafted/*.glb` prop.
   5. `preview` — Labeled visual contact sheet (`previews/contact-sheet.png`) for instant
@@ -39,6 +40,7 @@ import urllib.request
 from pathlib import Path
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 PRESETS = {
@@ -48,7 +50,7 @@ PRESETS = {
         "hdr_samples": 64,
         "habitat_size": 1024,
         "habitat_gi_samples": 128,
-        "habitat_ao_samples": 96,
+        "habitat_ao_samples": 64,
         "campus_size": 2048,
         "campus_samples": 96,
         "crafted_size": 512,
@@ -60,11 +62,11 @@ PRESETS = {
         "hdr_samples": 192,
         "habitat_size": 2048,
         "habitat_gi_samples": 512,
-        "habitat_ao_samples": 256,
+        "habitat_ao_samples": 192,
         "campus_size": 4096,
         "campus_samples": 256,
         "crafted_size": 1024,
-        "crafted_samples": 192,
+        "crafted_samples": 128,
     },
     "ultra": {
         "hdr_w": 4096,
@@ -72,11 +74,11 @@ PRESETS = {
         "hdr_samples": 384,
         "habitat_size": 4096,
         "habitat_gi_samples": 768,
-        "habitat_ao_samples": 384,
+        "habitat_ao_samples": 256,
         "campus_size": 4096,
         "campus_samples": 512,
         "crafted_size": 2048,
-        "crafted_samples": 256,
+        "crafted_samples": 192,
     },
 }
 
@@ -96,7 +98,11 @@ def parse_args() -> argparse.Namespace:
         default="hdr,habitat,campus,crafted,preview",
         help="Comma-separated stages: hdr,habitat,campus,crafted,preview",
     )
-    parser.add_argument("--fetch-polyhaven", action="store_true", help="Download missing CC0 textures from environment-sources.json")
+    parser.add_argument(
+        "--fetch-polyhaven",
+        action="store_true",
+        help="Download missing CC0 textures from environment-sources.json",
+    )
     parser.add_argument("--gltf-transform", default="gltf-transform", help="Path to gltf-transform CLI")
     return parser.parse_args(argv)
 
@@ -156,37 +162,37 @@ def three_to_blender(pt: list[float] | tuple[float, float, float]) -> Vector:
     return Vector((float(pt[0]), -float(pt[2]), float(pt[1])))
 
 
-def save_hdr_scaled_image(
-    bl_img: bpy.types.Image,
-    dest_path: Path,
-    hdr_scale: float = 2.0,
-    prefer_webp: bool = True,
-) -> Path:
-    """Encode linear HDR Cycles pixels via gamma-2.0 soft-HDR (`sqrt(clamp(rgb/hdr_scale,0,1))`).
+def rgba_mix(nt: bpy.types.NodeTree, blend_type: str = "MIX"):
+    """Blender 4.2+ safe ShaderNodeMix helper returning (node, factor_in, a_in, b_in, out_color).
 
-    Matches `bakedLightmaps.ts`: `linearGi = encodedGi * encodedGi * uHabitatGiHdrScale`.
-    Saves WebP when Pillow is available, otherwise lossless PNG.
+    Selects explicit RGBA-typed sockets instead of ambiguous string names shared
+    with Float/Vector sockets on ShaderNodeMix.
     """
+    node = nt.nodes.new("ShaderNodeMix")
+    node.data_type = "RGBA"
+    node.blend_type = blend_type
+    factor_in = node.inputs[0]
+    rgba_ins = [s for s in node.inputs if s.type == "RGBA"]
+    rgba_out = [s for s in node.outputs if s.type == "RGBA"][0]
+    return node, factor_in, rgba_ins[0], rgba_ins[1], rgba_out
+
+
+def read_image_rgba_topdown(bl_img: bpy.types.Image) -> np.ndarray:
+    """Fast vectorized read of a Blender image into top-down float32 (H, W, 4)."""
     w, h = bl_img.size[0], bl_img.size[1]
-    raw = list(bl_img.pixels)
+    buf = np.empty(w * h * 4, dtype=np.float32)
+    bl_img.pixels.foreach_get(buf)
+    # Blender stores rows bottom-to-top; flip vertically for standard top-down PNG/WebP.
+    return buf.reshape((h, w, 4))[::-1, :, :]
+
+
+def save_rgb_array(rgb_u8: np.ndarray, dest_path: Path, prefer_webp: bool = True) -> Path:
+    """Save a top-down uint8 (H, W, 3) RGB array as WebP (with Pillow) or PNG (Blender fallback)."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         from PIL import Image as PilImage
 
-        buf = bytearray(w * h * 3)
-        inv_scale = 1.0 / max(hdr_scale, 1e-4)
-        # Blender pixels are bottom-to-top; Pillow expects top-to-bottom.
-        for y in range(h):
-            src_row = (h - 1 - y) * w * 4
-            dst_row = y * w * 3
-            for x in range(w):
-                si = src_row + x * 4
-                di = dst_row + x * 3
-                for c in range(3):
-                    lin = max(0.0, raw[si + c]) * inv_scale
-                    enc = math.sqrt(min(1.0, lin))
-                    buf[di + c] = min(255, max(0, int(round(enc * 255.0))))
-        pil = PilImage.frombytes("RGB", (w, h), bytes(buf))
+        pil = PilImage.fromarray(rgb_u8, mode="RGB")
         if prefer_webp:
             out = dest_path.with_suffix(".webp")
             pil.save(out, format="WEBP", quality=92, method=5)
@@ -195,18 +201,13 @@ def save_hdr_scaled_image(
         pil.save(out, format="PNG", optimize=True)
         return out
     except ImportError:
-        # Pure-Blender fallback: write encoded pixels into a temp image and save PNG.
         out = dest_path.with_suffix(".png")
-        inv_scale = 1.0 / max(hdr_scale, 1e-4)
-        encoded = [0.0] * len(raw)
-        for i in range(0, len(raw), 4):
-            encoded[i] = math.sqrt(min(1.0, max(0.0, raw[i]) * inv_scale))
-            encoded[i + 1] = math.sqrt(min(1.0, max(0.0, raw[i + 1]) * inv_scale))
-            encoded[i + 2] = math.sqrt(min(1.0, max(0.0, raw[i + 2]) * inv_scale))
-            encoded[i + 3] = 1.0
+        h, w, _ = rgb_u8.shape
+        rgba = np.ones((h, w, 4), dtype=np.float32)
+        rgba[:, :, :3] = rgb_u8[::-1, :, :].astype(np.float32) / 255.0
         tmp = bpy.data.images.new("_encoded_tmp", width=w, height=h, alpha=False, float_buffer=False)
         tmp.colorspace_settings.name = "Non-Color"
-        tmp.pixels.foreach_set(encoded)
+        tmp.pixels.foreach_set(rgba.ravel())
         tmp.filepath_raw = str(out)
         tmp.file_format = "PNG"
         tmp.save()
@@ -214,24 +215,13 @@ def save_hdr_scaled_image(
         return out
 
 
-def save_ao_image(bl_img: bpy.types.Image, dest_path: Path, prefer_webp: bool = True) -> Path:
-    """Save linear Cycles AO (clamped cleanly to [0.14, 1.0]) as WebP or PNG."""
-    w, h = bl_img.size[0], bl_img.size[1]
-    raw = list(bl_img.pixels)
+def save_gray_array(gray_u8: np.ndarray, dest_path: Path, prefer_webp: bool = True) -> Path:
+    """Save a top-down uint8 (H, W) grayscale array as WebP or PNG."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         from PIL import Image as PilImage
 
-        buf = bytearray(w * h)
-        for y in range(h):
-            src_row = (h - 1 - y) * w * 4
-            dst_row = y * w
-            for x in range(w):
-                si = src_row + x * 4
-                val = (raw[si] + raw[si + 1] + raw[si + 2]) / 3.0
-                val = min(1.0, max(0.14, val))
-                buf[dst_row + x] = min(255, max(0, int(round(val * 255.0))))
-        pil = PilImage.frombytes("L", (w, h), bytes(buf))
+        pil = PilImage.fromarray(gray_u8, mode="L")
         if prefer_webp:
             out = dest_path.with_suffix(".webp")
             pil.save(out, format="WEBP", quality=92, method=5)
@@ -240,11 +230,51 @@ def save_ao_image(bl_img: bpy.types.Image, dest_path: Path, prefer_webp: bool = 
         pil.save(out, format="PNG", optimize=True)
         return out
     except ImportError:
-        out = dest_path.with_suffix(".png")
-        bl_img.filepath_raw = str(out)
-        bl_img.file_format = "PNG"
-        bl_img.save()
-        return out
+        rgb_u8 = np.repeat(gray_u8[:, :, None], 3, axis=2)
+        return save_rgb_array(rgb_u8, dest_path, prefer_webp=False)
+
+
+def save_hdr_scaled_image(
+    bl_img: bpy.types.Image,
+    dest_path: Path,
+    hdr_scale: float = 2.4,
+    prefer_webp: bool = True,
+) -> Path:
+    """Encode linear HDR Cycles pixels via gamma-2.0 soft-HDR (`sqrt(clamp(rgb/hdr_scale,0,1))`).
+
+    Matches `bakedLightmaps.ts`: `linearGi = encodedGi * encodedGi * uHabitatGiHdrScale`.
+    """
+    rgba = read_image_rgba_topdown(bl_img)
+    lin = np.clip(rgba[:, :, :3] / max(hdr_scale, 1e-4), 0.0, 1.0)
+    enc = np.sqrt(lin)
+    rgb_u8 = np.clip(np.rint(enc * 255.0), 0, 255).astype(np.uint8)
+    return save_rgb_array(rgb_u8, dest_path, prefer_webp=prefer_webp)
+
+
+def save_srgb_lightmap_image(
+    bl_img: bpy.types.Image,
+    dest_path: Path,
+    exposure_scale: float = 1.5,
+    prefer_webp: bool = True,
+) -> Path:
+    """Encode linear irradiance into true sRGB `[0, 1]` for Three.js built-in `mat.lightMap`.
+
+    Three.js decodes `SRGBColorSpace` lightMap back to linear and scales by `lightMapIntensity`.
+    """
+    rgba = read_image_rgba_topdown(bl_img)
+    lin = np.clip(rgba[:, :, :3] / max(exposure_scale, 1e-4), 0.0, 1.0)
+    srgb = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1.0 / 2.4) - 0.055)
+    rgb_u8 = np.clip(np.rint(srgb * 255.0), 0, 255).astype(np.uint8)
+    return save_rgb_array(rgb_u8, dest_path, prefer_webp=prefer_webp)
+
+
+def save_ao_image(bl_img: bpy.types.Image, dest_path: Path, prefer_webp: bool = True) -> Path:
+    """Save linear Cycles AO clamped cleanly to `[0.14, 1.0]` in BOTH Pillow and fallback paths."""
+    rgba = read_image_rgba_topdown(bl_img)
+    lum = np.mean(rgba[:, :, :3], axis=2)
+    clamped = np.clip(lum, 0.14, 1.0)
+    gray_u8 = np.clip(np.rint(clamped * 255.0), 0, 255).astype(np.uint8)
+    return save_gray_array(gray_u8, dest_path, prefer_webp=prefer_webp)
 
 
 def build_day_world_nodes(world: bpy.types.World, sun_dir_three: list[float]) -> None:
@@ -259,8 +289,8 @@ def build_day_world_nodes(world: bpy.types.World, sun_dir_three: list[float]) ->
     sky.sun_disc = True
     sun_bl = three_to_blender(sun_dir_three).normalized()
     elev = math.asin(max(-0.99, min(0.99, sun_bl.z)))
-    # Nishita sun_rotation = 0 points sun toward +Y (north); adjust around Z.
-    azim = math.atan2(-sun_bl.x, sun_bl.y)
+    # Blender Nishita sun_rotation = 0 points toward -Y and rotates CCW around +Z.
+    azim = math.atan2(-sun_bl.x, -sun_bl.y)
     sky.sun_elevation = max(0.06, elev)
     sky.sun_rotation = azim
     sky.sun_intensity = 0.85
@@ -269,28 +299,23 @@ def build_day_world_nodes(world: bpy.types.World, sun_dir_three: list[float]) ->
     sky.air_density = 1.35
     sky.dust_density = 1.75
     sky.ozone_density = 1.3
+
     # Warm coastal ground bounce below the horizon so lower-hemisphere reflections
     # carry warm sandstone + teal sea tones instead of flat grey.
     texcoord = nt.nodes.new("ShaderNodeTexCoord")
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    ramp = nt.nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.elements[0].position = 0.0
-    ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    ramp.color_ramp.elements[1].position = 0.05
-    ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     map_range = nt.nodes.new("ShaderNodeMapRange")
     map_range.inputs["From Min"].default_value = -0.06
     map_range.inputs["From Max"].default_value = 0.02
-    mix = nt.nodes.new("ShaderNodeMix")
-    mix.data_type = "RGBA"
-    mix.inputs["A"].default_value = (0.36, 0.30, 0.23, 1.0)  # warm sunlit sandstone/sea bounce
+    mix, mix_fac, mix_a, mix_b, mix_out = rgba_mix(nt, "MIX")
+    mix_a.default_value = (0.36, 0.30, 0.23, 1.0)
     bg.inputs["Strength"].default_value = 0.9
 
     nt.links.new(texcoord.outputs["Generated"], sep.inputs["Vector"])
     nt.links.new(sep.outputs["Z"], map_range.inputs["Value"])
-    nt.links.new(map_range.outputs["Result"], mix.inputs["Factor"])
-    nt.links.new(sky.outputs["Color"], mix.inputs["B"])
-    nt.links.new(mix.outputs["Result"], bg.inputs["Color"])
+    nt.links.new(map_range.outputs["Result"], mix_fac)
+    nt.links.new(sky.outputs["Color"], mix_b)
+    nt.links.new(mix_out, bg.inputs["Color"])
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
 
@@ -311,56 +336,57 @@ def build_night_world_nodes(world: bpy.types.World) -> None:
     ramp = nt.nodes.new("ShaderNodeValToRGB")
     e0 = ramp.color_ramp.elements[0]
     e0.position = 0.0
-    e0.color = (0.20, 0.11, 0.05, 1.0)  # warm lantern ground bounce
+    e0.color = (0.20, 0.11, 0.05, 1.0)
     e1 = ramp.color_ramp.elements[1]
     e1.position = 0.32
-    e1.color = (0.08, 0.16, 0.32, 1.0)  # cool blue moonlit horizon
+    e1.color = (0.08, 0.16, 0.32, 1.0)
     e2 = ramp.color_ramp.elements.new(0.65)
     e2.color = (0.015, 0.035, 0.095, 1.0)
     e3 = ramp.color_ramp.elements.new(1.0)
     e3.color = (0.005, 0.012, 0.035, 1.0)
 
-    # Procedural fine star sparkle in upper hemisphere
-    noise = nt.nodes.new("ShaderNodeTexVoronoi")
-    noise.inputs["Scale"].default_value = 320.0
+    # Subtle crisp starfield (scale tuned for 2K/4K equirectangular without aliasing)
+    voronoi = nt.nodes.new("ShaderNodeTexVoronoi")
+    voronoi.inputs["Scale"].default_value = 140.0
     star_ramp = nt.nodes.new("ShaderNodeValToRGB")
     star_ramp.color_ramp.elements[0].position = 0.0
-    star_ramp.color_ramp.elements[0].color = (2.8, 3.0, 3.6, 1.0)
-    star_ramp.color_ramp.elements[1].position = 0.055
+    star_ramp.color_ramp.elements[0].color = (2.2, 2.4, 3.0, 1.0)
+    star_ramp.color_ramp.elements[1].position = 0.035
     star_ramp.color_ramp.elements[1].color = (0.0, 0.0, 0.0, 1.0)
 
     up_mask = nt.nodes.new("ShaderNodeMapRange")
-    up_mask.inputs["From Min"].default_value = 0.05
+    up_mask.inputs["From Min"].default_value = 0.06
     up_mask.inputs["From Max"].default_value = 0.25
 
-    mul_stars = nt.nodes.new("ShaderNodeMix")
-    mul_stars.data_type = "RGBA"
-    mul_stars.blend_type = "MULTIPLY"
-    mul_stars.inputs["Factor"].default_value = 1.0
+    _, mul_fac, mul_a, mul_b, mul_out = rgba_mix(nt, "MULTIPLY")
+    mul_fac.default_value = 1.0
 
-    add_sky = nt.nodes.new("ShaderNodeMix")
-    add_sky.data_type = "RGBA"
-    add_sky.blend_type = "ADD"
-    add_sky.inputs["Factor"].default_value = 1.0
+    _, add_fac, add_a, add_b, add_out = rgba_mix(nt, "ADD")
+    add_fac.default_value = 1.0
 
     bg.inputs["Strength"].default_value = 1.0
 
     nt.links.new(texcoord.outputs["Generated"], sep.inputs["Vector"])
     nt.links.new(sep.outputs["Z"], grad_map.inputs["Value"])
     nt.links.new(grad_map.outputs["Result"], ramp.inputs["Fac"])
-    nt.links.new(texcoord.outputs["Generated"], noise.inputs["Vector"])
-    nt.links.new(noise.outputs["Distance"], star_ramp.inputs["Fac"])
+    nt.links.new(texcoord.outputs["Generated"], voronoi.inputs["Vector"])
+    nt.links.new(voronoi.outputs["Distance"], star_ramp.inputs["Fac"])
     nt.links.new(sep.outputs["Z"], up_mask.inputs["Value"])
-    nt.links.new(star_ramp.outputs["Color"], mul_stars.inputs["A"])
-    nt.links.new(up_mask.outputs["Result"], mul_stars.inputs["B"])
-    nt.links.new(ramp.outputs["Color"], add_sky.inputs["A"])
-    nt.links.new(mul_stars.outputs["Result"], add_sky.inputs["B"])
-    nt.links.new(add_sky.outputs["Result"], bg.inputs["Color"])
+    nt.links.new(star_ramp.outputs["Color"], mul_a)
+    nt.links.new(up_mask.outputs["Result"], mul_b)
+    nt.links.new(ramp.outputs["Color"], add_a)
+    nt.links.new(mul_out, add_b)
+    nt.links.new(add_out, bg.inputs["Color"])
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
 
 def add_volumetric_cloud_shell(scene: bpy.types.Scene) -> None:
-    """Add a sunlit golden-hour cumulus/cirrus volumetric cloud ring overhead."""
+    """Add a subtle sunlit golden-hour cumulus cloud layer in the upper dome.
+
+    Uses normalized `Generated` `[0, 1]` coordinates (NOT meter-scale `Object`
+    coordinates) and low optical density so clouds glow gold overhead without
+    blocking the low sunrise sun disc.
+    """
     bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24, radius=180.0, location=(0, 0, 12.0))
     dome = bpy.context.active_object
     dome.name = "GoldenHourCloudShell"
@@ -372,35 +398,36 @@ def add_volumetric_cloud_shell(scene: bpy.types.Scene) -> None:
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     vol = nt.nodes.new("ShaderNodeVolumePrincipled")
     vol.inputs["Color"].default_value = (1.0, 0.94, 0.86, 1.0)
-    vol.inputs["Anisotropy"].default_value = 0.62
+    vol.inputs["Anisotropy"].default_value = 0.65
 
     tc = nt.nodes.new("ShaderNodeTexCoord")
     noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 3.2
+    noise.inputs["Scale"].default_value = 4.5
     noise.inputs["Detail"].default_value = 6.0
-    noise.inputs["Roughness"].default_value = 0.58
+    noise.inputs["Roughness"].default_value = 0.55
 
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    # Keep clouds strictly in an elevated sky band (z > 0.22 in object space)
-    band = nt.nodes.new("ShaderNodeMapRange")
-    band.inputs["From Min"].default_value = 0.18
-    band.inputs["From Max"].default_value = 0.45
+    # Generated Z is 0 at bottom of ellipsoid, 0.5 at equator, 1.0 at zenith.
+    # Place wispy clouds between 0.58 and 0.90 so the low sunrise sun stays clear.
+    lower_fade = nt.nodes.new("ShaderNodeMapRange")
+    lower_fade.inputs["From Min"].default_value = 0.58
+    lower_fade.inputs["From Max"].default_value = 0.72
 
     thresh = nt.nodes.new("ShaderNodeMapRange")
-    thresh.inputs["From Min"].default_value = 0.56
-    thresh.inputs["From Max"].default_value = 0.78
+    thresh.inputs["From Min"].default_value = 0.58
+    thresh.inputs["From Max"].default_value = 0.82
     thresh.inputs["To Min"].default_value = 0.0
-    thresh.inputs["To Max"].default_value = 0.032
+    thresh.inputs["To Max"].default_value = 0.0045
 
     mul = nt.nodes.new("ShaderNodeMath")
     mul.operation = "MULTIPLY"
 
-    nt.links.new(tc.outputs["Object"], noise.inputs["Vector"])
-    nt.links.new(tc.outputs["Object"], sep.inputs["Vector"])
-    nt.links.new(sep.outputs["Z"], band.inputs["Value"])
+    nt.links.new(tc.outputs["Generated"], noise.inputs["Vector"])
+    nt.links.new(tc.outputs["Generated"], sep.inputs["Vector"])
+    nt.links.new(sep.outputs["Z"], lower_fade.inputs["Value"])
     nt.links.new(noise.outputs["Fac"], thresh.inputs["Value"])
     nt.links.new(thresh.outputs["Result"], mul.inputs[0])
-    nt.links.new(band.outputs["Result"], mul.inputs[1])
+    nt.links.new(lower_fade.outputs["Result"], mul.inputs[1])
     nt.links.new(mul.outputs["Value"], vol.inputs["Density"])
     nt.links.new(vol.outputs["Volume"], out.inputs["Volume"])
     dome.data.materials.append(mat)
@@ -424,16 +451,9 @@ def stage_hdr(spec: dict, out_dir: Path, preset: dict) -> None:
             add_volumetric_cloud_shell(scene)
         else:
             build_night_world_nodes(world)
-            # Subtle moon disc key light in night sky
-            bpy.ops.object.light_add(type="SUN", location=(0, 0, 50))
-            moon = bpy.context.active_object
-            moon.data.energy = 0.18
-            moon.data.color = (0.68, 0.80, 1.0)
-            moon.rotation_euler = (math.radians(52), 0.0, math.radians(-35))
 
         bpy.ops.object.camera_add(location=(0.0, 0.0, 6.0))
         cam = bpy.context.active_object
-        # Point camera along +Y (Three.js -Z north) so equirectangular azimuth matches Three.js.
         cam.rotation_euler = (math.radians(90.0), 0.0, 0.0)
         cam.data.type = "PANO"
         cam.data.panorama_type = "EQUIRECTANGULAR"
@@ -447,7 +467,6 @@ def stage_hdr(spec: dict, out_dir: Path, preset: dict) -> None:
         scene.render.filepath = str(hdr_path)
         bpy.ops.render.render(write_still=True)
 
-        # Tone-mapped preview for Colab visual verification
         preview_dir = out_dir / "previews"
         preview_dir.mkdir(parents=True, exist_ok=True)
         scene.render.resolution_x = 1024
@@ -479,6 +498,28 @@ def habitat_height(z: float) -> float:
     return 0.0 if z >= -8.0 else 3.4 if z <= -14.0 else (-8.0 - z) * (3.4 / 6.0)
 
 
+def point_on_habitat_footprint(x: float, z: float, spec: dict, margin: float = 0.6) -> bool:
+    """True when (x, z) lies on the main terrace, north bridge, or observatory pad."""
+    # Main rounded terrace: |x|<=16, z in [-28, 16], corner radius 4
+    qx = max(abs(x) - 12.0, 0.0)
+    qz = max(abs(z + 6.0) - 18.0, 0.0)
+    if math.hypot(qx, qz) <= 4.0 + margin and abs(x) <= 16.0 + margin and -28.0 - margin <= z <= 16.0 + margin:
+        return True
+    br = spec["observatoryWing"]["bridge"]
+    if br["x0"] - margin <= x <= br["x1"] + margin and br["z0"] - margin <= z <= br["z1"] + margin:
+        return True
+    pad = spec["observatoryWing"]["pad"]
+    hx = pad["hx"] + margin
+    hz = pad["hz"] + margin
+    r = pad["corner"] + margin
+    if abs(x - pad["cx"]) <= hx and abs(z - pad["cz"]) <= hz:
+        dx = max(abs(x - pad["cx"]) - (hx - r), 0.0)
+        dz = max(abs(z - pad["cz"]) - (hz - r), 0.0)
+        if math.hypot(dx, dz) <= r:
+            return True
+    return False
+
+
 def make_simple_mat(name: str, rgb: tuple[float, float, float], rough: float = 0.8, metal: float = 0.0) -> bpy.types.Material:
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
@@ -493,7 +534,6 @@ def add_box_three(name: str, center_three: list[float], size_three: list[float],
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=three_to_blender(center_three))
     obj = bpy.context.active_object
     obj.name = name
-    # Three (sx, sy, sz) -> Blender (sx, sz, sy)
     obj.scale = (size_three[0], size_three[2], size_three[1])
     obj.rotation_euler = (0.0, 0.0, rot_y_three)
     obj.data.materials.append(mat)
@@ -508,13 +548,13 @@ def add_cyl_three(name: str, center_three: list[float], radius: float, height: f
     return obj
 
 
-def build_habitat_terrace_bake_target(bounds: dict, mat: bpy.types.Material) -> bpy.types.Object:
-    """Create a high-resolution elevation-matched mesh spanning the Habitat bounds with exact planar UV."""
+def build_habitat_terrace_bake_target(spec: dict, mat: bpy.types.Material) -> bpy.types.Object:
+    """Create an elevation-matched mesh masked strictly to the real terrace/bridge/wing footprint."""
+    bounds = spec["bounds"]
     min_x, max_x = bounds["minX"], bounds["maxX"]
     min_z, max_z = bounds["minZ"], bounds["maxZ"]
     nx, nz = 84, 156
     verts = []
-    faces = []
     uvs = []
     for iz in range(nz + 1):
         vz = iz / nz
@@ -526,13 +566,18 @@ def build_habitat_terrace_bake_target(bounds: dict, mat: bpy.types.Material) -> 
             verts.append(three_to_blender((x_three, y_three + 0.015, z_three)))
             uvs.append((ux, vz))
     stride = nx + 1
+    faces = []
     for iz in range(nz):
+        z_mid = min_z + ((iz + 0.5) / nz) * (max_z - min_z)
         for ix in range(nx):
+            x_mid = min_x + ((ix + 0.5) / nx) * (max_x - min_x)
+            if not point_on_habitat_footprint(x_mid, z_mid, spec):
+                continue
             a = iz * stride + ix
             b = a + 1
             c = a + stride + 1
             d = a + stride
-            faces.append((a, d, c, b))  # +Z upward normal in Blender
+            faces.append((a, d, c, b))
     mesh = bpy.data.meshes.new("HabitatTerraceBakeSurface")
     mesh.from_pydata(verts, [], faces)
     mesh.update()
@@ -553,7 +598,6 @@ def build_habitat_occluders(spec: dict) -> None:
     stone = make_simple_mat("OccStone", (0.68, 0.59, 0.44), 0.88)
     wood = make_simple_mat("OccWood", (0.28, 0.16, 0.09), 0.75)
     bronze = make_simple_mat("OccBronze", (0.45, 0.30, 0.16), 0.42, 0.65)
-    dark = make_simple_mat("OccDark", (0.10, 0.16, 0.17), 0.55)
     cloth = make_simple_mat("OccCloth", (0.76, 0.70, 0.52), 0.92)
     foliage = make_simple_mat("OccFoliage", (0.14, 0.28, 0.10), 0.82)
     soil = make_simple_mat("OccSoil", (0.14, 0.15, 0.10), 0.95)
@@ -575,7 +619,12 @@ def build_habitat_occluders(spec: dict) -> None:
     idx = 0
     while x < arbor["xMax"]:
         y = 3.6 + (1.0 - abs(x + 4.0) / 4.0) * 0.25
-        add_box_three(f"ArborSlat_{idx}", [x, y, (arbor["zMin"] + arbor["zMax"]) / 2.0], [0.14, 0.12, arbor["zMax"] - arbor["zMin"] + 0.2], wood)
+        add_box_three(
+            f"ArborSlat_{idx}",
+            [x, y, (arbor["zMin"] + arbor["zMax"]) / 2.0],
+            [0.14, 0.12, arbor["zMax"] - arbor["zMin"] + 0.2],
+            wood,
+        )
         x += 0.6
         idx += 1
 
@@ -596,7 +645,7 @@ def build_habitat_occluders(spec: dict) -> None:
         for wz in (-16.0, -22.0):
             add_cyl_three(f"WorkshopPillar_{wx}_{wz}", [wx, 5.1, wz], 0.11, 3.4, bronze, 12)
 
-    # Observatory Dome + Pillars + Plinth + Benches
+    # Observatory Dome Pillars + Plinth + Benches
     obs_h = spec["observatoryWing"]["height"]
     for ox in (-0.2, 8.8):
         for oz in (-21.7, -26.3):
@@ -606,30 +655,39 @@ def build_habitat_occluders(spec: dict) -> None:
     for bi, bench in enumerate(spec["observatoryWing"]["benches"]):
         add_box_three(f"ObsBench_{bi}", [bench["x"], obs_h + 0.45, bench["z"]], [3.4, 0.9, 0.75], wood)
 
-    # Commons Table & Water Court walls
+    # Commons Table & Hollow Water Court walls (matching HabitatArchitecture.tsx)
     tbl = spec["commonsTable"]
     add_cyl_three("CommonsTableTop", [tbl["position"][0], tbl["height"], tbl["position"][2]], tbl["radius"], 0.14, wood, 32)
     add_cyl_three("CommonsTableBase", [tbl["position"][0], tbl["height"] / 2.0, tbl["position"][2]], 0.35, tbl["height"], bronze, 16)
-    wc = spec["waterCourt"]
-    add_box_three("UpperBasinWalls", wc["upper"]["center"], wc["upper"]["size"], stone)
+    add_box_three("UpperBasinWest", [2.34, 0.61, -8.0], [0.28, 1.22, 3.2], stone)
+    add_box_three("UpperBasinEast", [5.66, 0.61, -8.0], [0.28, 1.22, 3.2], stone)
+    add_box_three("UpperBasinNorth", [4.0, 0.61, -9.46], [3.04, 1.22, 0.28], stone)
+    add_box_three("UpperBasinSouth", [4.0, 0.55, -6.54], [3.04, 1.1, 0.28], stone)
     for xw in (2.0, 6.0):
         add_box_three(f"PoolWall_{xw}", [xw, 0.18, -2.0], [0.24, 0.36, 6.25], stone)
 
-    # Raised Planting Beds
+    # Raised Planting Beds (matching elliptical scaling on both curb and soil)
     for bi, bed in enumerate(spec["beds"]):
-        add_cyl_three(f"Bed_{bi}", [bed["x"], bed["y"] + 0.24, bed["z"]], max(bed["rx"], bed["rz"]) * 0.88, 0.48, stone, 20)
-        bpy.context.active_object.scale = (bed["rx"] / max(bed["rx"], bed["rz"]), bed["rz"] / max(bed["rx"], bed["rz"]), 1.0)
-        add_cyl_three(f"BedSoil_{bi}", [bed["x"], bed["y"] + 0.42, bed["z"]], max(bed["rx"], bed["rz"]) * 0.80, 0.14, soil, 16)
+        rmax = max(bed["rx"], bed["rz"])
+        scale_xy = (bed["rx"] / rmax, bed["rz"] / rmax, 1.0)
+        curb = add_cyl_three(f"Bed_{bi}", [bed["x"], bed["y"] + 0.24, bed["z"]], rmax * 0.88, 0.48, stone, 20)
+        curb.scale = scale_xy
+        bed_soil = add_cyl_three(f"BedSoil_{bi}", [bed["x"], bed["y"] + 0.42, bed["z"]], rmax * 0.80, 0.14, soil, 16)
+        bed_soil.scale = scale_xy
 
     # Station Desks
     for st in spec["stations"]:
         add_box_three(f"Desk_{st['id']}", [st["x"], st["y"] + 0.45, st["z"] - 0.90], [1.9, 0.89, 0.72], wood)
 
-    # Tree Canopies (soft dappled foliage bounce + shadow occlusion)
+    # Tree Canopies (dappled foliage bounce + shadow occlusion)
     for ci, tree in enumerate(spec["canopies"]):
         s = tree["scale"]
         add_cyl_three(f"Trunk_{ci}", [tree["x"], tree["y"] + 1.4 * s, tree["z"]], 0.16 * s, 2.8 * s, wood, 10)
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=1.55 * s, location=three_to_blender((tree["x"], tree["y"] + 3.4 * s, tree["z"])))
+        bpy.ops.mesh.primitive_ico_sphere_add(
+            subdivisions=2,
+            radius=1.55 * s,
+            location=three_to_blender((tree["x"], tree["y"] + 3.4 * s, tree["z"])),
+        )
         crown = bpy.context.active_object
         crown.name = f"Canopy_{ci}"
         crown.scale = (1.1, 1.05, 0.72)
@@ -645,8 +703,50 @@ def attach_bake_image_node(mat: bpy.types.Material, bl_img: bpy.types.Image) -> 
     return node
 
 
+def bake_distance_ao(
+    scene: bpy.types.Scene,
+    targets: list[bpy.types.Object],
+    bl_img: bpy.types.Image,
+    ao_distance: float = 2.8,
+    ao_node_samples: int = 16,
+) -> None:
+    """Blender 4.2+ safe distance-bounded Contact AO bake using ShaderNodeAmbientOcclusion -> EMIT.
+
+    Blender 4.2 removed `world.light_settings.distance`, so `bake(type='AO')` no longer
+    respects a custom world distance. Wiring `ShaderNodeAmbientOcclusion(distance=2.8)`
+    into an Emission shader and baking `EMIT` works identically on Blender 4.2, 4.3, and 5.x.
+    """
+    ao_mat = bpy.data.materials.new("_TempContactAOBakeMat")
+    ao_mat.use_nodes = True
+    nt = ao_mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    emit = nt.nodes.new("ShaderNodeEmission")
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = ao_node_samples
+    ao.inputs["Distance"].default_value = ao_distance
+    nt.links.new(ao.outputs["AO"], emit.inputs["Color"])
+    nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
+    attach_bake_image_node(ao_mat, bl_img)
+
+    saved = []
+    try:
+        for obj in targets:
+            saved.append((obj, list(obj.data.materials)))
+            obj.data.materials.clear()
+            obj.data.materials.append(ao_mat)
+        scene.render.bake.use_clear = True
+        bpy.ops.object.bake(type="EMIT")
+    finally:
+        for obj, mats in saved:
+            obj.data.materials.clear()
+            for m in mats:
+                obj.data.materials.append(m)
+        bpy.data.materials.remove(ao_mat)
+
+
 def stage_habitat(spec: dict, out_dir: Path, preset: dict) -> None:
-    """Path-trace Compact Habitat Day GI, Night Lantern GI, and Contact AO."""
+    """Path-trace Compact Habitat Day GI, Night Lantern GI, and 2.8m Contact AO."""
     print("[stage:habitat] Baking Compact Habitat Cycles GI & Contact AO...", flush=True)
     lm_dir = out_dir / "world" / "lightmaps" / "habitat"
     lm_dir.mkdir(parents=True, exist_ok=True)
@@ -656,27 +756,24 @@ def stage_habitat(spec: dict, out_dir: Path, preset: dict) -> None:
     scene = reset_scene()
     backend = configure_cycles_gpu(scene)
     bake_mat = make_simple_mat("HabitatBakeTargetMat", (0.76, 0.71, 0.62), 0.90)
-    target = build_habitat_terrace_bake_target(spec["bounds"], bake_mat)
+    target = build_habitat_terrace_bake_target(spec, bake_mat)
     build_habitat_occluders(spec)
 
-    # Ensure only the terrace target is selected and active for baking
     for obj in scene.objects:
         obj.select_set(False)
     target.select_set(True)
     bpy.context.view_layer.objects.active = target
+    scene.render.bake.margin = 12
+    scene.render.bake.use_clear = True
 
-    # 1. Contact Ambient Occlusion (distance = 2.8 m)
-    scene.cycles.samples = preset["habitat_ao_samples"]
     world = bpy.data.worlds.new("HabitatBakeWorld")
     scene.world = world
-    world.light_settings.distance = 2.8 if hasattr(world, "light_settings") else 2.8
+
+    # 1. Distance-bounded Contact AO (2.8 m)
+    scene.cycles.samples = preset["habitat_ao_samples"]
     ao_img = bpy.data.images.new("habitat_contact_ao", width=size, height=size, alpha=False, float_buffer=True)
-    ao_node = attach_bake_image_node(bake_mat, ao_img)
-    scene.render.bake.margin = 8
-    scene.render.bake.use_clear = True
-    bpy.ops.object.bake(type="AO")
+    bake_distance_ao(scene, [target], ao_img, ao_distance=2.8, ao_node_samples=16)
     ao_out = save_ao_image(ao_img, lm_dir / "contact-ao")
-    bake_mat.node_tree.nodes.remove(ao_node)
     bpy.data.images.remove(ao_img)
     print(f"[stage:habitat] Wrote {ao_out}", flush=True)
 
@@ -690,6 +787,10 @@ def stage_habitat(spec: dict, out_dir: Path, preset: dict) -> None:
     day_sun.data.energy = 4.2
     day_sun.data.color = (1.0, 0.82, 0.62)
     day_sun.data.angle = math.radians(1.5)
+
+    for obj in scene.objects:
+        obj.select_set(obj == target)
+    bpy.context.view_layer.objects.active = target
 
     day_img = bpy.data.images.new("habitat_day_gi", width=size, height=size, alpha=False, float_buffer=True)
     day_node = attach_bake_image_node(bake_mat, day_img)
@@ -714,6 +815,10 @@ def stage_habitat(spec: dict, out_dir: Path, preset: dict) -> None:
         lo.data.color = tuple(light_cfg["color"])
         lo.data.shadow_soft_size = float(light_cfg["radius"])
         created_lights.append(lo)
+
+    for obj in scene.objects:
+        obj.select_set(obj == target)
+    bpy.context.view_layer.objects.active = target
 
     night_img = bpy.data.images.new("habitat_night_gi", width=size, height=size, alpha=False, float_buffer=True)
     night_node = attach_bake_image_node(bake_mat, night_img)
@@ -756,7 +861,6 @@ def fetch_missing_polyhaven(root: Path) -> None:
     data = json.loads(src_json.read_text())
     for entry in data.get("files", []):
         rel = entry["path"]
-        # Skip huge unused FBX models when only textures are needed for forum_source_materials.py
         if rel.endswith(".fbx"):
             continue
         dest = root / rel
@@ -789,8 +893,37 @@ def compress_glb(raw_glb: Path, out_glb: Path, gltf_transform_bin: str) -> None:
         staged.unlink(missing_ok=True)
 
 
+def run_edit_uv_op(objects: list[bpy.types.Object], op_fn) -> None:
+    """Safely enter Edit Mode across `objects`, select all mesh geometry, run UV op, restore Object Mode."""
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objects:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objects[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    try:
+        bpy.ops.mesh.select_all(action="SELECT")
+        op_fn()
+    finally:
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+
+def ensure_uv2_slot(obj: bpy.types.Object, uv2_name: str) -> bpy.types.MeshUVLoopLayer:
+    """Guarantee UV0 exists for primary surface maps and `uv2_name` sits at index 1 (`TEXCOORD_1`)."""
+    layers = obj.data.uv_layers
+    if len(layers) == 0:
+        layers.new(name="UVMap")
+    # Remove any extra UV layers past slot 1 so `uv2_name` is deterministically slot 1.
+    while len(layers) > 1:
+        layers.remove(layers[-1])
+    lm_uv = layers.new(name=uv2_name)
+    # Keep UV0 as active_render for material sampling; set uv2 as active bake target.
+    layers[0].active_render = True
+    layers.active = lm_uv
+    return lm_uv
+
+
 def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: bool, gltf_transform_bin: str) -> None:
-    """Build or open solar-forum.blend, pack UV2 lightmap atlas, bake Day/Night GI + AO, export GLB."""
+    """Build or open solar-forum.blend, pack UV2 lightmap atlas, bake sRGB Day/Night GI + AO, export GLB."""
     print("[stage:campus] Baking Solar Forum Campus UV2 lightmaps...", flush=True)
     if fetch_ph:
         fetch_missing_polyhaven(root)
@@ -800,7 +933,7 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
         if not build_script.exists():
             print("[stage:campus] Skipping: neither solar-forum.blend nor build_solar_forum.py present", flush=True)
             return
-        print("[stage:campus] Building solar-forum.blend via build_solar_forum.py...", flush=True)
+        print("[stage:campus] Building solar-forum.blend via build_solar_forum.py --blend-only...", flush=True)
         scratch = out_dir / "_campus_scratch"
         scratch.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
@@ -815,6 +948,11 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
     bpy.ops.wm.open_mainfile(filepath=str(blend_path))
     scene = bpy.context.scene
     backend = configure_cycles_gpu(scene)
+
+    # Clear residual preview SUN / AREA lamps saved inside solar-forum.blend so
+    # Day GI is not double-lit and Night GI is never contaminated by daylight.
+    for light_obj in [o for o in list(scene.objects) if o.type == "LIGHT"]:
+        bpy.data.objects.remove(light_obj, do_unlink=True)
 
     raw_arch = [
         o for o in scene.objects
@@ -846,18 +984,19 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
         batched.name = "Forum_" + mat.name.replace(" ", "_")
         arch_meshes.append(batched)
 
-    # Add a clean UV2 layer (`LightmapUV`) on every static mesh and pack non-overlapping islands.
-    for o in scene.objects:
-        o.select_set(False)
     for o in arch_meshes:
-        if not o.data.uv_layers:
-            o.data.uv_layers.new(name="UVMap")
-        lm_uv = o.data.uv_layers.get("LightmapUV") or o.data.uv_layers.new(name="LightmapUV")
-        o.data.uv_layers.active = lm_uv
-        lm_uv.active_render = True
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = arch_meshes[0]
-    bpy.ops.uv.lightmap_pack(PREF_CONTEXT="ALL_FACES", PREF_PACK_IN_ONE=True, PREF_NEW_UVLAYER=False, PREF_BOX_DIV=48, PREF_MARGIN_DIV=0.12)
+        ensure_uv2_slot(o, "LightmapUV")
+
+    run_edit_uv_op(
+        arch_meshes,
+        lambda: bpy.ops.uv.lightmap_pack(
+            PREF_CONTEXT="ALL_FACES",
+            PREF_PACK_IN_ONE=True,
+            PREF_NEW_UVLAYER=False,
+            PREF_BOX_DIV=48,
+            PREF_MARGIN_DIV=0.12,
+        ),
+    )
 
     lm_dir = out_dir / "world" / "lightmaps" / "forum"
     lm_dir.mkdir(parents=True, exist_ok=True)
@@ -866,7 +1005,13 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
     scene.render.bake.margin = 4
     scene.render.bake.use_clear = True
 
-    def bake_atlas(name: str, bake_type: str, direct: bool, indirect: bool) -> bpy.types.Image:
+    def select_arch() -> None:
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in arch_meshes:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = arch_meshes[0]
+
+    def bake_atlas(name: str, direct: bool, indirect: bool) -> bpy.types.Image:
         img = bpy.data.images.new(name, width=size, height=size, alpha=False, float_buffer=True)
         temp_nodes = []
         for mat in {m for o in arch_meshes for m in o.data.materials if m and m.use_nodes}:
@@ -874,42 +1019,53 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
         scene.render.bake.use_pass_direct = direct
         scene.render.bake.use_pass_indirect = indirect
         scene.render.bake.use_pass_color = False
-        bpy.ops.object.bake(type=bake_type)
+        select_arch()
+        bpy.ops.object.bake(type="DIFFUSE")
         for mat, node in temp_nodes:
             mat.node_tree.nodes.remove(node)
         return img
 
-    # Contact AO
-    ao_img = bake_atlas("campus_ao", "AO", True, True)
+    # 1. Contact AO (2.8m Cycles AO node)
+    select_arch()
+    ao_img = bpy.data.images.new("campus_ao", width=size, height=size, alpha=False, float_buffer=True)
+    bake_distance_ao(scene, arch_meshes, ao_img, ao_distance=2.8, ao_node_samples=16)
     ao_out = save_ao_image(ao_img, lm_dir / "contact-ao")
     bpy.data.images.remove(ao_img)
 
-    # Day GI
+    # 2. Day GI (Nishita sky + low sunrise sun, indirect bounce only)
     build_day_world_nodes(scene.world, spec["sunDirThree"])
-    day_img = bake_atlas("campus_day_gi", "DIFFUSE", False, True)
-    day_out = save_hdr_scaled_image(day_img, lm_dir / "day-gi", hdr_scale=1.5)
+    bpy.ops.object.light_add(type="SUN", location=(0, 0, 40))
+    day_sun = bpy.context.active_object
+    sun_bl = three_to_blender(spec["sunDirThree"]).normalized()
+    day_sun.rotation_euler = (-sun_bl).to_track_quat("-Z", "Y").to_euler()
+    day_sun.data.energy = 3.2
+    day_sun.data.color = (1.0, 0.82, 0.62)
+    day_img = bake_atlas("campus_day_gi", direct=False, indirect=True)
+    day_out = save_srgb_lightmap_image(day_img, lm_dir / "day-gi", exposure_scale=1.5)
     bpy.data.images.remove(day_img)
+    bpy.data.objects.remove(day_sun, do_unlink=True)
 
-    # Night GI
+    # 3. Night GI (moonlit dome + courtyard amber lanterns, direct + indirect bounce)
     build_night_world_nodes(scene.world)
+    night_lamps = []
     for loc in [(0, 0, 5), (0, 20, 6), (-17, 0, 4), (17, 0, 4)]:
         bpy.ops.object.light_add(type="POINT", location=loc)
         lo = bpy.context.active_object
         lo.data.energy = 260.0
         lo.data.color = (1.0, 0.62, 0.28)
         lo.data.shadow_soft_size = 1.0
-    for o in scene.objects:
-        o.select_set(o in arch_meshes)
-    bpy.context.view_layer.objects.active = arch_meshes[0]
-    night_img = bake_atlas("campus_night_gi", "DIFFUSE", True, True)
-    night_out = save_hdr_scaled_image(night_img, lm_dir / "night-gi", hdr_scale=1.8)
+        night_lamps.append(lo)
+    night_img = bake_atlas("campus_night_gi", direct=True, indirect=True)
+    night_out = save_srgb_lightmap_image(night_img, lm_dir / "night-gi", exposure_scale=1.5)
     bpy.data.images.remove(night_img)
+    for lo in night_lamps:
+        bpy.data.objects.remove(lo, do_unlink=True)
 
-    # Restore primary UV layer as active before glTF export so TEXCOORD_0 = surface UV, TEXCOORD_1 = LightmapUV.
+    # Export with UV0 active (TEXCOORD_0) and LightmapUV at index 1 (TEXCOORD_1).
     for o in arch_meshes:
-        if len(o.data.uv_layers) >= 2:
-            o.data.uv_layers.active_index = 0
-            o.data.uv_layers[0].active_render = True
+        o.data.uv_layers.active_index = 0
+        o.data.uv_layers[0].active_render = True
+    select_arch()
 
     raw_glb = out_dir / "world" / "solar-forum.raw.glb"
     final_glb = out_dir / "world" / "solar-forum.glb"
@@ -936,8 +1092,8 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
         "day": day_out.name,
         "night": night_out.name,
         "ao": ao_out.name,
-        "dayIntensity": 0.9,
-        "nightIntensity": 1.1,
+        "dayIntensity": 1.35,
+        "nightIntensity": 1.65,
         "aoIntensity": 0.75,
         "source": {
             "engine": f"Blender {bpy.app.version_string} Cycles ({backend})",
@@ -946,7 +1102,7 @@ def stage_campus(root: Path, spec: dict, out_dir: Path, preset: dict, fetch_ph: 
         },
     }
     (lm_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"[stage:campus] Wrote UV2 GLB ({final_glb.stat().st_size // 1024} KB) + lightmaps", flush=True)
+    print(f"[stage:campus] Wrote UV2 GLB ({final_glb.stat().st_size // 1024} KB) + sRGB lightmaps", flush=True)
 
 
 def stage_crafted(root: Path, out_dir: Path, preset: dict, gltf_transform_bin: str) -> None:
@@ -967,41 +1123,44 @@ def stage_crafted(root: Path, out_dir: Path, preset: dict, gltf_transform_bin: s
         meshes = [o for o in scene.objects if o.type == "MESH" and len(o.data.polygons) > 0]
         if not meshes:
             continue
-        for o in scene.objects:
-            o.select_set(False)
         for o in meshes:
-            if not o.data.uv_layers:
-                o.data.uv_layers.new(name="UVMap")
-            ao_uv = o.data.uv_layers.get("AoUV") or o.data.uv_layers.new(name="AoUV")
-            o.data.uv_layers.active = ao_uv
-            ao_uv.active_render = True
-            o.select_set(True)
-        bpy.context.view_layer.objects.active = meshes[0]
-        bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.02)
+            ensure_uv2_slot(o, "AoUV")
+        run_edit_uv_op(
+            meshes,
+            lambda: bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.02),
+        )
 
-        ao_img = bpy.data.images.new(f"{glb.stem}_ao", width=size, height=size, alpha=False, float_buffer=False)
-        ao_img.colorspace_settings.name = "Non-Color"
-        mats = {m for o in meshes for m in o.data.materials if m and m.use_nodes}
-        ao_nodes = []
-        for mat in mats:
-            ao_nodes.append((mat, attach_bake_image_node(mat, ao_img)))
+        ao_img = bpy.data.images.new(f"{glb.stem}_ao", width=size, height=size, alpha=False, float_buffer=True)
         scene.render.bake.margin = 4
         scene.render.bake.use_clear = True
-        bpy.ops.object.bake(type="AO")
-        ao_img.pack()
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in meshes:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = meshes[0]
+        bake_distance_ao(scene, meshes, ao_img, ao_distance=1.2, ao_node_samples=16)
 
-        # Wire into glTF 2.0 `glTF Material Output` Occlusion input via group node if supported,
-        # otherwise multiply subtly into Base Color? Never alter albedo — attach a dedicated
-        # glTF Settings group node with an `Occlusion` socket (Blender glTF exporter standard).
-        gltf_group = bpy.data.node_groups.get("glTF Material Output") or bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        # Save clamped 8-bit grayscale AO image and reload cleanly for glTF packing.
+        ao_png = save_ao_image(ao_img, dst_dir / f"_{glb.stem}_ao", prefer_webp=False)
+        bpy.data.images.remove(ao_img)
+        packed_ao = bpy.data.images.load(str(ao_png))
+        packed_ao.colorspace_settings.name = "Non-Color"
+        packed_ao.pack()
+        ao_png.unlink(missing_ok=True)
+
+        gltf_group = bpy.data.node_groups.get("glTF Material Output") or bpy.data.node_groups.new(
+            "glTF Material Output", "ShaderNodeTree"
+        )
         if hasattr(gltf_group, "interface"):
             if not any(item.name == "Occlusion" for item in gltf_group.interface.items_tree):
                 gltf_group.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
         elif "Occlusion" not in gltf_group.inputs:
             gltf_group.inputs.new("NodeSocketFloat", "Occlusion")
 
-        for mat, ao_node in ao_nodes:
+        mats = {m for o in meshes for m in o.data.materials if m and m.use_nodes}
+        for mat in mats:
             nt = mat.node_tree
+            ao_node = nt.nodes.new("ShaderNodeTexImage")
+            ao_node.image = packed_ao
             uv_node = nt.nodes.new("ShaderNodeUVMap")
             uv_node.uv_map = "AoUV"
             nt.links.new(uv_node.outputs["UV"], ao_node.inputs["Vector"])

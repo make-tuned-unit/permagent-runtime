@@ -108,7 +108,10 @@ export function ForumEnvironment({ appearance, active = true, attempt = 0, reque
       return true;
       });
     };
+    let hdrTimer: number | null = null;
+    const clearHdrTimer = () => { if (hdrTimer !== null) { window.clearTimeout(hdrTimer); hdrTimer = null; } };
     const loadCube = (manifest: Awaited<ReturnType<typeof loadEnvironmentManifest>>) => {
+      clearHdrTimer();
       if (!current()) return;
       if (!manifest) { prepare(null); return; }
       new THREE.CubeTextureLoader().load(faceUrls(import.meta.env.BASE_URL, appearance), texture => {
@@ -122,19 +125,35 @@ export function ForumEnvironment({ appearance, active = true, attempt = 0, reque
     ]).then(async ([hdrManifest, cubeManifest]) => {
       if (!current()) return;
       if (!hdrManifest) { loadCube(cubeManifest); return; }
+      let hdrSettled = false;
+      // If a large HDR download stalls, degrade to the local cubemap before the outer 5s deadline.
+      hdrTimer = window.setTimeout(() => {
+        if (hdrSettled || !current()) return;
+        hdrSettled = true;
+        loadCube(cubeManifest);
+      }, 3500);
       try {
         const { HDRLoader } = await import('three/examples/jsm/loaders/HDRLoader.js');
-        if (!current()) return;
+        if (hdrSettled || !current()) return;
         const url = hdrEnvironmentUrl(import.meta.env.BASE_URL, appearance, hdrManifest.file);
         new HDRLoader().load(url, texture => {
+          if (hdrSettled || !current()) { texture.dispose(); return; }
+          hdrSettled = true;
+          clearHdrTimer();
           texture.mapping = THREE.EquirectangularReflectionMapping;
           prepare({ kind: 'hdr', texture, manifest: hdrManifest });
-        }, undefined, () => loadCube(cubeManifest));
+        }, undefined, () => {
+          if (hdrSettled || !current()) return;
+          hdrSettled = true;
+          loadCube(cubeManifest);
+        });
       } catch {
+        if (hdrSettled || !current()) return;
+        hdrSettled = true;
         loadCube(cubeManifest);
       }
     }).catch(() => { if (current()) prepare(null); });
-    return () => { cancelled = true; cancelWork(); releasePending(); window.clearTimeout(timer); };
+    return () => { cancelled = true; clearHdrTimer(); cancelWork(); releasePending(); window.clearTimeout(timer); };
   }, [scene, renderer, appearance, active, firstFrame, attempt, request, onFailure]);
 
   useFrame(() => {

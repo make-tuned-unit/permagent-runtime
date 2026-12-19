@@ -166,12 +166,15 @@ export type HabitatLightmapUniforms = {
   uHabitatGiStrength: { value: number };
   uHabitatAoStrength: { value: number };
   uHabitatGiHdrScale: { value: number };
+  readonly _fallback: THREE.DataTexture;
 };
 
 /**
  * Shared uniform bag owned by one `HabitatArchitecture` instance. Updating
  * textures or Day/Night strengths mutates `.value` in place without recompiling
- * any WebGL program.
+ * any WebGL program. Keeps a private handle to the 1x1 fallback `DataTexture`
+ * so `disposeHabitatLightmapUniforms` always frees it even after real lightmaps
+ * replace `.value`.
  */
 export function createHabitatLightmapUniforms(): HabitatLightmapUniforms {
   const fallback = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -183,14 +186,14 @@ export function createHabitatLightmapUniforms(): HabitatLightmapUniforms {
     uHabitatGiStrength: { value: 0 },
     uHabitatAoStrength: { value: 0 },
     uHabitatGiHdrScale: { value: 2.0 },
+    _fallback: fallback,
   };
 }
 
 export function disposeHabitatLightmapUniforms(uniforms: HabitatLightmapUniforms): void {
-  const gi = uniforms.uHabitatGiMap.value;
-  const ao = uniforms.uHabitatAoMap.value;
-  if (gi instanceof THREE.DataTexture) gi.dispose();
-  if (ao instanceof THREE.DataTexture && ao !== gi) ao.dispose();
+  uniforms._fallback.dispose();
+  uniforms.uHabitatGiMap.value = uniforms._fallback;
+  uniforms.uHabitatAoMap.value = uniforms._fallback;
   uniforms.uHabitatGiStrength.value = 0;
   uniforms.uHabitatAoStrength.value = 0;
 }

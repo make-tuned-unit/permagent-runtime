@@ -108,8 +108,20 @@ describe('baked Cycles lightmaps (Habitat and Campus)', () => {
       const onceFrag = shader.fragmentShader;
       material.onBeforeCompile(shader, undefined as never);
       expect(shader.fragmentShader).toBe(onceFrag);
-    } finally {
+
+      // Even after real TextureLoader maps replace the uniform slots, disposing
+      // the uniform bag must still release the original 1x1 fallback DataTexture.
+      let fallbackDisposed = 0;
+      uniforms._fallback.addEventListener('dispose', () => { fallbackDisposed++; });
+      const loadedGi = new THREE.Texture();
+      const loadedAo = new THREE.Texture();
+      uniforms.uHabitatGiMap.value = loadedGi;
+      uniforms.uHabitatAoMap.value = loadedAo;
       disposeHabitatLightmapUniforms(uniforms);
+      expect(fallbackDisposed).toBe(1);
+      loadedGi.dispose();
+      loadedAo.dispose();
+    } finally {
       material.dispose();
     }
   });

@@ -158,6 +158,8 @@ export function* buildHabitatArchitecture() {
     }
     const applyLightmaps = (bundle: HabitatLightmapBundle | null, night: boolean) => {
       if (!bundle) {
+        lmUniforms.uHabitatGiMap.value = lmUniforms._fallback;
+        lmUniforms.uHabitatAoMap.value = lmUniforms._fallback;
         lmUniforms.uHabitatGiStrength.value = 0;
         lmUniforms.uHabitatAoStrength.value = 0;
         return;

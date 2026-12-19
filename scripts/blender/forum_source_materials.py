@@ -67,10 +67,11 @@ def _load_image(relative_path, non_color=False, max_dimension=MAX_TEXTURE_DIMENS
     if flip_green:
         # Convert DirectX (+Y down) normal map to OpenGL (+Y up) in memory so
         # Cycles and glTF 2.0 export consume a direct Image -> NormalMap link.
-        pixels = list(image.pixels)
-        for idx in range(1, len(pixels), 4):
-            pixels[idx] = 1.0 - pixels[idx]
-        image.pixels.foreach_set(pixels)
+        import numpy as np
+        arr = np.empty(len(image.pixels), dtype=np.float32)
+        image.pixels.foreach_get(arr)
+        arr[1::4] = 1.0 - arr[1::4]
+        image.pixels.foreach_set(arr)
         image.pack()
     return image
 
@@ -136,13 +137,26 @@ def _connect_texture_material(material, diffuse_path, roughness_path, tile_meter
     diffuse = _image_node(nodes, _load_image(diffuse_path, max_dimension=texture_max_dimension), 'Forum diffuse / sRGB')
     links.new(texcoord.outputs['UV'], diffuse.inputs['Vector'])
     if tint_strength > 0 and base_color is not None:
-        tint = nodes.new('ShaderNodeMixRGB')
-        tint.name = 'Authored geological colour tint'
-        tint.blend_type = 'MULTIPLY'
-        tint.inputs[0].default_value = tint_strength
-        tint.inputs[2].default_value = (*base_color, 1)
-        links.new(diffuse.outputs['Color'], tint.inputs[1])
-        links.new(tint.outputs['Color'], _input(shader, 'Base Color'))
+        # Blender 4.0+ replaced ShaderNodeMixRGB with ShaderNodeMix (data_type='RGBA').
+        try:
+            tint = nodes.new('ShaderNodeMix')
+            tint.data_type = 'RGBA'
+            tint.blend_type = 'MULTIPLY'
+            tint.name = 'Authored geological colour tint'
+            tint.inputs[0].default_value = tint_strength
+            rgba_ins = [s for s in tint.inputs if s.type == 'RGBA']
+            rgba_out = [s for s in tint.outputs if s.type == 'RGBA'][0]
+            rgba_ins[1].default_value = (*base_color, 1)
+            links.new(diffuse.outputs['Color'], rgba_ins[0])
+            links.new(rgba_out, _input(shader, 'Base Color'))
+        except RuntimeError:
+            tint = nodes.new('ShaderNodeMixRGB')
+            tint.name = 'Authored geological colour tint'
+            tint.blend_type = 'MULTIPLY'
+            tint.inputs[0].default_value = tint_strength
+            tint.inputs[2].default_value = (*base_color, 1)
+            links.new(diffuse.outputs['Color'], tint.inputs[1])
+            links.new(tint.outputs['Color'], _input(shader, 'Base Color'))
     else:
         links.new(diffuse.outputs['Color'], _input(shader, 'Base Color'))
     if roughness_path is not None:
