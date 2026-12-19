@@ -26,9 +26,15 @@ import { HabitatLearning } from './HabitatLearning';
 import { applyForumSurfaceMaterials } from './ForumSurfaceMaterials';
 import { Suspense, useEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
-import { AgXToneMapping } from 'three';
+import { AgXToneMapping, Mesh, NoColorSpace, PCFShadowMap, SRGBColorSpace, TextureLoader, type Texture } from 'three';
 import { useGLTF } from '@react-three/drei';
-import { Mesh, PCFShadowMap } from 'three';
+import {
+  applyCampusLightmaps,
+  campusLightmapUrls,
+  loadCampusLightmapManifest,
+  type CampusLightmapManifest,
+  type CampusLightmapTextures,
+} from './bakedLightmaps';
 import { ROSTER } from '../agents';
 import { ForumAgents } from './ForumAgents';
 import { ForumCapabilities } from './ForumCapabilities';
@@ -170,7 +176,7 @@ const profiles: Record<string, string> = {
   growth_measurement: 'Evaluates whether an intervention helped. Ask about the baseline, observation window and competing explanations.',
   council: 'Brings several model perspectives to a shared brief, then produces a chaired report. Compare disagreement as well as consensus.',
 };
-function ForumAsset() {
+function ForumAsset({ appearance }: { appearance: 'day' | 'night' }) {
   // The shipped GLB is meshopt-compressed; drei installs no decoder we want
   // (its Draco path fetches from a CDN), so both built-ins are off and
   // `extendForumLoader` supplies three's own MeshoptDecoder.
@@ -180,8 +186,40 @@ function ForumAsset() {
     clone.traverse(o => { if (o instanceof Mesh) { o.receiveShadow = true; o.castShadow = true; o.raycast = () => {}; } });
     return clone;
   }, [scene]);
+  const [baked, setBaked] = useState<{ manifest: CampusLightmapManifest; textures: CampusLightmapTextures } | null>(null);
   useEffect(() => applyForumSurfaceMaterials(copy), [copy]);
   useEffect(() => registerForumCollision(copy), [copy]);
+  useEffect(() => {
+    let cancelled = false;
+    let owned: CampusLightmapTextures | null = null;
+    const loader = new TextureLoader();
+    const load = (url: string) =>
+      new Promise<Texture>((resolve, reject) => loader.load(url, resolve, undefined, reject));
+    void loadCampusLightmapManifest(import.meta.env.BASE_URL).then(async manifest => {
+      if (cancelled || !manifest) return;
+      const urls = campusLightmapUrls(import.meta.env.BASE_URL, manifest);
+      try {
+        const [day, night, ao] = await Promise.all([load(urls.day), load(urls.night), load(urls.ao)]);
+        // glTF TEXCOORD_1 uses top-left origin, so UV2 textures disable flipY.
+        day.flipY = false; day.colorSpace = SRGBColorSpace; day.needsUpdate = true;
+        night.flipY = false; night.colorSpace = SRGBColorSpace; night.needsUpdate = true;
+        ao.flipY = false; ao.colorSpace = NoColorSpace; ao.needsUpdate = true;
+        if (cancelled) { day.dispose(); night.dispose(); ao.dispose(); return; }
+        owned = { day, night, ao };
+        setBaked({ manifest, textures: owned });
+      } catch {
+        // Optional campus lightmap absent or failed; keep unbaked surface shading.
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (owned) { owned.day.dispose(); owned.night.dispose(); owned.ao.dispose(); }
+    };
+  }, []);
+  useEffect(() => {
+    if (!baked) return;
+    return applyCampusLightmaps(copy, baked.textures, appearance, baked.manifest);
+  }, [copy, baked, appearance]);
   return <primitive object={copy} dispose={null} />;
 }
 function Fallback() {
@@ -807,7 +845,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           {!agoraOpen && <ForumPeerPresence room={agoraRoom} compact={compact} />}
           {!agoraOpen && <AgoraThreshold compact={compact} night={appearance==='night'} onEnter={enterMesh}/>}
           {compact && <GardenEscarpment night={appearance==='night'}/>}
-          {compact ? <><HabitatScene night={appearance==='night'} onReady={habitatPrepared} onArchitecture={architecturePrepared} onPlanting={plantingPrepared} directing={picking ? selected : null} onDirected={(_,ok)=>{if(ok)setDirecting(null);}} />{startupStage >= 3 && decor.mount && <GardenAssetBoundary key={decor.attempt} onFailure={decor.reportFailure}><Suspense fallback={null}><HeroGardenDecor night={appearance==='night'} onBuilt={decor.reportBuilt} attempt={decor.urlAttempt} /></Suspense></GardenAssetBoundary>}</> : <VaultBoundary fallback={<Fallback />}><Suspense fallback={<Fallback />}><ForumAsset /></Suspense></VaultBoundary>}
+          {compact ? <><HabitatScene night={appearance==='night'} onReady={habitatPrepared} onArchitecture={architecturePrepared} onPlanting={plantingPrepared} directing={picking ? selected : null} onDirected={(_,ok)=>{if(ok)setDirecting(null);}} />{startupStage >= 3 && decor.mount && <GardenAssetBoundary key={decor.attempt} onFailure={decor.reportFailure}><Suspense fallback={null}><HeroGardenDecor night={appearance==='night'} onBuilt={decor.reportBuilt} attempt={decor.urlAttempt} /></Suspense></GardenAssetBoundary>}</> : <VaultBoundary fallback={<Fallback />}><Suspense fallback={<Fallback />}><ForumAsset appearance={appearance} /></Suspense></VaultBoundary>}
           <ForumEnvironment appearance={appearance} active={onPanel && pageVisible} attempt={light.attempt} request={requestedAppearance} onApplied={light.didApply} onFailure={light.failed} />
           {compact && !agoraOpen && !conversation && !clearView && <AgentTrail id={selected} />}
           {compact && <HabitatOrrery conversation={conversation} onOverview={showOverview} />}

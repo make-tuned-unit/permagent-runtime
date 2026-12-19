@@ -9,11 +9,11 @@ and architectural-glass surfaces; the rest of the authored palette remains
 intact.
 
 The normal images supplied for the selected rock and sandstone sets are
-DirectX (green-channel orientation), so they are deliberately omitted here
-instead of being connected with an incorrect tangent convention.  The
-existing procedural source bump on the original stone materials remains in
-place for surfaces that keep those materials.  Runtime surface detail is
-handled separately by the browser material pass.
+DirectX (green-channel orientation); ``_load_image(..., flip_green=True)``
+inverts the green channel in memory on the loaded image buffer (never mutating
+the source file on disk) so both Blender Cycles and glTF 2.0 receive valid
+OpenGL tangent-space normal maps.  Runtime surface detail is handled separately
+by the browser material pass.
 """
 
 MAX_TEXTURE_DIMENSION = 1024
@@ -48,11 +48,14 @@ def _register(material):
     return material
 
 
-def _load_image(relative_path, non_color=False, max_dimension=MAX_TEXTURE_DIMENSION):
+def _load_image(relative_path, non_color=False, max_dimension=MAX_TEXTURE_DIMENSION, flip_green=False):
     path = ROOT / relative_path
     if not path.exists():
         raise FileNotFoundError(path)
     image = bpy.data.images.load(str(path), check_existing=True)
+    if flip_green:
+        image = image.copy()
+        image.name = f'{path.stem}_gl'
     # Keep the authored files untouched while lowering the in-memory export
     # payload. The source builder embeds the current image buffer in GLB.
     width, height = image.size
@@ -61,6 +64,14 @@ def _load_image(relative_path, non_color=False, max_dimension=MAX_TEXTURE_DIMENS
         scale = max_dimension / longest
         image.scale(max(1, round(width * scale)), max(1, round(height * scale)))
     image.colorspace_settings.name = 'Non-Color' if non_color else 'sRGB'
+    if flip_green:
+        # Convert DirectX (+Y down) normal map to OpenGL (+Y up) in memory so
+        # Cycles and glTF 2.0 export consume a direct Image -> NormalMap link.
+        pixels = list(image.pixels)
+        for idx in range(1, len(pixels), 4):
+            pixels[idx] = 1.0 - pixels[idx]
+        image.pixels.foreach_set(pixels)
+        image.pack()
     return image
 
 
@@ -106,7 +117,8 @@ def _uv_layer_for_object(obj, tile_meters):
 def _connect_texture_material(material, diffuse_path, roughness_path, tile_meters,
                               base_color=None, metallic=0.0, roughness=.7,
                               texture_max_dimension=MAX_TEXTURE_DIMENSION,
-                              tint_strength=0.0):
+                              tint_strength=0.0, normal_path=None,
+                              normal_directx=False, normal_strength=0.45):
     source_shader = material.node_tree.nodes.get('Principled BSDF') if material.use_nodes else None
     if base_color is None and tint_strength > 0 and source_shader is not None:
         source_color = _input(source_shader, 'Base Color')
@@ -137,6 +149,19 @@ def _connect_texture_material(material, diffuse_path, roughness_path, tile_meter
         rough_map = _image_node(nodes, _load_image(roughness_path, non_color=True, max_dimension=texture_max_dimension), 'Forum roughness / Non-Color')
         links.new(texcoord.outputs['UV'], rough_map.inputs['Vector'])
         links.new(rough_map.outputs['Color'], _input(shader, 'Roughness'))
+    if normal_path is not None and (ROOT / normal_path).exists():
+        normal_tex = _image_node(
+            nodes,
+            _load_image(normal_path, non_color=True, max_dimension=texture_max_dimension, flip_green=normal_directx),
+            'Forum normal / OpenGL',
+        )
+        normal_map = nodes.new('ShaderNodeNormalMap')
+        normal_map.name = 'Forum tangent normal'
+        normal_map.uv_map = 'ForumSurfaceUV'
+        _input(normal_map, 'Strength').default_value = normal_strength
+        links.new(texcoord.outputs['UV'], normal_tex.inputs['Vector'])
+        links.new(normal_tex.outputs['Color'], normal_map.inputs['Color'])
+        links.new(normal_map.outputs['Normal'], _input(shader, 'Normal'))
     return _register(material), tile_meters
 
 
@@ -195,6 +220,9 @@ masonry, _ = _connect_texture_material(
     'assets/world/forum/third-party/white_sandstone_blocks_02/white_sandstone_blocks_02_rough_2k.jpg',
     tile_meters=2.8,
     roughness=.74,
+    normal_path='assets/world/forum/third-party/white_sandstone_blocks_02/white_sandstone_blocks_02_nor_dx_2k.jpg',
+    normal_directx=True,
+    normal_strength=0.45,
 )
 masonry.name = 'Forum White Sandstone Masonry'
 _register(masonry)
@@ -218,6 +246,9 @@ rock_surface, _ = _connect_texture_material(
     'assets/world/forum/third-party/mossy_rock/mossy_rock_rough_2k.jpg',
     tile_meters=3.6,
     roughness=.86,
+    normal_path='assets/world/forum/third-party/mossy_rock/mossy_rock_nor_dx_2k.jpg',
+    normal_directx=True,
+    normal_strength=0.55,
 )
 rock_surface.name = 'Forum Mossy Coastal Rock'
 _register(rock_surface)
@@ -314,7 +345,7 @@ glass_assigned = _assign(glass_objects, architectural_glass, 2.4)
 forum_source_materials_manifest = {
     'schema': 'permagent.forum.source-materials.v1',
     'textureMaxDimension': MAX_TEXTURE_DIMENSION,
-    'normalMaps': 'omitted: supplied sandstone/mossy-rock normals are DirectX; no green-channel conversion was authored',
+    'normalMaps': 'enabled: DirectX sandstone and mossy-rock normals converted in-memory to OpenGL (+Y up) for Cycles and glTF 2.0',
     'materials': {
         'masonry': {'name': masonry.name, 'tileMeters': 2.8, 'objects': masonry_assigned},
         'coastalRock': {'name': rock_surface.name, 'tileMeters': 3.6, 'objects': rock_assigned},

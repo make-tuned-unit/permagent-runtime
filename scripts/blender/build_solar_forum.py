@@ -360,6 +360,7 @@ for _o in list(scene.objects):
     if _o.type=='MESH' and 'template' in _o.name.lower():
         _o['forum_architecture']=False; _o.hide_render=True; _o.hide_viewport=True
 bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'solar-forum.blend'))
+if '--blend-only' in sys.argv: sys.exit(0)
 exports=[]
 for m in materials:
     bpy.ops.object.select_all(action='DESELECT')

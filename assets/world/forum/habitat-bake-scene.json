@@ -1,0 +1,599 @@
+{
+  "schema": "permagent.forum.habitat-bake-scene.v1",
+  "coordinateConvention": "three_y_up_meters",
+  "bounds": {
+    "minX": -20,
+    "maxX": 22,
+    "minZ": -58,
+    "maxZ": 20
+  },
+  "sunDirThree": [
+    -0.977075,
+    0.094007,
+    0.191015
+  ],
+  "mainTerrace": {
+    "minX": -16,
+    "maxX": 16,
+    "minZ": -28,
+    "maxZ": 16,
+    "corner": 4,
+    "rampStartZ": -8,
+    "rampEndZ": -14,
+    "upperY": 3.4
+  },
+  "observatoryWing": {
+    "height": 3.4,
+    "bridge": {
+      "x0": 1,
+      "x1": 7,
+      "z0": -35,
+      "z1": -26
+    },
+    "pad": {
+      "cx": 4,
+      "cz": -44,
+      "hx": 14,
+      "hz": 11,
+      "corner": 4
+    },
+    "plinth": {
+      "x": 4,
+      "z": -43.2,
+      "radius": 2.15,
+      "height": 0.32
+    },
+    "benches": [
+      {
+        "x": -1.5,
+        "z": -48.5
+      },
+      {
+        "x": 9.5,
+        "z": -48.5
+      }
+    ]
+  },
+  "greatArch": {
+    "z": -12,
+    "radiusX": 12.5,
+    "radiusY": 11,
+    "baseY": 0.8,
+    "thickness": 1.65
+  },
+  "arrivalArbor": {
+    "xMin": -7.5,
+    "xMax": -0.7,
+    "zMin": 1,
+    "zMax": 6.6,
+    "height": 3.7
+  },
+  "archivePavilion": {
+    "center": [
+      -10,
+      5,
+      -19.4
+    ],
+    "size": [
+      8.6,
+      3.8,
+      7.9
+    ],
+    "roofY": 7.1
+  },
+  "workshopPavilion": {
+    "center": [
+      10.5,
+      5.1,
+      -19
+    ],
+    "size": [
+      7.7,
+      3.4,
+      6.8
+    ],
+    "roofY": 6.85
+  },
+  "observatoryDome": {
+    "center": [
+      3,
+      5.6,
+      -24
+    ],
+    "radius": 3.8
+  },
+  "commonsTable": {
+    "position": [
+      -3,
+      0,
+      3
+    ],
+    "radius": 1.35,
+    "height": 0.99
+  },
+  "waterCourt": {
+    "lower": {
+      "center": [
+        4,
+        0.05,
+        -2
+      ],
+      "size": [
+        4.2,
+        0.3,
+        6.25
+      ]
+    },
+    "upper": {
+      "center": [
+        4,
+        0.61,
+        -8
+      ],
+      "size": [
+        3.6,
+        1.22,
+        3.4
+      ]
+    },
+    "bridge": {
+      "x0": 1.16,
+      "x1": 6.84,
+      "z": -2.2,
+      "width": 2,
+      "peakY": 0.45
+    }
+  },
+  "beds": [
+    {
+      "x": -9,
+      "z": 2,
+      "rx": 1.8,
+      "rz": 2.1,
+      "y": 0
+    },
+    {
+      "x": -5,
+      "z": -6,
+      "rx": 2.1,
+      "rz": 2.4,
+      "y": 0
+    },
+    {
+      "x": 10,
+      "z": 2,
+      "rx": 1.5,
+      "rz": 1.8,
+      "y": 0
+    },
+    {
+      "x": -1,
+      "z": -16,
+      "rx": 1.7,
+      "rz": 1.5,
+      "y": 3.4
+    },
+    {
+      "x": -12,
+      "z": -12,
+      "rx": 1.7,
+      "rz": 1.7,
+      "y": 2.2667
+    },
+    {
+      "x": 12,
+      "z": -12,
+      "rx": 1.6,
+      "rz": 1.5,
+      "y": 2.2667
+    },
+    {
+      "x": 5.5,
+      "z": 8,
+      "rx": 1.4,
+      "rz": 1.8,
+      "y": 0
+    },
+    {
+      "x": -10.5,
+      "z": -10.7,
+      "rx": 2.5,
+      "rz": 0.7,
+      "groundcover": true,
+      "y": 1.53
+    },
+    {
+      "x": -1.5,
+      "z": -10.7,
+      "rx": 3,
+      "rz": 0.7,
+      "groundcover": true,
+      "y": 1.53
+    },
+    {
+      "x": 10.6,
+      "z": -10.7,
+      "rx": 2.3,
+      "rz": 0.7,
+      "groundcover": true,
+      "y": 1.53
+    },
+    {
+      "x": -2,
+      "z": -13.3,
+      "rx": 2.8,
+      "rz": 0.65,
+      "groundcover": true,
+      "y": 3.0033
+    },
+    {
+      "x": -6,
+      "z": -44.5,
+      "rx": 2.3,
+      "rz": 3,
+      "groundcover": true,
+      "y": 3.4
+    },
+    {
+      "x": 14,
+      "z": -45,
+      "rx": 2.3,
+      "rz": 3,
+      "groundcover": true,
+      "y": 3.4
+    },
+    {
+      "x": 4,
+      "z": -52,
+      "rx": 5.5,
+      "rz": 1.4,
+      "groundcover": true,
+      "y": 3.4
+    }
+  ],
+  "stations": [
+    {
+      "id": "librarian",
+      "x": -10,
+      "z": -19,
+      "y": 3.4
+    },
+    {
+      "id": "reader",
+      "x": -6,
+      "z": -17,
+      "y": 3.4
+    },
+    {
+      "id": "watcher",
+      "x": 11,
+      "z": -23,
+      "y": 3.4
+    },
+    {
+      "id": "steward",
+      "x": 10,
+      "z": -17,
+      "y": 3.4
+    },
+    {
+      "id": "strix",
+      "x": 12,
+      "z": -3,
+      "y": 0
+    },
+    {
+      "id": "financier",
+      "x": -11,
+      "z": -3,
+      "y": 0
+    },
+    {
+      "id": "forecaster",
+      "x": 3,
+      "z": -24,
+      "y": 3.4
+    },
+    {
+      "id": "council",
+      "x": -1,
+      "z": -19,
+      "y": 3.4
+    },
+    {
+      "id": "polybot",
+      "x": 11,
+      "z": 7,
+      "y": 0
+    },
+    {
+      "id": "picker",
+      "x": -10,
+      "z": 8,
+      "y": 0
+    },
+    {
+      "id": "growth_measurement",
+      "x": 10,
+      "z": -8,
+      "y": 0
+    }
+  ],
+  "canopies": [
+    {
+      "x": -7.8,
+      "y": 0,
+      "z": 5.8,
+      "scale": 1.6
+    },
+    {
+      "x": 7.7,
+      "y": 0,
+      "z": 10,
+      "scale": 1.5
+    },
+    {
+      "x": -13,
+      "y": 0,
+      "z": 11,
+      "scale": 1.4
+    },
+    {
+      "x": -14,
+      "y": 0,
+      "z": 2,
+      "scale": 1.5
+    },
+    {
+      "x": -14,
+      "y": 1.1333,
+      "z": -10,
+      "scale": 1.6
+    },
+    {
+      "x": -14,
+      "y": 3.4,
+      "z": -24,
+      "scale": 1.65
+    },
+    {
+      "x": -5,
+      "y": 3.4,
+      "z": -25,
+      "scale": 1.55
+    },
+    {
+      "x": 8,
+      "y": 3.4,
+      "z": -26,
+      "scale": 1.45
+    },
+    {
+      "x": 14,
+      "y": 2.2667,
+      "z": -12,
+      "scale": 1.4
+    },
+    {
+      "x": 14,
+      "y": 0,
+      "z": 0,
+      "scale": 1.3
+    },
+    {
+      "x": 0,
+      "y": 2.2667,
+      "z": -12,
+      "scale": 1.2
+    },
+    {
+      "x": -6,
+      "y": 3.4,
+      "z": -44.7,
+      "scale": 1.1
+    },
+    {
+      "x": 14,
+      "y": 3.4,
+      "z": -44.7,
+      "scale": 1.1
+    }
+  ],
+  "nightLights": [
+    {
+      "name": "observatory_fill",
+      "position": [
+        4,
+        7,
+        -43
+      ],
+      "color": [
+        0.765,
+        0.863,
+        0.914
+      ],
+      "energy": 90,
+      "radius": 1.2
+    },
+    {
+      "name": "commons_table_lantern",
+      "position": [
+        -3,
+        2.7,
+        3
+      ],
+      "color": [
+        1,
+        0.702,
+        0.361
+      ],
+      "energy": 185,
+      "radius": 0.45
+    },
+    {
+      "name": "agora_cyan_globe",
+      "position": [
+        -0.9,
+        1.55,
+        -5.15
+      ],
+      "color": [
+        0.318,
+        0.937,
+        0.91
+      ],
+      "energy": 75,
+      "radius": 0.35
+    },
+    {
+      "name": "archive_lantern",
+      "position": [
+        -10,
+        5.6,
+        -19
+      ],
+      "color": [
+        1,
+        0.812,
+        0.592
+      ],
+      "energy": 165,
+      "radius": 0.6
+    },
+    {
+      "name": "workshop_lantern",
+      "position": [
+        10,
+        5.7,
+        -19
+      ],
+      "color": [
+        1,
+        0.831,
+        0.631
+      ],
+      "energy": 165,
+      "radius": 0.6
+    },
+    {
+      "name": "bollard_-5.2_-13",
+      "position": [
+        -5.2,
+        3.353,
+        -13
+      ],
+      "color": [
+        1,
+        0.77,
+        0.43
+      ],
+      "energy": 24,
+      "radius": 0.12
+    },
+    {
+      "name": "bollard_-5.2_-7",
+      "position": [
+        -5.2,
+        0.52,
+        -7
+      ],
+      "color": [
+        1,
+        0.77,
+        0.43
+      ],
+      "energy": 24,
+      "radius": 0.12
+    },
+    {
+      "name": "bollard_-5.2_1",
+      "position": [
+        -5.2,
+        0.52,
+        1
+      ],
+      "color": [
+        1,
+        0.77,
+        0.43
+      ],
+      "energy": 24,
+      "radius": 0.12
+    },
+    {
+      "name": "bollard_-5.2_9",
+      "position": [
+        -5.2,
+        0.52,
+        9
+      ],
+      "color": [
+        1,
+        0.77,
+        0.43
+      ],
+      "energy": 24,
+      "radius": 0.12
+    },
+    {
+      "name": "bollard_8.1_-13",
+      "position": [
+        8.1,
+        3.353,
+        -13
+      ],
+      "color": [
+        1,
+        0.77,
+        0.43
+      ],
+      "energy": 24,
+      "radius": 0.12
+    },
+    {
+      "name": "bollard_8.1_-7",
+      "position": [
+        8.1,
+        0.52,
+        -7
+      ],
+      "color": [
+        1,
+        0.77,
+        0.43
+      ],
+      "energy": 24,
+      "radius": 0.12
+    },
+    {
+      "name": "bollard_8.1_1",
+      "position": [
+        8.1,
+        0.52,
+        1
+      ],
+      "color": [
+        1,
+        0.77,
+        0.43
+      ],
+      "energy": 24,
+      "radius": 0.12
+    },
+    {
+      "name": "bollard_8.1_9",
+      "position": [
+        8.1,
+        0.52,
+        9
+      ],
+      "color": [
+        1,
+        0.77,
+        0.43
+      ],
+      "energy": 24,
+      "radius": 0.12
+    }
+  ]
+}
