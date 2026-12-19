@@ -105,6 +105,16 @@ use crate::middleware::auth::{
 
 /// Configure all routes, applying bearer token middleware to protected endpoints.
 pub fn configure(state: Arc<crate::state::AppState>) -> Router {
+    let enable_debug_panic = std::env::var("PERMAGENT_DEBUG_PANIC_ENDPOINT").as_deref() == Ok("1");
+    configure_with_debug_panic(state, enable_debug_panic)
+}
+
+/// Configure all routes with explicit control over whether `POST /debug/panic`
+/// is mounted (used by tests to avoid mutating process env under multi-threaded runtimes).
+pub fn configure_with_debug_panic(
+    state: Arc<crate::state::AppState>,
+    enable_debug_panic: bool,
+) -> Router {
     // ── Public routes (no auth required) ──
     let mut public = Router::new()
         .merge(status::routes(state.clone()))
@@ -116,7 +126,7 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         .merge(events::routes(state.clone()))
         // Browser content / desktop control / act-on-page bridges: loopback-only
         // + per-process bridge credential (require_loopback + require_bridge_credential).
-        // Called by the in-process MCP tool (no access to daemon token).
+        // Called by in-process MCP tools using the loopback bridge credential.
         .merge(browser_content::routes(state.clone()))
         .merge(desktop_control::routes(state.clone()))
         // Act-on-page bridge (#649): snapshot + click/type/select. Same rail.
@@ -251,7 +261,7 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
     // NOT gated on `debug_assertions`: the dogfood runs the RELEASE binary, which
     // would compile that out — the exact build we must test. Logged loudly on
     // mount so its presence is never silent.
-    if std::env::var("PERMAGENT_DEBUG_PANIC_ENDPOINT").as_deref() == Ok("1") {
+    if enable_debug_panic {
         tracing::warn!(
             target: "durability",
             "[debug] panic-injection endpoint ENABLED via PERMAGENT_DEBUG_PANIC_ENDPOINT=1 — authenticated POST /debug/panic will panic the request handler"

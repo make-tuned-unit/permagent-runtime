@@ -78,6 +78,7 @@ fn req(
 async fn control_plane_requires_token_and_our_origin() {
     let tmp = tempfile::tempdir().unwrap();
     std::env::set_var("PERMAGENT_PATH_ROOT", tmp.path());
+    std::env::remove_var("PERMAGENT_DEBUG_PANIC_ENDPOINT");
 
     let state = permagent_daemon::state::AppState::new(true).await.unwrap();
     let token = state
@@ -471,9 +472,7 @@ async fn control_plane_requires_token_and_our_origin() {
         "/debug/panic must not exist unless PERMAGENT_DEBUG_PANIC_ENDPOINT=1"
     );
 
-    std::env::set_var("PERMAGENT_DEBUG_PANIC_ENDPOINT", "1");
-    let panic_app = permagent_daemon::routes::configure(state.clone());
-    std::env::remove_var("PERMAGENT_DEBUG_PANIC_ENDPOINT");
+    let panic_app = permagent_daemon::routes::configure_with_debug_panic(state.clone(), true);
 
     for (label, request, expected) in [
         (
@@ -487,6 +486,18 @@ async fn control_plane_requires_token_and_our_origin() {
                 "POST",
                 "/debug/panic",
                 Some("not-the-token"),
+                None,
+                None,
+                None,
+            ),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "query-param token without bearer header",
+            req(
+                "POST",
+                &format!("/debug/panic?token={token}"),
+                None,
                 None,
                 None,
                 None,

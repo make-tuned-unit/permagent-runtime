@@ -78,8 +78,9 @@
         "* /*"
       ],
       "except": [
-        "* /auth/callback*",
-        "* /status*",
+        "GET /auth/callback (*)",
+        "GET /status (crates/goose-server/src/routes/status.rs)",
+        "GET /status (crates/permagent-harvester/src/http.rs)",
         "GET / (crates/goose/src/config/signup_openrouter/server.rs)",
         "GET / (crates/goose/src/config/signup_tetrate/server.rs)",
         "GET / (crates/goose/src/providers/oauth.rs)",
@@ -151,7 +152,7 @@
         "* /*"
       ],
       "except": [
-        "* /auth/callback*",
+        "GET /auth/callback (*)",
         "GET / (crates/goose/src/config/signup_openrouter/server.rs)",
         "GET / (crates/goose/src/config/signup_tetrate/server.rs)",
         "GET / (crates/goose/src/providers/oauth.rs)",
