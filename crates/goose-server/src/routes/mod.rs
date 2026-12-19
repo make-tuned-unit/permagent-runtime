@@ -105,6 +105,16 @@ use crate::middleware::auth::{
 
 /// Configure all routes, applying bearer token middleware to protected endpoints.
 pub fn configure(state: Arc<crate::state::AppState>) -> Router {
+    let enable_debug_panic = std::env::var("PERMAGENT_DEBUG_PANIC_ENDPOINT").as_deref() == Ok("1");
+    configure_with_debug_panic(state, enable_debug_panic)
+}
+
+/// Configure all routes with explicit control over whether `POST /debug/panic`
+/// is mounted (used by tests to avoid mutating process env under multi-threaded runtimes).
+pub fn configure_with_debug_panic(
+    state: Arc<crate::state::AppState>,
+    enable_debug_panic: bool,
+) -> Router {
     // ── Public routes (no auth required) ──
     let mut public = Router::new()
         .merge(status::routes(state.clone()))
@@ -114,8 +124,9 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         // `/events` WS: token-validated inside its upgrade handler (bearer
         // header for native clients, `?token=` for browsers), like `/voice`.
         .merge(events::routes(state.clone()))
-        // Browser content bridge: unauthenticated, localhost-only.
-        // Called by the in-process MCP tool (no access to daemon token).
+        // Browser content / desktop control / act-on-page bridges: loopback-only
+        // + per-process bridge credential (require_loopback + require_bridge_credential).
+        // Called by in-process MCP tools using the loopback bridge credential.
         .merge(browser_content::routes(state.clone()))
         .merge(desktop_control::routes(state.clone()))
         // Act-on-page bridge (#649): snapshot + click/type/select. Same rail.
@@ -142,22 +153,6 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
     let session_control = session_events::control_routes(state.clone()).layer(
         middleware::from_fn_with_state(state.clone(), require_daemon_token_header_or_query),
     );
-
-    // ── Debug: env-gated panic-injection endpoint (durability #560 dogfood) ──
-    // Mounts ONLY when PERMAGENT_DEBUG_PANIC_ENDPOINT=1, so the route does not
-    // exist in normal runs and cannot be hit in production. It triggers a genuine
-    // panic on the request-handling path to exercise the panic circuit-breaker
-    // end-to-end (pair with PERMAGENT_PANIC_BREAKER_MAX=1 so one hit trips it).
-    // NOT gated on `debug_assertions`: the dogfood runs the RELEASE binary, which
-    // would compile that out — the exact build we must test. Logged loudly on
-    // mount so its presence is never silent.
-    if std::env::var("PERMAGENT_DEBUG_PANIC_ENDPOINT").as_deref() == Ok("1") {
-        tracing::warn!(
-            target: "durability",
-            "[debug] panic-injection endpoint ENABLED via PERMAGENT_DEBUG_PANIC_ENDPOINT=1 — POST /debug/panic will panic the request handler"
-        );
-        public = public.route("/debug/panic", axum::routing::post(debug_panic_handler));
-    }
 
     // Static UI assets
     let ui_dir = ui_dist_path();
@@ -256,6 +251,22 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
     #[cfg(feature = "local-inference")]
     {
         protected = protected.merge(local_inference::routes(state.clone()));
+    }
+
+    // ── Debug: env-gated panic-injection endpoint (durability #560 dogfood) ──
+    // Mounts ONLY when PERMAGENT_DEBUG_PANIC_ENDPOINT=1, and sits on `protected`
+    // (behind require_bearer_token + require_verified_peer + require_allowed_origin)
+    // so an unauthenticated local or tailnet caller cannot trigger a daemon panic
+    // even while the durability test flag is enabled.
+    // NOT gated on `debug_assertions`: the dogfood runs the RELEASE binary, which
+    // would compile that out — the exact build we must test. Logged loudly on
+    // mount so its presence is never silent.
+    if enable_debug_panic {
+        tracing::warn!(
+            target: "durability",
+            "[debug] panic-injection endpoint ENABLED via PERMAGENT_DEBUG_PANIC_ENDPOINT=1 — authenticated POST /debug/panic will panic the request handler"
+        );
+        protected = protected.route("/debug/panic", axum::routing::post(debug_panic_handler));
     }
 
     let collect_state = state.clone();

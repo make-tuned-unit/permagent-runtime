@@ -1,4 +1,5 @@
 mod commands;
+mod ipc_origin;
 mod services;
 mod types;
 
@@ -9,6 +10,11 @@ use tauri_plugin_window_state::StateFlags;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("ipc-origin-guard")
+                .on_navigation(ipc_origin::app_window_hook)
+                .build(),
+        )
         .plugin(tauri_plugin_shell::init())
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -32,7 +38,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_app_test_driver::init());
 
     builder
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(ipc_origin::guard(tauri::generate_handler![
             commands::agents::list_personas,
             commands::agents::create_persona,
             commands::agents::update_persona,
@@ -87,7 +93,7 @@ pub fn run() {
             commands::system::list_files_for_mentions,
             commands::system::read_image_attachment,
             commands::activity::emit_activity,
-        ])
+        ]))
         .setup(|_app| Ok(()))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
