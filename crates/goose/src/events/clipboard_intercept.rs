@@ -43,7 +43,10 @@ pub fn begin(session_id: &str) {
 /// An explicitly non-voice turn (`voice_origin::scope_non_voice`) never has its
 /// clipboard writes swallowed by a concurrent voice turn on the same session.
 pub fn capture(session_id: &str, intent: ClipboardIntent) -> bool {
-    if super::voice_origin::is_explicitly_non_voice() {
+    if super::voice_origin::is_explicitly_non_voice()
+        || super::voice_origin::current_voice_context(None)
+            .is_some_and(|ctx| ctx.session_id != session_id)
+    {
         return false;
     }
     if let Ok(mut reg) = REGISTRY.lock() {

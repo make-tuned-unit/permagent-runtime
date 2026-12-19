@@ -62,7 +62,10 @@ pub struct SubagentRunParams {
 }
 
 pub async fn run_subagent_task(params: SubagentRunParams) -> Result<String, anyhow::Error> {
-    crate::providers::inflight::background(run_subagent_task_inner(params)).await
+    crate::events::voice_origin::scope_non_voice(crate::providers::inflight::background(
+        run_subagent_task_inner(params),
+    ))
+    .await
 }
 
 async fn run_subagent_task_inner(params: SubagentRunParams) -> Result<String, anyhow::Error> {

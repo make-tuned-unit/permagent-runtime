@@ -263,6 +263,17 @@ impl GatewayHandler {
         message: &IncomingMessage,
         session_id: &str,
     ) -> anyhow::Result<()> {
+        crate::events::voice_origin::scope_non_voice(
+            self.relay_to_session_inner(message, session_id),
+        )
+        .await
+    }
+
+    async fn relay_to_session_inner(
+        &self,
+        message: &IncomingMessage,
+        session_id: &str,
+    ) -> anyhow::Result<()> {
         self.gateway
             .send_message(&message.user, OutgoingMessage::Typing)
             .await?;
@@ -289,7 +300,8 @@ impl GatewayHandler {
             || self
                 .agent_manager
                 .session_has_pending_confirmation(session_id)
-                .await;
+                .await
+            || crate::events::voice_origin::has_active_session_binding(session_id);
         if busy {
             tracing::info!(
                 session_id,

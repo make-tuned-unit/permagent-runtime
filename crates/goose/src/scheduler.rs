@@ -3995,37 +3995,41 @@ async fn execute_job_inner(
         retry_config: None,
     };
 
-    let stream = agent
-        .reply(user_message, session_config, Some(cancel_token))
-        .await?;
-
-    use futures::StreamExt;
-    let mut stream = std::pin::pin!(stream);
-
     let mut stream_error: Option<String> = None;
     let mut runtime_outcome: Option<AgentRuntimeOutcome> = None;
-    while let Some(message_result) = stream.next().await {
-        tokio::task::yield_now().await;
+    crate::events::voice_origin::scope_non_voice(async {
+        let stream = agent
+            .reply(user_message, session_config, Some(cancel_token))
+            .await?;
 
-        match message_result {
-            Ok(AgentEvent::Message(msg)) => {
-                conversation.push(msg);
-            }
-            Ok(AgentEvent::HistoryReplaced(updated)) => {
-                conversation = updated;
-            }
-            Ok(event) => {
-                if let Some(outcome) = runtime_outcome_of(&event) {
-                    runtime_outcome = Some(outcome);
+        use futures::StreamExt;
+        let mut stream = std::pin::pin!(stream);
+
+        while let Some(message_result) = stream.next().await {
+            tokio::task::yield_now().await;
+
+            match message_result {
+                Ok(AgentEvent::Message(msg)) => {
+                    conversation.push(msg);
+                }
+                Ok(AgentEvent::HistoryReplaced(updated)) => {
+                    conversation = updated;
+                }
+                Ok(event) => {
+                    if let Some(outcome) = runtime_outcome_of(&event) {
+                        runtime_outcome = Some(outcome);
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("Error in agent stream: {}", e);
+                    stream_error = Some(e.to_string());
+                    break;
                 }
             }
-            Err(e) => {
-                tracing::error!("Error in agent stream: {}", e);
-                stream_error = Some(e.to_string());
-                break;
-            }
         }
-    }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await?;
     let has_runtime_outcome = runtime_outcome.is_some();
     let had_stream_error = stream_error.is_some();
     // Reported at the SAME terminal point as a stream error (end of this fn),

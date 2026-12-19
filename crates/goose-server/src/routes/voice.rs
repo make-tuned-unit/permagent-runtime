@@ -2480,9 +2480,10 @@ fn voice_session_lock(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 /// Prewarms in flight, by session, so a reply that starts can cancel one rather
-/// than wait for it.
+/// than wait for it. Stored behind `Arc` so each guard removes only its own
+/// token entry by pointer identity.
 static VOICE_PREWARM_CANCELS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
+    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio_util::sync::CancellationToken>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// The longest a second reply waits for the session's voice lock before it is
@@ -2542,16 +2543,66 @@ fn try_enter_voice_prewarm(session_id: &str) -> Option<tokio::sync::OwnedMutexGu
 /// A pre-warm that takes longer than this is dropped.
 const PREWARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
-/// RAII guard removing a prewarm's cancellation token on every exit path
-/// (including timeout or panic) before the session's voice lock drops.
-struct PrewarmCancelGuard(String);
+/// RAII guard for a spawned prompt-cache prewarm.
+///
+/// Constructed BEFORE `tokio::spawn` so even an unpolled drop (runtime
+/// shutdown), timeout, or panic always:
+/// 1. removes only this prewarm's cancel token from `VOICE_PREWARM_CANCELS`,
+/// 2. clears `voice::prewarm`'s `in_flight` flag if `.finish(...)` did not run,
+/// 3. releases `_session_guard` LAST (Rust drops struct fields after `Drop::drop`),
+///    so no subsequent prewarm or reply can race cleanup.
+struct PrewarmCancelGuard {
+    session_id: String,
+    token: Arc<tokio_util::sync::CancellationToken>,
+    finished: bool,
+    _session_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl PrewarmCancelGuard {
+    fn new(
+        session_id: String,
+        token: Arc<tokio_util::sync::CancellationToken>,
+        session_guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Self {
+        Self {
+            session_id,
+            token,
+            finished: false,
+            _session_guard: Some(session_guard),
+        }
+    }
+
+    fn remove_cancel_token(&self) {
+        let mut map = VOICE_PREWARM_CANCELS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map
+            .get(&self.session_id)
+            .is_some_and(|cur| Arc::ptr_eq(cur, &self.token))
+        {
+            map.remove(&self.session_id);
+        }
+    }
+
+    fn finish(mut self, ok: bool, skipped: bool) {
+        self.remove_cancel_token();
+        self.finished = true;
+        crate::voice::prewarm::finish(&self.session_id, std::time::Instant::now(), ok, skipped);
+        self._session_guard.take();
+    }
+}
 
 impl Drop for PrewarmCancelGuard {
     fn drop(&mut self) {
-        VOICE_PREWARM_CANCELS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
+        self.remove_cancel_token();
+        if !self.finished {
+            crate::voice::prewarm::finish(
+                &self.session_id,
+                std::time::Instant::now(),
+                false,
+                false,
+            );
+        }
     }
 }
 
@@ -2593,17 +2644,18 @@ fn spawn_prompt_cache_prewarm(
     }
     let state = state.clone();
     let origin = origin.clone();
-    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancel = Arc::new(tokio_util::sync::CancellationToken::new());
     VOICE_PREWARM_CANCELS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(session_id.clone(), cancel.clone());
+        .insert(session_id.clone(), Arc::clone(&cancel));
+    let prewarm_guard =
+        PrewarmCancelGuard::new(session_id.clone(), Arc::clone(&cancel), session_guard);
     tokio::spawn(async move {
-        // Hold the session voice lock and cancel-map entry for the task's
-        // lifetime; per-request `scope_voice` never mutates shared agent
-        // provider or prompt state, so normal RAII drop cleans up even on panic.
-        let _session_guard = session_guard;
-        let _cancel_guard = PrewarmCancelGuard(session_id.clone());
+        // Hold the session voice lock, cancel-map entry, and prewarm `in_flight`
+        // state inside `prewarm_guard` from before spawn through completion, so
+        // an unpolled drop, timeout, or panic always cleans up before releasing
+        // the session lock.
         let started = std::time::Instant::now();
         // A reply that starts cancels the prewarm only up to the moment its
         // request is sent (`cancel` is checked there, and the hold released as
@@ -2618,11 +2670,9 @@ fn spawn_prompt_cache_prewarm(
             Ok(outcome) => outcome,
             Err(_) => Err(anyhow::anyhow!("prewarm timed out")),
         };
-        drop(_cancel_guard);
-        drop(_session_guard);
         let ok = matches!(outcome, Ok(PrewarmOutcome::Warmed(_)));
         let skipped = matches!(outcome, Ok(PrewarmOutcome::Skipped(_)));
-        crate::voice::prewarm::finish(&session_id, std::time::Instant::now(), ok, skipped);
+        prewarm_guard.finish(ok, skipped);
         match outcome {
             Ok(PrewarmOutcome::Warmed(usage)) => tracing::info!(
                 target: "permagentd::voice",
@@ -6102,9 +6152,6 @@ async fn stream_reply_with_tts_inner(
         }
     };
     ensure_voice_session_extensions(state, &agent, &sid).await;
-    // End any pending transient fallback on the chat, as a new reply would,
-    // before falling back to the session model when no voice route is set.
-    agent.end_transient_failover_now(&sid).await;
 
     // Voice turns may answer on a different model than chat — the whole point of
     // the knob. Unconfigured or unreachable falls through to the session model.
@@ -6114,6 +6161,19 @@ async fn stream_reply_with_tts_inner(
         None => (None, None),
     };
     ctx.telemetry.log_stage("routing", routing_started_at);
+    // Only end a pending transient failover on the shared session model when
+    // this voice turn actually falls back to it (no voice route active) and no
+    // non-voice turn is currently active on the same session.
+    if voice_provider.is_none() {
+        let non_voice_active = state.agent_manager.is_session_busy(&sid).await
+            || match state.get_event_bus(&sid).await {
+                Some(bus) => !bus.active_request_ids().await.is_empty(),
+                None => false,
+            };
+        if !non_voice_active {
+            agent.end_transient_failover_now(&sid).await;
+        }
+    }
     match voice_route {
         Some(route) => tracing::info!(
             target: "permagentd::voice",
@@ -6202,9 +6262,8 @@ async fn stream_reply_with_tts_inner(
         retry_config: None,
     };
 
-    let scoped_result: anyhow::Result<()> =
-        permagent::events::voice_origin::scope_voice(voice_turn_ctx, async {
-            let t_reply = std::time::Instant::now();
+    permagent::events::voice_origin::scope_voice(voice_turn_ctx, async {
+        let t_reply = std::time::Instant::now();
             ctx.telemetry.log_stage("provider_started", t_reply);
             // Voice proposes; a tap commits. A transcript is not the owner's own typed
             // instruction (any voice in earshot, or a recording, can produce one), so it
@@ -6895,9 +6954,8 @@ async fn stream_reply_with_tts_inner(
     }
 
     Ok(())
-        })
-        .await;
-    scoped_result
+    })
+    .await
 }
 
 /// Strip delivery tags, drop unspeakable junk, pick Kokoro speed.
@@ -8910,14 +8968,14 @@ mod tests {
     async fn a_reply_cancels_a_running_prewarm_instead_of_waiting_for_it() {
         let sid = "voice-cancel-test-session";
         let prewarm = try_enter_voice_prewarm(sid).expect("idle session lets a prewarm start");
-        let cancel = tokio_util::sync::CancellationToken::new();
+        let cancel = Arc::new(tokio_util::sync::CancellationToken::new());
         VOICE_PREWARM_CANCELS
             .lock()
             .unwrap()
-            .insert(sid.to_string(), cancel.clone());
+            .insert(sid.to_string(), Arc::clone(&cancel));
         // The prewarm task: holds the lock until it sees the cancel.
         let task = tokio::spawn({
-            let cancel = cancel.clone();
+            let cancel = Arc::clone(&cancel);
             async move {
                 cancel.cancelled().await;
                 drop(prewarm);
@@ -8930,6 +8988,46 @@ mod tests {
         assert!(cancel.is_cancelled());
         task.await.unwrap();
         VOICE_PREWARM_CANCELS.lock().unwrap().remove(sid);
+    }
+
+    /// Dropping `PrewarmCancelGuard` without `.finish()` (panic, abort, or
+    /// unpolled task drop) removes only its own cancel token, clears
+    /// `voice::prewarm`'s `in_flight` flag, and releases the session lock.
+    #[tokio::test]
+    async fn prewarm_cancel_guard_cleans_in_flight_and_own_token_on_drop() {
+        let sid = "voice-prewarm-guard-drop-test";
+        let now = std::time::Instant::now();
+        assert_eq!(
+            crate::voice::prewarm::try_begin(sid, now, false),
+            crate::voice::prewarm::Decision::Run
+        );
+        let session_guard = try_enter_voice_prewarm(sid).expect("idle lock");
+        let token = Arc::new(tokio_util::sync::CancellationToken::new());
+        VOICE_PREWARM_CANCELS
+            .lock()
+            .unwrap()
+            .insert(sid.to_string(), Arc::clone(&token));
+        let guard = PrewarmCancelGuard::new(sid.to_string(), Arc::clone(&token), session_guard);
+
+        // While guard is alive, session lock and prewarm in_flight are both held.
+        assert!(try_enter_voice_prewarm(sid).is_none());
+        assert_eq!(
+            crate::voice::prewarm::try_begin(sid, now, false),
+            crate::voice::prewarm::Decision::SkipInFlight
+        );
+
+        // Simulate panic / unpolled drop (no `.finish()` call).
+        drop(guard);
+
+        assert!(!VOICE_PREWARM_CANCELS.lock().unwrap().contains_key(sid));
+        assert!(try_enter_voice_prewarm(sid).is_some());
+        // After failed drop cleanup, `in_flight` is cleared so a later prewarm
+        // can run again (never stuck in `SkipInFlight`).
+        assert_eq!(
+            crate::voice::prewarm::try_begin(sid, now, false),
+            crate::voice::prewarm::Decision::Run
+        );
+        crate::voice::prewarm::finish(sid, now, false, false);
     }
 
     #[tokio::test]
@@ -11000,7 +11098,7 @@ mod wiring_tests {
             )),
             1
         );
-        assert_eq!(count(concat!("PrewarmCancel", "Guard(")), 2); // def + spawn
+        assert_eq!(count(concat!("PrewarmCancel", "Guard::new(")), 1); // constructed before spawn
     }
 
     #[test]

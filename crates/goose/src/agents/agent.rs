@@ -7822,10 +7822,12 @@ impl Agent {
 
         // An explicit switch (the user, the chat route, a permanent-failure
         // fallback, the overflow arm's switch back) supersedes any time-boxed
-        // transient fallback: there is nothing left to go back from.
-        *self.transient_failover.lock().await = None;
+        // transient fallback: there is nothing left to go back from. Hold
+        // `provider` -> `transient_failover` in the documented lock order so a
+        // concurrent `fail_over_before_commit` cannot interleave between them.
         let mut current_provider = self.provider.lock().await;
         *current_provider = Some(provider);
+        *self.transient_failover.lock().await = None;
 
         self.config
             .session_manager

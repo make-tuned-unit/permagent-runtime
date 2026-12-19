@@ -3391,7 +3391,7 @@ mod tests {
     async fn scope_non_voice_isolates_typed_turn_from_active_voice_binding() {
         let sid = "sess-scope-isolation-1";
         let origin = VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone"));
-        begin(sid, origin.clone());
+        begin(sid, origin);
 
         // Outside any request scope (e.g. out-of-task confirm route), REGISTRY still applies.
         assert!(is_voice_turn(sid));
