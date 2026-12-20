@@ -305,6 +305,53 @@ async fn import_project_source(
     }))
 }
 
+/// Review a configured report without importing it, altering delivery checkpoints,
+/// or issuing work. Bind approval to the report, source, root and project policy.
+pub(crate) async fn review_report(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+) -> Result<Option<(PathBuf, String, Vec<strix::Finding>)>, String> {
+    let Some(source) = get_source(pool, &project.id).await? else {
+        return Ok(None);
+    };
+    let root = Path::new(
+        project
+            .root_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .ok_or("no local project root")?,
+    )
+    .canonicalize()
+    .map_err(|_| "root unavailable")?;
+    if root != Path::new(&source.canonical_root) {
+        return Err("project root changed".into());
+    }
+    let path = report_path(&root, &source.relative_path)?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| "report unavailable")?;
+    if !meta.is_file() || meta.len() > MAX_REPORT_BYTES {
+        return Err("invalid report".into());
+    }
+    let bytes = read_bounded_report(&path).await?;
+    let findings =
+        strix::parse_passive_sarif(std::str::from_utf8(&bytes).map_err(|_| "invalid report")?)?;
+    validate_manifests(&root, &findings)?;
+    let binding = serde_json::json!([
+        project.id,
+        project.name,
+        source.canonical_root,
+        source.relative_path,
+        policy_hash(&project.metadata_json),
+        sha256(&bytes)
+    ]);
+    Ok(Some((
+        root,
+        sha256(binding.to_string().as_bytes()),
+        findings,
+    )))
+}
+
 pub async fn read_bounded_report(path: &Path) -> Result<Vec<u8>, String> {
     use tokio::io::AsyncReadExt;
     let file = tokio::fs::File::open(path)

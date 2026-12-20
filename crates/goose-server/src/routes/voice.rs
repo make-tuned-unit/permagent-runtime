@@ -60,6 +60,12 @@
 //! is below threshold, the hub sends `idle` and skips STT — same as empty
 //! speech. Score is logged; audio is not.
 
+mod briefs;
+mod guard_brief;
+
+pub(crate) use briefs::resolve_audit;
+pub(crate) use guard_brief::resolve_fixes;
+
 use crate::routes::errors::ErrorResponse;
 use crate::state::{build_kokoro_tts, AppState, SharedSpeakerVerifier, SharedTts};
 use crate::voice::provider::{
@@ -479,6 +485,9 @@ const KOKORO_DOWNLOAD_ID: &str = "kokoro-voice";
 /// unlike the public `/voice` WS which does its own query-param auth.
 pub fn http_routes(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/api/voice/briefs", get(briefs::list))
+        .route("/api/voice/briefs/{id}/approve", post(briefs::approve))
+        .route("/api/voice/briefs/{id}/dismiss", post(briefs::dismiss))
         .route("/voice/models", get(voice_models_status))
         .route(
             "/voice/models/download",
@@ -1387,7 +1396,7 @@ async fn voice_ws_handler(
                 origin,
             } = admission;
             return Ok(ws.on_upgrade(move |socket| {
-                handle_voice_socket(socket, state, Some(session_id), origin, Some(gate))
+                handle_voice_socket(socket, state, Some(session_id), origin, Some(gate), None)
             }));
         }
     }
@@ -1400,8 +1409,11 @@ async fn voice_ws_handler(
         query.token.as_deref(),
     )?;
     let origin = voice_origin_from_query(&state, &query, &principal, local_direct);
+    let phone = briefs::paired_phone(&principal, query.client.as_deref());
     let session_id = query.session_id;
-    Ok(ws.on_upgrade(move |socket| handle_voice_socket(socket, state, session_id, origin, None)))
+    Ok(ws.on_upgrade(move |socket| {
+        handle_voice_socket(socket, state, session_id, origin, None, phone)
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3348,6 +3360,7 @@ async fn handle_voice_socket(
     // `Some` only for a `voice_only` (standalone watch) socket: limits,
     // revocation checks and the turn-duration clamp. `None` = unchanged.
     watch_gate: Option<crate::voice_gateway::VoiceSocketGate>,
+    paired_phone: Option<String>,
 ) {
     let socket_epoch = next_voice_socket_epoch();
     // Snapshot the hot-swappable TTS slot once for this session.
@@ -4548,6 +4561,35 @@ async fn handle_voice_socket(
                         // of a budget remainder (D3: the remainder is text
                         // only). The transcript goes straight to the agent;
                         // an STT mishear is never treated as a word to teach.
+
+                        // A mobile transcript may propose work for the owner to
+                        // inspect in Home. An authenticated phone can propose a
+                        // named, read-only audit in Decisions. A standalone
+                        // watch never gets project reads or action authority.
+                        if briefs::complete_capture(capture_was_cut, stop.end_reason, &cancelled) {
+                            if !briefs::credential_current(
+                                &state,
+                                watch_gate.as_ref(),
+                                paired_phone.as_deref(),
+                            ) {
+                                socket_close_reason = "credential_revoked";
+                                break 'voice_loop;
+                            }
+                            if let Some(spoken) =
+                                briefs::stage(&state, &origin, &transcript, paired_phone.as_deref())
+                                    .await
+                            {
+                                speak_canned_reply(
+                                    &state,
+                                    tts.clone(),
+                                    &mut socket,
+                                    spoken,
+                                    cancelled.clone(),
+                                )
+                                .await;
+                                continue;
+                            }
+                        }
 
                         // Spoken yes/no while a decision is waiting: STAGE it
                         // instead of sending the transcript to the agent (which

@@ -358,7 +358,34 @@ async fn answer_decision_handler(
         AuthPrincipal::Master => "master",
         AuthPrincipal::Device(id) => id,
     };
-    let outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
+    let mut outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
+    // Only an authenticated app tap may release a staged mobile action.
+    // The ordinary decision spine has just committed the person's answer.
+    // Never interpret a proposal from the model as an executable payload.
+    let d = &outcome.decision;
+    if d.kind == "risk_gate"
+        && d.status == "answered"
+        && d.acted_by.as_deref() == Some(decisions::ACTOR_JESSE)
+        && outcome.effect_error.is_none()
+        && outcome.refused != Some(true)
+    {
+        let result = match d.payload["action_class"].as_str() {
+            Some("voice_project_audit") => {
+                Some(crate::routes::voice::resolve_audit(&state, d).await)
+            }
+            Some("voice_guard_fixes") => Some(crate::routes::voice::resolve_fixes(&state, d).await),
+            _ => None,
+        };
+        match result {
+            Some(Ok(receipt)) => outcome.effect = Some(receipt),
+            Some(Err(message)) => {
+                let pool = pool_of(&state).await?;
+                record_effect_failure(&pool, d, &message).await;
+                outcome.effect_error = Some(message);
+            }
+            None => {}
+        }
+    }
     // Option A: a started (or already running) independent review is
     // accepted work, not an answer; the decision is still open.
     let status = if outcome.refused == Some(true) {
