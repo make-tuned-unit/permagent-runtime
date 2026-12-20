@@ -555,7 +555,6 @@ impl GcpAuth {
 mod tests {
     use super::*;
     use mockall::predicate::eq;
-    use tokio::time::sleep;
     use wiremock::matchers::{header, method, path};
     // Only import what we need
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -702,11 +701,32 @@ iXVBc2YmAuU8hiOFUPxtyQfNzG5fQ0rhJSewdtyWxIadJSLj6fsK+AEsNQ==
         assert_eq!(token2.token_value, "cached_token");
     }
 
+    // Use the production exchange path with loopback responses. The assertions
+    // distinguish an OAuth rejection from a transport error.
+    async fn token_server(response: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn exchange_client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
     #[tokio::test]
     async fn test_token_expiration() {
+        let server =
+            token_server(ResponseTemplate::new(400).set_body_string("invalid_scope")).await;
+        let mut credentials = mock_service_account();
+        credentials.token_uri = format!("{}/token", server.uri());
         let auth = GcpAuth {
-            credentials: AdcCredentials::ServiceAccount(mock_service_account()),
-            client: reqwest::Client::new(),
+            credentials: AdcCredentials::ServiceAccount(credentials),
+            client: exchange_client(),
             cached_token: Arc::new(RwLock::new(Some(CachedToken {
                 token: AuthToken {
                     token_type: "Bearer".to_string(),
@@ -716,9 +736,10 @@ iXVBc2YmAuU8hiOFUPxtyQfNzG5fQ0rhJSewdtyWxIadJSLj6fsK+AEsNQ==
             }))),
         };
 
-        // Should fail as token is expired and real credentials aren't available
-        let result = auth.get_token().await;
-        assert!(result.is_err());
+        assert!(matches!(
+            auth.get_token().await,
+            Err(AuthError::TokenExchange(message)) if message.contains("400") && message.contains("invalid_scope")
+        ));
     }
 
     #[tokio::test]
@@ -773,72 +794,62 @@ iXVBc2YmAuU8hiOFUPxtyQfNzG5fQ0rhJSewdtyWxIadJSLj6fsK+AEsNQ==
 
     #[tokio::test]
     async fn test_token_refresh_race_condition() {
+        let server = token_server(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "refreshed", "expires_in": 3600, "token_type": "Bearer"
+        })))
+        .await;
+        let mut credentials = mock_service_account();
+        credentials.token_uri = format!("{}/token", server.uri());
         let auth = Arc::new(GcpAuth {
-            credentials: AdcCredentials::ServiceAccount(mock_service_account()),
-            client: reqwest::Client::new(),
+            credentials: AdcCredentials::ServiceAccount(credentials),
+            client: exchange_client(),
             cached_token: Arc::new(RwLock::new(Some(CachedToken {
                 token: AuthToken {
                     token_type: "Bearer".to_string(),
                     token_value: "about_to_expire".to_string(),
                 },
-                expires_at: Instant::now() + Duration::from_millis(100),
+                expires_at: Instant::now() + Duration::from_secs(3600),
             }))),
         });
 
-        let mut handles = vec![];
-
-        for i in 0..5 {
-            let auth_clone = Arc::clone(&auth);
+        assert_eq!(
+            auth.get_token().await.unwrap().token_value,
+            "about_to_expire"
+        );
+        auth.cached_token.write().await.as_mut().unwrap().expires_at = Instant::now();
+        let barrier = Arc::new(tokio::sync::Barrier::new(5));
+        let mut handles = Vec::new();
+        for _ in 0..5 {
+            let auth = Arc::clone(&auth);
+            let barrier = Arc::clone(&barrier);
             handles.push(tokio::spawn(async move {
-                sleep(Duration::from_millis(i * 50)).await;
-                let result = auth_clone.get_token().await;
-                match result {
-                    Ok(token) => {
-                        // Should be the cached token since we can't actually exchange tokens in tests
-                        assert_eq!(
-                            token.token_value, "about_to_expire",
-                            "Expected cached token, got: {}",
-                            token.token_value
-                        );
-                    }
-                    Err(e) => {
-                        match e {
-                            AuthError::TokenExchange(err) => {
-                                // This is expected - we can't actually exchange tokens in tests
-                                assert!(
-                                    err.contains("invalid_scope") || err.contains("400"),
-                                    "Unexpected error message: {}",
-                                    err
-                                );
-                            }
-                            other => panic!("Unexpected error type: {:?}", other),
-                        }
-                    }
-                }
+                barrier.wait().await;
+                auth.get_token().await.unwrap()
             }));
         }
-
-        // Wait for all handles
         for handle in handles {
-            handle.await.unwrap();
+            assert_eq!(handle.await.unwrap().token_value, "refreshed");
         }
+        assert_eq!(auth.get_token().await.unwrap().token_value, "refreshed");
+        server.verify().await;
     }
 
     #[tokio::test]
     async fn test_authorized_user_token() {
+        let server =
+            token_server(ResponseTemplate::new(400).set_body_string("invalid_grant")).await;
+        let mut credentials = mock_authorized_user();
+        credentials.token_uri = format!("{}/token", server.uri());
         let auth = GcpAuth {
-            credentials: AdcCredentials::AuthorizedUser(mock_authorized_user()),
-            client: reqwest::Client::new(),
+            credentials: AdcCredentials::AuthorizedUser(credentials),
+            client: exchange_client(),
             cached_token: Arc::new(RwLock::new(None)),
         };
 
-        // This should fail since we can't actually make the token exchange request
-        let result = auth.get_token().await;
-        assert!(result.is_err());
-        match result {
-            Err(AuthError::TokenExchange(_)) => (),
-            _ => panic!("Expected TokenExchangeError"),
-        }
+        assert!(matches!(
+            auth.get_token().await,
+            Err(AuthError::TokenExchange(message)) if message.contains("400") && message.contains("invalid_grant")
+        ));
     }
 
     #[tokio::test]

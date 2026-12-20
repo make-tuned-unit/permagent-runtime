@@ -1241,6 +1241,10 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn child_process_env_activates_the_worktree_environment_only_in_goal_worktrees() {
+        // Activation and the child process must resolve the same state root.
+        // Serialize with tests that temporarily redirect PERMAGENT_PATH_ROOT
+        // without changing it for unrelated readers.
+        let _env = env_lock::lock_env(std::iter::empty::<(&str, Option<&str>)>());
         let layout = worktree_env::EnvLayout::from_state_root();
         let run_id = format!("k2-env-{}", std::process::id());
         let venv_bin = layout.venv_dir(&run_id).join("bin");
@@ -1314,6 +1318,10 @@ mod tests {
     #[cfg(not(windows))]
     #[tokio::test]
     async fn shell_in_a_goal_worktree_runs_with_the_activated_environment() {
+        // Activation and the child process must resolve the same state root.
+        // Serialize with tests that temporarily redirect PERMAGENT_PATH_ROOT
+        // without changing it for unrelated readers.
+        let _env = env_lock::lock_env(std::iter::empty::<(&str, Option<&str>)>());
         let parent = tempfile::tempdir().unwrap();
         let run_id = format!("k2-shell-{}", std::process::id());
         let worktree = parent
