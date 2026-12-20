@@ -301,7 +301,7 @@ fn build_voice_turn_context(
         permagent::events::voice_origin::VoiceTurnContext::for_agent(
             session_id,
             origin.clone(),
-            agent.instance_id(),
+            agent.extension_manager.get_provider(),
             provider,
             vec![
                 (

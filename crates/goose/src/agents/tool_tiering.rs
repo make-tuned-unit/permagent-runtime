@@ -1510,7 +1510,13 @@ mod tests {
         let sid = "sess-tiering-voice-isolation";
         set_active(sid, true);
         let origin = VoiceOrigin::resolve(Some("desktop_voice"), None);
-        let ctx = Arc::new(VoiceTurnContext::for_agent(sid, origin, 1, None, vec![]));
+        let ctx = Arc::new(VoiceTurnContext::for_agent(
+            sid,
+            origin,
+            &Default::default(),
+            None,
+            vec![],
+        ));
 
         scope_voice(ctx, async {
             assert!(!is_active(sid));

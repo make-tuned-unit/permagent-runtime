@@ -13,6 +13,8 @@
 //! Text-chat turns never call [`begin`], so [`current`] is `None` and desktop
 //! tools behave as before.
 
+use crate::agents::types::SharedProvider;
+use crate::providers::base::Provider;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -176,15 +178,14 @@ impl VoiceOrigin {
 pub struct VoiceTurnContext {
     pub session_id: String,
     pub origin: VoiceOrigin,
-    /// Instance id of the `Agent` this voice request targets (`Agent::instance_id`),
-    /// so a voice turn touching a different `Agent` (e.g. a helper) does not leak
-    /// its voice provider or prompt extras onto that other agent.
-    pub agent_instance_id: Option<u64>,
+    /// Identity of the owning agent, shared with its inspectors and extensions.
+    /// Compare the slot itself, since two agents may use the same model.
+    agent_provider: SharedProvider,
     /// Per-request provider slot. Initialized to the configured voice provider
     /// (or `None` when no voice route is configured, falling back to the agent's
     /// session provider). Mid-turn failovers during a voice turn update ONLY this
     /// slot, never the shared `Agent::provider` or SQLite.
-    pub provider: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::providers::base::Provider>>>>,
+    pub provider: SharedProvider,
     /// Per-request prompt extras (e.g. `voice_reply_style`, `voice_origin`) that
     /// ride ONLY this voice request's `SystemPromptBuilder`.
     pub prompt_extras: Vec<(String, String)>,
@@ -194,22 +195,21 @@ impl VoiceTurnContext {
     pub fn for_agent(
         session_id: impl Into<String>,
         origin: VoiceOrigin,
-        agent_instance_id: u64,
+        agent_provider: &SharedProvider,
         provider: Option<Arc<dyn crate::providers::base::Provider>>,
         prompt_extras: Vec<(String, String)>,
     ) -> Self {
         Self {
             session_id: session_id.into(),
             origin,
-            agent_instance_id: Some(agent_instance_id),
+            agent_provider: Arc::clone(agent_provider),
             provider: Arc::new(tokio::sync::Mutex::new(provider)),
             prompt_extras,
         }
     }
 
-    pub fn matches_agent(&self, agent_instance_id: u64) -> bool {
-        self.agent_instance_id
-            .is_none_or(|id| id == agent_instance_id)
+    pub(crate) fn matches_agent(&self, agent_provider: &SharedProvider) -> bool {
+        Arc::ptr_eq(&self.agent_provider, agent_provider)
     }
 }
 
@@ -251,6 +251,27 @@ pub fn current_voice_context(session_id: Option<&str>) -> Option<Arc<VoiceTurnCo
         })
         .ok()
         .flatten()
+}
+
+/// Resolve the current turn's model for exactly this agent and session.
+/// Clone the handle before inspection so no provider lock spans an LLM call.
+pub(crate) async fn voice_provider_override(
+    owner: &SharedProvider,
+    session: Option<&str>,
+) -> Option<Arc<dyn Provider>> {
+    let ctx = current_voice_context(session).filter(|ctx| ctx.matches_agent(owner))?;
+    let provider = ctx.provider.lock().await.clone();
+    provider
+}
+
+pub(crate) async fn request_provider(
+    owner: &SharedProvider,
+    session: Option<&str>,
+) -> Option<Arc<dyn Provider>> {
+    match voice_provider_override(owner, session).await {
+        Some(provider) => Some(provider),
+        None => owner.lock().await.clone(),
+    }
 }
 
 /// True when the current task is explicitly running inside [`scope_non_voice`].
@@ -3420,10 +3441,11 @@ mod tests {
         let voice_sid = "sess-scope-voice-only-a";
         let other_sid = "sess-scope-voice-only-b";
         let origin = VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities();
+        let owner = SharedProvider::default();
         let ctx = Arc::new(VoiceTurnContext::for_agent(
             voice_sid,
             origin.clone(),
-            42,
+            &owner,
             None,
             vec![("voice_reply_style".to_string(), "speak briefly".to_string())],
         ));
@@ -3435,8 +3457,8 @@ mod tests {
             assert!(!is_voice_turn(other_sid));
             assert!(!has_active_session_binding(voice_sid));
             let active = current_voice_context(Some(voice_sid)).expect("voice ctx");
-            assert!(active.matches_agent(42));
-            assert!(!active.matches_agent(99));
+            assert!(active.matches_agent(&owner));
+            assert!(!active.matches_agent(&SharedProvider::default()));
             assert!(current_voice_context(Some(other_sid)).is_none());
         })
         .await;
@@ -3452,7 +3474,13 @@ mod tests {
         begin(sid, desktop.clone());
         begin(sid, watch);
 
-        let ctx = Arc::new(VoiceTurnContext::for_agent(sid, desktop, 7, None, vec![]));
+        let ctx = Arc::new(VoiceTurnContext::for_agent(
+            sid,
+            desktop,
+            &SharedProvider::default(),
+            None,
+            vec![],
+        ));
         scope_voice(ctx, async {
             assert!(is_voice_turn(sid));
             assert!(is_voice_only(sid));

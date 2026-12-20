@@ -1481,7 +1481,7 @@ impl Agent {
         // mutate shared `PromptManager` state visible to a concurrent typed turn.
         let voice_request_ctx =
             crate::events::voice_origin::current_voice_context(Some(session_id))
-                .filter(|ctx| ctx.matches_agent(self.instance_id()));
+                .filter(|ctx| ctx.matches_agent(&self.provider));
         let mut request_extras: Vec<(String, String)> = Vec::new();
         if let Some(ctx) = voice_request_ctx {
             request_extras.extend(ctx.prompt_extras.clone());

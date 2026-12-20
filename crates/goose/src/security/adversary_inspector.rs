@@ -330,16 +330,10 @@ impl AdversaryInspector {
         recent_messages: &[String],
         rules: &str,
     ) -> Result<(InspectionAction, String)> {
-        let provider_guard = self.provider.lock().await;
-        let provider = match provider_guard.clone() {
-            Some(p) => p,
-            None => {
-                return Err(anyhow::anyhow!(
-                    "No provider available for adversary review"
-                ))
-            }
-        };
-        drop(provider_guard);
+        let provider =
+            crate::events::voice_origin::request_provider(&self.provider, Some(session_id))
+                .await
+                .ok_or_else(|| anyhow::anyhow!("No provider available for adversary review"))?;
 
         let history_section = if !recent_messages.is_empty() {
             let mut s = String::from("Recent user messages (oldest first):\n");
