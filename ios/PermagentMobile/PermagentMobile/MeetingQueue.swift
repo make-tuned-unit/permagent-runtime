@@ -252,11 +252,180 @@ struct CapturedSegment: Codable, Identifiable, Equatable {
     var holdsAudio: Bool { state != .sent }
 }
 
+/// Bind a manual CRM selection to the exact project and paired Mac presented
+/// when the owner tapped Record. No token, transcript inference or name lookup.
+struct MeetingDestination: Codable, Equatable {
+    struct Attendee: Codable, Equatable {
+        let entityUuid: String
+        let displayName: String
+        let source: String
+
+        init(entityUuid: String, displayName: String) {
+            self.entityUuid = entityUuid
+            self.displayName = displayName
+            self.source = "manual"
+        }
+
+        var isValid: Bool {
+            source == "manual" && UUID(uuidString: entityUuid)?.uuidString.lowercased() == entityUuid
+                && !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && displayName.rangeOfCharacter(from: .controlCharacters) == nil
+        }
+    }
+
+    let projectId: String
+    let pairingKey: String
+    let attendee: Attendee?
+
+    // A paired phone can learn the Mac's install ID after recording started.
+    // Its original daemon-minted device ID remains valid for that migration.
+    func matches(key: String, deviceId: String?) -> Bool {
+        guard !pairingKey.isEmpty else { return false }
+        if pairingKey == key { return true }
+        guard let deviceId, !deviceId.isEmpty, key.hasPrefix("hub:") else { return false }
+        return pairingKey == "dev:\(deviceId)"
+    }
+
+    static func validProject(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 128 && id.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+}
+
+/// The request is derived from the persisted recording. A dropped HTTP reply
+/// must not create another transcript, another CRM entry or another set of cards.
+struct MeetingFiling: Encodable {
+    struct Metadata: Encodable {
+        let startedAt: String
+        let endedAt: String?
+        let sides = "mic"
+        let attendees: [MeetingDestination.Attendee]?
+    }
+
+    let title: String
+    let body: String
+    let kind = "meeting"
+    let recordingId: String
+    let meeting: Metadata
+
+    init?(_ recording: CapturedRecording) {
+        guard recording.kind == .meeting, recording.isReadyToFile, let project = recording.projectId,
+              MeetingDestination.validProject(project),
+              recording.destination.map({ $0.projectId == project && !$0.pairingKey.isEmpty }) ?? true,
+              recording.destination?.attendee?.isValid != false else { return nil }
+        recordingId = recording.id.uuidString.lowercased()
+        title = CaptureText.meetingTitle(startedAt: recording.startedAt)
+        // Keep spoken text in the transcript field even when it contains the
+        // desktop recorder's headings. No part of the audio is a typed note.
+        let transcript = recording.transcript
+        body = transcript.contains("## Your notes") ? "## Your notes\n\n## Transcript\n\n" + transcript : transcript
+        let iso = ISO8601DateFormatter()
+        meeting = Metadata(
+            startedAt: iso.string(from: recording.startedAt),
+            endedAt: recording.endedAt.flatMap { $0 >= recording.startedAt ? iso.string(from: $0) : nil },
+            attendees: recording.destination?.attendee.map { [$0] }
+        )
+    }
+}
+
+/// A receipt is usable only for the exact note and recording that requested it.
+struct MeetingReceipt: Decodable, Equatable {
+    let recordingId: String
+    let projectId: String
+    let noteId: String
+    let status: String
+    let cardIds: [String]
+    let idempotentRecording: Bool
+    let truncated: Bool
+
+    func matches(recording: UUID, project: String, note: String) -> Bool {
+        idempotentRecording && recordingId == recording.uuidString.lowercased()
+            && projectId == project && !note.isEmpty && noteId == note
+    }
+
+    var statusLine: String {
+        switch status {
+        case "pending": return "Write-up queued on your Mac."
+        case "running": return "Preparing notes and follow-ups."
+        case "completed":
+            let count = Set(cardIds.filter { !$0.isEmpty }).count
+            let cards = count == 0 ? "No board cards reported." : "\(count) proposed follow-up\(count == 1 ? "" : "s") on the board."
+            return cards + (truncated ? " Check the shortened write-up on your Mac." : "")
+        case "failed": return "Write-up failed. Open the meeting on your Mac to retry."
+        case "skipped": return "Write-up skipped. Review the transcript on your Mac."
+        default: return "Write-up status unavailable."
+        }
+    }
+}
+
+/// A read-only view of one completed write-up. The meeting endpoint also
+/// returns historical proposals. Only the cards on the matching receipt
+/// belong here, and drafts never become actions or durable queue entries.
+struct MeetingReview {
+    struct FollowUp: Identifiable {
+        let id: String
+        let title: String
+        let closed: Bool
+        let draft: String?
+    }
+
+    let cards: [FollowUp]
+    let contactConfirmed: Bool
+
+    init?(data: Data, receipt: MeetingReceipt, attendee: MeetingDestination.Attendee?) throws {
+        struct Person: Decodable { let personMeetingId: String; let entityUuid: String }
+        struct Card: Decodable {
+            let id: String
+            let title: String
+            let status: String
+            let archived: Bool
+            let superseded: Bool
+            let draft: String?
+        }
+        struct Detail: Decodable {
+            let id: String
+            let projectId: String
+            let noteId: String
+            let receipt: MeetingReceipt?
+            let people: [Person]
+            let cards: [Card]
+        }
+
+        let detail = try JSONDecoder().decode(Detail.self, from: data)
+        guard receipt.status == "completed", receipt.idempotentRecording,
+              detail.id == receipt.recordingId, detail.projectId == receipt.projectId,
+              detail.noteId == receipt.noteId, let latest = detail.receipt,
+              latest.status == "completed", latest.idempotentRecording,
+              latest.recordingId == detail.id, latest.projectId == detail.projectId,
+              latest.noteId == detail.noteId, Set(latest.cardIds) == Set(receipt.cardIds) else { return nil }
+
+        contactConfirmed = detail.people.contains {
+            $0.entityUuid == attendee?.entityUuid && !$0.personMeetingId.isEmpty
+        }
+        let rows = Dictionary(grouping: detail.cards, by: \.id)
+        var seen = Set<String>()
+        // Match the server's MAX_MEETING_TODOS limit. Never pick between
+        // two conflicting rows with the same ID or infer an unknown status.
+        cards = latest.cardIds.prefix(20).compactMap { id in
+            guard !id.isEmpty, seen.insert(id).inserted,
+                  let matches = rows[id], matches.count == 1, let row = matches.first,
+                  !row.archived, !row.superseded, row.status == "open" || row.status == "done",
+                  !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let draft = row.draft?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return FollowUp(id: id, title: row.title, closed: row.status == "done",
+                draft: row.status == "open" && draft?.isEmpty == false ? draft : nil)
+        }
+    }
+}
+
 /// One recording: the audio, where it is going, and how far it has got.
 struct CapturedRecording: Codable, Identifiable, Equatable {
     let id: UUID
     let kind: RecordingKind
     let startedAt: Date
+    var endedAt: Date?
+    var destination: MeetingDestination?
     /// Chosen BEFORE recording for meetings, so a recording that survives a
     /// crash already knows where it belongs. A quick note may have none yet.
     var projectId: String?
@@ -577,12 +746,14 @@ final class RecordingStore: ObservableObject {
         kind: RecordingKind,
         startedAt: Date = Date(),
         projectId: String? = nil,
-        projectName: String? = nil
+        projectName: String? = nil,
+        destination: MeetingDestination? = nil
     ) -> CapturedRecording {
-        let rec = CapturedRecording(
+        var rec = CapturedRecording(
             kind: kind, startedAt: startedAt,
             projectId: projectId, projectName: projectName
         )
+        if kind == .meeting { rec.destination = destination }
         try? Self.makeDirectory(directory(for: rec.id))
         recordings.append(rec)
         persist()
@@ -619,6 +790,9 @@ final class RecordingStore: ObservableObject {
 
     func setTarget(_ recordingId: UUID, projectId: String, projectName: String) {
         mutate(recordingId) {
+            if $0.projectId != projectId, let original = $0.destination {
+                $0.destination = MeetingDestination(projectId: projectId, pairingKey: original.pairingKey, attendee: nil)
+            }
             $0.projectId = projectId
             $0.projectName = projectName
         }
@@ -626,7 +800,10 @@ final class RecordingStore: ObservableObject {
 
     /// The recording is over; no more segments are coming.
     func close(_ recordingId: UUID) {
-        mutate(recordingId) { $0.isClosed = true }
+        mutate(recordingId) {
+            if !$0.isClosed { $0.endedAt = Date() }
+            $0.isClosed = true
+        }
     }
 
     func markUploading(_ recordingId: UUID, segment segmentId: UUID) {

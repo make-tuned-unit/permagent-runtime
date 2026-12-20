@@ -949,6 +949,7 @@ export interface MeetingAttendee {
  *  ones are kept but flagged. */
 export interface MeetingCard {
   id: string;
+  draft?: string | null;
   title: string;
   columnName?: string | null;
   status?: 'open' | 'done' | string;

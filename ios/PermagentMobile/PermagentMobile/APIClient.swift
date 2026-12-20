@@ -76,6 +76,34 @@ actor APIClient {
         try await request(path, method: "POST", body: body)
     }
 
+    /// Approval always uses the pairing and the exact fields shown in the
+    /// review sheet. Don't follow redirects or re-use a cached preview.
+    func openDecisions() async throws -> [OpenDecision] {
+        struct List: Decodable { let items: [OpenDecision] }
+        guard let config = currentConfig() else { throw APIError.notPaired }
+        var req = OpenDecision.listRequest(baseURL: config.baseURL)
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: req, delegate: PrivateEndpointRedirects.refuse)
+        try Self.check(response)
+        guard currentConfig() == config else { throw APIError.notPaired }
+        return try JSONDecoder().decode(List.self, from: data).items
+    }
+
+    func answerDecision(_ preview: OpenDecision, choice: MobileDecisionChoice) async throws -> MobileDecisionResult {
+        guard let config = currentConfig() else { throw APIError.notPaired }
+        let fresh = try await openDecisions()
+        guard currentConfig() == config,
+              var req = try preview.request(for: choice, matching: fresh, baseURL: config.baseURL)
+        else { return .failed("The decision changed or expired. Review the latest request.") }
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        try Task.checkCancellation()
+        let (data, response) = try await URLSession.shared.data(for: req, delegate: PrivateEndpointRedirects.refuse)
+        try Self.check(response)
+        guard currentConfig() == config else { throw APIError.notPaired }
+        return try JSONDecoder().decode(MobileDecisionReceipt.self, from: data)
+            .result(for: preview.id, choice: choice, status: (response as? HTTPURLResponse)?.statusCode)
+    }
+
     /// Fire-and-refresh command POST for endpoints that answer 204/No Content or
     /// a body we don't need (schedule run_now / pause / unpause / kill). Sends no
     /// request body and discards the response; the caller reloads to reflect the
@@ -500,6 +528,22 @@ struct BoardColumn: Decodable, Identifiable {
 struct CreatedNote: Decodable {
     let id: String
     let project_id: String
+    let triage: MeetingReceipt?
+}
+
+/// Only the fields needed to disambiguate a manual project contact pick.
+struct MeetingContact: Decodable, Identifiable {
+    let entity_uuid: String
+    let display_name: String
+    let canonical_id: String
+    let is_self: Bool
+    let kind: String
+    var id: String { entity_uuid }
+    var attendee: MeetingDestination.Attendee { .init(entityUuid: entity_uuid, displayName: display_name) }
+}
+
+enum MeetingUploadError: Error {
+    case wrongHub, wrongTarget, unconfirmed
 }
 
 extension APIClient {
@@ -512,19 +556,88 @@ extension APIClient {
     }
 
     func createNote(projectId: String, title: String?, body: String) async throws -> CreatedNote {
-        try await createNote(projectId: projectId, title: title, body: body, kind: nil)
+        struct Req: Encodable { let title: String?; let body: String }
+        return try await post("/api/projects/\(projectId)/notes",
+                              body: Req(title: title, body: body), as: CreatedNote.self)
     }
 
-    /// `kind: "meeting"` is not decoration — it is what makes the hub run its
-    /// write-up pass over the transcript and file the action items it finds as
-    /// cards on this project's board (`extract_meeting_todos`,
-    /// crates/goose-server/src/routes/projects.rs). It is the same field the
-    /// desktop meeting recorder sends, so a meeting captured on the phone and
-    /// one captured on the Mac land through one path, not two.
-    func createNote(projectId: String, title: String?, body: String, kind: String?) async throws -> CreatedNote {
-        struct Req: Encodable { let title: String?; let body: String; let kind: String? }
-        return try await post("/api/projects/\(projectId)/notes",
-                              body: Req(title: title, body: body, kind: kind), as: CreatedNote.self)
+    private func meetingConfig(_ destination: MeetingDestination?) throws -> HubConfig {
+        guard let config = currentConfig() else { throw APIError.notPaired }
+        if let destination, !destination.matches(key: config.pairingKey, deviceId: config.deviceId) {
+            throw MeetingUploadError.wrongHub
+        }
+        return config
+    }
+
+    func meetingProjects() async throws -> (pairingKey: String, projects: [ProjectSummary]) {
+        let config = try meetingConfig(nil)
+        let (data, _) = try await response("/api/projects", method: "GET",
+            body: Optional<Int>.none, config: config, inspectPrivacy: true)
+        guard config == currentConfig() else { throw MeetingUploadError.wrongHub }
+        let projects = try JSONDecoder().decode([ProjectSummary].self, from: data)
+        return (config.pairingKey, projects.filter { MeetingDestination.validProject($0.id) })
+    }
+
+    func meetingContacts(_ destination: MeetingDestination) async throws -> [MeetingContact] {
+        guard MeetingDestination.validProject(destination.projectId) else { throw MeetingUploadError.wrongTarget }
+        let config = try meetingConfig(destination)
+        let (data, _) = try await response("/api/projects/\(destination.projectId)/people",
+            method: "GET", body: Optional<Int>.none, config: config, inspectPrivacy: true)
+        guard config == currentConfig() else { throw MeetingUploadError.wrongHub }
+        let rows = try JSONDecoder().decode([MeetingContact].self, from: data)
+        let keyed = Dictionary(grouping: rows, by: \.entity_uuid)
+        let labels = Dictionary(grouping: rows, by: \.canonical_id)
+        return rows.filter {
+            !$0.is_self && $0.kind == "person" && $0.attendee.isValid && keyed[$0.id]?.count == 1
+                && !$0.canonical_id.isEmpty && labels[$0.canonical_id]?.count == 1
+        }
+    }
+
+    func fileMeeting(_ recording: CapturedRecording) async throws -> CreatedNote {
+        guard let project = recording.projectId, let request = MeetingFiling(recording) else {
+            throw MeetingUploadError.wrongTarget
+        }
+        let config = try meetingConfig(recording.destination)
+        let (data, _) = try await response("/api/projects/\(project)/notes",
+            method: "POST", body: request, config: config, inspectPrivacy: true)
+        let note = try JSONDecoder().decode(CreatedNote.self, from: data)
+        guard config == currentConfig(), note.project_id == project, !note.id.isEmpty,
+              let receipt = note.triage,
+              receipt.matches(recording: recording.id, project: project, note: note.id) else {
+            throw MeetingUploadError.unconfirmed
+        }
+        return note
+    }
+
+    func meetingReceipt(_ filing: FiledMeeting) async throws -> MeetingReceipt {
+        guard MeetingDestination.validProject(filing.projectId) else { throw MeetingUploadError.wrongTarget }
+        let config = try meetingConfig(filing.destination)
+        let (data, _) = try await response("/api/projects/\(filing.projectId)/recordings/\(filing.id.uuidString.lowercased())/triage",
+            method: "GET", body: Optional<Int>.none, config: config, inspectPrivacy: true)
+        let receipt = try JSONDecoder().decode(MeetingReceipt.self, from: data)
+        guard config == currentConfig(),
+              receipt.matches(recording: filing.id, project: filing.projectId, note: filing.noteId) else {
+            throw MeetingUploadError.unconfirmed
+        }
+        return receipt
+    }
+
+    /// A single read supplies the current proposals and any confirmed CRM row.
+    func meetingReview(_ filing: FiledMeeting) async throws -> MeetingReview {
+        guard let destination = filing.destination, destination.projectId == filing.projectId,
+              let receipt = filing.receipt, receipt.status == "completed",
+              receipt.matches(recording: filing.id, project: filing.projectId, note: filing.noteId) else {
+            throw MeetingUploadError.unconfirmed
+        }
+        let config = try meetingConfig(destination)
+        let id = filing.id.uuidString.lowercased()
+        let (data, _) = try await response("/api/meetings/\(id)", method: "GET",
+            body: Optional<Int>.none, config: config, inspectPrivacy: true)
+        guard config == currentConfig(),
+              let review = try MeetingReview(data: data, receipt: receipt, attendee: destination.attendee) else {
+            throw MeetingUploadError.unconfirmed
+        }
+        return review
     }
 
     /// One confirmed to-do → a standard card. `columnId` nil lets the daemon
@@ -586,8 +699,8 @@ extension APIClient {
     ///
     /// Returning normally is the ONLY signal that authorises deleting the
     /// audio this data came from. Every throw retains it.
-    func transcribeSegment(_ audio: Data, filename: String, mimeType: String) async throws -> String {
-        guard let config = currentConfig() else { throw APIError.notPaired }
+    func transcribeSegment(_ audio: Data, filename: String, mimeType: String, destination: MeetingDestination? = nil) async throws -> String {
+        let config = try meetingConfig(destination)
         let boundary = "permagent-\(UUID().uuidString)"
         var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/dictation/transcribe"))
         req.httpMethod = "POST"
@@ -605,7 +718,7 @@ extension APIClient {
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
         req.httpBody = body
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await URLSession.shared.data(for: req, delegate: PrivateEndpointRedirects.refuse)
         guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
         if http.statusCode == 401 { throw APIError.unauthorized }
         if http.statusCode == 503 { throw APIError.dictationUnavailable }

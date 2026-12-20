@@ -88,6 +88,14 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
 
 describe('layout: one question, read top to bottom', () => {
+  it.each(['voice_project_audit', 'voice_guard_fixes'])('shows the full %s scope above the action without opening technical details', action_class => {
+    const detail = 'The approved project and address.\n\n' + 'Long scope. '.repeat(60) + 'Final manifest.';
+    render([decision('voice', { detail, payload: { action_class, description: detail } })]);
+    const scope = document.querySelector('[data-testid="mobile-action-scope"]')!;
+    expect(scope.textContent).toBe(detail);
+    expect(scope.closest('details')).toBeNull();
+  });
+
   it('the screenshot case shows the full title and a plain cause — raw detail only under Technical details (U1, U2)', () => {
     const d = fixture('dec-004a-wallclock');
     render([d]);

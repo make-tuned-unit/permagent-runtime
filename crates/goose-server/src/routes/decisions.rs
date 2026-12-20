@@ -342,8 +342,38 @@ async fn answer_decision_handler(
     State(state): State<Arc<AppState>>,
     Extension(principal): Extension<AuthPrincipal>,
     Path(decision_id): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<AnswerRequest>,
 ) -> Result<(StatusCode, Json<AnswerResponse>), (StatusCode, String)> {
+    // A paired app must have presented this specific preview. Older clients
+    // only showed a headline. Leave the decision open on those clients.
+    // The header signals client support, never authority to answer.
+    if matches!(&principal, AuthPrincipal::Device(_))
+        && req.answer == "approve"
+        && headers
+            .get("x-permagent-reviewed-decision")
+            .and_then(|v| v.to_str().ok())
+            != Some(decision_id.as_str())
+    {
+        let pool = pool_of(&state).await?;
+        if let Some(pending) = decisions::get_decision(&pool, &decision_id)
+            .await
+            .map_err(internal)?
+        {
+            if pending.kind == "risk_gate"
+                && pending.status == "open"
+                && matches!(
+                    pending.payload["action_class"].as_str(),
+                    Some("voice_project_audit" | "voice_guard_fixes")
+                )
+            {
+                return Err((
+                    StatusCode::PRECONDITION_REQUIRED,
+                    "Review the full request on your Mac or in an updated phone app.".into(),
+                ));
+            }
+        }
+    }
     let answer = DecisionAnswer {
         answer: req.answer,
         note: req.note,

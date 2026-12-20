@@ -396,17 +396,37 @@ pub(super) fn complete_capture(
 pub(super) fn credential_current(
     state: &AppState,
     watch: Option<&crate::voice_gateway::VoiceSocketGate>,
-    phone: Option<&str>,
+    device: Option<&str>,
 ) -> bool {
-    watch.is_none_or(|g| g.still_valid(&state.device_registry))
-        && phone.is_none_or(|id| still_paired(state, id))
+    match (watch, device) {
+        (Some(gate), None) => gate.still_valid(&state.device_registry),
+        (None, Some(id)) => still_paired(state, id),
+        _ => false,
+    }
 }
 
-pub(super) fn paired_phone(principal: &StreamPrincipal, declared: Option<&str>) -> Option<String> {
+/// The full credential identifies a device even on a relayed watch socket or
+/// when the client name was inferred. Declaration only affects where to review.
+pub(super) struct PairedDevice {
+    pub(super) id: String,
+    explicit_phone: bool,
+}
+
+impl PairedDevice {
+    pub(super) fn phone_id(&self) -> Option<&str> {
+        self.explicit_phone.then_some(self.id.as_str())
+    }
+}
+
+pub(super) fn paired_device(
+    principal: &StreamPrincipal,
+    declared: Option<&str>,
+) -> Option<PairedDevice> {
     match principal {
-        StreamPrincipal::Long(AuthPrincipal::Device(id)) if declared == Some("ios_voice") => {
-            Some(id.clone())
-        }
+        StreamPrincipal::Long(AuthPrincipal::Device(id)) => Some(PairedDevice {
+            id: id.clone(),
+            explicit_phone: declared == Some("ios_voice"),
+        }),
         _ => None,
     }
 }
@@ -1001,17 +1021,22 @@ mod tests {
         assert!(owner(&AuthPrincipal::Master).is_ok());
         let device = StreamPrincipal::Long(device);
         assert_eq!(
-            paired_phone(&device, Some("ios_voice")).as_deref(),
+            paired_device(&device, Some("ios_voice"))
+                .unwrap()
+                .phone_id(),
             Some("phone")
         );
-        assert!(paired_phone(&device, None).is_none());
-        assert!(paired_phone(&device, Some("watch_voice")).is_none());
-        assert!(paired_phone(
+        for declared in [None, Some("watch_voice")] {
+            let relay = paired_device(&device, declared).unwrap();
+            assert_eq!(relay.id, "phone");
+            assert!(relay.phone_id().is_none());
+        }
+        assert!(paired_device(
             &StreamPrincipal::Long(AuthPrincipal::Master),
             Some("ios_voice")
         )
         .is_none());
-        assert!(paired_phone(&StreamPrincipal::Scoped, Some("ios_voice")).is_none());
+        assert!(paired_device(&StreamPrincipal::Scoped, Some("ios_voice")).is_none());
     }
 
     #[test]
@@ -1192,6 +1217,16 @@ mod tests {
     }
 
     async fn call(app: &axum::Router, token: &str, uri: &str, expected: StatusCode) -> Value {
+        reviewed_call(app, token, uri, expected, None).await
+    }
+
+    async fn reviewed_call(
+        app: &axum::Router,
+        token: &str,
+        uri: &str,
+        expected: StatusCode,
+        reviewed: Option<&str>,
+    ) -> Value {
         use axum::{
             body::{to_bytes, Body},
             http::Request,
@@ -1205,7 +1240,13 @@ mod tests {
             })
             .uri(uri)
             .header("authorization", format!("Bearer {token}"))
-            .header("content-type", "application/json")
+            .header("content-type", "application/json");
+        let request = if let Some(id) = reviewed {
+            request.header("x-permagent-reviewed-decision", id)
+        } else {
+            request
+        };
+        let request = request
             .body(if uri.ends_with("/answer") {
                 Body::from(r#"{"answer":"approve"}"#)
             } else {
@@ -1253,6 +1294,7 @@ mod tests {
             now,
         )
         .unwrap();
+        assert!(!credential_current(&state, None, None));
         assert!(credential_current(&state, Some(&watch.gate), None));
         assert!(credential_current(&state, None, Some(&paired.id)));
         let app = crate::routes::configure(Arc::clone(&state));
@@ -1329,7 +1371,16 @@ mod tests {
         call(&app, owner, &format!("{path}/{id}/approve"), S::CONFLICT).await;
         let decision = draft["approval_id"].as_str().unwrap();
         let route = format!("/api/decisions/{decision}/answer");
-        let receipt = call(&app, &phone_token, &route, S::OK).await;
+        call(&app, &phone_token, &route, S::PRECONDITION_REQUIRED).await;
+        reviewed_call(
+            &app,
+            &phone_token,
+            &route,
+            S::PRECONDITION_REQUIRED,
+            Some("other"),
+        )
+        .await;
+        let receipt = reviewed_call(&app, &phone_token, &route, S::OK, Some(decision)).await;
         assert!(receipt["effect"]
             .as_str()
             .is_some_and(|v| v.contains("Audit requested")));

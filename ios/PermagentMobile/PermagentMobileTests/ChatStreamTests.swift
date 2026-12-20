@@ -1491,3 +1491,75 @@ final class ChatTurnRunnerTests: XCTestCase {
         XCTAssertTrue(runner.model.rows().map(\.text).contains("Not sent: “old”"))
     }
 }
+
+final class MobileDecisionPreviewTests: XCTestCase {
+    private let hub = URL(string: "https://hub.invalid")!
+    private let header = "X-Permagent-Reviewed-Decision"
+    private let report = "Read the full report.\n\nProject limits apply.\n\nFinding one\nFinding two\nFinding three\nLast finding"
+
+    private func decision(_ action: String, id: String = "decision-1", detail: String? = nil,
+                          description: String? = nil, project: String = "project-1") throws -> OpenDecision {
+        let value: [String: Any] = [
+            "id": id, "status": "open", "kind": "risk_gate", "headline": "Review changes",
+            "detail": detail ?? report, "tier": 2, "project_id": project,
+            "payload": ["action_class": action, "description": description ?? detail ?? report],
+        ]
+        return try JSONDecoder().decode(OpenDecision.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    func testVoiceDecisionsBeyondTheFirstPageAreFetchedAndReachChat() throws {
+        let list = OpenDecision.listRequest(baseURL: hub)
+        XCTAssertEqual(list.url?.absoluteString, "https://hub.invalid/api/decisions?all=true")
+        XCTAssertEqual(list.cachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertNil(list.value(forHTTPHeaderField: header))
+        let others = try (1...12).map { try decision("other", id: "other-\($0)") }
+        let audit = try decision("voice_project_audit")
+        let compact = OpenDecision.chatItems(others + [audit])
+        XCTAssertEqual(compact.first, audit)
+        XCTAssertEqual(compact.count, 3)
+        XCTAssertEqual(compact.first?.detail, report)
+    }
+
+    func testOnlyReviewedMatchingVoiceApprovalsCarryTheDecisionHeader() throws {
+        for action in ["voice_guard_fixes", "voice_project_audit", "other"] {
+            let item = try decision(action)
+            let request = try XCTUnwrap(item.request(for: .approveAfterReview, matching: [item], baseURL: hub))
+            XCTAssertEqual(request.value(forHTTPHeaderField: header), action == "other" ? nil : item.id)
+            XCTAssertEqual(request.url?.path, "/api/decisions/decision-1/answer")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: XCTUnwrap(request.httpBody)),
+                           ["answer": "approve"])
+            let rejected = try XCTUnwrap(item.request(for: .reject, matching: [item], baseURL: hub))
+            XCTAssertNil(rejected.value(forHTTPHeaderField: header))
+        }
+    }
+
+    func testApprovalCannotUseAStaleMissingOrAmbiguousPreview() throws {
+        let action = "voice_guard_fixes"
+        let item = try decision(action)
+        let moved = try decision(action, project: "other")
+        let edited = try decision(action, detail: report + "\nExtra finding")
+        let different = try decision("voice_project_audit")
+        for fresh in [[], [moved], [edited], [different], [item, item]] {
+            XCTAssertNil(try item.request(for: .approveAfterReview, matching: fresh, baseURL: hub))
+        }
+        for bad in [try decision(action, description: "Different action"),
+                    try decision(action, detail: ""), try decision(action, id: "../other")] {
+            XCTAssertNil(try bad.request(for: .approveAfterReview, matching: [bad], baseURL: hub))
+        }
+    }
+
+    func testReceiptDistinguishesEffectFailureReviewAndConfirmation() throws {
+        func result(_ wire: String, status: Int = 200) throws -> MobileDecisionResult {
+            let receipt = try JSONDecoder().decode(MobileDecisionReceipt.self, from: Data(wire.utf8))
+            return receipt.result(for: "d", choice: .approveAfterReview, status: status)
+        }
+        let failed = try result(#"{"decision":{"id":"d","status":"answered","answer":"approve"},"effect":"Saved","effectError":"Follow-up failed"}"#)
+        XCTAssertEqual(failed, .failed("Saved\nFollow-up failed"))
+        XCTAssertEqual(try result(#"{"decision":{"id":"d","status":"open"}}"#, status: 202), .reviewing)
+        let answer = try result(#"{"decision":{"id":"d","status":"answered","answer":"approve"},"effect":"Queued"}"#)
+        XCTAssertEqual(answer, .answered("Queued"))
+        let mismatch = try result(#"{"decision":{"id":"x","status":"answered","answer":"approve"}}"#)
+        guard case .failed = mismatch else { return XCTFail("A different receipt cannot confirm the tap") }
+    }
+}

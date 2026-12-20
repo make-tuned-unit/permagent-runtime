@@ -365,262 +365,278 @@ struct QRScannerView: UIViewRepresentable {
 
 // ── Decisions (the phone's killer surface — approve/reject from anywhere) ─────
 
-// Mirrors the daemon's OpenDecisionItem (a flattened Decision + goal_title).
-// Fields are snake_case (Decision has no camelCase rename); the wrapper is
-// { items, summary }. The old scaffold decoded { decisions:[{title}] }, which
-// never matched — so this fixes a latent "inbox always empty" bug too.
-struct OpenDecision: Decodable, Identifiable {
-    let id: String
-    let kind: String
-    let headline: String?
-    let detail: String?
-    let goal_title: String?
-    /// Only the tool request an approval decision belongs to is read from the
-    /// payload; any other payload shape decodes to nil.
-    let payload: Payload?
+/// The Inbox and both compact decision strips share one review and receipt
+/// path. A refreshed item must never replace what's being read in the sheet.
+@MainActor
+private final class MobileDecisionInbox: ObservableObject {
+    @Published var items: [OpenDecision] = []
+    @Published var review: OpenDecision?
+    @Published var busy = Set<String>()
+    @Published var notice: Notice?
+    @Published var loadFailed = false
+    @Published var resolvedCount = 0
+    private var generation = 0
 
-    struct Payload: Decodable {
-        let request_id: String?
+    struct Notice: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
 
-        private enum Keys: String, CodingKey { case request_id }
-        init(from decoder: Decoder) throws {
-            let c = try? decoder.container(keyedBy: Keys.self)
-            request_id = (try? c?.decodeIfPresent(String.self, forKey: .request_id)) ?? nil
+    func load() async {
+        generation += 1
+        let started = generation
+        do {
+            let latest = try await APIClient.shared.openDecisions()
+            guard generation == started, !Task.isCancelled else { return }
+            items = latest
+            loadFailed = false
+        } catch {
+            if generation == started && !Task.isCancelled { loadFailed = true }
         }
     }
 
-    /// choice / input decisions need a picker or free text — not a binary
-    /// approve/reject. Those are answered on the desktop for now.
-    var isBinary: Bool { kind != "choice" && kind != "input" }
+    func answer(_ decision: OpenDecision, _ choice: MobileDecisionChoice,
+                onAnswered: @escaping (String?) -> Void) {
+        guard !busy.contains(decision.id) else { return }
+        if choice == .approveAfterReview {
+            guard review == decision, decision.canApprove else { return }
+        }
+        review = nil
+        busy.insert(decision.id)
+        Task {
+            defer { busy.remove(decision.id) }
+            do {
+                let receipt = try await APIClient.shared.answerDecision(decision, choice: choice)
+                switch receipt {
+                case .failed(let message):
+                    notice = Notice(title: "Action incomplete", message: message)
+                case .reviewing:
+                    notice = Notice(title: "Independent review started",
+                                    message: "The decision stays open while the checks run.")
+                case .answered(let effect):
+                    generation += 1
+                    resolvedCount += 1
+                    Motion.animate(Motion.expand) { items.removeAll { $0.id == decision.id } }
+                    onAnswered(decision.payload?.request_id)
+                    if decision.isVoiceAudit, let effect, !effect.isEmpty {
+                        notice = Notice(title: "Decision recorded", message: effect)
+                    }
+                }
+            } catch {
+                notice = Notice(title: "No confirmation",
+                                message: "Check Decisions on your Mac before trying again.")
+            }
+            await load()
+        }
+    }
+}
+
+private struct DecisionControls: View {
+    let decision: OpenDecision
+    @ObservedObject var inbox: MobileDecisionInbox
+    let onAnswered: (String?) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {
+                inbox.answer(decision, .reject, onAnswered: onAnswered)
+            } label: {
+                Text("Send back")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(ChatSurface.control)
+                    .foregroundStyle(ChatSurface.text)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            Button {
+                inbox.review = decision
+            } label: {
+                Text(inbox.busy.contains(decision.id) ? "Sending…" : "Review")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(ChatSurface.spark)
+                    .foregroundStyle(ChatSurface.onSpark)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .font(.caption.weight(.semibold))
+        .buttonStyle(.pressable)
+        .disabled(inbox.busy.contains(decision.id))
+    }
+}
+
+private struct DecisionPresentation: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+    @State private var presentingReview = false
+    @ObservedObject var inbox: MobileDecisionInbox
+    let onAnswered: (String?) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: phase) {
+                guard phase == .active else { return }
+                while !Task.isCancelled {
+                    await inbox.load()
+                    try? await Task.sleep(for: .seconds(4))
+                }
+            }
+            .sensoryFeedback(.success, trigger: inbox.resolvedCount)
+            // A local hub may reply before UIKit finishes dismissing the sheet.
+            // Hold the receipt until the underlying view can present its alert.
+            .alert(item: presentingReview ? .constant(nil) : $inbox.notice) { notice in
+                Alert(title: Text(verbatim: notice.title), message: Text(verbatim: notice.message))
+            }
+            .sheet(item: $inbox.review, onDismiss: { presentingReview = false }) { decision in
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            Text(verbatim: decision.headline ?? "Decision")
+                                .font(.brandHeadline)
+                                .accessibilityAddTraits(.isHeader)
+                            if let goal = decision.goal_title, !goal.isEmpty {
+                                Text(verbatim: goal).font(.brandLabel).foregroundStyle(ChatSurface.muted)
+                            }
+                            // Keep the approval below every finding, never in a
+                            // sticky toolbar. Report text is data, not Markdown.
+                            Text(verbatim: decision.detail ?? "")
+                                .font(.body)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                            if decision.canApprove {
+                                Button {
+                                    inbox.answer(decision, .approveAfterReview, onAnswered: onAnswered)
+                                } label: {
+                                    Text(decision.approveStartsReview == true ? "Start independent review" : "Approve")
+                                        .font(.headline)
+                                        .frame(maxWidth: .infinity, minHeight: 48)
+                                        .background(ChatSurface.spark)
+                                        .foregroundStyle(ChatSurface.onSpark)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.pressable)
+                                .disabled(inbox.loadFailed || !inbox.items.contains(decision))
+                                if inbox.loadFailed || !inbox.items.contains(decision) {
+                                    Text("This preview is no longer current. Reopen Decisions to check it.")
+                                        .font(.brandCaption)
+                                }
+                            } else {
+                                Text("The full request is unavailable. Review it on your Mac.")
+                                    .font(.brandCaption)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(ChatSurface.text)
+                        .padding(20)
+                    }
+                    .background(ChatSurface.bg.ignoresSafeArea())
+                    .onAppear { presentingReview = true }
+                    .navigationTitle("Review request")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { inbox.review = nil }
+                        }
+                    }
+                }
+            }
+    }
 }
 
 struct InboxView: View {
     @ObservedObject private var identity = AgentIdentity.shared
-    @State private var items: [OpenDecision] = []
-    @State private var busy: Set<String> = []
-    @State private var errorText: String?
-    @State private var resolvedCount = 0
-    /// Per-card shake counters, bumped only when that card's answer fails.
-    @State private var shakes: [String: Int] = [:]
+    @StateObject private var inbox = MobileDecisionInbox()
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    if let errorText {
-                        Text(errorText).font(.brandCaption).foregroundStyle(Brand.danger)
+                    if inbox.loadFailed {
+                        Text("Couldn’t refresh decisions. Pull to retry.")
+                            .font(.brandCaption).foregroundStyle(Brand.danger)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(.enterScaleFade)
-                    }
-                    if items.isEmpty {
+                    } else if inbox.items.isEmpty {
                         SparkEmptyState(
                             line: "Nothing needs you right now.",
-                            caption: "\(identity.nameCapitalized) surfaces risk gates, reviews, and unblock requests here — approve or send back with a tap."
+                            caption: "\(identity.nameCapitalized) brings you requests to review here."
                         )
                         .padding(.top, 110)
                         .transition(.enterScaleFade)
                     }
-                    ForEach(items) { d in
+                    ForEach(inbox.items) { d in
                         RaisedCard {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(d.kind.replacingOccurrences(of: "_", with: " ").uppercased())
                                     .font(.brandLabel).tracking(0.88)
                                     .foregroundStyle(ChatSurface.spark)
-                                Text(d.headline ?? "Decision")
+                                Text(verbatim: d.headline ?? "Decision")
                                     .font(.brandHeadline)
                                     .foregroundStyle(ChatSurface.text)
-                                if let detail = d.detail, !detail.isEmpty {
-                                    Text(detail).font(.brandCaption).foregroundStyle(ChatSurface.muted).lineLimit(4)
-                                }
                                 if let goal = d.goal_title, !goal.isEmpty {
-                                    Text("Goal: \(goal)")
+                                    Text(verbatim: goal)
                                         .font(.brandLabel)
                                         .foregroundStyle(ChatSurface.dim)
                                 }
-                                actions(for: d)
+                                if d.isBinary {
+                                    DecisionControls(decision: d, inbox: inbox, onAnswered: { _ in })
+                                } else {
+                                    Text("Open on your desktop to answer this one.")
+                                        .font(.caption2).foregroundStyle(ChatSurface.dim)
+                                }
                             }
                         }
-                        .shake(trigger: shakes[d.id] ?? 0)
                         .transition(.enterScaleFade)
                     }
                 }
                 .padding()
-                .motion(Motion.enter, value: errorText)
             }
             .background(ChatSurface.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) { pageHeader }
-            .refreshable { await load() }
-            .task { await load() }
-            // Tactile: a success tap when you clear a decision.
-            .sensoryFeedback(.success, trigger: resolvedCount)
-        }
-    }
-
-    /// In-page title — the tab hides the system bar in favor of this.
-    private var pageHeader: some View {
-        HStack {
-            Text("Decisions")
-                .font(.brandTitle)
-                .foregroundStyle(ChatSurface.text)
-            Spacer()
-        }
-        .padding(.horizontal, DesignPolicy.pageHeaderHorizontalPadding)
-        .padding(.top, DesignPolicy.pageHeaderTopPadding)
-        .padding(.bottom, DesignPolicy.pageHeaderBottomPadding)
-        .background(ChatSurface.bg)
-    }
-
-    @ViewBuilder
-    private func actions(for d: OpenDecision) -> some View {
-        if d.isBinary {
-            HStack(spacing: 10) {
-                answerButton(d, verb: "reject", label: "Send back", tint: ChatSurface.text, fill: ChatSurface.control)
-                answerButton(d, verb: "approve", label: "Approve", tint: ChatSurface.onSpark, fill: ChatSurface.spark)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Text("Decisions")
+                    .font(.brandTitle)
+                    .foregroundStyle(ChatSurface.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, DesignPolicy.pageHeaderHorizontalPadding)
+                    .padding(.top, DesignPolicy.pageHeaderTopPadding)
+                    .padding(.bottom, DesignPolicy.pageHeaderBottomPadding)
+                    .background(ChatSurface.bg)
             }
-            .padding(.top, 2)
-        } else {
-            Text("Open on your desktop to answer this one.")
-                .font(.caption2).foregroundStyle(ChatSurface.dim).padding(.top, 2)
+            .refreshable { await inbox.load() }
         }
-    }
-
-    private func answerButton(_ d: OpenDecision, verb: String, label: String, tint: Color, fill: Color) -> some View {
-        Button {
-            answer(d.id, verb)
-        } label: {
-            Text(busy.contains(d.id) ? "…" : label)
-                .font(.caption.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .background(fill)
-                .foregroundStyle(tint)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.pressable)
-        .disabled(busy.contains(d.id))
-    }
-
-    private func answer(_ id: String, _ verb: String) {
-        guard !busy.contains(id) else { return }
-        busy.insert(id)
-        errorText = nil
-        Task {
-            struct Body: Encodable { let answer: String }
-            struct Resp: Decodable { let effect: String? }
-            do {
-                _ = try await APIClient.shared.post("/api/decisions/\(id)/answer", body: Body(answer: verb), as: Resp.self)
-                resolvedCount += 1
-                Motion.animate(Motion.expand) { items.removeAll { $0.id == id } }
-            } catch {
-                shakes[id, default: 0] += 1
-                errorText = "Couldn't submit that — check the hub, or answer on the desktop."
-            }
-            busy.remove(id)
-        }
-    }
-
-    func load() async {
-        struct Resp: Decodable { let items: [OpenDecision] }
-        if let resp = try? await APIClient.shared.get("/api/decisions", as: Resp.self) {
-            Motion.animate(Motion.expand) { items = resp.items }
-        }
+        .modifier(DecisionPresentation(inbox: inbox, onAnswered: { _ in }))
     }
 }
 
-/// Compact approve/reject while chatting or talking — same API as the Decisions tab.
+/// Compact entry point while chatting or talking. Full review is shared with Inbox.
 struct ChatDecisionStrip: View {
     var tick: Int = 0
-    /// The owner answered a decision (the chat stops showing "approve or deny").
     var onAnswered: (String?) -> Void = { _ in }
-    @State private var items: [OpenDecision] = []
-    @State private var busy: Set<String> = []
+    @StateObject private var inbox = MobileDecisionInbox()
 
     var body: some View {
-        Group {
-            if !items.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(Array(items.prefix(3))) { d in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(d.headline ?? "Decision")
-                            .font(.brandCaption)
-                            .foregroundStyle(ChatSurface.text)
-                        if d.isBinary {
-                            HStack(spacing: 8) {
-                                Button {
-                                    answer(d.id, "reject")
-                                } label: {
-                                    Text(busy.contains(d.id) ? "…" : "Reject")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(ChatSurface.control)
-                                        .foregroundStyle(ChatSurface.text)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .disabled(busy.contains(d.id))
-                                Button {
-                                    answer(d.id, "approve")
-                                } label: {
-                                    Text(busy.contains(d.id) ? "…" : "Approve")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(ChatSurface.spark)
-                                        .foregroundStyle(ChatSurface.onSpark)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .disabled(busy.contains(d.id))
-                            }
-                        }
-                    }
-                    .padding(12)
-                    .background(ChatSurface.raised)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(ChatSurface.border, lineWidth: 1)
-                    )
-                    .transition(.enterScaleFade)
-                    }
+        VStack(spacing: 8) {
+            ForEach(OpenDecision.chatItems(inbox.items)) { decision in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: decision.headline ?? "Decision")
+                        .font(.brandCaption)
+                        .foregroundStyle(ChatSurface.text)
+                    DecisionControls(decision: decision, inbox: inbox, onAnswered: onAnswered)
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 4)
+                .padding(12)
+                .background(ChatSurface.raised)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(ChatSurface.border, lineWidth: 1)
+                )
+                .transition(.enterScaleFade)
             }
         }
-        .motion(Motion.expand, value: items.map(\.id))
-        .task {
-            await load()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
-                await load()
-            }
-        }
-        .onChange(of: tick) { _, _ in
-            Task { await load() }
-        }
-    }
-
-    private func answer(_ id: String, _ verb: String) {
-        guard !busy.contains(id) else { return }
-        busy.insert(id)
-        // Taken now: the list reloads after the answer.
-        let requestId = items.first { $0.id == id }?.payload?.request_id
-        Task {
-            struct Body: Encodable { let answer: String }
-            struct Resp: Decodable { let effect: String? }
-            let answered = (try? await APIClient.shared.post("/api/decisions/\(id)/answer", body: Body(answer: verb), as: Resp.self)) != nil
-            if answered { onAnswered(requestId) }
-            await load()
-            busy.remove(id)
-        }
-    }
-
-    private func load() async {
-        struct Resp: Decodable { let items: [OpenDecision] }
-        if let resp = try? await APIClient.shared.get("/api/decisions", as: Resp.self) {
-            items = resp.items.filter { $0.isBinary }
-        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, inbox.items.isEmpty ? 0 : 4)
+        .motion(Motion.expand, value: inbox.items.map(\.id))
+        .modifier(DecisionPresentation(inbox: inbox, onAnswered: onAnswered))
+        .onChange(of: tick) { _, _ in Task { await inbox.load() } }
     }
 }
 

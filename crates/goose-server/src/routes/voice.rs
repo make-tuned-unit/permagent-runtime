@@ -1409,10 +1409,10 @@ async fn voice_ws_handler(
         query.token.as_deref(),
     )?;
     let origin = voice_origin_from_query(&state, &query, &principal, local_direct);
-    let phone = briefs::paired_phone(&principal, query.client.as_deref());
+    let device = briefs::paired_device(&principal, query.client.as_deref());
     let session_id = query.session_id;
     Ok(ws.on_upgrade(move |socket| {
-        handle_voice_socket(socket, state, session_id, origin, None, phone)
+        handle_voice_socket(socket, state, session_id, origin, None, device)
     }))
 }
 
@@ -3360,7 +3360,7 @@ async fn handle_voice_socket(
     // `Some` only for a `voice_only` (standalone watch) socket: limits,
     // revocation checks and the turn-duration clamp. `None` = unchanged.
     watch_gate: Option<crate::voice_gateway::VoiceSocketGate>,
-    paired_phone: Option<String>,
+    paired_device: Option<briefs::PairedDevice>,
 ) {
     let socket_epoch = next_voice_socket_epoch();
     // Snapshot the hot-swappable TTS slot once for this session.
@@ -4566,18 +4566,30 @@ async fn handle_voice_socket(
                         // inspect in Home. An authenticated phone can propose a
                         // named, read-only audit in Decisions. A standalone
                         // watch never gets project reads or action authority.
-                        if briefs::complete_capture(capture_was_cut, stop.end_reason, &cancelled) {
+                        if (watch_gate.is_some() || paired_device.is_some())
+                            && briefs::complete_capture(
+                                capture_was_cut,
+                                stop.end_reason,
+                                &cancelled,
+                            )
+                        {
                             if !briefs::credential_current(
                                 &state,
                                 watch_gate.as_ref(),
-                                paired_phone.as_deref(),
+                                paired_device.as_ref().map(|d| d.id.as_str()),
                             ) {
                                 socket_close_reason = "credential_revoked";
                                 break 'voice_loop;
                             }
-                            if let Some(spoken) =
-                                briefs::stage(&state, &origin, &transcript, paired_phone.as_deref())
-                                    .await
+                            if let Some(spoken) = briefs::stage(
+                                &state,
+                                &origin,
+                                &transcript,
+                                paired_device
+                                    .as_ref()
+                                    .and_then(briefs::PairedDevice::phone_id),
+                            )
+                            .await
                             {
                                 speak_canned_reply(
                                     &state,

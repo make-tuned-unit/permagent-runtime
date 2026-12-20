@@ -25,6 +25,11 @@ struct MeetingView: View {
 
     @State private var projects: [ProjectSummary] = []
     @State private var chosenProject: ProjectSummary?
+    @State private var pairingKey: String?
+    @State private var contacts: [MeetingContact] = []
+    @State private var selectedContact: String?
+    @State private var contactsUnavailable = false
+    @State private var requestingMic = false
     @State private var pickingProjectFor: PickerTarget?
     @State private var errorText: String?
     @State private var micDenied = false
@@ -61,7 +66,11 @@ struct MeetingView: View {
                     errorCard(errorText)
                         .transition(.enterScaleFade)
                 }
-                if !store.unfinished.isEmpty {
+                if !capture.isRecording, let meeting = uploader.lastMeeting,
+                   let pairingKey, meeting.destination?.pairingKey == pairingKey {
+                    receiptCard(meeting).id(meeting.id)
+                }
+                if store.unfinished.contains(where: \.isClosed) {
                     queueSection
                         .transition(.enterScaleFade)
                 }
@@ -71,7 +80,7 @@ struct MeetingView: View {
             .padding(.vertical, 18)
             .motion(Motion.enter, value: capture.isRecording)
             .motion(Motion.enter, value: errorText)
-            .motion(Motion.expand, value: store.unfinished.isEmpty)
+            .motion(Motion.expand, value: store.unfinished.filter(\.isClosed).isEmpty)
             .motion(Motion.enter, value: uploader.isDraining)
             .motion(Motion.enter, value: chosenProject?.id)
             .motion(Motion.enter, value: capture.lastProblem)
@@ -85,6 +94,10 @@ struct MeetingView: View {
         .sheet(item: $pickingProjectFor) { target in projectPicker(for: target) }
         .sensoryFeedback(.impact(weight: .medium), trigger: recordTaps)
         .task { await load() }
+        .task(id: contactTarget) { await loadContacts() }
+        .task(id: uploader.lastMeeting?.id) {
+            if let id = uploader.lastMeeting?.id { await uploader.trackMeeting(id) }
+        }
         // Keep trying while this screen is open. The queue also drains at
         // launch and whenever a segment lands, so a meeting recorded with the
         // hub asleep sends itself the moment the Mac wakes up.
@@ -145,12 +158,31 @@ struct MeetingView: View {
             }
             .buttonStyle(.pressable)
 
+            if !contacts.isEmpty {
+                HStack {
+                    Label("In CRM", systemImage: "person.crop.circle")
+                        .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                    Spacer(minLength: 6)
+                    Picker("Log meeting with", selection: $selectedContact) {
+                        Text("No contact").tag(nil as String?)
+                        ForEach(contacts) { contact in
+                            Text("\(contact.display_name) · \(contact.canonical_id)").tag(Optional(contact.id))
+                        }
+                    }
+                    .tint(ChatSurface.spark)
+                    .labelsHidden()
+                }
+            } else if contactsUnavailable {
+                Text("Contacts unavailable. You can link this meeting on your Mac.")
+                    .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            }
+
             if let free = MeetingCapture.freeMegabytes(), free < 600 {
                 Text("Only \(Int(free)) MB free on this phone. Audio waiting to send takes about \(Int(MeetingCapture.megabytesPerHour)) MB an hour.")
                     .font(.brandCaption).foregroundStyle(Brand.warning)
             }
 
-            SparkCTA(title: "Start recording", systemImage: "record.circle", enabled: chosenProject != nil) {
+            SparkCTA(title: "Start recording", systemImage: "record.circle", enabled: contactTarget != nil && !requestingMic) {
                 recordTaps += 1
                 startRecording()
             }
@@ -158,6 +190,73 @@ struct MeetingView: View {
                 Text("Pick a project first — that is where the notes and follow-ups go.")
                     .font(.caption2).foregroundStyle(ChatSurface.dim)
                     .transition(.enterScaleFade)
+            }
+        }
+    }
+
+    private func receiptCard(_ meeting: FiledMeeting) -> some View {
+        RaisedCard {
+            Label("Last meeting saved to \(meeting.projectName)", systemImage: "checkmark.circle.fill")
+                .font(.brandHeadline).foregroundStyle(ChatSurface.spark)
+            if let review = meeting.review {
+                if review.cards.isEmpty {
+                    Text("No current board follow-ups.")
+                        .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                } else {
+                    DisclosureGroup {
+                        ForEach(review.cards) { card in
+                            followUpRow(card)
+                        }
+                    } label: {
+                        Label("Board follow-ups · \(review.cards.count)", systemImage: "list.bullet")
+                            .font(.brandCaption).foregroundStyle(ChatSurface.text)
+                    }
+                    .tint(ChatSurface.spark)
+                }
+                if meeting.receipt?.truncated == true {
+                    Text("Check the shortened write-up on your Mac.")
+                        .font(.brandCaption).foregroundStyle(Brand.warning)
+                }
+            } else {
+                Text(meeting.refreshStopped ? "Check your Mac for the latest board status." :
+                    meeting.receipt?.statusLine ?? "Write-up status unavailable.")
+                    .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            }
+            if let attendee = meeting.destination?.attendee {
+                let checking = meeting.pending || (meeting.receipt?.status == "completed" && meeting.review == nil)
+                Text(meeting.review?.contactConfirmed == true
+                    ? "Logged in CRM with \(attendee.displayName)."
+                    : (checking && !meeting.refreshStopped ? "CRM link pending." : "Check the CRM link on your Mac."))
+                    .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            }
+        }
+    }
+
+    /// Render model-authored text literally, without Markdown links or actions.
+    private func followUpRow(_ card: MeetingReview.FollowUp) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider().overlay(ChatSurface.border)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: card.closed ? "checkmark.circle" : "circle")
+                    .foregroundStyle(card.closed ? ChatSurface.dim : ChatSurface.spark)
+                    .accessibilityLabel(card.closed ? "Closed" : "Open")
+                Text(verbatim: card.title)
+                    .font(.brandCaption.weight(.semibold))
+                    .foregroundStyle(card.closed ? ChatSurface.muted : ChatSurface.text)
+                    .textSelection(.enabled)
+            }
+            if let draft = card.draft {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Unsent draft · For your review")
+                        .font(.brandLabel).foregroundStyle(ChatSurface.spark)
+                    Text(verbatim: draft)
+                        .font(.brandBody).foregroundStyle(ChatSurface.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(ChatSurface.control, in: RoundedRectangle(cornerRadius: 12))
             }
         }
     }
@@ -247,7 +346,7 @@ struct MeetingView: View {
                     .transition(.enterScaleFade)
             }
 
-            ForEach(store.unfinished) { recording in
+            ForEach(store.unfinished.filter(\.isClosed)) { recording in
                 queueRow(recording)
                     .transition(.enterScaleFade)
             }
@@ -289,7 +388,7 @@ struct MeetingView: View {
                     Button("Choose a project") { pickingProjectFor = .existing(recording.id) }
                         .font(.caption.weight(.semibold)).foregroundStyle(ChatSurface.spark)
                 }
-                if recording.waitingCount > 0 && recording.hasWords {
+                if recording.waitingCount > 0 && recording.hasWords && !uploader.isDraining {
                     // The desktop recorder's honesty, as a button: the part
                     // that transcribed survived — file it as the note.
                     Button("File what transcribed") {
@@ -363,6 +462,7 @@ struct MeetingView: View {
                     Button {
                         switch target {
                         case .newRecording:
+                            if chosenProject?.id != p.id { clearContacts() }
                             chosenProject = p
                         case .existing(let id):
                             uploader.setTargetAndDrain(recordingId: id, projectId: p.id, projectName: p.name)
@@ -401,25 +501,68 @@ struct MeetingView: View {
 
     // ── Flow ─────────────────────────────────────────────────────────────────
 
+    private var contactTarget: MeetingDestination? {
+        guard let project = chosenProject, let pairingKey else { return nil }
+        return MeetingDestination(projectId: project.id, pairingKey: pairingKey, attendee: nil)
+    }
+
+    private func clearContacts() {
+        selectedContact = nil
+        contacts = []
+        contactsUnavailable = false
+    }
+
+    private func loadContacts() async {
+        clearContacts()
+        guard let target = contactTarget else { return }
+        let rows = try? await APIClient.shared.meetingContacts(target)
+        guard !Task.isCancelled, target == contactTarget else { return }
+        contacts = rows ?? []
+        contactsUnavailable = rows == nil
+    }
+
     private func load() async {
-        projects = (try? await APIClient.shared.projects()) ?? []
         capture.onSegmentReady = { MeetingUploader.shared.requestDrain() }
         uploader.requestDrain()
+        let result = try? await APIClient.shared.meetingProjects()
+        guard !Task.isCancelled else { return }
+        projects = result?.projects ?? []
+        if pairingKey != result?.pairingKey || !projects.contains(where: { $0.id == chosenProject?.id }) {
+            chosenProject = nil
+            clearContacts()
+        }
+        pairingKey = result?.pairingKey
     }
 
     private func startRecording() {
         errorText = nil
         micDenied = false
-        guard let project = chosenProject else { return }
+        guard let project = chosenProject, let target = contactTarget, !requestingMic else { return }
+        let contact = contacts.first(where: { $0.id == selectedContact })
+        guard contact?.id == selectedContact else { return }
+        requestingMic = true
         Task {
+            defer { requestingMic = false }
             guard await capture.requestPermission() == .granted else {
                 micDenied = true
                 shakeCount += 1
                 errorText = "Microphone access is off for Permagent. Turn it on in Settings to record a meeting."
                 return
             }
+            let current = await APIClient.shared.currentConfig()
+            guard let current, current.pairingKey == target.pairingKey,
+                  contactTarget == target, selectedContact == contact?.id else {
+                errorText = "Your selection changed. Check the project and contact, then tap Record again."
+                await load()
+                return
+            }
+            let destination = MeetingDestination(
+                projectId: project.id, pairingKey: target.pairingKey,
+                attendee: contact?.attendee
+            )
             do {
-                try capture.start(projectId: project.id, projectName: project.name)
+                try capture.start(projectId: project.id, projectName: project.name, destination: destination)
+                selectedContact = nil
             } catch {
                 shakeCount += 1
                 errorText = "Couldn't start the microphone — close other recording apps and try again."

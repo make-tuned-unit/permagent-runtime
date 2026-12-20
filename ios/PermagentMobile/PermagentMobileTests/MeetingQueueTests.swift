@@ -68,6 +68,166 @@ final class MeetingQueueTests: XCTestCase {
 
     private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
+    func testMeetingRequestSurvivesOfflineRetryWithOneExplicitCRMContact() throws {
+        let store = makeStore()
+        let destination = MeetingDestination(projectId: "p1", pairingKey: "hub:private-id",
+            attendee: .init(entityUuid: "018be090-01de-72c9-a289-f58306203c2e", displayName: "Jo"))
+        let id = store.begin(kind: .meeting, startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            projectId: "p1", projectName: "Roadmap", destination: destination).id
+        let first = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 120)
+        store.confirmSent(id, segment: first.id, transcript: "Discussed")
+        XCTAssertNil(MeetingFiling(try XCTUnwrap(store.recording(id))), "still recording")
+        let tail = try store.adopt(fileAt: stagedClip(store), into: id, index: 1, duration: 7)
+        store.close(id)
+        XCTAssertNil(MeetingFiling(try XCTUnwrap(store.recording(id))), "tail still pending")
+        store.confirmSent(id, segment: tail.id, transcript: "pricing.")
+        let request = try XCTUnwrap(MeetingFiling(try XCTUnwrap(store.recording(id))))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let payload = try encoder.encode(request)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        XCTAssertEqual(json["recordingId"] as? String, id.uuidString.lowercased())
+        XCTAssertEqual(json["kind"] as? String, "meeting")
+        XCTAssertEqual(json["body"] as? String, "Discussed pricing.")
+        XCTAssertFalse(String(decoding: payload, as: UTF8.self).contains("private-id"))
+        let meta = try XCTUnwrap(json["meeting"] as? [String: Any])
+        XCTAssertEqual(meta["sides"] as? String, "mic")
+        XCTAssertEqual(meta["startedAt"] as? String, "2023-11-14T22:13:20Z")
+        XCTAssertNotNil(meta["endedAt"] as? String)
+        XCTAssertEqual(meta["attendees"] as? [[String: String]],
+                       [["source": "manual", "entityUuid": "018be090-01de-72c9-a289-f58306203c2e", "displayName": "Jo"]])
+
+        let relaunched = makeStore()
+        relaunched.recoverAfterLaunch()
+        let retry = try XCTUnwrap(relaunched.recording(id))
+        XCTAssertEqual(retry.destination, destination)
+        XCTAssertEqual(try encoder.encode(XCTUnwrap(MeetingFiling(retry))), payload)
+    }
+
+    func testDestinationCannotCarryAContactAcrossProjectsOrHubChanges() throws {
+        let destination = MeetingDestination(projectId: "p1", pairingKey: "dev:phone",
+            attendee: .init(entityUuid: "018be090-01de-72c9-a289-f58306203c2e", displayName: "Jo"))
+        XCTAssertTrue(destination.matches(key: "dev:phone", deviceId: nil))
+        XCTAssertTrue(destination.matches(key: "hub:original", deviceId: "phone"))
+        XCTAssertFalse(destination.matches(key: "hub:different", deviceId: "other"))
+        XCTAssertFalse(destination.matches(key: "host:other", deviceId: "phone"))
+        let store = makeStore()
+        let id = store.begin(kind: .meeting, projectId: "p1", destination: destination).id
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 7)
+        store.confirmSent(id, segment: clip.id, transcript: "Jo will call Sam.")
+        store.close(id)
+        var stale = try XCTUnwrap(store.recording(id))
+        stale.projectId = "p2"
+        XCTAssertNil(MeetingFiling(stale))
+        store.setTarget(id, projectId: "p2", projectName: "Other")
+        let moved = try XCTUnwrap(store.recording(id))
+        XCTAssertNil(moved.destination?.attendee)
+        XCTAssertEqual(moved.destination?.pairingKey, destination.pairingKey)
+        XCTAssertNil(try XCTUnwrap(MeetingFiling(moved)).meeting.attendees)
+    }
+
+    func testLegacyRecordingOmitsUnknownMetadataAndDoesNotInferAttendees() throws {
+        let clip = CapturedSegment(index: 0, filename: "a.wav", duration: 12, state: .sent,
+                                   transcript: "## Your notes\nJo said to add Sam.")
+        let source = CapturedRecording(kind: .meeting, startedAt: Date(), projectId: "p1",
+                                       isClosed: true, segments: [clip])
+        let prior = try JSONEncoder().encode(source)
+        var legacy = try JSONDecoder().decode(CapturedRecording.self, from: prior)
+        let request = try XCTUnwrap(MeetingFiling(legacy))
+        XCTAssertNil(request.meeting.attendees)
+        XCTAssertNil(request.meeting.endedAt)
+        XCTAssertEqual(request.body, "## Your notes\n\n## Transcript\n\n" + legacy.transcript)
+        legacy.destination = .init(projectId: "p1", pairingKey: "hub:id",
+                                   attendee: .init(entityUuid: "not-a-uuid", displayName: "Jo"))
+        XCTAssertNil(MeetingFiling(legacy))
+        legacy.destination = nil
+        for path in ["", "../p", "a/b", "p#section", "p?route", "a%2Fb"] {
+            legacy.projectId = path
+            XCTAssertNil(MeetingFiling(legacy))
+        }
+        let quickNote = CapturedRecording(kind: .note, startedAt: Date(), projectId: "p1",
+                                          isClosed: true, segments: [clip])
+        XCTAssertNil(MeetingFiling(quickNote))
+    }
+
+    func testOnlyMatchingIdempotentReceiptReportsBoardProposals() throws {
+        let id = UUID()
+        let payload = """
+        {"recordingId":"\(id.uuidString.lowercased())","projectId":"p","noteId":"n",
+         "idempotentRecording":true,"truncated":false,"status":"completed","cardIds":["a","b","a",""]}
+        """
+        let receipt = try JSONDecoder().decode(MeetingReceipt.self, from: Data(payload.utf8))
+        XCTAssertTrue(receipt.matches(recording: id, project: "p", note: "n"))
+        XCTAssertFalse(receipt.matches(recording: UUID(), project: "p", note: "n"))
+        XCTAssertFalse(receipt.matches(recording: id, project: "q", note: "n"))
+        XCTAssertFalse(receipt.matches(recording: id, project: "p", note: "m"))
+        XCTAssertEqual(receipt.statusLine, "2 proposed follow-ups on the board.")
+        let unstable = payload.replacingOccurrences(of: "true", with: "false")
+        XCTAssertFalse(try JSONDecoder().decode(MeetingReceipt.self, from: Data(unstable.utf8))
+            .matches(recording: id, project: "p", note: "n"))
+    }
+
+    func testReviewUsesLatestVisibleCardsAndNeverOffersAClosedCardDraft() throws {
+        let id = UUID().uuidString.lowercased()
+        let contact = MeetingDestination.Attendee(entityUuid: UUID().uuidString.lowercased(), displayName: "Jo")
+        let payload = """
+        {"recordingId":"\(id)","projectId":"p","noteId":"n","status":"completed",
+         "idempotentRecording":true,"truncated":false,
+         "cardIds":["open","closed","archived","dropped","changed","ambiguous","noDraft"]}
+        """
+        let receipt = try JSONDecoder().decode(MeetingReceipt.self, from: Data(payload.utf8))
+        let detail = """
+        {"id":"\(id)","projectId":"p","noteId":"n","receipt":\(payload),
+         "people":[{"personMeetingId":"m","entityUuid":"\(contact.entityUuid)"}],
+         "cards":[
+           {"id":"old","title":"Past","status":"open","archived":false,"superseded":false,"draft":"stale"},
+           {"id":"closed","title":"Closed","status":"done","archived":false,"superseded":false,"draft":"never show"},
+           {"id":"archived","title":"Archived","status":"open","archived":true,"superseded":false},
+           {"id":"dropped","title":"Dropped","status":"open","archived":false,"superseded":true},
+           {"id":"changed","title":"Unknown","status":"other","archived":false,"superseded":false},
+           {"id":"ambiguous","title":"A","status":"open","archived":false,"superseded":false},
+           {"id":"ambiguous","title":"B","status":"open","archived":false,"superseded":false},
+           {"id":"open","title":"Send quote","status":"open","archived":false,"superseded":false,
+            "draft":"[plain](https://example.invalid)"},
+           {"id":"noDraft","title":"Call Jo","status":"open","archived":false,"superseded":false}
+         ]}
+        """
+        let review = try XCTUnwrap(MeetingReview(data: Data(detail.utf8), receipt: receipt, attendee: contact))
+        XCTAssertEqual(review.cards.map(\.id), ["open", "closed", "noDraft"])
+        XCTAssertEqual(review.cards.map(\.title), ["Send quote", "Closed", "Call Jo"])
+        XCTAssertEqual(review.cards.map(\.closed), [false, true, false])
+        XCTAssertEqual(review.cards.map(\.draft), ["[plain](https://example.invalid)", nil, nil])
+        XCTAssertTrue(review.contactConfirmed)
+        let noContact = try XCTUnwrap(MeetingReview(data: Data(detail.utf8), receipt: receipt, attendee: nil))
+        XCTAssertFalse(noContact.contactConfirmed)
+        XCTAssertEqual(noContact.cards.count, 3)
+        let other = MeetingDestination.Attendee(entityUuid: UUID().uuidString.lowercased(), displayName: "Jo")
+        XCTAssertFalse(try XCTUnwrap(MeetingReview(data: Data(detail.utf8), receipt: receipt, attendee: other)).contactConfirmed)
+    }
+
+    func testReviewRejectsStaleOrUnverifiedDetail() throws {
+        let id = UUID().uuidString.lowercased()
+        let payload = """
+        {"recordingId":"\(id)","projectId":"p","noteId":"n","status":"completed",
+         "idempotentRecording":true,"truncated":false,"cardIds":["a"]}
+        """
+        let receipt = try JSONDecoder().decode(MeetingReceipt.self, from: Data(payload.utf8))
+        let detail = """
+        {"id":"\(id)","projectId":"p","noteId":"n","receipt":\(payload),"people":[],"cards":[]}
+        """
+        for bad in [
+            detail.replacingOccurrences(of: "\"id\":\"\(id)\"", with: "\"id\":\"other\""),
+            detail.replacingOccurrences(of: "\"p\"", with: "\"other\""),
+            detail.replacingOccurrences(of: "\"n\"", with: "\"other\""),
+            detail.replacingOccurrences(of: "\"a\"", with: "\"newer-card\""),
+            detail.replacingOccurrences(of: "completed", with: "running"),
+            detail.replacingOccurrences(of: "true", with: "false"),
+            detail.replacingOccurrences(of: payload, with: "null"),
+        ] {
+            XCTAssertNil(try MeetingReview(data: Data(bad.utf8), receipt: receipt, attendee: nil))
+        }
+    }
+
     // ── THE REGRESSION ───────────────────────────────────────────────────────
 
     /// The lost meeting, as a test. A segment is recorded, the upload fails,

@@ -311,6 +311,12 @@ pub const EXTRACTION_SYSTEM: &str =
      Without a meeting date in the prompt, give only dates stated in full. Do not fabricate \
      missing details. An empty todos array is correct only \
      when no explicit, uncancelled commitments or tasks were stated.\n\n\
+     For an unambiguous owner commitment (owner 0) to prepare a message, outline or \
+     checklist, include an optional \"draft\" string on that todo. Write usable first \
+     wording for the owner to review in at most 240 characters of plain text. Use only \
+     agreed facts. Omit drafts with unknown details, secrets, commands, links or claims \
+     that work is done. Never draft for another person. Prioritize complete notes and \
+     commitments over drafts. Do not send anything or change task status.\n\n\
      `people` has an entry for a numbered attendee (1 and up, never 0) only under the \
      attribution rule above, and is [] when none qualify or no attendees were listed. \
      `notes_markdown` is a few short bullets with the points that concern that person: what \
@@ -798,6 +804,9 @@ pub struct WriteupFollowUp {
 pub struct WriteupTodo {
     pub title: String,
     pub context: String,
+    /// Optional unsent wording, separate from transcript evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     pub owner: Option<usize>,
     pub due: Option<String>,
 }
@@ -846,6 +855,26 @@ fn nonempty_text(value: Option<&serde_json::Value>, max_chars: usize) -> Option<
     (!text.is_empty()).then(|| truncate_chars(text, max_chars))
 }
 
+// Reject malformed or overlong suggestions as a whole. A partial
+// suggestion could drop an important condition.
+fn owner_draft(todo: &serde_json::Value, owner: Option<usize>, context: &str) -> Option<String> {
+    if owner != Some(0) || context.is_empty() {
+        return None;
+    }
+    let draft = todo.get("draft")?.as_str()?.trim();
+    if draft.is_empty()
+        || draft.chars().count() > 240
+        || draft.contains(['<', '>', '`'])
+        || draft.contains("://")
+        || draft.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    Some(draft.to_owned())
+}
+
 impl ParsedWriteup {
     /// Build from an already-valid extraction value (see [`valid_extraction`]).
     /// `attendee_count` is the number of listed attendees (the owner, 0, is extra).
@@ -867,10 +896,12 @@ impl ParsedWriteup {
                             .get("context")
                             .and_then(|v| v.as_str())
                             .map(|c| truncate_chars(c.trim(), MAX_TODO_CONTEXT_CHARS))?;
+                        let owner = todo.get("owner").and_then(|v| attendee_index(v, count));
                         Some(WriteupTodo {
                             title,
+                            draft: owner_draft(todo, owner, &context),
                             context,
-                            owner: todo.get("owner").and_then(|v| attendee_index(v, count)),
+                            owner,
                             due: due_date(todo.get("due")),
                         })
                     })
@@ -2098,6 +2129,32 @@ mod tests {
     }
 
     #[test]
+    fn only_bounded_owner_drafts_survive_the_writeup() {
+        for (owner, context, draft, expected) in [
+            (Some(0), "agreed", "Pilot starts Friday.", true),
+            (None, "agreed", "No attribution", false),
+            (Some(1), "agreed", "For another person", false),
+            (Some(0), "", "Missing context", false),
+            (Some(0), "agreed", "<img>", false),
+            (Some(0), "agreed", "https://example.org", false),
+            (Some(0), "agreed", "wrong\u{202e}order", false),
+            (Some(0), "agreed", &"日".repeat(241), false),
+        ] {
+            let text = reply(serde_json::json!({
+                "summary_markdown": "Pilot",
+                "todos": [{"title": "Write", "context": context, "owner": owner, "draft": draft}]
+            }));
+            let parsed = parse_writeup_response(&text, 1).unwrap();
+            assert_eq!(parsed.todos[0].draft.as_deref(), expected.then_some(draft));
+            assert_eq!(parsed.todos[0].context, context);
+            assert_eq!(
+                parse_writeup_response(&serde_json::to_string(&parsed).unwrap(), 1),
+                Some(parsed)
+            );
+        }
+    }
+
+    #[test]
     fn old_shape_reply_parses_with_empty_new_fields() {
         let text = reply(serde_json::json!({
             "summary_markdown": "## Pricing\n- agreed",
@@ -2110,6 +2167,7 @@ mod tests {
             vec![WriteupTodo {
                 title: "Send quote".to_string(),
                 context: "Dana: \"I'll send it\"".to_string(),
+                draft: None,
                 owner: None,
                 due: None,
             }]

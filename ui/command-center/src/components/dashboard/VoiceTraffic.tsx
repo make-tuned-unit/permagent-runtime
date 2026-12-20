@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { radius, space, tabularNums, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { Tooltip } from '../common/Tooltip';
 import { VoiceFunnel } from './VoiceFunnel';
 
 const groups = {
@@ -48,10 +49,11 @@ export function VoiceTraffic({ report, projectId }: { report: TrafficReport; pro
           height: 54, display: 'grid', alignItems: 'end', gap: space.xxs, gridTemplateColumns: `repeat(${span}, minmax(0, 1fr))`,
           borderBottom: `1px solid ${colors.border}`,
         }}>
-          {days.map(day => <span key={day.date} title={`${day.date} · ${day.pageviews} pageviews`} style={{
-            gridColumn: offset(day), gridRow: 1, justifySelf: 'center', width: '100%', maxWidth: 32, height: `${100 * day.pageviews / peak}%`,
+          {days.map(day => <Tooltip key={day.date} content={`${day.date} · ${day.pageviews} pageviews`}>
+            <span data-traffic-day={day.date} style={{
+              gridColumn: offset(day), gridRow: 1, justifySelf: 'center', width: '100%', maxWidth: 32, height: `${100 * day.pageviews / peak}%`,
             borderRadius: radius.xxs, background: `linear-gradient(${colors.cyan}, ${colors.purpleBright})`,
-          }} />)}
+          }} /></Tooltip>)}
         </div>
         <figcaption style={{ fontSize: textSize.caption }}>
           Daily pageviews · {days[0].date}{span > 1 && ` to ${days[days.length - 1].date}`} · UTC

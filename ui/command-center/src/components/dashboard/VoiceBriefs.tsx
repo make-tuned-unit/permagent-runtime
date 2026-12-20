@@ -66,7 +66,7 @@ function Plan({ brief: { plan, site_url } }: { brief: Brief }) {
   if (plan.kind === 'guard') return plan.project
     ? <div>Read local Guard reports and 30 days of traffic. {site_url
       ? <>Open <bdi dir="ltr" style={{ color: colors.text }}>{site_url}</bdi> in the Mac app’s browser and time one page load.</>
-      : 'No site is available to measure.'} Fixes need separate approval.</div>
+      : 'No site is available to measure.'} This audit won’t queue fixes. Existing Guard automation stays active.</div>
     : <div>Refresh local Guard reports across all active projects with a configured source.
       Eligible fixes can enter the goal queue under existing policy. Each still needs tests and a separate recheck.</div>;
   return (
@@ -85,6 +85,8 @@ function Plan({ brief: { plan, site_url } }: { brief: Brief }) {
 
 function AuditDecision({ id, close }: { id: string; close: () => void }) {
   const inbox = useDecisions();
+  const { showAll } = inbox;
+  useEffect(() => { void showAll(); }, [showAll]);
   const { colors } = useTheme();
   if (!inbox.data?.decisions.some(d => d.id === id && d.status === 'open')) return (
     <div role="status">

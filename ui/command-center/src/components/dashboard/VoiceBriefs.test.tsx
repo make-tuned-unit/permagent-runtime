@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCommandCenter } from '../../lib/store';
 import { VoiceBriefs } from './VoiceBriefs';
 
-const data = vi.hoisted(() => ({ read: vi.fn<(path: string, options?: RequestInit) => Promise<unknown>>() }));
+const data = vi.hoisted(() => ({ showAll: vi.fn(), read: vi.fn<(path: string, options?: RequestInit) => Promise<unknown>>() }));
 vi.mock('../../lib/api', () => ({ apiFetch: data.read, api: {} }));
 vi.mock('./decisions/useDecisions', () => ({
-  useDecisions: () => ({ data: { decisions: [{ id: 'decision-1', status: 'open' }] } }),
+  useDecisions: () => ({ showAll: data.showAll, data: { decisions: [{ id: 'decision-1', status: 'open' }] } }),
 }));
 vi.mock('./decisions/DecisionInbox', () => ({
   DecisionInbox: ({ focusId }: { focusId: string }) => <div role="dialog">Review {focusId}</div>,
@@ -114,6 +114,7 @@ describe('mobile requests on Home', () => {
     expect(button('Dismiss')).toBeUndefined();
     expect(button('Approve request')).toBeUndefined();
     await click('Review in Decisions');
+    expect(data.showAll).toHaveBeenCalledTimes(1);
     expect(host.querySelector('[role=dialog]')?.textContent).toContain('decision-1');
     expect(writes()).toHaveLength(0);
   });
@@ -158,7 +159,7 @@ describe('mobile requests on Home', () => {
     expect(host.textContent).toContain('Excludes bots');
     expect(host.textContent).toContain('/plans');
     expect(host.textContent).toContain('Conversion and revenue data aren’t included');
-    const bars = host.querySelectorAll<HTMLElement>('figure [title]');
+    const bars = host.querySelectorAll<HTMLElement>('figure [data-traffic-day]');
     expect(bars).toHaveLength(2);
     expect(bars[1].style.gridColumn).toBe('3');
     expect(bars[0].style.height).toBe('40%');

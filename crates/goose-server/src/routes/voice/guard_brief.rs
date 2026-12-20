@@ -215,6 +215,17 @@ pub(super) async fn audit(
     Ok(())
 }
 
+// The decision-created event can reach an owner before create_decision
+// rereads the row. The resolver waits for FIXES and checks the exact answer,
+// actor, scope and report again before issuing any work.
+fn valid_published_gate(decision: &decisions::Decision) -> bool {
+    decision.kind == "risk_gate"
+        && decision.tier == 2
+        && (decision.status == "open"
+            || (decision.status == "answered"
+                && decision.acted_by.as_deref() == Some(decisions::ACTOR_JESSE)))
+}
+
 async fn propose_fixes(
     pool: &SqlitePool,
     project: &Project,
@@ -263,7 +274,7 @@ async fn propose_fixes(
     )
     .await
     .map_err(|_| "Couldn’t file the Guard decision.")?;
-    if decision.kind != "risk_gate" || decision.status != "open" || decision.tier != 2 {
+    if !valid_published_gate(&decision) {
         let _ = decisions::supersede_decision(pool, &decision.id, "Invalid Guard gate.").await;
         return Err("Guard couldn’t confirm the approval request.".into());
     }
@@ -451,6 +462,12 @@ mod tests {
             )
             .await
             .unwrap();
+            // Simulate either snapshot returned by the final publication read.
+            assert!(valid_published_gate(&pending));
+            assert!(valid_published_gate(&answered));
+            let mut invalid = answered.clone();
+            invalid.acted_by = None;
+            assert!(!valid_published_gate(&invalid));
             if changed {
                 std::fs::write(&path, format!("{raw} ")).unwrap();
             }

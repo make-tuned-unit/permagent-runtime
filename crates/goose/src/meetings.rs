@@ -2599,6 +2599,9 @@ pub async fn library_extras(
 #[serde(rename_all = "camelCase")]
 pub struct MeetingCard {
     pub id: String,
+    /// Optional first draft for review. Never a sent message or a completed task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     pub title: String,
     pub column_name: Option<String>,
     /// `open` or `done`: the card sits in a terminal column (bound to `complete` or
@@ -2619,6 +2622,8 @@ pub async fn meeting_cards(
     pool: &Pool<Sqlite>,
     meeting: &Meeting,
 ) -> Result<Vec<MeetingCard>, String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let drafts = crate::meeting_triage::review_drafts(&mut tx, meeting).await?;
     let rows = sqlx::query(
         "SELECT c.id AS id, c.title AS title, bc.name AS column_name, \
                 bc.state_binding AS state_binding, \
@@ -2628,13 +2633,15 @@ pub async fn meeting_cards(
          JOIN cards c ON c.id = i.card_id \
          LEFT JOIN board_columns bc ON bc.id = c.column_id \
          WHERE t.recording_id = ? AND t.project_id = ? \
+         AND c.project_id = t.project_id
          GROUP BY c.id ORDER BY c.created_at ASC, c.id ASC",
     )
     .bind(&meeting.id)
     .bind(&meeting.project_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -2651,19 +2658,33 @@ pub async fn meeting_cards(
             let column_name: Option<String> = r.get("column_name");
             let binding: Option<String> = r.get("state_binding");
             let done = crate::cards::is_terminal_column(column_name.as_deref(), binding.as_deref());
+            let archived = r.get::<i64, _>("archived") != 0;
+            let superseded = metadata["superseded"].as_bool().unwrap_or(false);
+            let title: String = r.get("title");
+            let draft = if !archived
+                && !superseded
+                && !done
+                && metadata["owner_attendee"].as_u64() == Some(0)
+            {
+                metadata["source_item_key"]
+                    .as_str()
+                    .and_then(|key| drafts.get(key))
+                    .filter(|(original, _)| original == &title)
+                    .map(|(_, draft)| draft.clone())
+            } else {
+                None
+            };
             MeetingCard {
                 id: r.get("id"),
-                title: r.get("title"),
+                title,
+                draft,
                 status: if done { "done" } else { "open" }.to_string(),
                 column_name,
                 owner_label: text("owner_label"),
                 owner_entity_uuid: text("owner_entity_uuid"),
                 due: text("dueDate").or_else(|| text("due")),
-                archived: r.get::<i64, _>("archived") != 0,
-                superseded: metadata
-                    .get("superseded")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
+                archived,
+                superseded,
             }
         })
         .collect())

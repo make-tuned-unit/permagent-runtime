@@ -629,6 +629,8 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   // The hub's own note on a request (e.g. a prompt-injection finding): the owner reads it before allowing.
   const securityNote = typeof d.payload?.security_message === 'string' && d.payload.security_message.trim() ? d.payload.security_message.trim() : null;
   const technical = technicalDetails(d);
+  const mobileScope = d.kind === 'risk_gate' && (d.payload?.action_class === 'voice_project_audit'
+    || d.payload?.action_class === 'voice_guard_fixes');
   const staged = d.staged_answer ?? null;
   // A spoken "approve" is not offered for commit while the review rules
   // approving out (the bar hides Approve for the same reason).
@@ -685,7 +687,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
         </div>
         {clamped ? <Tooltip content={title}>{titleEl}</Tooltip> : titleEl}
         <p data-testid="decision-cause" style={{ margin: 0, ...type.body, lineHeight: readingLeading, color: colors.textMuted, maxWidth: '64ch' }}>
-          {plainCause(d, agentName)}
+          {mobileScope ? <bdi data-testid="mobile-action-scope" style={{ display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: colors.text }}>{d.detail}</bdi> : plainCause(d, agentName)}
         </p>
       </header>
 
