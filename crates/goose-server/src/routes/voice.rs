@@ -2459,13 +2459,9 @@ impl Drop for ClipboardInterceptGuard {
     }
 }
 
-/// Drop the per-turn voice origin so a later text turn on the same session
-/// is not stuck thinking the user is still on the phone.
-/// One lock per voice session, taken by a reply for its whole run and by a
-/// prompt-cache pre-warm for its whole run. A pre-warm sets up the shared agent
-/// exactly as a reply does (voice model, voice prompt extras, voice origin), so
-/// the two must never overlap: a reply that starts mid-pre-warm waits for it
-/// (bounded by `PREWARM_TIMEOUT`), and a pre-warm never starts while a reply runs.
+/// A reply and a prompt-cache prewarm share one lock per session. A reply
+/// waits for an in-flight prewarm to finish or cancel. A prewarm skips a
+/// busy session. Typed turns run independently of this lock.
 static VOICE_SESSION_LOCKS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -2504,8 +2500,8 @@ fn prune_voice_session_locks() {
 /// stops at once and releases its hold; if it has, it finishes within its own
 /// few-second budget, so the reply waits at most that long and then reads the
 /// cache it wrote. A second reply waits for the first for at most
-/// [`VOICE_TURN_LOCK_WAIT`] and is then refused (`None`): running two voice
-/// replies on one agent would corrupt each other's snapshot and restore.
+/// [`VOICE_TURN_LOCK_WAIT`] and is then refused (`None`) because voice replies
+/// share the session's navigation and clipboard interceptors.
 async fn enter_voice_turn(session_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
     enter_voice_turn_within(session_id, VOICE_TURN_LOCK_WAIT).await
 }
@@ -6100,7 +6096,7 @@ async fn stream_reply_with_tts_inner(
     let tts = ctx.tts;
     let pipeline_start = ctx.pipeline_start;
     let stt_ms = ctx.stt_ms;
-    let cancelled = &ctx.cancelled;
+    let cancelled = Arc::clone(&ctx.cancelled);
 
     // Resolve the configured voice once for this reply (persona.voice_id),
     // reused for every synthesized sentence. `None` lets the backend fall back
@@ -9100,14 +9096,21 @@ mod tests {
         let origin =
             permagent::events::voice_origin::VoiceOrigin::resolve(Some("desktop_voice"), None);
 
-        for _round in 0..2 {
+        for surface in [VoiceSurface::Orb, VoiceSurface::World] {
             let voice_ctx = build_voice_turn_context(
                 "restore-test",
                 &agent,
                 &origin,
-                VoiceSurface::Orb,
+                surface,
                 Some(Arc::clone(&voice)),
             );
+            assert!(voice_ctx.prompt_extras.contains(&(
+                "voice_reply_style".to_string(),
+                voice_style_for(surface, origin.client),
+            )));
+            assert!(voice_ctx
+                .prompt_extras
+                .contains(&("voice_origin".to_string(), origin.prompt_block())));
             let voice_agent = Arc::clone(&agent);
             let typed_agent = Arc::clone(&agent);
             let (during_voice, during_typed) = tokio::join!(
