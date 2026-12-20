@@ -2636,12 +2636,12 @@ impl ExtensionManager {
     ) -> Option<String> {
         // Skip MOIM for models with small context windows to avoid consuming limited context
         const MIN_CONTEXT_FOR_MOIM: usize = 32_000;
-        if let Ok(provider_guard) = self.provider.try_lock() {
-            if let Some(provider) = provider_guard.as_ref() {
-                if provider.get_model_config().context_limit() < MIN_CONTEXT_FOR_MOIM {
-                    return None;
-                }
-            }
+        let provider =
+            crate::events::voice_origin::voice_provider_override(&self.provider, Some(session_id))
+                .await
+                .or_else(|| self.provider.try_lock().ok()?.clone());
+        if provider.is_some_and(|p| p.get_model_config().context_limit() < MIN_CONTEXT_FOR_MOIM) {
+            return None;
         }
 
         // Use minute-level granularity to prevent conversation changes every second

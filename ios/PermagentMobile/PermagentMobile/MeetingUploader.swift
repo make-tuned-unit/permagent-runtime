@@ -14,6 +14,22 @@
 // speech order rather than arrival order.
 
 import Foundation
+import Combine
+
+/// The latest save, without the transcript or a second durable queue. Receipt
+/// refreshes are read-only and run only while the meeting screen is visible.
+struct FiledMeeting: Identifiable {
+    let id: UUID
+    let projectId: String
+    let projectName: String
+    let noteId: String
+    let destination: MeetingDestination?
+    var receipt: MeetingReceipt?
+    var review: MeetingReview?
+    var refreshStopped = false
+
+    var pending: Bool { receipt?.status == "pending" || receipt?.status == "running" }
+}
 
 @MainActor
 final class MeetingUploader: ObservableObject {
@@ -27,6 +43,10 @@ final class MeetingUploader: ObservableObject {
     /// Segments uploaded in the current app run — proof of life for the UI.
     @Published private(set) var uploadedThisRun = 0
 
+    @Published private(set) var lastMeeting: FiledMeeting?
+
+    private var drainAgain = false
+    private var filing = Set<UUID>()
     private let store: RecordingStore
     private var pass: Task<Void, Never>?
 
@@ -43,10 +63,16 @@ final class MeetingUploader: ObservableObject {
     /// Ask for a drain. Cheap and idempotent — safe to call after every
     /// segment, on foreground, on a retry timer, and at launch.
     func requestDrain() {
-        guard pass == nil else { return }
+        // A stop may add a tail (or a new recording) after the running
+        // pass took its snapshot. Coalesce wakeups rather than losing them.
+        guard pass == nil else { drainAgain = true; return }
         pass = Task { [weak self] in
-            await self?.drain()
-            self?.pass = nil
+            guard let self else { return }
+            repeat {
+                drainAgain = false
+                await drain()
+            } while drainAgain && !Task.isCancelled
+            pass = nil
         }
     }
 
@@ -95,7 +121,7 @@ final class MeetingUploader: ObservableObject {
             store.markUploading(recordingId, segment: segment.id)
             do {
                 let text = try await APIClient.shared.transcribeSegment(
-                    audio, filename: segment.filename, mimeType: "audio/wav"
+                    audio, filename: segment.filename, mimeType: "audio/wav", destination: current.destination
                 )
                 // Persisted here — and only here is the audio deleted.
                 store.confirmSent(recordingId, segment: segment.id, transcript: text)
@@ -114,26 +140,61 @@ final class MeetingUploader: ObservableObject {
     /// Every segment is in; write the note.
     private func fileIfReady(recordingId: UUID) async {
         guard let recording = store.recording(recordingId), recording.isReadyToFile,
-              let projectId = recording.projectId
+              let projectId = recording.projectId, filing.insert(recordingId).inserted
         else { return }
-
-        let title = recording.kind == .meeting
-            ? CaptureText.meetingTitle(startedAt: recording.startedAt)
-            : CaptureText.noteTitle(startedAt: recording.startedAt)
-        // `kind: "meeting"` is what triggers the hub's write-up pass, which is
-        // the whole payoff: organised notes plus follow-ups on the board.
-        let kind: String? = recording.kind == .meeting ? "meeting" : nil
+        defer { filing.remove(recordingId) }
 
         do {
-            let note = try await APIClient.shared.createNote(
-                projectId: projectId, title: title, body: recording.transcript, kind: kind
-            )
+            let note: CreatedNote
+            if recording.kind == .meeting {
+                note = try await APIClient.shared.fileMeeting(recording)
+                lastMeeting = FiledMeeting(
+                    id: recordingId, projectId: projectId, projectName: recording.projectName ?? projectId,
+                    noteId: note.id, destination: recording.destination, receipt: note.triage
+                )
+            } else {
+                note = try await APIClient.shared.createNote(
+                    projectId: projectId, title: CaptureText.noteTitle(startedAt: recording.startedAt),
+                    body: recording.transcript
+                )
+            }
             store.markNoteSaved(recordingId, noteId: note.id)
         } catch {
             // The transcript is already durable in the manifest; a failed note
             // save costs a retry, never words.
             store.noteError(recordingId, "Couldn't file the note yet — \(Self.describe(error)) The transcript is safe on this phone.")
         }
+    }
+
+    /// Never re-submit a saved transcript while waiting for the board or CRM.
+    func trackMeeting(_ id: UUID) async {
+        guard var meeting = lastMeeting, meeting.id == id else { return }
+        for delay in [1, 2, 4, 8, 15, 30, 60] where meeting.pending {
+            do {
+                try await Task.sleep(nanoseconds: UInt64(delay) * NSEC_PER_SEC)
+                meeting.receipt = try await APIClient.shared.meetingReceipt(meeting)
+                meeting.refreshStopped = false
+                guard !Task.isCancelled, lastMeeting?.id == id else { return }
+                lastMeeting = meeting
+            } catch {
+                guard !Task.isCancelled, lastMeeting?.id == id else { return }
+                if !Self.isTransportFailure(error) { break }
+            }
+        }
+        guard !Task.isCancelled, lastMeeting?.id == id else { return }
+        if meeting.receipt?.status == "completed" {
+            // A card can be closed or superseded while this screen is away.
+            // Never leave an older draft visible during a refresh or on failure.
+            meeting.review = nil
+            meeting.refreshStopped = false
+            lastMeeting = meeting
+            meeting.review = try? await APIClient.shared.meetingReview(meeting)
+            guard !Task.isCancelled, lastMeeting?.id == id else { return }
+            meeting.refreshStopped = meeting.review == nil
+        } else {
+            meeting.refreshStopped = meeting.pending
+        }
+        lastMeeting = meeting
     }
 
     /// File the part that transcribed and stop retrying the rest.
@@ -168,6 +229,12 @@ final class MeetingUploader: ObservableObject {
 
     static func describe(_ error: Error) -> String {
         switch error {
+        case MeetingUploadError.wrongHub:
+            return "Reconnect to the Mac you chose for this recording."
+        case MeetingUploadError.wrongTarget:
+            return "Check the project for this recording."
+        case MeetingUploadError.unconfirmed:
+            return "The Mac didn't confirm the expected meeting."
         case APIError.notPaired:
             return "This phone isn't paired with a hub yet."
         case APIError.unauthorized:

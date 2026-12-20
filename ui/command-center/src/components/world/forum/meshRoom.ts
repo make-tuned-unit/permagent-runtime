@@ -17,12 +17,13 @@ import {
   type DeviceComputeConsentProof,
 } from '../../../services/verifiedAgentGroup';
 import {
-  MESH_SPLIT_LIMITS, MESH_SPLIT_MODEL, isPinnedMeshSplitExecutor,
+  MESH_SPLIT_LIMITS, MESH_SPLIT_MODEL, isPinnedMeshSplitExecutor, isPinnedMeshSplitModel, isSplitOutputLimit,
   type MeshSplitActivationFrame, type MeshSplitEndReason, type MeshSplitExecutionResult,
   type MeshSplitExecutor, type MeshSplitJob, type MeshSplitRole, type MeshSplitTokenFrame,
   type MeshSplitTransport,
 } from '../../../services/meshSplitExecutor';
 
+import { decodeActivation, encodeActivation } from '../../../services/meshActivationCodec';
 import { SplitTimer, type SplitTiming } from './splitTiming';
 import { PASSPORT_LIMIT } from '../../../services/agentPassport';
 
@@ -62,7 +63,14 @@ export interface MeshRoomSnapshot {
   splitJob: MeshSplitJobSnapshot;
 }
 export type MeshSplitJobPhase = 'unavailable' | 'idle' | 'checking' | 'offered' | 'waiting-peer' | 'running' | 'complete' | 'cancelled' | 'error';
+export interface MeshSplitProgress {
+  promptPositions: number;
+  tokenExchanges: number;
+  remainingMs: number;
+}
+
 export interface MeshSplitJobSnapshot {
+  outputLimit?: number;
   timing?: SplitTiming;
   phase: MeshSplitJobPhase;
   jobId: string | null;
@@ -184,6 +192,9 @@ interface ActiveMeshSplitJob {
   nextTokenCount: number;
   pendingTokenSequence: number | null;
   nextActivationPosition: number;
+  promptPositions: number;
+  consentTimer: ReturnType<typeof setTimeout> | null;
+  lastAuthorizedAt: number;
   timing?: SplitTimer;
   sawFinalPrefill: boolean;
   receivedCompletion: boolean;
@@ -226,20 +237,6 @@ function bindingTagMatches(binding: VerifiedRoomBinding, tag: unknown, localIsIn
     && received.responderDeviceKeyId === expected.responderDeviceKeyId
     && received.initiatorDtlsFingerprint === expected.initiatorDtlsFingerprint
     && received.responderDtlsFingerprint === expected.responderDtlsFingerprint;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, Math.min(bytes.length, index + 0x8000)));
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(value: string): Uint8Array {
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw new Error('Invalid activation encoding.');
-  const binary = atob(value);
-  return Uint8Array.from(binary, character => character.charCodeAt(0));
 }
 
 export interface VerifiedRoomText {
@@ -507,14 +504,29 @@ export class MeshRoomController {
     };
   }
 
+  /** Read counters for one job without publishing every frame to the World scene.
+   * Exchanges include a possible stop token. Only rank 0 knows the visible count. */
+  getSplitProgress(jobId: string): MeshSplitProgress | null {
+    const active = this.activeSplitJob;
+    if (!active || active.job.jobId !== jobId || active.controller.signal.aborted) return null;
+    return {
+      promptPositions: active.promptPositions,
+      tokenExchanges: active.nextTokenCount,
+      remainingMs: Math.max(0, active.job.expiresAt - this.now()),
+    };
+  }
+
   /** Report runner and bilateral authorization state without sending any data. */
-  async getSplitAvailability(): Promise<{ available: boolean; reason: string; role?: MeshSplitRole }> {
+  async getSplitAvailability(): Promise<{ available: boolean; reason: string; role?: MeshSplitRole; expiresAt?: number }> {
+    const executor = this.splitExecutor;
+    const initial = this.snapshot.splitJob;
+    const changed = () => executor !== this.splitExecutor || initial !== this.snapshot.splitJob;
     const binding = this.getVerifiedComputeBinding();
     if (!binding) return { available: false, reason: 'Both enrolled devices need current owner compute eligibility and signed local opt-in.' };
     try { await this.assertLocalComputeAuthorization(binding); }
     catch (error) { return { available: false, reason: actionableError(error) }; }
-    const executor = this.splitExecutor;
     if (!executor) return { available: false, reason: 'No local split runner is connected on this device.' };
+    if (changed() || this.activeSplitJob) return { available: false, reason: 'The room or runner is busy or changed.' };
     try {
       const description = await executor.describe();
       if (!description || !isPinnedMeshSplitExecutor(description, description.role)) {
@@ -522,24 +534,28 @@ export class MeshRoomController {
       }
       try { await this.assertLocalComputeAuthorization(binding); }
       catch { return { available: false, reason: 'The current local membership or compute consent changed while checking the runner.' }; }
-      return { available: true, role: description.role, reason: `${description.role} stage is ready for a bounded, user-selected prompt.` };
+      if (changed() || binding.expiresAt <= this.now()) return { available: false, reason: 'The room or runner changed during the check.' };
+      return { available: true, role: description.role, expiresAt: binding.expiresAt, reason: `${description.role} stage is ready for a bounded, user-selected prompt.` };
     } catch (error) {
       return { available: false, reason: actionableError(error) };
     }
   }
 
   /** Start rank 0 with a fresh plain prompt only; no Chat transcript is accepted by this API. */
-  async startSplitJob(prompt: string): Promise<void> {
+  async startSplitJob(prompt: string, maxOutputTokens: number = MESH_SPLIT_LIMITS.maxOutputTokens): Promise<void> {
+    if (!isSplitOutputLimit(maxOutputTokens)) throw new Error('Choose an output limit of 16, 32 or 64 tokens.');
+    const executor = this.splitExecutor;
+    const initial = this.snapshot.splitJob;
     if (this.activeSplitJob) throw new Error('A split job is already active in this room.');
     const value = prompt.trim();
     if (!value) throw new Error('Enter a prompt for the local split model.');
-    if (new TextEncoder().encode(value).byteLength > 4_096) throw new Error('This fixture accepts at most 4,096 UTF-8 prompt bytes; the runner enforces the 512-token limit.');
+    if (new TextEncoder().encode(value).byteLength > 4_096) throw new Error('Shorten the prompt to 4,096 UTF-8 bytes. The runner also checks the 512-token limit.');
     const binding = this.getVerifiedComputeBinding();
     if (!binding || this.snapshot.trust !== 'verified' || !this.snapshot.peerPresent) {
       throw new Error('A current verified room with compute eligibility and opt-in on both devices is required.');
     }
     await this.assertLocalComputeAuthorization(binding);
-    const executor = this.splitExecutor;
+    if (initial !== this.snapshot.splitJob || executor !== this.splitExecutor) throw new Error('The room or runner changed.');
     if (!executor) throw new Error('No local split runner is connected on this device.');
     const description = await executor.describe();
     const current = this.getVerifiedComputeBinding();
@@ -547,7 +563,7 @@ export class MeshRoomController {
     await this.assertLocalComputeAuthorization(current);
     // A second press, incoming offer or local runner change can win during
     // describe()/authorization. Never replace a job and orphan its lease.
-    if (this.activeSplitJob || this.splitExecutor !== executor) throw new Error('The room or runner changed. Check the current job before trying again.');
+    if (initial !== this.snapshot.splitJob || this.activeSplitJob || this.splitExecutor !== executor) throw new Error('The room or runner changed. Check the current job before trying again.');
     if (!isPinnedMeshSplitExecutor(description, 'rank0')) {
       throw new Error(`This device does not have the pinned ${MESH_SPLIT_MODEL.modelId} rank 0 stage available.`);
     }
@@ -556,7 +572,7 @@ export class MeshRoomController {
     const expiresAt = Math.min(this.now() + MESH_SPLIT_LIMITS.jobTtlMs, current.expiresAt);
     const job: MeshSplitJob = {
       jobId, model: MESH_SPLIT_MODEL, role: 'rank0', layerStart: 0, layerEndExclusive: 15,
-      maxPromptTokens: MESH_SPLIT_LIMITS.maxPromptTokens, maxOutputTokens: MESH_SPLIT_LIMITS.maxOutputTokens,
+      maxPromptTokens: MESH_SPLIT_LIMITS.maxPromptTokens, maxOutputTokens,
       chunkPositions: MESH_SPLIT_LIMITS.maxChunkPositions, maxActivationBytes: MESH_SPLIT_LIMITS.maxActivationBytes,
       expiresAt,
     };
@@ -564,7 +580,7 @@ export class MeshRoomController {
     this.usedSplitJobIds.add(jobId);
     this.activeSplitJob = active;
     this.publish({ ...this.snapshot, splitJob: {
-      phase: 'waiting-peer', jobId, role: 'rank0', peerAgentId: current.peer.agentId, answer: null,
+      phase: 'waiting-peer', jobId, role: 'rank0', outputLimit: job.maxOutputTokens, peerAgentId: current.peer.agentId, answer: null,
       message: 'Waiting for the verified peer to accept. The prompt stays on this device until they accept.',
     } });
     try {
@@ -590,6 +606,24 @@ export class MeshRoomController {
         ? 'The compute lease expired during generation. Check both devices and try a shorter request.'
         : 'The split request expired before it was accepted.');
     }, Math.max(0, active.job.expiresAt - this.now()));
+
+    // A quiet offer, stalled peer or blocked runner can go a long time
+    // between frames. Recheck durable opt-in even with the panel closed.
+    const interval = 3_000;
+    const check = async () => {
+      if (this.activeSplitJob !== active) return;
+      if (this.now() - active.lastAuthorizedAt >= interval) {
+        try {
+          this.assertSplitCurrent(active);
+          await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
+        } catch {
+          if (this.activeSplitJob === active) this.cancelSplitJob('rejected', 'Compute permission could not be confirmed.');
+          return;
+        }
+      }
+      if (this.activeSplitJob === active) active.consentTimer = setTimeout(check, interval);
+    };
+    active.consentTimer = setTimeout(check, interval);
   }
 
   /** Explicitly accept the current remote rank-0 offer. */
@@ -1048,7 +1082,7 @@ export class MeshRoomController {
         this.finishSplitJob(active, 'rejected', 'The peer declined. The prompt was not sent.');
       } else if (message.decision === 'accept' && active.prompt !== undefined) {
         active.timing = new SplitTimer();
-        this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'running', message: 'The peer accepted. Sending bounded activations to its pinned rank 1 stage.' } });
+        this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'running', message: 'The peer accepted. The two devices are exchanging activations and tokens.' } });
         void this.runSplitRank0(active);
       } else channel.close();
       return;
@@ -1065,7 +1099,7 @@ export class MeshRoomController {
         || Object.keys(frameObject).sort().join(',') !== 'dtype,finalPrefill,hiddenSize,phase,positionCount,positionStart,returnToken,sequence') {
         channel.close(); return;
       }
-      const frame = { ...frameObject, bytes: base64ToBytes(message.payload) } as MeshSplitActivationFrame;
+      const frame = { ...frameObject, bytes: decodeActivation(message.payload) } as MeshSplitActivationFrame;
       this.validateActivationFrame(active, frame);
       if (frame.sequence !== active.nextReceiveSequence) { channel.close(); return; }
       active.nextReceiveSequence++;
@@ -1111,8 +1145,10 @@ export class MeshRoomController {
   private async receiveSplitOffer(message: Record<string, unknown>) {
     const binding = this.getVerifiedComputeBinding();
     const rawJob = message.job;
+    const executor = this.splitExecutor;
+    const initial = this.snapshot.splitJob;
     if (!binding || this.snapshot.trust !== 'verified' || !this.snapshot.peerPresent
-      || !bindingTagMatches(binding, message.binding) || this.activeSplitJob || !this.splitExecutor
+      || !bindingTagMatches(binding, message.binding) || this.activeSplitJob || !executor
       || !rawJob || typeof rawJob !== 'object' || Array.isArray(rawJob)) {
       this.rejectIncomingSplitOffer(message, 'This device is not available for that verified compute request.');
       return;
@@ -1122,20 +1158,24 @@ export class MeshRoomController {
     const offer = rawJob as Record<string, unknown>;
     const allowedKeys = 'chunkPositions,dataScope,expiresAt,jobId,maxActivationBytes,maxOutputTokens,maxPromptTokens,model';
     if (Object.keys(offer).sort().join(',') !== allowedKeys
-      || typeof offer.jobId !== 'string' || offer.jobId !== message.jobId || offer.jobId.length > 64
+      || typeof offer.jobId !== 'string' || offer.jobId !== message.jobId
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(offer.jobId)
       || this.usedSplitJobIds.has(offer.jobId) || this.usedSplitJobIds.size >= 32
       || offer.dataScope !== 'user-selected-plain-prompt-only-no-chat-history'
       || offer.maxPromptTokens !== MESH_SPLIT_LIMITS.maxPromptTokens
-      || offer.maxOutputTokens !== MESH_SPLIT_LIMITS.maxOutputTokens
+      || !isSplitOutputLimit(offer.maxOutputTokens)
       || offer.chunkPositions !== MESH_SPLIT_LIMITS.maxChunkPositions
       || offer.maxActivationBytes !== MESH_SPLIT_LIMITS.maxActivationBytes
-      || !Number.isFinite(offer.expiresAt) || (offer.expiresAt as number) <= this.now()
+      || !Number.isSafeInteger(offer.expiresAt) || (offer.expiresAt as number) <= this.now()
       || (offer.expiresAt as number) > Math.min(this.now() + MESH_SPLIT_LIMITS.jobTtlMs, binding.expiresAt)
-      || !this.isPinnedModel(offer.model)) {
+      || !isPinnedMeshSplitModel(offer.model)) {
       this.rejectIncomingSplitOffer(message, 'The split request is malformed, expired, replayed, or exceeds the fixed local limits.');
       return;
     }
-    const executor = this.splitExecutor;
+    if (initial !== this.snapshot.splitJob || executor !== this.splitExecutor) {
+      this.rejectIncomingSplitOffer(message, 'The room or runner changed while checking the offer.');
+      return;
+    }
     let description;
     try { description = await executor.describe(); } catch { description = null; }
     const current = this.getVerifiedComputeBinding();
@@ -1146,13 +1186,13 @@ export class MeshRoomController {
     }
     try { await this.assertLocalComputeAuthorization(current); }
     catch { this.rejectIncomingSplitOffer(message, 'Local compute consent or the current roster changed. Reconnect after restoring owner authorization.'); return; }
-    if (this.activeSplitJob || executor !== this.splitExecutor || Number(offer.expiresAt) <= this.now()) {
+    if (initial !== this.snapshot.splitJob || this.activeSplitJob || executor !== this.splitExecutor || Number(offer.expiresAt) <= this.now()) {
       this.rejectIncomingSplitOffer(message, 'The room or runner changed while checking the offer.');
       return;
     }
     const job: MeshSplitJob = {
       jobId: offer.jobId, model: MESH_SPLIT_MODEL, role: 'rank1', layerStart: 15, layerEndExclusive: 30,
-      maxPromptTokens: MESH_SPLIT_LIMITS.maxPromptTokens, maxOutputTokens: MESH_SPLIT_LIMITS.maxOutputTokens,
+      maxPromptTokens: MESH_SPLIT_LIMITS.maxPromptTokens, maxOutputTokens: offer.maxOutputTokens,
       chunkPositions: MESH_SPLIT_LIMITS.maxChunkPositions, maxActivationBytes: MESH_SPLIT_LIMITS.maxActivationBytes,
       expiresAt: offer.expiresAt as number,
     };
@@ -1161,29 +1201,23 @@ export class MeshRoomController {
     this.usedSplitJobIds.add(job.jobId);
     this.armSplitExpiry(active);
     this.publish({ ...this.snapshot, splitJob: {
-      phase: 'offered', jobId: job.jobId, role: 'rank1', peerAgentId: current.peer.agentId, answer: null,
-      message: `Verified peer requests a 512-token, 64-output-token split using the pinned 135M model. Accept to send the user-selected prompt as hidden-state activations; no Chat history is included.`,
+      phase: 'offered', jobId: job.jobId, role: 'rank1', outputLimit: job.maxOutputTokens, peerAgentId: current.peer.agentId, answer: null,
+      message: `A verified peer requests up to ${job.maxOutputTokens} output tokens. Accept to process activations from one prompt.`,
     } });
   }
 
   private rejectIncomingSplitOffer(message: Record<string, unknown>, reason: string) {
     const binding = this.getVerifiedPeerBinding();
     const channel = this.channel;
-    if (!binding || !channel || channel.readyState !== 'open' || typeof message.job !== 'object' || !message.job) return;
+    if (!binding || message.roomId !== binding.roomId || message.sessionId !== binding.sessionId
+      || !channel || channel.readyState !== 'open' || typeof message.job !== 'object' || !message.job) return;
     const jobId = (message.job as Record<string, unknown>).jobId;
-    if (typeof jobId !== 'string') return;
+    if (typeof jobId !== 'string' || jobId.length > 64) return;
     try {
       channel.send(JSON.stringify({ v: 1, type: 'split-decision', roomId: binding.roomId, sessionId: binding.sessionId,
         jobId, binding: splitBindingTag(binding, false), decision: 'reject' }));
     } catch { /* the sender will time out */ }
     if (!this.splitExecutor) this.publish({ ...this.snapshot, splitJob: { ...this.snapshot.splitJob, phase: 'unavailable', message: reason } });
-  }
-
-  private isPinnedModel(value: unknown): boolean {
-    if (!value || typeof value !== 'object') return false;
-    const pin = value as Record<string, unknown>;
-    return pin.modelId === MESH_SPLIT_MODEL.modelId && pin.revision === MESH_SPLIT_MODEL.revision
-      && pin.manifestSha256 === MESH_SPLIT_MODEL.manifestSha256;
   }
 
   private createActiveSplitJob(
@@ -1195,7 +1229,8 @@ export class MeshRoomController {
       ...(prompt !== undefined ? { prompt } : {}),
       transport: undefined as unknown as MeshSplitTransport,
       nextSendSequence: 0, nextReceiveSequence: 0, nextActivationPosition: 0,
-      nextTokenCount: 0, pendingTokenSequence: null,
+      nextTokenCount: 0, pendingTokenSequence: null, promptPositions: 0,
+      consentTimer: null, lastAuthorizedAt: this.now(),
       sawFinalPrefill: false, receivedCompletion: false,
       inbox: [], inboxWaiters: [], timer: null,
     };
@@ -1211,7 +1246,7 @@ export class MeshRoomController {
         if (frame.returnToken) active.pendingTokenSequence = frame.sequence;
         const sent = this.sendSplitPacket(active, 'split-activation', {
           binding: splitBindingTag(this.getVerifiedComputeBinding()!, true),
-          frame: { ...frame, bytes: undefined }, payload: bytesToBase64(frame.bytes),
+          frame: { ...frame, bytes: undefined }, payload: encodeActivation(frame.bytes),
         });
         active.timing?.sent(sent, frame.phase === 'prefill' ? frame.positionCount : 0);
         active.nextActivationPosition += frame.positionCount;
@@ -1298,6 +1333,7 @@ export class MeshRoomController {
       if (active && this.activeSplitJob === active) this.cancelSplitJob('rejected', 'Current local membership or compute opt-in changed in another tab; split work stopped. Reconnect after both devices are authorized.');
       throw new Error('Current local membership or compute opt-in is no longer valid. Reconnect after both devices are authorized.');
     }
+    if (active) active.lastAuthorizedAt = this.now();
   }
 
   private validateActivationFrame(active: ActiveMeshSplitJob, frame: MeshSplitActivationFrame) {
@@ -1321,7 +1357,10 @@ export class MeshRoomController {
       || (frame.phase === 'decode' && !active.sawFinalPrefill)) {
       throw new Error('The stage returned a malformed or out-of-order BF16 activation frame.');
     }
-    if (frame.phase === 'prefill' && frame.finalPrefill) active.sawFinalPrefill = true;
+    if (frame.phase === 'prefill') {
+      active.promptPositions += frame.positionCount;
+      if (frame.finalPrefill) active.sawFinalPrefill = true;
+    }
   }
 
   private validateTokenFrame(frame: MeshSplitTokenFrame) {
@@ -1437,6 +1476,8 @@ export class MeshRoomController {
     this.activeSplitJob = null;
     if (active.timer) clearTimeout(active.timer);
     active.timer = null;
+    if (active.consentTimer !== null) clearTimeout(active.consentTimer);
+    active.consentTimer = null;
     active.controller.abort();
     active.inbox.length = 0;
     active.prompt = undefined;
@@ -1446,7 +1487,7 @@ export class MeshRoomController {
       : reason === 'cancelled' ? 'cancelled'
         : reason === 'rejected' ? 'cancelled' : 'error';
     this.publish({ ...this.snapshot, splitJob: {
-      phase, jobId: active.job.jobId, role: active.role, peerAgentId: this.snapshot.peerAgent,
+      phase, jobId: active.job.jobId, role: active.role, peerAgentId: this.snapshot.peerAgent, outputLimit: active.job.maxOutputTokens,
       answer: answer ?? null, message, ...(timing ? { timing } : {}),
     } });
   }

@@ -401,6 +401,18 @@ describe('to-dos and follow-ups', () => {
     expect(A.setFollowUpDone).toHaveBeenCalledWith('e-dana', 'pm1', true);
   });
 
+  it('shows an unsent draft only for active tasks and keeps model text inert', async () => {
+    await render(base({ cards: [
+      { id: 'c1', title: 'Prepare a recap', status: 'open', draft: 'Our pilot <img src=x> begins Friday.' },
+      { id: 'c2', title: 'Old quote', status: 'open', draft: 'Stale', superseded: true },
+      { id: 'c3', title: 'Done', status: 'done', draft: 'Closed draft' },
+    ] }));
+    const draft = byText(m.container, 'summary', /Review unsent draft/)?.parentElement;
+    expect(draft?.textContent).toContain('Our pilot <img src=x> begins Friday.');
+    expect(draft?.querySelector('img, a, button')).toBeNull();
+    expect(m.container.textContent).not.toMatch(/Stale|Closed draft/);
+  });
+
   it('marks a superseded to-do as not in the latest notes', async () => {
     await render(base({ cards: [{ id: 'c9', title: 'Reworded', status: 'open', superseded: true, ownerLabel: null, ownerEntityUuid: null }] }));
     expect(m.container.textContent).toContain('Not in the latest notes');

@@ -1209,12 +1209,13 @@ impl Agent {
             Ok(session) => {
                 let has_recipe =
                     session.recipe.is_some() || self.final_output_tool.lock().await.is_some();
+                let voice_turn_for_tiering = crate::events::voice_origin::is_voice_turn(session_id);
                 let applies = crate::agents::tool_tiering::tiering_applies(
                     session.session_type,
                     &self.config.goose_platform,
                     self.config.headless_coding_coordinator,
                     self.config.compact_worker_profile,
-                    crate::events::voice_origin::is_voice_turn(session_id),
+                    voice_turn_for_tiering,
                     has_recipe,
                     tier_cfg.override_flag,
                 );
@@ -1247,7 +1248,9 @@ impl Agent {
                         crate::agents::tool_tiering::inherited_schedule_over_budget(&tools, limit)
                             .await;
                 }
-                crate::agents::tool_tiering::set_active(session_id, applies);
+                if !voice_turn_for_tiering {
+                    crate::agents::tool_tiering::set_active(session_id, applies);
+                }
                 if applies {
                     // Annotations (read-only etc.) for the whole catalog, so a
                     // tool enabled later or called while deferred is not
@@ -1284,9 +1287,11 @@ impl Agent {
                         crate::agents::tool_tiering::TIERING_PROMPT_KEY.to_string(),
                         crate::agents::tool_tiering::TIERING_PROMPT.to_string(),
                     );
-                } else {
+                } else if !voice_turn_for_tiering {
                     // Not (or no longer) tiered: never tell this session its
-                    // tool list is partial.
+                    // tool list is partial. (Voice turns leave the session's
+                    // chat tiering extra intact so a concurrent typed turn is
+                    // unaffected.)
                     self.prompt_manager.lock().await.remove_system_prompt_extra(
                         crate::agents::tool_tiering::TIERING_PROMPT_KEY,
                     );
@@ -1466,19 +1471,33 @@ impl Agent {
         // Get model name from provider
         let provider = self.provider().await?;
         let model_config = provider.get_model_config();
+        let model_identity = crate::agents::prompt_manager::model_identity_line(
+            provider.get_name(),
+            &model_config.model_name,
+        );
 
-        // M3: tell the model which model it is. Read from the live provider
-        // handle every turn — the SAME one the composer footer reads — so a
-        // mid-session failover moves this line with it instead of leaving the
-        // model to guess (and, on 2026-08-31, to guess wrong).
-        {
+        // Request-scoped voice turns carry their own `voice_reply_style`,
+        // `voice_origin`, and `model_identity` on the builder so they never
+        // mutate shared `PromptManager` state visible to a concurrent typed turn.
+        let voice_request_ctx =
+            crate::events::voice_origin::current_voice_context(Some(session_id))
+                .filter(|ctx| ctx.matches_agent(&self.provider));
+        let mut request_extras: Vec<(String, String)> = Vec::new();
+        if let Some(ctx) = voice_request_ctx {
+            request_extras.extend(ctx.prompt_extras.clone());
+            request_extras.push((
+                crate::agents::prompt_manager::MODEL_IDENTITY_KEY.to_string(),
+                model_identity,
+            ));
+        } else {
+            // M3: tell the model which model it is. Read from the live provider
+            // handle every turn — the SAME one the composer footer reads — so a
+            // mid-session failover moves this line with it instead of leaving the
+            // model to guess (and, on 2026-08-31, to guess wrong).
             let mut pm = self.prompt_manager.lock().await;
             pm.add_system_prompt_extra(
                 crate::agents::prompt_manager::MODEL_IDENTITY_KEY.to_string(),
-                crate::agents::prompt_manager::model_identity_line(
-                    provider.get_name(),
-                    &model_config.model_name,
-                ),
+                model_identity,
             );
         }
 
@@ -1570,6 +1589,7 @@ impl Agent {
             .with_inventory_style(inventory_style)
             .with_declared_extensions(declared_extensions)
             .with_voice_profile(voice_turn)
+            .with_request_extras(request_extras)
             // Tool-calling discipline is a per-family concern, so the family
             // that will actually answer picks its own short overlay rather than
             // every model paying for the weakest reader's patches.

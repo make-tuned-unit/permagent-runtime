@@ -14,6 +14,132 @@
 
 import Foundation
 
+// ── Decisions shared by phone Chat, Voice and Inbox ────────────────────────
+
+enum MobileDecisionChoice: String, Encodable, Sendable {
+    case reject
+    case approveAfterReview = "approve"
+}
+
+struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let kind: String
+    let status: String
+    let headline: String?
+    let detail: String?
+    let goal_title: String?
+    let goal_id: String?
+    let project_id: String?
+    let tier: Int?
+    let approveStartsReview: Bool?
+    let payload: Payload?
+
+    struct Payload: Decodable, Equatable, Sendable {
+        let request_id: String?
+        let action_class: String?
+        let description: String?
+        let requested_by: String?
+
+        // Other decision kinds may have a different payload shape.
+        private enum Keys: String, CodingKey { case request_id, action_class, description, requested_by }
+        init(from decoder: Decoder) throws {
+            let fields = try? decoder.container(keyedBy: Keys.self)
+            request_id = try? fields?.decode(String.self, forKey: .request_id)
+            action_class = try? fields?.decode(String.self, forKey: .action_class)
+            description = try? fields?.decode(String.self, forKey: .description)
+            requested_by = try? fields?.decode(String.self, forKey: .requested_by)
+        }
+    }
+
+    /// Voice requests can rank below the first ten inbox rows.
+    static func listRequest(baseURL: URL) -> URLRequest {
+        let url = baseURL.appendingPathComponent("/api/decisions")
+            .appending(queryItems: [URLQueryItem(name: "all", value: "true")])
+        return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+    }
+
+    static func chatItems(_ all: [OpenDecision]) -> [OpenDecision] {
+        let binary = all.filter(\.isBinary)
+        let audits = binary.filter(\.isVoiceAudit)
+        return Array((audits + binary.filter { !$0.isVoiceAudit }).prefix(3))
+    }
+
+    var isBinary: Bool { kind != "choice" && kind != "input" }
+
+    var isVoiceAudit: Bool {
+        kind == "risk_gate" && (payload?.action_class == "voice_project_audit" ||
+                                payload?.action_class == "voice_guard_fixes")
+    }
+
+    var canApprove: Bool {
+        guard isBinary, status == "open", kind != "malformed",
+              let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return false }
+        if kind == "risk_gate" && payload?.action_class?.isEmpty != false { return false }
+        guard isVoiceAudit else { return true }
+        return tier == 2 && project_id?.isEmpty == false && headline?.isEmpty == false &&
+            payload?.description == detail
+    }
+
+    /// Identifiers alone don't establish that this is still what was shown.
+    /// Recheck the complete displayed scope after the tap and before the POST.
+    func request(for choice: MobileDecisionChoice, matching fresh: [OpenDecision],
+                 baseURL: URL) throws -> URLRequest? {
+        guard !id.isEmpty, id.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...90).contains(byte) ||
+            (97...122).contains(byte) || byte == 45 || byte == 95
+        }), status == "open", isBinary, fresh.filter({ $0.id == id }) == [self],
+              choice == .reject || canApprove
+        else { return nil }
+        var req = URLRequest(url: baseURL.appendingPathComponent("/api/decisions/\(id)/answer"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(["answer": choice])
+        if choice == .approveAfterReview && isVoiceAudit {
+            req.setValue(id, forHTTPHeaderField: "X-Permagent-Reviewed-Decision")
+        }
+        return req
+    }
+}
+
+enum MobileDecisionResult: Equatable, Sendable {
+    case answered(String?)
+    case reviewing
+    case failed(String)
+}
+
+struct MobileDecisionReceipt: Decodable {
+    struct Answer: Decodable {
+        let id: String
+        let status: String
+        let answer: String?
+    }
+
+    let decision: Answer?
+    let effect: String?
+    let effectError: String?
+    let refused: Bool?
+    let reason: String?
+
+    func result(for id: String, choice: MobileDecisionChoice, status: Int?) -> MobileDecisionResult {
+        if let effectError {
+            let message = effectError.isEmpty ? "The hub reported a problem applying your answer." : effectError
+            return .failed([effect, message].compactMap { $0 }.joined(separator: "\n"))
+        }
+        if refused == true { return .failed(reason ?? "The hub couldn't apply your answer.") }
+        guard let decision, decision.id == id else {
+            return .failed("No matching receipt. Check Decisions before trying again.")
+        }
+        if status == 202 && decision.status == "open" && choice == .approveAfterReview {
+            return .reviewing
+        }
+        guard status == 200, decision.status == "answered", decision.answer == choice.rawValue else {
+            return .failed("The hub hasn't confirmed this answer. Check Decisions.")
+        }
+        return .answered(effect)
+    }
+}
+
 // ── The transcript's atoms ───────────────────────────────────────────────────
 
 struct ChatBubble: Identifiable, Equatable {

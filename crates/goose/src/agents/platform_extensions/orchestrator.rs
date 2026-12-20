@@ -14144,12 +14144,6 @@ impl OrchestratorClient {
             retry_config: None,
         };
 
-        let mut stream = agent
-            // Text one agent wrote for another session is never the owner's.
-            .reply_agent_authored(user_message, session_config, Some(cancel_token.clone()))
-            .await
-            .map_err(|e| format!("Failed to start reply: {}", e))?;
-
         let mut response_parts: Vec<String> = Vec::new();
         let mut cancelled = false;
         let mut timed_out = false;
@@ -14160,41 +14154,51 @@ impl OrchestratorClient {
         // chose to run — A14 measured 500 s on glm47/fx05, ending only when the
         // eval driver killed the process. A third exit, named and honest.
         let budget = send_message_reply_budget_from_env();
-        let deadline = tokio::time::sleep(budget.unwrap_or(SEND_MESSAGE_NEVER));
-        tokio::pin!(deadline);
+        crate::events::voice_origin::scope_non_voice(Box::pin(async {
+            let mut stream = agent
+                // Text one agent wrote for another session is never the owner's.
+                .reply_agent_authored(user_message, session_config, Some(cancel_token.clone()))
+                .await
+                .map_err(|e| format!("Failed to start reply: {}", e))?;
 
-        loop {
-            tokio::select! {
-                _ = parent_cancel.cancelled() => {
-                    cancel_token.cancel();
-                    cancelled = true;
-                    break;
-                }
-                _ = &mut deadline, if budget.is_some() => {
-                    cancel_token.cancel();
-                    timed_out = true;
-                    break;
-                }
-                event = stream.next() => {
-                    match event {
-                        Some(Ok(AgentEvent::Message(msg))) => {
-                            let text = msg.as_concat_text();
-                            if !text.is_empty() {
-                                response_parts.push(text);
+            let deadline = tokio::time::sleep(budget.unwrap_or(SEND_MESSAGE_NEVER));
+            tokio::pin!(deadline);
+
+            loop {
+                tokio::select! {
+                    _ = parent_cancel.cancelled() => {
+                        cancel_token.cancel();
+                        cancelled = true;
+                        break;
+                    }
+                    _ = &mut deadline, if budget.is_some() => {
+                        cancel_token.cancel();
+                        timed_out = true;
+                        break;
+                    }
+                    event = stream.next() => {
+                        match event {
+                            Some(Ok(AgentEvent::Message(msg))) => {
+                                let text = msg.as_concat_text();
+                                if !text.is_empty() {
+                                    response_parts.push(text);
+                                }
                             }
+                            Some(Ok(_)) => {}
+                            Some(Err(e)) => {
+                                response_parts.push(format!("Error during agent processing: {}", e));
+                                break;
+                            }
+                            None => break,
                         }
-                        Some(Ok(_)) => {}
-                        Some(Err(e)) => {
-                            response_parts.push(format!("Error during agent processing: {}", e));
-                            break;
-                        }
-                        None => break,
                     }
                 }
             }
-        }
 
-        drop(stream);
+            drop(stream);
+            Ok::<(), String>(())
+        }))
+        .await?;
         guard.disarm();
         manager.unregister_cancel_token(&session_id).await;
 

@@ -2648,12 +2648,14 @@ impl Agent {
         }
     }
 
-    /// Get a reference count clone to the provider
+    /// Get a reference count clone to the provider. Inside a request-scoped
+    /// voice turn targeting this agent, returns the voice request's own
+    /// provider override (when set) so concurrent typed turns on the same
+    /// agent never see the borrowed voice model.
     pub async fn provider(&self) -> Result<Arc<dyn Provider>, anyhow::Error> {
-        match &*self.provider.lock().await {
-            Some(provider) => Ok(Arc::clone(provider)),
-            None => Err(anyhow!("Provider not set")),
-        }
+        crate::events::voice_origin::request_provider(&self.provider, None)
+            .await
+            .ok_or_else(|| anyhow!("Provider not set"))
     }
 
     /// When set, all stdio extensions will be started via `docker exec` in the specified container.
@@ -3141,40 +3143,52 @@ impl Agent {
                         .await
                     {
                         tracing::debug!("Extension {} already loaded, skipping", name);
-                        return ExtensionLoadResult {
-                            name,
-                            success: true,
-                            error: None,
-                        };
+                        return (
+                            ExtensionLoadResult {
+                                name,
+                                success: true,
+                                error: None,
+                            },
+                            false,
+                        );
                     }
 
                     match agent_ref
                         .add_extension_inner(config_clone, &session_id_clone)
                         .await
                     {
-                        Ok(_) => ExtensionLoadResult {
-                            name,
-                            success: true,
-                            error: None,
-                        },
+                        Ok(_) => (
+                            ExtensionLoadResult {
+                                name,
+                                success: true,
+                                error: None,
+                            },
+                            true,
+                        ),
                         Err(e) => {
                             let error_msg = e.to_string();
                             warn!("Failed to load extension {}: {}", name, error_msg);
-                            ExtensionLoadResult {
-                                name,
-                                success: false,
-                                error: Some(error_msg),
-                            }
+                            (
+                                ExtensionLoadResult {
+                                    name,
+                                    success: false,
+                                    error: Some(error_msg),
+                                },
+                                false,
+                            )
                         }
                     }
                 }
             })
             .collect::<Vec<_>>();
 
-        let results = futures::future::join_all(extension_futures).await;
+        let loaded = futures::future::join_all(extension_futures).await;
+        let any_newly_loaded = loaded.iter().any(|(_, newly_loaded)| *newly_loaded);
+        let results: Vec<ExtensionLoadResult> = loaded.into_iter().map(|(r, _)| r).collect();
 
-        // Persist once after all extensions are loaded
-        if results.iter().any(|r| r.success) {
+        // Persist once after all extensions are loaded, only when at least one
+        // extension was actually newly loaded (skipping already-loaded sets).
+        if any_newly_loaded {
             if let Err(e) = self.persist_extension_state(&session_id).await {
                 warn!("Failed to persist extension state after bulk load: {}", e);
             }
@@ -4179,18 +4193,19 @@ impl Agent {
         self.consume_skill_proposal().await;
 
         let provider = self.provider().await?;
+        let naming_provider = self.provider.lock().await.clone().unwrap_or(provider);
         let session_manager = self.config.session_manager.clone();
         let session_id = session_config.id.clone();
         if !self.config.disable_session_naming {
             let manager_for_spawn = session_manager.clone();
-            tokio::spawn(async move {
+            tokio::spawn(crate::events::voice_origin::scope_non_voice(async move {
                 if let Err(e) = manager_for_spawn
-                    .maybe_update_name(&session_id, provider)
+                    .maybe_update_name(&session_id, naming_provider)
                     .await
                 {
                     warn!("Failed to generate session description: {}", e);
                 }
-            });
+            }));
         }
 
         // Count tool calls present before this reply — everything added during
@@ -7709,16 +7724,30 @@ impl Agent {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Snapshot the current provider and mark `voice_borrow_active` atomically
+    /// under the provider lock, leaving zero `.await` window between setting
+    /// the flag and returning the snapshot.
+    pub async fn begin_voice_borrow_and_snapshot(&self) -> Option<Arc<dyn Provider>> {
+        let guard = self.provider.lock().await;
+        let original = guard.clone();
+        self.voice_borrow_active
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        original
+    }
+
     /// Give the chat back at the end of every borrow. If the session's SAVED
     /// provider and model still equal `original`'s, `original` goes live again
     /// whatever is live now (the voice model, a transient or sticky stand-in)
     /// and any transient-failover record is cleared. If the owner saved a
     /// different model meanwhile, theirs stands. An unreadable session counts
     /// as "nothing saved meanwhile". In memory only.
-    // Known gaps, left for a follow-up: the saved-model check and the switch
-    // back are not under one lock, and the borrow flag is set slightly before
-    // the snapshot is stored.
+    ///
+    /// Serialized under `self.provider` (the same lock `update_provider` holds
+    /// across its in-memory switch and SQLite write) so a concurrent owner
+    /// model switch can never be overwritten by a stale saved-model read.
+    /// Lock order: `provider` -> `transient_failover` (never inverted).
     pub async fn end_voice_borrow(&self, session_id: &str, original: Option<Arc<dyn Provider>>) {
+        let mut live = self.provider.lock().await;
         self.voice_borrow_active
             .store(false, std::sync::atomic::Ordering::SeqCst);
         let Some(original) = original else { return };
@@ -7736,8 +7765,8 @@ impl Agent {
             Err(_) => true,
         };
         if saved_matches {
+            *live = Some(original);
             *self.transient_failover.lock().await = None;
-            *self.provider.lock().await = Some(original);
         }
     }
 
@@ -7749,6 +7778,12 @@ impl Agent {
         provider: Arc<dyn Provider>,
         session_id: &str,
     ) -> Result<()> {
+        if let Some(ctx) = crate::events::voice_origin::current_voice_context(Some(session_id))
+            .filter(|ctx| ctx.matches_agent(&self.provider))
+        {
+            *ctx.provider.lock().await = Some(provider);
+            return Ok(());
+        }
         if self
             .voice_borrow_active
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -7769,10 +7804,12 @@ impl Agent {
 
         // An explicit switch (the user, the chat route, a permanent-failure
         // fallback, the overflow arm's switch back) supersedes any time-boxed
-        // transient fallback: there is nothing left to go back from.
-        *self.transient_failover.lock().await = None;
+        // transient fallback: there is nothing left to go back from. Hold
+        // `provider` -> `transient_failover` in the documented lock order so a
+        // concurrent `fail_over_before_commit` cannot interleave between them.
         let mut current_provider = self.provider.lock().await;
         *current_provider = Some(provider);
+        *self.transient_failover.lock().await = None;
 
         self.config
             .session_manager
@@ -7861,6 +7898,11 @@ impl Agent {
                 );
                 return None;
             }
+        } else if let Some(ctx) =
+            crate::events::voice_origin::current_voice_context(Some(session_id))
+                .filter(|ctx| ctx.matches_agent(&self.provider))
+        {
+            *ctx.provider.lock().await = Some(provider);
         } else {
             *self.provider.lock().await = Some(provider);
         }
@@ -8065,6 +8107,11 @@ impl Agent {
     /// no transient fallback is in force, it is not due, or something else
     /// has switched the provider since (then that switch stands).
     async fn end_transient_failover(&self, session_id: &str, force: bool) -> Option<Message> {
+        if crate::events::voice_origin::current_voice_context(Some(session_id))
+            .is_some_and(|ctx| ctx.matches_agent(&self.provider))
+        {
+            return None;
+        }
         let record = {
             let mut slot = self.transient_failover.lock().await;
             let due = slot
@@ -8153,13 +8200,18 @@ impl Agent {
             )
             .await?;
         let cooldown = crate::cost_router::fallback::transient_failover_cooldown(err);
-        if let Some(fallback) = self.provider.lock().await.as_ref().map(Arc::clone) {
-            *self.transient_failover.lock().await = Some(TransientFailover {
-                original: Arc::clone(failed),
-                fallback,
-                fallback_target: target.clone(),
-                until: std::time::Instant::now() + cooldown,
-            });
+        let in_voice_request = crate::events::voice_origin::current_voice_context(Some(session_id))
+            .is_some_and(|ctx| ctx.matches_agent(&self.provider));
+        if !in_voice_request {
+            let fallback = self.provider.lock().await.clone();
+            if let Some(fallback) = fallback {
+                *self.transient_failover.lock().await = Some(TransientFailover {
+                    original: Arc::clone(failed),
+                    fallback,
+                    fallback_target: target.clone(),
+                    until: std::time::Instant::now() + cooldown,
+                });
+            }
         }
         tracing::info!(
             target: "permagent::cost_router",
@@ -8174,13 +8226,20 @@ impl Agent {
         );
         let message = Message::assistant().with_system_notification(
             SystemNotificationType::InlineMessage,
-            crate::cost_router::fallback::transient_failover_reply(
-                &failed_provider,
-                err,
-                &target,
-                retries,
-                cooldown,
-            ),
+            if in_voice_request {
+                format!(
+                    "{failed_provider} was temporarily unavailable. Using {}/{} for this voice reply only.",
+                    target.provider, target.model
+                )
+            } else {
+                crate::cost_router::fallback::transient_failover_reply(
+                    &failed_provider,
+                    err,
+                    &target,
+                    retries,
+                    cooldown,
+                )
+            },
         );
         persist_turn_ending_message(&self.config.session_manager, session_id, &message).await;
         Some(message)
@@ -12216,6 +12275,227 @@ mod voice_borrow_tests {
             .await?;
         let saved = manager.get_session(&sid, false).await?;
         assert_eq!(saved.provider_name.as_deref(), Some("typed"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn begin_voice_borrow_and_snapshot_sets_flag_and_end_voice_borrow_keeps_concurrent_save(
+    ) -> anyhow::Result<()> {
+        let (_d, manager, sid, agent) = session_agent("chat").await?;
+        let snap = agent.begin_voice_borrow_and_snapshot().await;
+        assert_eq!(snap.as_ref().map(|p| p.get_name()), Some("chat"));
+        assert!(agent
+            .voice_borrow_active
+            .load(std::sync::atomic::Ordering::SeqCst));
+
+        // Simulate an owner model change while the voice turn is running.
+        agent.switch_provider_in_memory(fixture("voice")).await;
+        agent.update_provider(fixture("owner-pick"), &sid).await?;
+
+        // Ending the borrow under the provider lock sees the owner's saved
+        // model and must keep it live without reverting to `chat`.
+        agent.end_voice_borrow(&sid, snap).await;
+        assert!(!agent
+            .voice_borrow_active
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(live_name(&agent).await, "owner-pick");
+        let saved = manager.get_session(&sid, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("owner-pick"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tool_inspectors_follow_only_the_owning_voice_request() -> anyhow::Result<()> {
+        use crate::events::voice_origin::{
+            request_provider, scope_non_voice, scope_voice, VoiceOrigin, VoiceTurnContext,
+        };
+        use crate::providers::base::{stream_from_single_message, MessageStream};
+        use crate::session::session_manager::TEST_SESSION_MANAGER;
+        use crate::tool_inspection::ToolInspector;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Spy(AtomicUsize);
+
+        #[async_trait::async_trait]
+        impl Provider for Spy {
+            fn get_name(&self) -> &str {
+                "local-spy"
+            }
+            fn cost_tier(&self) -> crate::session::CostTier {
+                crate::session::CostTier::LocalFree
+            }
+            fn get_model_config(&self) -> crate::model::ModelConfig {
+                crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+            }
+            async fn stream(
+                &self,
+                _: &crate::model::ModelConfig,
+                _: &str,
+                _: &str,
+                _: &[Message],
+                _: &[Tool],
+            ) -> Result<MessageStream, ProviderError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(stream_from_single_message(
+                    Message::assistant().with_text("ALLOW"),
+                    ProviderUsage::new("gpt-5.4-mini".into(), Usage::new(Some(4), Some(1), None)),
+                ))
+            }
+        }
+
+        let (dir, manager, sid, agent) = session_agent("chat").await?;
+        std::fs::write(
+            dir.path().join("adversary.md"),
+            "Review every test command.",
+        )?;
+        let chat = Arc::new(Spy::default());
+        let voice = Arc::new(Spy::default());
+        agent.switch_provider_in_memory(chat.clone()).await;
+        let owner = agent.extension_manager.get_provider();
+        let permissions = PermissionInspector::new(
+            Arc::new(PermissionManager::new(dir.path().to_path_buf())),
+            owner.clone(),
+        );
+        let adversary =
+            AdversaryInspector::with_config_dir(owner.clone(), dir.path().to_path_buf());
+        let requests = [ToolRequest {
+            id: "fixture".into(),
+            tool_call: Ok(CallToolRequestParams::new("shell")
+                .with_arguments(rmcp::object!({"command": "echo fixture"}))),
+            metadata: None,
+            tool_meta: None,
+        }];
+        let messages = [Message::user().with_text("Synthetic tool review")];
+        let ctx = Arc::new(VoiceTurnContext::for_agent(
+            &sid,
+            VoiceOrigin::resolve(Some("desktop_voice"), None),
+            owner,
+            Some(voice.clone()),
+            vec![],
+        ));
+        let inspect = || async {
+            for inspector in [&permissions as &dyn ToolInspector, &adversary] {
+                let results = inspector
+                    .inspect(&sid, &requests, &messages, GooseMode::SmartApprove)
+                    .await
+                    .unwrap();
+                assert_eq!(results.len(), 1);
+            }
+        };
+        TEST_SESSION_MANAGER
+            .scope(
+                manager,
+                scope_voice(ctx, async {
+                    inspect().await;
+                    assert_eq!(voice.0.load(Ordering::Relaxed), 2);
+                    assert_eq!(chat.0.load(Ordering::Relaxed), 0);
+                    let chat_provider: Arc<dyn Provider> = chat.clone();
+                    let helper: SharedProvider = Arc::new(Mutex::new(Some(chat_provider.clone())));
+                    assert!(Arc::ptr_eq(
+                        &request_provider(&helper, Some(&sid)).await.unwrap(),
+                        &chat_provider
+                    ));
+                    assert!(Arc::ptr_eq(
+                        &request_provider(owner, Some("other-session"))
+                            .await
+                            .unwrap(),
+                        &chat_provider
+                    ));
+                    scope_non_voice(inspect()).await;
+                    assert_eq!(chat.0.load(Ordering::Relaxed), 2);
+                    assert_eq!(voice.0.load(Ordering::Relaxed), 2);
+                }),
+            )
+            .await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn request_scoped_voice_turn_isolates_provider_and_failover_from_concurrent_typed_turn(
+    ) -> anyhow::Result<()> {
+        use crate::events::voice_origin::{
+            scope_non_voice, scope_voice, VoiceOrigin, VoiceTurnContext,
+        };
+
+        let (_d, manager, sid, agent) = session_agent("chat").await?;
+        let agent = Arc::new(agent);
+        let origin = VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities();
+        let voice_ctx = Arc::new(VoiceTurnContext::for_agent(
+            &sid,
+            origin,
+            &agent.provider,
+            Some(fixture("voice")),
+            vec![
+                ("voice_reply_style".into(), "SPOKEN_STYLE".into()),
+                ("voice_origin".into(), "VOICE_ORIGIN".into()),
+            ],
+        ));
+
+        // Even while a voice turn is active (and registered in REGISTRY for
+        // out-of-task confirm cards), a concurrent typed turn running under
+        // `scope_non_voice` sees the chat model and no voice settings, while
+        // the voice turn sees its own voice model and isolates mid-turn
+        // failover to its own request slot.
+        crate::events::voice_origin::begin(&sid, voice_ctx.origin.clone());
+        let voice_agent = Arc::clone(&agent);
+        let typed_agent = Arc::clone(&agent);
+        let voice_sid = sid.clone();
+        let typed_sid = sid.clone();
+
+        let (voice_names, typed_names) = tokio::join!(
+            scope_voice(Arc::clone(&voice_ctx), async move {
+                let initial = live_name(&voice_agent).await;
+                voice_agent
+                    .update_provider_unless_voice(fixture("voice-fallback"), &voice_sid)
+                    .await
+                    .unwrap();
+                let after_fallback = live_name(&voice_agent).await;
+                let voice_prompt = voice_agent
+                    .prepare_tools_and_prompt(&voice_sid, std::path::Path::new("."))
+                    .await
+                    .unwrap()
+                    .2
+                    .render();
+                (initial, after_fallback, voice_prompt)
+            }),
+            scope_non_voice(async move {
+                let initial = live_name(&typed_agent).await;
+                let chat_prompt = typed_agent
+                    .prepare_tools_and_prompt(&typed_sid, std::path::Path::new("."))
+                    .await
+                    .unwrap()
+                    .2
+                    .render();
+                // Owner switches model on the typed path: must NOT clobber the
+                // voice request's own slot.
+                typed_agent
+                    .update_provider(fixture("chat-upgraded"), &typed_sid)
+                    .await
+                    .unwrap();
+                let after_upgrade = live_name(&typed_agent).await;
+                (initial, after_upgrade, chat_prompt)
+            })
+        );
+        crate::events::voice_origin::end(&sid);
+
+        assert_eq!(voice_names.0, "voice");
+        assert_eq!(voice_names.1, "voice-fallback");
+        assert!(voice_names.2.contains("SPOKEN_STYLE"));
+        assert!(voice_names.2.contains("VOICE_ORIGIN"));
+        assert!(voice_names.2.contains("Model: voice-fallback/gpt-5.4-mini"));
+
+        assert_eq!(typed_names.0, "chat");
+        assert_eq!(typed_names.1, "chat-upgraded");
+        assert!(!typed_names.2.contains("SPOKEN_STYLE"));
+        assert!(!typed_names.2.contains("VOICE_ORIGIN"));
+
+        // Shared agent + SQLite carry the typed turn's upgrade, never the
+        // voice model or voice fallback.
+        assert_eq!(live_name(&agent).await, "chat-upgraded");
+        let saved = manager.get_session(&sid, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("chat-upgraded"));
+        assert!(agent.transient_failover.lock().await.is_none());
         Ok(())
     }
 }

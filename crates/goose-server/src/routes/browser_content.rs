@@ -624,6 +624,21 @@ async fn navigate(
     .map(Json)
 }
 
+/// One observed end-to-end app navigation, including tab creation and UI latency.
+/// The bridge rejects a missing, stale or mismatched navigation generation.
+pub(crate) async fn observe_project_load(state: &Arc<AppState>, url: &str) -> Option<u128> {
+    let target = reqwest::Url::parse(url).ok()?;
+    let start = tokio::time::Instant::now();
+    let Json(receipt) = navigate(
+        State(Arc::clone(state)),
+        Json(NavigateRequest { url: url.into() }),
+    )
+    .await
+    .ok()?;
+    let actual = reqwest::Url::parse(receipt.url.as_deref()?).ok()?;
+    (target.origin() == actual.origin()).then(|| start.elapsed().as_millis())
+}
+
 /// The browser UI completes the matching navigation request after selecting
 /// the newly created tab. Unknown/late acknowledgements are rejected.
 async fn complete_navigation(

@@ -204,10 +204,12 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview, onAsk }:
     <>
       <Eyebrow live={false}>Needs your decision · {b.kind} · {ageLabel(b.ageIso, now)}</Eyebrow>
       <h3 data-testid="home-hero-headline" style={headline(colors)}>{b.headline}</h3>
-      <div style={{ display: 'grid', gap: space.xxl, marginTop: space.xl, gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>
+      <div style={{ marginTop: space.lg }}>
         <div>
-          <Label>What changed</Label>
           <p data-testid="home-hero-cause" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5, color: colors.text, overflowWrap: 'anywhere' }}>{b.cause}</p>
+          {(b.scope.length > 0 || b.consequences.length > 0) && (
+          <details key={b.id} className="pa-home-fold" style={{ color: colors.textMuted }}>
+            <summary>Scope and consequences</summary>
           {b.scope.length > 0 && (
             <Plate testId="home-hero-scope" style={{ marginTop: space.lg, maxHeight: 160, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
               {b.scope.map((l, i) => <div key={i}>{l}</div>)}
@@ -225,7 +227,8 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview, onAsk }:
               </div>
             </div>
           )}
-          <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xl, flexWrap: 'wrap' }}>
+          </details>)}
+          <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.lg, flexWrap: 'wrap' }}>
             <Button colors={colors} type="button" variant="primary" size="large" flashSuccess={false}
               aria-label={`Review: ${b.headline}`} onClick={() => onReview(b.id)}>Review</Button>
             {onAsk && (
@@ -241,8 +244,8 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview, onAsk }:
             )}
           </div>
         </div>
-        {b.goalId && <div>
-          <Label>Verified result</Label>
+        {b.goalId && <div style={{ marginTop: space.xl }}>
+          <Label>Verification</Label>
           {lines.length > 0 ? (
             <Plate testId="home-hero-evidence">
               {lines.map((l, i) => <div key={i}>{l}</div>)}

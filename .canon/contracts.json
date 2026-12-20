@@ -421,12 +421,12 @@
     {
       "id": "voice-borrow-on-turn",
       "kind": "must-reach",
-      "file": "crates/goose/src/agents/agent.rs",
-      "symbol": "Agent.begin_voice_borrow",
+      "file": "crates/goose/src/events/voice_origin.rs",
+      "symbol": "scope_voice",
       "ways": [
         "GET /voice"
       ],
-      "reason": "Voice sessions must borrow the voice model in memory rather than persisting it over the chat model."
+      "reason": "Voice turns must run inside a per-request voice scope rather than mutating the shared agent or persisting voice settings over the chat model."
     },
     {
       "id": "voice-borrow-respects-saved-pick",
@@ -454,6 +454,17 @@
       "symbol": "Agent.restore_provider_from_session",
       "rule": "crate::execution::manager::stuck_on_voice_model(...) → return",
       "reason": "restore_provider_from_session must preserve the one-shot heal for sessions stuck on a voice model pair."
+    },
+    {
+      "id": "voice-typed-turn-isolation",
+      "kind": "must-reach",
+      "file": "crates/goose/src/events/voice_origin.rs",
+      "symbol": "scope_non_voice",
+      "ways": [
+        "POST /reply",
+        "POST /sessions/{id}/reply"
+      ],
+      "reason": "Typed chat turns must bind an explicit non-voice task scope so concurrent voice turns on the same session never leak voice provider, prompt, or nav/clipboard interceptors."
     }
   ]
 }

@@ -3142,6 +3142,40 @@ fn stored_writeup_text(text: Option<&str>) -> Option<(Vec<String>, ParsedWriteup
     Some((snapshot_ids, writeup))
 }
 
+/// Return unsent suggestions from the current write-up only. Do not put
+/// draft text into the general board feed, attendee notes or goal queue.
+/// Read under the same snapshot as the cards to avoid mixing generations.
+pub(crate) async fn review_drafts(
+    tx: &mut Transaction<'_, Sqlite>,
+    meeting: &Meeting,
+) -> Result<std::collections::HashMap<String, (String, String)>, String> {
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT result_json FROM meeting_triage WHERE project_id = ? AND recording_id = ?
+         AND note_id = ? AND status = 'completed' AND summary_conflict = 0
+         AND result_json IS NOT NULL",
+    )
+    .bind(&meeting.project_id)
+    .bind(&meeting.id)
+    .bind(&meeting.note_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut drafts = std::collections::HashMap::new();
+    if let Some((_, writeup)) = stored_writeup_text(text.as_deref()) {
+        for (index, todo) in writeup
+            .todos
+            .into_iter()
+            .enumerate()
+            .take(MAX_MEETING_TODOS)
+        {
+            if let Some(draft) = todo.draft {
+                drafts.insert(item_key(index, &todo.title), (todo.title, draft));
+            }
+        }
+    }
+    Ok(drafts)
+}
+
 /// Re-file a meeting under its confirmed attendees after the owner changed who
 /// was in it (confirmed a suggestion, re-pointed or removed an attendee), from
 /// the write-up already on file and with NO model call. Returns the ids of the
@@ -5805,6 +5839,68 @@ mod tests {
             "people": people,
             "attendee_ids": ids,
         })
+    }
+
+    #[tokio::test]
+    async fn owner_drafts_stay_on_exact_open_meeting_items_only() {
+        let pool = test_pool().await;
+        let (project, saved) = saved_meeting(&pool, "rec-draft", "I'll send a recap", vec![]).await;
+        let reply = writeup(
+            &[],
+            "Team agreed",
+            serde_json::json!([
+                {"title":"Send recap","context":"I'll send a recap","owner":0,"draft":"Our pilot starts Friday."},
+                {"title":"Call supplier","context":"someone will call","owner":null,"draft":"Not attributed."}
+            ]),
+            serde_json::json!([]),
+        );
+        let ids = finish_writeup(&pool, &project, &saved.triage.id, &reply)
+            .await
+            .unwrap();
+        let meeting = meetings::get_meeting(&pool, "rec-draft")
+            .await
+            .unwrap()
+            .unwrap();
+        let cards = meetings::meeting_cards(&pool, &meeting).await.unwrap();
+        assert_eq!(cards.len(), 2);
+        let drafted = cards.iter().find(|c| c.draft.is_some()).unwrap();
+        assert_eq!(drafted.title, "Send recap");
+        assert_eq!(drafted.draft.as_deref(), Some("Our pilot starts Friday."));
+        assert_eq!(cards.iter().filter(|c| c.draft.is_some()).count(), 1);
+        let (kind, description): (String, String) =
+            sqlx::query_as("SELECT card_type, description FROM cards WHERE id = ?")
+                .bind(&ids[0])
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kind, "standard");
+        assert!(!description.contains("Our pilot"));
+        let mut reordered = reply;
+        reordered["todos"].as_array_mut().unwrap().reverse();
+        reordered["todos"][1]["draft"] = serde_json::json!("Our pilot starts Monday.");
+        let regenerated = finish_writeup(&pool, &project, &saved.triage.id, &reordered)
+            .await
+            .unwrap();
+        assert_eq!(regenerated[1], drafted.id);
+        let next = meetings::meeting_cards(&pool, &meeting).await.unwrap();
+        assert_eq!(
+            next.iter()
+                .find(|c| c.id == drafted.id)
+                .unwrap()
+                .draft
+                .as_deref(),
+            Some("Our pilot starts Monday.")
+        );
+        sqlx::query("UPDATE cards SET title = 'Different work' WHERE id = ?")
+            .bind(&drafted.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(meetings::meeting_cards(&pool, &meeting)
+            .await
+            .unwrap()
+            .iter()
+            .all(|c| c.draft.is_none()));
     }
 
     fn test_provenance() -> meeting_writeup::WriteupProvenance {

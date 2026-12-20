@@ -39,7 +39,16 @@ pub fn begin(session_id: &str) {
 
 /// Capture `intent` if interception is active. Returns `true` when captured
 /// (caller should NOT emit to the global bus).
+///
+/// An explicitly non-voice turn (`voice_origin::scope_non_voice`) never has its
+/// clipboard writes swallowed by a concurrent voice turn on the same session.
 pub fn capture(session_id: &str, intent: ClipboardIntent) -> bool {
+    if super::voice_origin::is_explicitly_non_voice()
+        || super::voice_origin::current_voice_context(None)
+            .is_some_and(|ctx| ctx.session_id != session_id)
+    {
+        return false;
+    }
     if let Ok(mut reg) = REGISTRY.lock() {
         if let Some(buf) = reg.get_mut(session_id) {
             buf.push(intent);
@@ -131,5 +140,17 @@ mod tests {
     fn drain_without_begin_is_empty_and_does_not_register() {
         assert!(drain("clip-never").is_empty());
         assert!(!capture("clip-never", intent("nope")));
+    }
+
+    #[tokio::test]
+    async fn non_voice_request_is_not_captured_while_voice_intercept_is_active() {
+        let sid = "clip-voice-concurrent-typed";
+        begin(sid);
+        let captured = super::super::voice_origin::scope_non_voice(async {
+            capture(sid, intent("typed copy"))
+        })
+        .await;
+        assert!(!captured);
+        assert!(take(sid).is_empty());
     }
 }

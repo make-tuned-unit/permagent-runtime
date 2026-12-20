@@ -1,0 +1,47 @@
+.verified-room-split-inference { margin-block: var(--pa-space-xl); overflow-wrap: anywhere; }
+.verified-room-split-inference > details > summary,
+.verified-room-split-inference > div > h4 {
+  color: var(--forum-text);
+  font: 600 var(--pa-text-small)/1.5 var(--forum-body);
+  margin: 0;
+}
+.verified-room-split-inference [data-segmented] button { justify-self: stretch; }
+.mesh-stage-map {
+  display: grid;
+  min-width: 0;
+  gap: var(--pa-space-md);
+  margin-block: var(--pa-space-lg);
+  padding: var(--pa-space-xl);
+  color: var(--forum-muted);
+  font: var(--pa-text-micro)/1.45 var(--forum-body);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--forum-border);
+  border-radius: var(--forum-radius);
+  background: linear-gradient(115deg, var(--forum-panel), var(--forum-bg));
+}
+.mesh-stage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22% minmax(0, 1fr);
+  align-items: center;
+  gap: var(--pa-space-md);
+  padding-bottom: var(--pa-space-md);
+  border-bottom: 1px solid var(--forum-border);
+}
+.mesh-stage { display: grid; min-width: 0; }
+.mesh-stage:last-child { text-align: end; }
+.mesh-stage bdi { color: var(--forum-text); font-size: var(--pa-text-small); font-weight: 600; }
+.mesh-layers {
+  height: 0.6em;
+  margin-block: var(--pa-space-sm);
+  background: linear-gradient(to right, var(--forum-accent) 66%, transparent 66%) 0 0 / calc(100% / 15) 100% repeat-x;
+}
+.mesh-link { text-align: center; }
+.mesh-link svg { display: block; width: 100%; color: var(--forum-muted); }
+.mesh-stage-readout { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--pa-space-xs); }
+.mesh-stage-readout strong { color: var(--forum-text); }
+.mesh-stage-map progress { width: 100%; height: .5em; accent-color: var(--forum-accent); }
+.mesh-current { stroke: var(--forum-accent); stroke-width: 3; stroke-dasharray: 9 43; }
+@media (prefers-reduced-motion: no-preference) {
+  .mesh-current { animation: mesh-token-flow 1.5s linear infinite; }
+}
+@keyframes mesh-token-flow { to { stroke-dashoffset: -52; } }

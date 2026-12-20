@@ -587,12 +587,99 @@ describe('MeshRoomController', () => {
     host.leave(); guest.leave();
   });
 
-  it('runs one bounded, user-accepted two-rank exchange through the pinned executor seam', async () => {
+  it('does not report a ready stage or send an offer after a runner is replaced in flight', async () => {
+    const { host, guest, hostPc } = await setupComputeRoomPair();
+    const original = splitExecutor('rank0');
+    const replacement = splitExecutor('rank0');
+    const slow = splitExecutor('rank0', { describe: async () => {
+      host.configureSplitExecutor(replacement);
+      return original.describe();
+    } });
+    host.configureSplitExecutor(slow);
+    expect(await host.getSplitAvailability()).toMatchObject({ available: false });
+    host.configureSplitExecutor(slow);
+    await expect(host.startSplitJob('public')).rejects.toThrow(/changed/);
+    expect(hostPc.channel.sent).toHaveLength(0);
+    expect(await host.getSplitAvailability()).toMatchObject({ available: true, role: 'rank0', expiresAt: expect.any(Number) });
+    host.leave(); guest.leave();
+  });
+
+  it('withdraws a quiet offer when a second tab revokes compute consent', async () => {
+    vi.useFakeTimers();
+    const { host, guest, hostPc, guestPc, guestCompute } = await setupComputeRoomPair();
+    host.configureSplitExecutor(splitExecutor('rank0'));
+    guest.configureSplitExecutor(splitExecutor('rank1'));
+    await host.startSplitJob('public', 16);
+    await exchangePackets(hostPc.channel, guestPc.channel, 8);
+    hostPc.channel.sent.length = 0;
+    const jobId = guest.getSnapshot().splitJob.jobId!;
+    expect(guest.getSnapshot().splitJob).toMatchObject({ phase: 'offered', outputLimit: 16 });
+    guestCompute.withdraw();
+    await vi.advanceTimersByTimeAsync(3_001);
+    await exchangePackets(hostPc.channel, guestPc.channel, 8);
+    for (const side of [host, guest]) {
+      expect(side.getSnapshot().splitJob.phase).toBe('cancelled');
+      expect(side.getSplitProgress(jobId)).toBeNull();
+    }
+    await expect(guest.acceptSplitJob(jobId)).rejects.toThrow(/no longer available/);
+    host.leave(); guest.leave();
+  });
+
+  it('rejects invalid token budgets before dispatch and on incoming offers', async () => {
+    const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
+    host.configureSplitExecutor(splitExecutor('rank0'));
+    guest.configureSplitExecutor(splitExecutor('rank1'));
+    for (const limit of [0, 8, 17, 32.5, 65, Infinity]) {
+      await expect(host.startSplitJob('public', limit)).rejects.toThrow(/output limit/);
+    }
+    expect(hostPc.channel.sent).toHaveLength(0);
+    await host.startSplitJob('public');
+    const offer = JSON.parse(hostPc.channel.sent[0]);
+    offer.job.maxOutputTokens = 65;
+    hostPc.channel.sent[0] = JSON.stringify(offer);
+    await exchangePackets(hostPc.channel, guestPc.channel, 8);
+    expect(guest.getSnapshot().splitJob.phase).toBe('idle');
+    expect(host.getSnapshot().splitJob.phase).toBe('cancelled');
+    host.leave(); guest.leave();
+  });
+
+  it('stops a runner that tries to exceed the approved 16-token budget', async () => {
+    const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
+    host.configureSplitExecutor(splitExecutor('rank0', {
+      runRank0: async ({ transport, signal }) => {
+        for (let i = 0; i < 17; i++) {
+          await transport.sendActivation(activation(i, i === 0 ? 'prefill' : 'decode', i));
+          await transport.receiveToken(signal);
+        }
+        return { answer: 'too long', generatedTokens: 17 };
+      },
+    }));
+    guest.configureSplitExecutor(splitExecutor('rank1', {
+      runRank1: async ({ transport, signal }) => {
+        let frame;
+        while ((frame = await transport.receiveActivation(signal))) {
+          await transport.sendToken({ sequence: frame.sequence, tokenId: 42 });
+        }
+        return { generatedTokens: 17 };
+      },
+    }));
+    await host.startSplitJob('public', 16);
+    await exchangePackets(hostPc.channel, guestPc.channel, 8);
+    hostPc.channel.sent.length = 0;
+    await guest.acceptSplitJob(guest.getSnapshot().splitJob.jobId!);
+    await exchangePackets(hostPc.channel, guestPc.channel, 52);
+    expect(hostPc.channel.sent.filter(packet => JSON.parse(packet).type === 'split-activation')).toHaveLength(16);
+    expect(guestPc.channel.sent.filter(packet => JSON.parse(packet).type === 'split-token')).toHaveLength(16);
+    for (const side of [host, guest]) expect(side.getSnapshot().splitJob).toMatchObject({ phase: 'error', answer: null });
+    host.leave(); guest.leave();
+  });
+
+  it.each([16, 32, 64])('runs a bounded, user-accepted two-rank exchange with a %i token limit', async limit => {
     const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
     const rank0 = splitExecutor('rank0', {
       runRank0: async ({ job, prompt, transport, signal }) => {
         expect(prompt).toBe('Summarize the public test input.');
-        expect(job).toMatchObject({ layerStart: 0, layerEndExclusive: 15, maxPromptTokens: 512, maxOutputTokens: 64 });
+        expect(job).toMatchObject({ layerStart: 0, layerEndExclusive: 15, maxPromptTokens: 512, maxOutputTokens: limit });
         await transport.sendActivation(activation(0, 'prefill', 0, false));
         await transport.sendActivation(activation(1, 'prefill', 1, false));
         await transport.sendActivation(activation(2, 'prefill', 2, false));
@@ -602,12 +689,16 @@ describe('MeshRoomController', () => {
         await transport.sendActivation(activation(4, 'decode', 4));
         const second = await transport.receiveToken(signal);
         expect(second).toEqual({ sequence: 4, tokenId: 7 });
+        for (const side of [host, guest]) {
+          expect(side.getSplitProgress(job.jobId)).toEqual({ promptPositions: 4, tokenExchanges: 2, remainingMs: expect.any(Number) });
+          expect(side.getSplitProgress('stale')).toBeNull();
+        }
         return { answer: 'fixture tokens 42 7', generatedTokens: 2 };
       },
     });
     const rank1 = splitExecutor('rank1', {
       runRank1: async ({ job, transport, signal }) => {
-        expect(job).toMatchObject({ layerStart: 15, layerEndExclusive: 30 });
+        expect(job).toMatchObject({ layerStart: 15, layerEndExclusive: 30, maxOutputTokens: limit });
         const prefillChunk = await transport.receiveActivation(signal);
         expect(prefillChunk).toMatchObject({ phase: 'prefill', finalPrefill: false, returnToken: false });
         expect(await transport.receiveActivation(signal)).toMatchObject({ sequence: 1, finalPrefill: false, returnToken: false });
@@ -623,11 +714,12 @@ describe('MeshRoomController', () => {
       },
     });
     host.configureSplitExecutor(rank0); guest.configureSplitExecutor(rank1);
-    await host.startSplitJob('Summarize the public test input.');
+    await host.startSplitJob('Summarize the public test input.', limit === 64 ? undefined : limit);
     await exchangePackets(hostPc.channel, guestPc.channel);
     hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
     expect(guest.getSnapshot().splitJob.phase).toBe('offered');
     const offerId = guest.getSnapshot().splitJob.jobId!;
+    expect(guest.getSnapshot().splitJob.outputLimit).toBe(limit);
     await guest.acceptSplitJob(offerId);
     await exchangePackets(hostPc.channel, guestPc.channel, 60);
     expect(host.getSnapshot().splitJob).toMatchObject({ phase: 'complete', role: 'rank0', answer: 'fixture tokens 42 7' });

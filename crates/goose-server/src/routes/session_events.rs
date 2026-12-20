@@ -680,7 +680,8 @@ async fn session_reply_inner(
             || state
                 .agent_manager
                 .session_has_pending_confirmation(&session_id)
-                .await;
+                .await
+            || permagent::events::voice_origin::has_active_session_binding(&session_id);
 
         if (provider_stale || model_stale) && busy_outside_bus {
             tracing::info!(
@@ -820,493 +821,498 @@ async fn session_reply_inner(
     let task_bus = bus.clone();
     let task_prepared_agent = prepared_agent;
 
-    drop(tokio::spawn(async move {
-        let mut _guard = RequestGuard::new(task_bus.clone(), task_request_id.clone());
+    drop(tokio::spawn(
+        permagent::events::voice_origin::scope_non_voice(async move {
+            let mut _guard = RequestGuard::new(task_bus.clone(), task_request_id.clone());
 
-        let publish = |rid: Option<String>, event: MessageEvent| {
-            let bus = task_bus.clone();
-            async move {
-                bus.publish(rid, event).await;
-            }
-        };
-
-        let agent = match if let Some(agent) = task_prepared_agent {
-            Ok(agent)
-        } else {
-            task_state.get_agent(task_session_id.clone()).await
-        } {
-            Ok(agent) => agent,
-            Err(e) => {
-                tracing::error!("Failed to get session agent: {}", e);
-                publish(
-                    Some(task_request_id.clone()),
-                    MessageEvent::Error {
-                        error: format!("Failed to get session agent: {}", e),
-                    },
-                )
-                .await;
-                // This Error IS the terminal frame — disarm so the guard's
-                // armed-drop handler doesn't publish a duplicate one.
-                _guard.disarm();
-                task_bus.cleanup_request(&task_request_id).await;
-                return;
-            }
-        };
-
-        // Apply the configured CHAT provider/model to this turn after the
-        // request has claimed the event-bus slot. `apply_chat_model` is
-        // deliberately best-effort: an invalid or unreachable configured
-        // route leaves the session provider in place, so a settings mistake
-        // cannot take down the user's next reply.
-        if expected_chat_route.is_none() {
-            crate::chat_model::apply_chat_model(&agent, &task_session_id).await;
-        }
-
-        let session = match task_state
-            .session_manager()
-            .get_session(&task_session_id, true)
-            .await
-        {
-            Ok(metadata) => metadata,
-            Err(e) => {
-                tracing::error!("Failed to read session for {}: {}", task_session_id, e);
-                publish(
-                    Some(task_request_id.clone()),
-                    MessageEvent::Error {
-                        error: format!("Failed to read session: {}", e),
-                    },
-                )
-                .await;
-                // Terminal frame published — disarm (see above).
-                _guard.disarm();
-                task_bus.cleanup_request(&task_request_id).await;
-                return;
-            }
-        };
-
-        let session_config = SessionConfig {
-            id: task_session_id.clone(),
-            schedule_id: session.schedule_id.clone(),
-            max_turns: None,
-            retry_config: None,
-        };
-
-        let mut all_messages = match override_conversation {
-            Some(history) => {
-                let conv = Conversation::new_unvalidated(history);
-                if let Err(e) = task_state
-                    .session_manager()
-                    .replace_conversation(&task_session_id, &conv)
-                    .await
-                {
-                    tracing::warn!(
-                        "Failed to replace session conversation for {}: {}",
-                        task_session_id,
-                        e
-                    );
+            let publish = |rid: Option<String>, event: MessageEvent| {
+                let bus = task_bus.clone();
+                async move {
+                    bus.publish(rid, event).await;
                 }
-                conv
-            }
-            None => session.conversation.unwrap_or_default(),
-        };
-        all_messages.push(user_message.clone());
+            };
 
-        // ── Phase 3b: Ambient context from ContextBuilder ──
-        {
-            if let Some(digest) =
-                crate::brain_ops::inject_ambient_context(&task_state, &agent, &task_session_id)
-                    .await
-            {
-                // Emit ContextAttached so the frontend can show citation markers
-                if !digest.probed_memories.is_empty() || !digest.recalled_memories.is_empty() {
-                    use crate::routes::reply::{ProbedMemoryRef, RecalledMemoryRef};
-                    let probed: Vec<ProbedMemoryRef> = digest
-                        .probed_memories
-                        .iter()
-                        .map(|m| ProbedMemoryRef {
-                            id: m.id.clone(),
-                            key: m.key.clone(),
-                            content_summary: m.content.chars().take(200).collect(),
-                            relevance: m.relevance,
-                            wing: m.wing.clone(),
-                        })
-                        .collect();
-                    let recalled: Vec<RecalledMemoryRef> = digest
-                        .recalled_memories
-                        .iter()
-                        .map(|m| RecalledMemoryRef {
-                            id: m.source.clone().unwrap_or_default(),
-                            signal_score: m.signal_score,
-                            content_summary: m.content.chars().take(200).collect(),
-                        })
-                        .collect();
+            let agent = match if let Some(agent) = task_prepared_agent {
+                Ok(agent)
+            } else {
+                task_state.get_agent(task_session_id.clone()).await
+            } {
+                Ok(agent) => agent,
+                Err(e) => {
+                    tracing::error!("Failed to get session agent: {}", e);
                     publish(
                         Some(task_request_id.clone()),
-                        MessageEvent::ContextAttached {
-                            probed_memories: probed,
-                            recalled_memories: recalled,
+                        MessageEvent::Error {
+                            error: format!("Failed to get session agent: {}", e),
                         },
                     )
                     .await;
+                    // This Error IS the terminal frame — disarm so the guard's
+                    // armed-drop handler doesn't publish a duplicate one.
+                    _guard.disarm();
+                    task_bus.cleanup_request(&task_request_id).await;
+                    return;
                 }
+            };
+
+            // Apply the configured CHAT provider/model to this turn after the
+            // request has claimed the event-bus slot. `apply_chat_model` is
+            // deliberately best-effort: an invalid or unreachable configured
+            // route leaves the session provider in place, so a settings mistake
+            // cannot take down the user's next reply.
+            if expected_chat_route.is_none() {
+                crate::chat_model::apply_chat_model(&agent, &task_session_id).await;
             }
-        }
 
-        // ── Phase 3: Recall from brain before model invocation ──
-        let recall_trace = if let Some(brain) = task_state.brain.as_ref() {
-            let user_query = user_message.as_concat_text();
-            let recognition_ctx = task_state.build_recognition_context(Some(&task_session_id));
-            let recognition_pool = task_state.session_manager().pool_clone().await.ok();
-            crate::brain_ops::inject_recall(
-                brain,
-                &agent,
-                &user_query,
-                recognition_ctx,
-                recognition_pool,
-            )
-            .await
-        } else {
-            crate::brain_ops::RecallInjection::default()
-        };
+            let session = match task_state
+                .session_manager()
+                .get_session(&task_session_id, true)
+                .await
+            {
+                Ok(metadata) => metadata,
+                Err(e) => {
+                    tracing::error!("Failed to read session for {}: {}", task_session_id, e);
+                    publish(
+                        Some(task_request_id.clone()),
+                        MessageEvent::Error {
+                            error: format!("Failed to read session: {}", e),
+                        },
+                    )
+                    .await;
+                    // Terminal frame published — disarm (see above).
+                    _guard.disarm();
+                    task_bus.cleanup_request(&task_request_id).await;
+                    return;
+                }
+            };
 
-        // ── Phase 3c: Inject app catalog + current UI state ──
-        {
-            let catalog = &task_state.app_catalog;
-            agent
-                .extend_system_prompt("app_catalog".to_string(), catalog.to_prompt_block())
-                .await;
+            let session_config = SessionConfig {
+                id: task_session_id.clone(),
+                schedule_id: session.schedule_id.clone(),
+                max_turns: None,
+                retry_config: None,
+            };
 
-            if let Some(ref ctx) = app_context {
-                let tab_name = catalog
-                    .find_by_name(&ctx.current_tab)
-                    .or_else(|| catalog.tabs.iter().find(|e| e.tool_type == ctx.current_tab))
-                    .map(|e| e.name.as_str())
-                    .unwrap_or(&ctx.current_tab);
-                let mut block = format!("Current UI state: User is on the {} tab.", tab_name);
-                if let Some(ref panel) = ctx.active_panel {
-                    if panel != "chat" {
-                        block.push_str(&format!(" They have the {} overlay open.", panel));
+            let mut all_messages = match override_conversation {
+                Some(history) => {
+                    let conv = Conversation::new_unvalidated(history);
+                    if let Err(e) = task_state
+                        .session_manager()
+                        .replace_conversation(&task_session_id, &conv)
+                        .await
+                    {
+                        tracing::warn!(
+                            "Failed to replace session conversation for {}: {}",
+                            task_session_id,
+                            e
+                        );
+                    }
+                    conv
+                }
+                None => session.conversation.unwrap_or_default(),
+            };
+            all_messages.push(user_message.clone());
+
+            // ── Phase 3b: Ambient context from ContextBuilder ──
+            {
+                if let Some(digest) =
+                    crate::brain_ops::inject_ambient_context(&task_state, &agent, &task_session_id)
+                        .await
+                {
+                    // Emit ContextAttached so the frontend can show citation markers
+                    if !digest.probed_memories.is_empty() || !digest.recalled_memories.is_empty() {
+                        use crate::routes::reply::{ProbedMemoryRef, RecalledMemoryRef};
+                        let probed: Vec<ProbedMemoryRef> = digest
+                            .probed_memories
+                            .iter()
+                            .map(|m| ProbedMemoryRef {
+                                id: m.id.clone(),
+                                key: m.key.clone(),
+                                content_summary: m.content.chars().take(200).collect(),
+                                relevance: m.relevance,
+                                wing: m.wing.clone(),
+                            })
+                            .collect();
+                        let recalled: Vec<RecalledMemoryRef> = digest
+                            .recalled_memories
+                            .iter()
+                            .map(|m| RecalledMemoryRef {
+                                id: m.source.clone().unwrap_or_default(),
+                                signal_score: m.signal_score,
+                                content_summary: m.content.chars().take(200).collect(),
+                            })
+                            .collect();
+                        publish(
+                            Some(task_request_id.clone()),
+                            MessageEvent::ContextAttached {
+                                probed_memories: probed,
+                                recalled_memories: recalled,
+                            },
+                        )
+                        .await;
                     }
                 }
-                if let Some(ref id) = ctx.selected_id {
-                    block.push_str(&format!(" They have selected item {}.", id));
-                }
-                agent
-                    .extend_system_prompt("app_context".to_string(), block)
-                    .await;
             }
 
-            // Decision Inbox deep-link (#303): if the user opened this chat to
-            // discuss a specific decision, load it authoritatively (never trust
-            // the frontend for the substance) and inject its full context so the
-            // agent's opening turn already knows the goal, proposal, and reasoning
-            // — no re-explaining. The id rides app_context.view_state. Recall over
-            // the seed query (Phase 3 inject_recall above) covers Recognition.
-            if let Some(decision_id) = app_context
-                .as_ref()
-                .and_then(|c| c.view_state.as_ref())
-                .and_then(|v| v.get("discuss_decision_id"))
-                .and_then(|v| v.as_str())
+            // ── Phase 3: Recall from brain before model invocation ──
+            let recall_trace = if let Some(brain) = task_state.brain.as_ref() {
+                let user_query = user_message.as_concat_text();
+                let recognition_ctx = task_state.build_recognition_context(Some(&task_session_id));
+                let recognition_pool = task_state.session_manager().pool_clone().await.ok();
+                crate::brain_ops::inject_recall(
+                    brain,
+                    &agent,
+                    &user_query,
+                    recognition_ctx,
+                    recognition_pool,
+                )
+                .await
+            } else {
+                crate::brain_ops::RecallInjection::default()
+            };
+
+            // ── Phase 3c: Inject app catalog + current UI state ──
             {
-                match task_state.session_manager().pool_clone().await {
-                    Ok(pool) => {
-                        match permagent::decisions::get_decision(&pool, decision_id).await {
-                            Ok(Some(decision)) => {
-                                // Load the goal's deterministic completion evidence
-                                // (if any) so Henry reviews ground truth, not a
-                                // stale local checkout.
-                                let goal_card = match decision.goal_id.as_deref() {
-                                    Some(goal_id) => permagent::cards::get_card(&pool, goal_id)
-                                        .await
-                                        .ok()
-                                        .flatten(),
-                                    None => None,
-                                };
-                                let evidence_block = goal_card
+                let catalog = &task_state.app_catalog;
+                agent
+                    .extend_system_prompt("app_catalog".to_string(), catalog.to_prompt_block())
+                    .await;
+
+                if let Some(ref ctx) = app_context {
+                    let tab_name = catalog
+                        .find_by_name(&ctx.current_tab)
+                        .or_else(|| catalog.tabs.iter().find(|e| e.tool_type == ctx.current_tab))
+                        .map(|e| e.name.as_str())
+                        .unwrap_or(&ctx.current_tab);
+                    let mut block = format!("Current UI state: User is on the {} tab.", tab_name);
+                    if let Some(ref panel) = ctx.active_panel {
+                        if panel != "chat" {
+                            block.push_str(&format!(" They have the {} overlay open.", panel));
+                        }
+                    }
+                    if let Some(ref id) = ctx.selected_id {
+                        block.push_str(&format!(" They have selected item {}.", id));
+                    }
+                    agent
+                        .extend_system_prompt("app_context".to_string(), block)
+                        .await;
+                }
+
+                // Decision Inbox deep-link (#303): if the user opened this chat to
+                // discuss a specific decision, load it authoritatively (never trust
+                // the frontend for the substance) and inject its full context so the
+                // agent's opening turn already knows the goal, proposal, and reasoning
+                // — no re-explaining. The id rides app_context.view_state. Recall over
+                // the seed query (Phase 3 inject_recall above) covers Recognition.
+                if let Some(decision_id) = app_context
+                    .as_ref()
+                    .and_then(|c| c.view_state.as_ref())
+                    .and_then(|v| v.get("discuss_decision_id"))
+                    .and_then(|v| v.as_str())
+                {
+                    match task_state.session_manager().pool_clone().await {
+                        Ok(pool) => {
+                            match permagent::decisions::get_decision(&pool, decision_id).await {
+                                Ok(Some(decision)) => {
+                                    // Load the goal's deterministic completion evidence
+                                    // (if any) so Henry reviews ground truth, not a
+                                    // stale local checkout.
+                                    let goal_card = match decision.goal_id.as_deref() {
+                                        Some(goal_id) => permagent::cards::get_card(&pool, goal_id)
+                                            .await
+                                            .ok()
+                                            .flatten(),
+                                        None => None,
+                                    };
+                                    let evidence_block = goal_card
                                     .as_ref()
                                     .and_then(|c| {
                                         c.metadata_json.get("dispatch_evidence").cloned()
                                     })
                                     .as_ref()
                                     .and_then(permagent::agents::platform_extensions::orchestrator::format_dispatch_evidence_full);
-                                agent
-                                    .extend_system_prompt(
-                                        "discuss_decision".to_string(),
-                                        format_decision_discussion_block(
-                                            &decision,
-                                            goal_card.as_ref().map(|c| c.title.as_str()),
-                                            evidence_block.as_deref(),
-                                        ),
-                                    )
-                                    .await;
+                                    agent
+                                        .extend_system_prompt(
+                                            "discuss_decision".to_string(),
+                                            format_decision_discussion_block(
+                                                &decision,
+                                                goal_card.as_ref().map(|c| c.title.as_str()),
+                                                evidence_block.as_deref(),
+                                            ),
+                                        )
+                                        .await;
+                                }
+                                Ok(None) => tracing::warn!(
+                                    "discuss_decision: decision {} not found",
+                                    decision_id
+                                ),
+                                Err(e) => {
+                                    tracing::warn!("discuss_decision: load failed: {}", e)
+                                }
                             }
-                            Ok(None) => tracing::warn!(
-                                "discuss_decision: decision {} not found",
-                                decision_id
-                            ),
-                            Err(e) => {
-                                tracing::warn!("discuss_decision: load failed: {}", e)
+                        }
+                        Err(e) => tracing::warn!("discuss_decision: pool unavailable: {}", e),
+                    }
+                }
+            }
+
+            let mut stream = match agent
+                .reply_with_origin(
+                    user_message.clone(),
+                    session_config,
+                    Some(task_cancel.clone()),
+                    None,
+                    human_origin,
+                )
+                .await
+            {
+                Ok(stream) => stream,
+                Err(e) => {
+                    tracing::error!("Failed to start reply stream: {:?}", e);
+                    publish(
+                        Some(task_request_id.clone()),
+                        MessageEvent::Error {
+                            error: e.to_string(),
+                        },
+                    )
+                    .await;
+                    // Terminal frame published — disarm (see above).
+                    _guard.disarm();
+                    task_bus.cleanup_request(&task_request_id).await;
+                    return;
+                }
+            };
+
+            let mut cancelled = false;
+            // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
+            // turn streamed, plus how the stream ended — `all_messages` holds one
+            // message per delta and the previous turns' answers.
+            let mut turn_messages: Vec<permagent::conversation::message::Message> = Vec::new();
+            let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
+            loop {
+                tokio::select! {
+                    _ = task_cancel.cancelled() => {
+                        tracing::info!("Agent task cancelled for request {}", task_request_id);
+                        cancelled = true;
+                        turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
+                        break;
+                    }
+                    response = timeout(Duration::from_millis(500), stream.next()) => {
+                        match response {
+                            Ok(Some(Ok(AgentEvent::Message(message)))) => {
+                                for content in &message.content {
+                                    track_tool_telemetry(content, all_messages.messages());
+                                    // #84: track the in-flight tool name on the bus so
+                                    // /api/henry/status can surface "working: <tool>".
+                                    match content {
+                                        permagent::conversation::message::MessageContent::ToolRequest(req) => {
+                                            if let Ok(tool_call) = &req.tool_call {
+                                                task_bus
+                                                    .set_current_tool(Some(tool_call.name.to_string()))
+                                                    .await;
+                                            }
+                                        }
+                                        permagent::conversation::message::MessageContent::ToolResponse(_) => {
+                                            task_bus.set_current_tool(None).await;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                all_messages.push(message.clone());
+                                turn_messages.push(message.clone());
+                                let token_state = get_token_state(
+                                    task_state.session_manager(),
+                                    &task_session_id,
+                                )
+                                .await;
+                                publish(
+                                    Some(task_request_id.clone()),
+                                    MessageEvent::Message {
+                                        message,
+                                        token_state,
+                                    },
+                                )
+                                .await;
+                            }
+                            Ok(Some(Ok(AgentEvent::HistoryReplaced(new_messages)))) => {
+                                all_messages = new_messages.clone();
+                                publish(
+                                    Some(task_request_id.clone()),
+                                    MessageEvent::UpdateConversation {
+                                        conversation: new_messages,
+                                    },
+                                )
+                                .await;
+                            }
+                            Ok(Some(Ok(AgentEvent::McpNotification((notification_request_id, n))))) => {
+                                publish(
+                                    Some(task_request_id.clone()),
+                                    MessageEvent::Notification {
+                                        request_id: notification_request_id,
+                                        message: n,
+                                    },
+                                )
+                                .await;
+                            }
+                            Ok(Some(Ok(AgentEvent::RuntimeOutcome(_)))) => {}
+                            Ok(Some(Err(e))) => {
+                                tracing::error!("Error processing message: {}", e);
+                                turn_outcome = crate::brain_ops::TurnOutcome::Errored;
+                                publish(
+                                    Some(task_request_id.clone()),
+                                    MessageEvent::Error {
+                                        error: e.to_string(),
+                                    },
+                                )
+                                .await;
+                                break;
+                            }
+                            Ok(None) => {
+                                break;
+                            }
+                            Err(_) => {
+                                // Timeout — check if the bus still has subscribers
+                                continue;
                             }
                         }
                     }
-                    Err(e) => tracing::warn!("discuss_decision: pool unavailable: {}", e),
                 }
             }
-        }
 
-        let mut stream = match agent
-            .reply_with_origin(
-                user_message.clone(),
-                session_config,
-                Some(task_cancel.clone()),
-                None,
-                human_origin,
+            let reply_end = end_reply_stream(
+                &task_bus,
+                &task_request_id,
+                cancelled,
+                stream,
+                get_token_state(task_state.session_manager(), &task_session_id),
+                |event| publish(Some(task_request_id.clone()), event),
             )
-            .await
-        {
-            Ok(stream) => stream,
-            Err(e) => {
-                tracing::error!("Failed to start reply stream: {:?}", e);
+            .await;
+
+            let traced_assistant_reply =
+                crate::brain_ops::assemble_turn_assistant_text(&turn_messages);
+            recall_trace.finish(traced_assistant_reply);
+
+            // ── Phase 4: Remember turn after response completes ──
+            // Not for a turn stopped because its session is being deleted.
+            let skip_capture = reply_end.skip_brain_capture;
+            if let Some(brain) = task_state.brain.as_ref().filter(|_| !skip_capture) {
+                let user_text = user_message.as_concat_text();
+                // This turn's chunks only; nothing when it produced no answer, and
+                // a cut-off answer is marked incomplete (QA 2026-11-06 B5/B6).
+                let assistant_text =
+                    crate::brain_ops::chat_turn_memory_text(&turn_messages, turn_outcome)
+                        .unwrap_or_default();
+                let turn_idx = all_messages.len();
+
+                if !user_text.is_empty() && !assistant_text.is_empty() {
+                    // See reply.rs: tool-call arguments are corroboration evidence
+                    // that only exists at write time.
+                    let tool_text = crate::brain_ops::turn_tool_call_text(all_messages.messages());
+                    let pool = task_state.session_manager().pool_clone().await.ok();
+                    if let Err(error) = crate::brain_ops::persist_chat_turn(
+                        brain.clone(),
+                        pool,
+                        task_session_id.clone(),
+                        turn_idx,
+                        user_message.created,
+                        user_text,
+                        assistant_text,
+                        tool_text,
+                        true,
+                    )
+                    .await
+                    {
+                        tracing::warn!(target: "permagentd::brain", "chat memory enqueue failed: {error}");
+                    }
+                }
+            }
+
+            // Telemetry
+            let session_duration = session_start.elapsed();
+
+            if let Ok(session) = task_state
+                .session_manager()
+                .get_session(&task_session_id, true)
+                .await
+            {
+                let total_tokens = session.total_tokens.unwrap_or(0);
+                tracing::info!(
+                    monotonic_counter.goose.session_completions = 1,
+                    session_type = "app",
+                    interface = "ui",
+                    exit_type = "normal",
+                    duration_ms = session_duration.as_millis() as u64,
+                    total_tokens = total_tokens,
+                    message_count = session.message_count,
+                    "Session completed"
+                );
+
+                tracing::info!(
+                    monotonic_counter.goose.session_duration_ms =
+                        session_duration.as_millis() as u64,
+                    session_type = "app",
+                    interface = "ui",
+                    "Session duration"
+                );
+
+                if total_tokens > 0 {
+                    tracing::info!(
+                        monotonic_counter.goose.session_tokens = total_tokens,
+                        session_type = "app",
+                        interface = "ui",
+                        "Session tokens"
+                    );
+                }
+            } else {
+                tracing::info!(
+                    monotonic_counter.goose.session_completions = 1,
+                    session_type = "app",
+                    interface = "ui",
+                    exit_type = "normal",
+                    duration_ms = session_duration.as_millis() as u64,
+                    total_tokens = 0u64,
+                    message_count = all_messages.len(),
+                    "Session completed"
+                );
+
+                tracing::info!(
+                    monotonic_counter.goose.session_duration_ms =
+                        session_duration.as_millis() as u64,
+                    session_type = "app",
+                    interface = "ui",
+                    "Session duration"
+                );
+            }
+
+            let final_token_state =
+                get_token_state(task_state.session_manager(), &task_session_id).await;
+
+            // Activity: chat turn completed
+            permagent::events::activity::emit_activity(
+                permagent::events::activity::chat_turn_completed(
+                    &task_session_id,
+                    session_start.elapsed().as_millis() as u64,
+                    final_token_state.input_tokens,
+                    final_token_state.output_tokens,
+                ),
+            );
+
+            if !reply_end.finish_published {
                 publish(
                     Some(task_request_id.clone()),
-                    MessageEvent::Error {
-                        error: e.to_string(),
+                    MessageEvent::Finish {
+                        reason: "stop".to_string(),
+                        token_state: final_token_state,
                     },
                 )
                 .await;
-                // Terminal frame published — disarm (see above).
-                _guard.disarm();
-                task_bus.cleanup_request(&task_request_id).await;
-                return;
             }
-        };
 
-        let mut cancelled = false;
-        // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
-        // turn streamed, plus how the stream ended — `all_messages` holds one
-        // message per delta and the previous turns' answers.
-        let mut turn_messages: Vec<permagent::conversation::message::Message> = Vec::new();
-        let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
-        loop {
-            tokio::select! {
-                _ = task_cancel.cancelled() => {
-                    tracing::info!("Agent task cancelled for request {}", task_request_id);
-                    cancelled = true;
-                    turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
-                    break;
-                }
-                response = timeout(Duration::from_millis(500), stream.next()) => {
-                    match response {
-                        Ok(Some(Ok(AgentEvent::Message(message)))) => {
-                            for content in &message.content {
-                                track_tool_telemetry(content, all_messages.messages());
-                                // #84: track the in-flight tool name on the bus so
-                                // /api/henry/status can surface "working: <tool>".
-                                match content {
-                                    permagent::conversation::message::MessageContent::ToolRequest(req) => {
-                                        if let Ok(tool_call) = &req.tool_call {
-                                            task_bus
-                                                .set_current_tool(Some(tool_call.name.to_string()))
-                                                .await;
-                                        }
-                                    }
-                                    permagent::conversation::message::MessageContent::ToolResponse(_) => {
-                                        task_bus.set_current_tool(None).await;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            all_messages.push(message.clone());
-                            turn_messages.push(message.clone());
-                            let token_state = get_token_state(
-                                task_state.session_manager(),
-                                &task_session_id,
-                            )
-                            .await;
-                            publish(
-                                Some(task_request_id.clone()),
-                                MessageEvent::Message {
-                                    message,
-                                    token_state,
-                                },
-                            )
-                            .await;
-                        }
-                        Ok(Some(Ok(AgentEvent::HistoryReplaced(new_messages)))) => {
-                            all_messages = new_messages.clone();
-                            publish(
-                                Some(task_request_id.clone()),
-                                MessageEvent::UpdateConversation {
-                                    conversation: new_messages,
-                                },
-                            )
-                            .await;
-                        }
-                        Ok(Some(Ok(AgentEvent::McpNotification((notification_request_id, n))))) => {
-                            publish(
-                                Some(task_request_id.clone()),
-                                MessageEvent::Notification {
-                                    request_id: notification_request_id,
-                                    message: n,
-                                },
-                            )
-                            .await;
-                        }
-                        Ok(Some(Ok(AgentEvent::RuntimeOutcome(_)))) => {}
-                        Ok(Some(Err(e))) => {
-                            tracing::error!("Error processing message: {}", e);
-                            turn_outcome = crate::brain_ops::TurnOutcome::Errored;
-                            publish(
-                                Some(task_request_id.clone()),
-                                MessageEvent::Error {
-                                    error: e.to_string(),
-                                },
-                            )
-                            .await;
-                            break;
-                        }
-                        Ok(None) => {
-                            break;
-                        }
-                        Err(_) => {
-                            // Timeout — check if the bus still has subscribers
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-
-        let reply_end = end_reply_stream(
-            &task_bus,
-            &task_request_id,
-            cancelled,
-            stream,
-            get_token_state(task_state.session_manager(), &task_session_id),
-            |event| publish(Some(task_request_id.clone()), event),
-        )
-        .await;
-
-        let traced_assistant_reply = crate::brain_ops::assemble_turn_assistant_text(&turn_messages);
-        recall_trace.finish(traced_assistant_reply);
-
-        // ── Phase 4: Remember turn after response completes ──
-        // Not for a turn stopped because its session is being deleted.
-        let skip_capture = reply_end.skip_brain_capture;
-        if let Some(brain) = task_state.brain.as_ref().filter(|_| !skip_capture) {
-            let user_text = user_message.as_concat_text();
-            // This turn's chunks only; nothing when it produced no answer, and
-            // a cut-off answer is marked incomplete (QA 2026-11-06 B5/B6).
-            let assistant_text =
-                crate::brain_ops::chat_turn_memory_text(&turn_messages, turn_outcome)
-                    .unwrap_or_default();
-            let turn_idx = all_messages.len();
-
-            if !user_text.is_empty() && !assistant_text.is_empty() {
-                // See reply.rs: tool-call arguments are corroboration evidence
-                // that only exists at write time.
-                let tool_text = crate::brain_ops::turn_tool_call_text(all_messages.messages());
-                let pool = task_state.session_manager().pool_clone().await.ok();
-                if let Err(error) = crate::brain_ops::persist_chat_turn(
-                    brain.clone(),
-                    pool,
-                    task_session_id.clone(),
-                    turn_idx,
-                    user_message.created,
-                    user_text,
-                    assistant_text,
-                    tool_text,
-                    true,
-                )
-                .await
-                {
-                    tracing::warn!(target: "permagentd::brain", "chat memory enqueue failed: {error}");
-                }
-            }
-        }
-
-        // Telemetry
-        let session_duration = session_start.elapsed();
-
-        if let Ok(session) = task_state
-            .session_manager()
-            .get_session(&task_session_id, true)
-            .await
-        {
-            let total_tokens = session.total_tokens.unwrap_or(0);
-            tracing::info!(
-                monotonic_counter.goose.session_completions = 1,
-                session_type = "app",
-                interface = "ui",
-                exit_type = "normal",
-                duration_ms = session_duration.as_millis() as u64,
-                total_tokens = total_tokens,
-                message_count = session.message_count,
-                "Session completed"
-            );
-
-            tracing::info!(
-                monotonic_counter.goose.session_duration_ms = session_duration.as_millis() as u64,
-                session_type = "app",
-                interface = "ui",
-                "Session duration"
-            );
-
-            if total_tokens > 0 {
-                tracing::info!(
-                    monotonic_counter.goose.session_tokens = total_tokens,
-                    session_type = "app",
-                    interface = "ui",
-                    "Session tokens"
-                );
-            }
-        } else {
-            tracing::info!(
-                monotonic_counter.goose.session_completions = 1,
-                session_type = "app",
-                interface = "ui",
-                exit_type = "normal",
-                duration_ms = session_duration.as_millis() as u64,
-                total_tokens = 0u64,
-                message_count = all_messages.len(),
-                "Session completed"
-            );
-
-            tracing::info!(
-                monotonic_counter.goose.session_duration_ms = session_duration.as_millis() as u64,
-                session_type = "app",
-                interface = "ui",
-                "Session duration"
-            );
-        }
-
-        let final_token_state =
-            get_token_state(task_state.session_manager(), &task_session_id).await;
-
-        // Activity: chat turn completed
-        permagent::events::activity::emit_activity(
-            permagent::events::activity::chat_turn_completed(
-                &task_session_id,
-                session_start.elapsed().as_millis() as u64,
-                final_token_state.input_tokens,
-                final_token_state.output_tokens,
-            ),
-        );
-
-        if !reply_end.finish_published {
-            publish(
-                Some(task_request_id.clone()),
-                MessageEvent::Finish {
-                    reason: "stop".to_string(),
-                    token_state: final_token_state,
-                },
-            )
-            .await;
-        }
-
-        _guard.disarm();
-        task_bus.cleanup_request(&task_request_id).await;
-    }));
+            _guard.disarm();
+            task_bus.cleanup_request(&task_request_id).await;
+        }),
+    ));
 
     Ok(Json(SessionReplyResponse { request_id }))
 }

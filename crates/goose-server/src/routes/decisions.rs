@@ -342,8 +342,38 @@ async fn answer_decision_handler(
     State(state): State<Arc<AppState>>,
     Extension(principal): Extension<AuthPrincipal>,
     Path(decision_id): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<AnswerRequest>,
 ) -> Result<(StatusCode, Json<AnswerResponse>), (StatusCode, String)> {
+    // A paired app must have presented this specific preview. Older clients
+    // only showed a headline. Leave the decision open on those clients.
+    // The header signals client support, never authority to answer.
+    if matches!(&principal, AuthPrincipal::Device(_))
+        && req.answer == "approve"
+        && headers
+            .get("x-permagent-reviewed-decision")
+            .and_then(|v| v.to_str().ok())
+            != Some(decision_id.as_str())
+    {
+        let pool = pool_of(&state).await?;
+        if let Some(pending) = decisions::get_decision(&pool, &decision_id)
+            .await
+            .map_err(internal)?
+        {
+            if pending.kind == "risk_gate"
+                && pending.status == "open"
+                && matches!(
+                    pending.payload["action_class"].as_str(),
+                    Some("voice_project_audit" | "voice_guard_fixes")
+                )
+            {
+                return Err((
+                    StatusCode::PRECONDITION_REQUIRED,
+                    "Review the full request on your Mac or in an updated phone app.".into(),
+                ));
+            }
+        }
+    }
     let answer = DecisionAnswer {
         answer: req.answer,
         note: req.note,
@@ -358,7 +388,34 @@ async fn answer_decision_handler(
         AuthPrincipal::Master => "master",
         AuthPrincipal::Device(id) => id,
     };
-    let outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
+    let mut outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
+    // Only an authenticated app tap may release a staged mobile action.
+    // The ordinary decision spine has just committed the person's answer.
+    // Never interpret a proposal from the model as an executable payload.
+    let d = &outcome.decision;
+    if d.kind == "risk_gate"
+        && d.status == "answered"
+        && d.acted_by.as_deref() == Some(decisions::ACTOR_JESSE)
+        && outcome.effect_error.is_none()
+        && outcome.refused != Some(true)
+    {
+        let result = match d.payload["action_class"].as_str() {
+            Some("voice_project_audit") => {
+                Some(crate::routes::voice::resolve_audit(&state, d).await)
+            }
+            Some("voice_guard_fixes") => Some(crate::routes::voice::resolve_fixes(&state, d).await),
+            _ => None,
+        };
+        match result {
+            Some(Ok(receipt)) => outcome.effect = Some(receipt),
+            Some(Err(message)) => {
+                let pool = pool_of(&state).await?;
+                record_effect_failure(&pool, d, &message).await;
+                outcome.effect_error = Some(message);
+            }
+            None => {}
+        }
+    }
     // Option A: a started (or already running) independent review is
     // accepted work, not an answer; the decision is still open.
     let status = if outcome.refused == Some(true) {

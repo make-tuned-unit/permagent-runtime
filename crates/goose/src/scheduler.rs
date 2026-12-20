@@ -3674,14 +3674,16 @@ async fn execute_job(
     if let Some((id, name)) = announce {
         crate::events::emit(crate::events::agent_state_changed(id, name, "working"));
     }
-    let result = crate::providers::inflight::background(execute_job_inner(
-        job,
-        jobs,
-        job_id,
-        cancel_token,
-        brain,
-        persona,
-        agent_config,
+    let result = crate::events::voice_origin::scope_non_voice(Box::pin(
+        crate::providers::inflight::background(execute_job_inner(
+            job,
+            jobs,
+            job_id,
+            cancel_token,
+            brain,
+            persona,
+            agent_config,
+        )),
     ))
     .await;
     if let Some((id, name)) = announce {

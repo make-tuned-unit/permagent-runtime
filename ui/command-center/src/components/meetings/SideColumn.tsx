@@ -44,6 +44,14 @@ export function TodoRow({ card, done, pending, error, onToggle, onOpen }: {
           <span>{owner}</span><span>{dueLabel(card.due)}</span>
           {card.superseded && <span style={{ color: colors.textDim }}>Not in the latest notes</span>}
         </div>
+        {card.draft && !done && card.status === 'open' && !card.superseded && !card.archived && (
+          <details style={{ color: colors.text, marginTop: space.sm, fontSize: textSize.body }}>
+            <summary style={{ cursor: 'pointer', fontSize: textSize.caption, color: colors.textMuted }}>Review unsent draft</summary>
+            <p dir="auto" style={{ margin: `${space.sm}px 0 0`, userSelect: 'text', overflowWrap: 'anywhere', lineHeight: 1.5 }}>
+              {card.draft}
+            </p>
+          </details>
+        )}
         {error && <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, marginTop: space.xxs }}>{error}</div>}
       </div>
     </div>

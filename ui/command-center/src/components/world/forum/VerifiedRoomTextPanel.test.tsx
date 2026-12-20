@@ -51,6 +51,7 @@ function roomWith(diagnostics: MeshLinkDiagnostics, splitOptions: {
     getVerifiedPeerBinding: () => binding,
     publishVerifiedText: () => undefined,
     readVerifiedLinkDiagnostics: vi.fn(async () => diagnostics),
+    getSplitProgress: vi.fn(() => ({ promptPositions: 0, tokenExchanges: 0, remainingMs: 30_000 })),
     getSplitAvailability: vi.fn(async () => splitOptions.availability ?? { available: false, reason: 'No local split runner is connected on this device.' }),
     startSplitJob: vi.fn(async () => undefined),
     acceptSplitJob: vi.fn(async () => undefined),
@@ -70,6 +71,7 @@ afterEach(() => {
   if (root) act(() => root!.unmount());
   host?.remove(); root = null; host = null;
   useCommandCenter.setState({ chatSessionId: null, chatMessages: [], _streamingMessageId: null, isStreaming: false });
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -148,13 +150,59 @@ it('shows the optional shared model details collapsed and only enables typed pro
   const send = [...second.querySelectorAll('button')].find(button => button.textContent === 'Send to peer')!;
   await act(async () => { send.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
   expect(ready.startSplitJob).toHaveBeenCalledWith('synthetic prompt only');
+  const short = [...second.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(button => button.textContent === '16')!;
+  act(() => short.click());
+  expect(short.getAttribute('aria-checked')).toBe('true');
+  await act(async () => { send.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(ready.startSplitJob).toHaveBeenCalledWith('synthetic prompt only', 16);
+});
+
+it('removes the composer at compute expiry even when verified text remains active', async () => {
+  vi.useFakeTimers();
+  const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'unknown' });
+  vi.mocked(room.getSplitAvailability).mockResolvedValue({ available: true, role: 'rank0', reason: 'Ready', expiresAt: Date.now() + 2_000 });
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(view.textContent).toContain('Prompt to share');
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_001); });
+  expect(view.textContent).toContain('Compute permission expired');
+  expect(view.textContent).not.toContain('Prompt to share');
+  expect(view.textContent).toContain('Send text');
+});
+
+it('samples only live job counters, shows limits and supports cancelling a running job', async () => {
+  vi.useFakeTimers();
+  const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'direct' });
+  Object.assign(room.getSnapshot().splitJob, { phase: 'running', role: 'rank0', jobId: 'active', outputLimit: 16 });
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(view.querySelector('.mesh-stage-map')?.textContent).toContain('Direct');
+  expect([...view.querySelectorAll('.mesh-stage bdi')].map(node => node.textContent)).toEqual(['This Mac', 'peer-agent']);
+  vi.mocked(room.getSplitProgress).mockReturnValue({ promptPositions: 29, tokenExchanges: 5, remainingMs: 12_300 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(room.getSplitProgress).toHaveBeenCalledTimes(3);
+  expect(room.getSplitAvailability).not.toHaveBeenCalled();
+  expect(view.querySelector('progress')?.value).toBe(5);
+  expect(view.querySelector('progress')?.max).toBe(16);
+  expect(view.textContent).toContain('29 input tokens');
+  expect(view.textContent).toContain('13s left');
+  act(() => [...view.querySelectorAll('button')].find(b => b.textContent === 'Cancel split job')!.click());
+  expect(room.cancelSplitJob).toHaveBeenCalledTimes(1);
+  act(() => root!.unmount()); root = null;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(room.getSplitProgress).toHaveBeenCalledTimes(3);
 });
 
 it('presents an incoming split request with explicit accept and decline controls', async () => {
   const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'unknown' }, { phase: 'offered' });
+  room.getSnapshot().splitJob.outputLimit = 32;
   const view = render(<VerifiedRoomText room={room} />);
   await act(async () => { await Promise.resolve(); });
   expect(view.textContent).toContain('the initiating Mac keeps its prompt');
+  expect(view.textContent).toContain('32 output tokens');
+  expect(view.textContent).toContain('30s left');
+  expect([...view.querySelectorAll('.mesh-stage bdi')].map(node => node.textContent)).toEqual(['peer-agent', 'This Mac']);
+  expect(room.getSplitAvailability).not.toHaveBeenCalled();
   const accept = [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept and process prompt')!;
   await act(async () => { accept.click(); await Promise.resolve(); });
   expect(room.acceptSplitJob).toHaveBeenCalledWith('job-1');
