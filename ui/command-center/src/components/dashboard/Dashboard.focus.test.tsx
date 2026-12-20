@@ -130,6 +130,12 @@ describe('Home focus mode', () => {
 
     const grid = host.querySelector('[data-testid="home-grid"]')!;
     expect(grid.classList.contains('pa-home-overview')).toBe(true);
+    expect(getComputedStyle(grid).display).toBe('none');
+    act(() => button('All cards')!.click());
+    expect(getComputedStyle(grid).display).toBe('grid');
+    act(() => button('Briefing')!.click());
+    expect(getComputedStyle(grid).display).toBe('none');
+    expect(persistLayout).not.toHaveBeenCalled();
     expect(host.querySelectorAll('[data-testid^="dashboard-cell-"]')).toHaveLength(5);
     expect(host.querySelectorAll('[data-testid="dashboard-cell-decisions"]')).toHaveLength(1);
     expect(host.querySelector('[data-testid="dashboard-cell-today_focus"]')).toBeNull();

@@ -14,8 +14,8 @@
  * 6 (opacity and transform only). Skipped: 3-5, 7-10 (nothing here shakes,
  * slides between views, drags or expands).
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { radius, space, tabularNums, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -25,6 +25,7 @@ import { Popover } from '../common/Popover';
 import { Presence } from '../common/Presence';
 import { Slab } from '../common/Slab';
 import { Toggle } from '../common/Toggle';
+import { useUsageRead } from './HomeUsagePoll';
 import {
   describeTool,
   selectExternalCliWorkers,
@@ -103,6 +104,8 @@ export interface CodingSubscriptionsViewProps {
   error?: string | null;
   /** Manage was opened: the owner is acting again, so an old card-level error is done with. */
   onManageOpened?: () => void;
+  usageChart?: (workers: WorkerCapacityEntry[]) => ReactNode;
+  failed?: boolean;
 }
 
 export function CodingSubscriptionsView({
@@ -112,13 +115,17 @@ export function CodingSubscriptionsView({
   onToggle,
   error,
   onManageOpened,
+  usageChart,
+  failed,
 }: CodingSubscriptionsViewProps) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const close = useCallback(() => setOpen(false), []);
-  if (workers.length === 0) return null;
+  if (workers.length === 0) return failed && usageChart
+    ? <p role="status" style={{ color: colors.textMuted, fontSize: textSize.small }}>CLI usage unavailable.</p>
+    : null;
 
   const anyOn = shownTools(workers).length > 0;
   // The daemon could not read the turned-off setting: say that, rather than claim the
@@ -140,11 +147,11 @@ export function CodingSubscriptionsView({
       padding={space.xxl}
       data-testid="coding-subscriptions"
       aria-label="Coding subscriptions"
-      style={{ margin: `${space.sm}px 0 ${space.xxl}px`, display: 'flex', flexDirection: 'column', gap: space.xl }}
+      style={{ margin: usageChart ? 0 : `${space.sm}px 0 ${space.xxl}px`, display: 'flex', flexDirection: 'column', gap: space.xl, minWidth: 0 }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl }}>
         <h2 id={titleId} style={{ margin: 0, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>
-          Coding subscriptions
+          {usageChart ? 'CLI usage' : 'Coding subscriptions'}
         </h2>
         <Button
           ref={anchor}
@@ -172,11 +179,14 @@ export function CodingSubscriptionsView({
         </p>
       )}
 
+      {failed && <span role="status" style={{ color: colors.warningText, fontSize: textSize.caption }}>
+        Couldn’t refresh CLI usage. Showing the last reading.
+      </span>}
       {settingsUnreadable ? (
         <p role="status" data-testid="coding-subscriptions-unreadable" style={{ margin: 0, fontSize: textSize.body, color: colors.textMuted }}>
           Couldn&apos;t read your tool settings. Permagent isn&apos;t starting coding tools until it can.
         </p>
-      ) : anyOn ? (
+      ) : anyOn && usageChart ? usageChart(shownTools(workers)) : anyOn ? (
         <ul aria-labelledby={titleId} style={grid}>
           {workers.map(w => (
             <Presence key={w.key} show={w.enabled !== false}>
@@ -240,46 +250,32 @@ export async function saveToolEnabled(key: string, enabled: boolean): Promise<vo
 export function CodingSubscriptions({
   save = saveToolEnabled,
   pollMs = POLL_MS,
+  usageChart,
+  pollEnabled = true,
 }: {
   save?: typeof saveToolEnabled;
   pollMs?: number;
+  usageChart?: CodingSubscriptionsViewProps['usageChart'];
+  pollEnabled?: boolean;
 }) {
   const [workers, setWorkers] = useState<WorkerCapacityEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   /** Toggles asked for and not yet settled. A poll that lands mid-save must not undo them. */
   const pending = useRef<Map<string, boolean>>(new Map());
-  /** A logical clock: a response is applied only if it was requested after the last settled toggle. */
-  const clock = useRef(0);
-  const settledAt = useRef(0);
-  const live = useRef(true);
   const names = useRef<Record<string, string>>({});
   for (const w of workers) names.current[w.key] = w.display_name;
   const nameOf = (key: string) => names.current[key] ?? key;
 
-  const load = useCallback(async () => {
-    const startedAt = ++clock.current;
-    try {
-      const res = await apiFetch<Record<string, WorkerCapacityEntry>>('/api/agent/workers');
-      if (!live.current || startedAt < settledAt.current) return;
+  const { failed, refresh } = useUsageRead<Record<string, WorkerCapacityEntry>>(
+    '/api/agent/workers', pollMs, pollEnabled, res => {
+      if (!res || typeof res !== 'object' || Array.isArray(res)) throw new Error('Missing workers');
       setWorkers(
         selectExternalCliWorkers(res).map(w =>
           pending.current.has(w.key) ? { ...w, enabled: pending.current.get(w.key) } : w,
         ),
       );
-    } catch {
-      // Optional card: stay hidden if the daemon is unreachable.
-    }
-  }, []);
-
-  useEffect(() => {
-    live.current = true;
-    void load();
-    const id = setInterval(() => void load(), pollMs);
-    return () => {
-      live.current = false;
-      clearInterval(id);
-    };
-  }, [load, pollMs]);
+    },
+  );
 
   const onToggle = useCallback(
     async (key: string, enabled: boolean) => {
@@ -289,19 +285,18 @@ export function CodingSubscriptions({
       try {
         await save(key, enabled);
         pending.current.delete(key);
-        settledAt.current = ++clock.current;
         // The server's own answer, so a tool turned back on shows its real status at once.
-        void load();
+        refresh();
       } catch (e) {
         pending.current.delete(key);
-        settledAt.current = ++clock.current;
         setWorkers(list => list.map(w => (w.key === key ? { ...w, enabled: !enabled } : w)));
         setError(`Couldn't ${enabled ? 'turn on' : 'turn off'} ${nameOf(key)}. ${e instanceof Error ? e.message : ''}`.trim());
         throw e;
       }
     },
-    [save, load],
+    [save, refresh],
   );
 
-  return <CodingSubscriptionsView workers={workers} onToggle={onToggle} error={error} onManageOpened={() => setError(null)} />;
+  return <CodingSubscriptionsView workers={workers} onToggle={onToggle} error={error} onManageOpened={() => setError(null)}
+    usageChart={usageChart} failed={failed} />;
 }

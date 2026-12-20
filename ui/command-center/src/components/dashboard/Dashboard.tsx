@@ -18,6 +18,8 @@ import { DashboardOverflowMenu } from './DashboardOverflowMenu';
 import { CustomizeButton } from './CustomizeButton';
 import { MissingCard } from './MissingCard';
 import { Echo } from './Echo';
+import { HomeUsage } from './HomeUsage';
+import { VoiceBriefs } from './VoiceBriefs';
 import { HomeAgentTop } from './HomeAgentTop';
 import { CodingSubscriptions } from './CodingSubscriptions';
 import { LearnNext } from './LearnNext';
@@ -84,7 +86,7 @@ export function Dashboard() {
   // One shared live-goal subscription for the active-goal list and count.
   // These are board lifecycle states; `data.in_flight` separately represents
   // turns that are actually running in chat sessions.
-  const { goals: activeGoals, activeCount } = useLiveGoals();
+  const { goals: activeGoals, activeCount, stale: goalsStale } = useLiveGoals();
   // Stable props identity for the memoized InFlightCard — only changes when the
   // (deduped) goal list actually changes, so a benign refetch never re-renders it.
   const inFlightProps = useMemo(() => ({ goals: activeGoals }), [activeGoals]);
@@ -95,6 +97,8 @@ export function Dashboard() {
   const { layout, layoutLoaded, persistLayout, revertLayout } = useLayout();
   // Rendered registry = first-party code cards + daemon-served manifest cards.
   const { registry, status: registryStatus } = useCardRegistry();
+  const [allCards, setAllCards] = useState(false);
+  const openGoal = useCommandCenter(s => s.openGoalDetail);
   const [isEditMode, setIsEditMode] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [showPicker, setShowPicker] = useState(false);
@@ -152,6 +156,7 @@ export function Dashboard() {
         setNavigationNotice(`The ${registry[section]?.name ?? section} card is not available in this Home layout. No card was added.`);
       } else {
         setNavigationNotice(null);
+        setAllCards(true);
         expand(card.id);
       }
     }
@@ -361,6 +366,7 @@ export function Dashboard() {
   const untouched = !hasModel && chatRoute?.source === 'unconfigured' && !providersError && !failing
     && isUntouchedHomeData(data) && activeCount === 0 && dueTodos.todos.length === 0;
   const firstAction = untouched && layoutLoaded && !isEditMode;
+  const showCards = firstAction || !dailyOverview || isEditMode || allCards;
   const visibleCards = firstAction && isDefaultHomeLayout(layout) ? [] : layout.cards.filter(c => c.visible);
   // One geometry for viewing and editing: Done removes the editing controls,
   // without repacking or shrinking the cards the user just arranged.
@@ -428,7 +434,12 @@ export function Dashboard() {
           </Button>
         )}
         <SaveIndicator state={saveState} />
-        <DashboardOverflowMenu items={[
+        {dailyOverview && !isEditMode && !firstAction && (
+          <Button colors={colors} size="regular" variant={allCards ? 'ghostOn' : 'ghost'}
+            aria-expanded={allCards} aria-controls="home-cards" flashSuccess={false}
+            onClick={() => setAllCards(v => !v)}>{allCards ? 'Briefing' : 'All cards'}</Button>
+        )}
+        {showCards && !focusMode && <DashboardOverflowMenu items={[
           {
             label: 'Revert to previous layout',
             icon: <FiRotateCcw size={14} />,
@@ -444,8 +455,8 @@ export function Dashboard() {
           ...(isEditMode
             ? [{ label: 'Reset to default', icon: <FiRotateCcw size={14} />, onClick: () => setShowResetConfirm(true) }]
             : []),
-        ]} />
-        <Button
+        ]} />}
+        {showCards && !focusMode && <Button
           colors={colors}
           type="button"
           onClick={() => setShowLayouts(true)}
@@ -463,12 +474,12 @@ export function Dashboard() {
           <span style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
             <FiLayout size={14} /> Layouts
           </span>
-        </Button>
-        <CustomizeButton
+        </Button>}
+        {showCards && <CustomizeButton
           editing={isEditMode}
           onToggle={() => setIsEditMode(!isEditMode)}
           colors={colors}
-        />
+        />}
         </>}
       />
 
@@ -525,18 +536,42 @@ export function Dashboard() {
           Waiting for you, Calendar, To-dos, goals, conversations — stay
           fully customizable. Hidden while a card is expanded and on the
           first-run screen above. */}
+      {!focusMode && !isEditMode && <VoiceBriefs />}
       {!firstAction && !focusMode && <HomeAgentTop data={data} failing={failing} lastOkAt={lastOkAt} />}
-      {!firstAction && !focusMode && <CodingSubscriptions />}
+      {!firstAction && !showCards && (activeGoals.length > 0 || goalsStale) && (
+        <section className="pa-home-queue" aria-label="Project goals">
+          <h2 style={{ color: colors.textMuted, fontFamily: font.body, fontSize: textSize.small, margin: 0 }}>
+            {goalsStale ? 'Couldn’t refresh goals' : 'Project goals'}{activeGoals.length > 0 && ` · ${activeGoals.length}`}
+          </h2>
+          {activeGoals.slice(0, 3).map(goal => (
+            <Button key={goal.id} colors={colors} variant="bare" flashSuccess={false}
+              onClick={() => openGoal(goal.project_id, goal.id)}>
+              <span data-goal="">
+                <span style={{ color: goal.hold_note ? colors.warning : colors.accentText, fontSize: textSize.caption }}>
+                  {goalsStale ? 'Last seen' : goal.hold_note ? 'On hold' : goal.state === 'ready' ? 'Queued' : 'In progress'}
+                </span>
+                <span>{goal.title}{goal.hold_note && <span style={{ color: colors.textMuted }}> · {goal.hold_note}</span>}</span>
+                <span aria-hidden="true">↗</span>
+              </span>
+            </Button>
+          ))}
+          {activeGoals.length > 3 && <Button colors={colors} variant="ghost" flashSuccess={false}
+            onClick={() => setAllCards(true)}>View all {activeGoals.length} goals</Button>}
+        </section>
+      )}
+      {!showCards && <HomeUsage />}
+      {!firstAction && !focusMode && showCards && <CodingSubscriptions />}
 
       {/* CSS Grid — reflows natively with the container, no JS width measurement */}
       <div
+        id="home-cards"
         ref={gridRef}
         data-testid="home-grid"
         className={dailyOverview ? 'pa-home-overview' : undefined}
         onPointerMove={dragSrcId ? handlePointerMove : resizeId ? handleResizeMove : undefined}
         onPointerUp={dragSrcId ? handlePointerUp : resizeId ? handleResizeUp : undefined}
         style={{
-          display: 'grid',
+          display: showCards ? 'grid' : 'none',
           gridTemplateColumns: 'repeat(12, minmax(0, 1fr))',
           // Both modes reserve the same saved card space. Daily section
           // headings use auto rows; their cards get the equivalent fixed height.
@@ -678,7 +713,7 @@ export function Dashboard() {
           );
         })}
       </div>
-      {!isEditMode && <div style={{ marginTop: space.xxl }}>
+      {!isEditMode && showCards && <div style={{ marginTop: space.xxl }}>
         <LearnNext modelConfigured={hasModel} />
         <Echo />
       </div>}

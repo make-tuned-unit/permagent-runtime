@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { Segmented } from '../../common/SegmentedControl';
+import { SplitStageMap } from './SplitStageMap';
 import { Button } from '../../common/Button';
 import { TextArea, TextField } from '../../common/Field';
 import { useTheme } from '../../../styles/useTheme';
@@ -6,7 +8,7 @@ import type { SplitTiming } from './splitTiming';
 import type { MeshLinkDiagnostics, MeshRoomController } from './meshRoom';
 import { AgentHandoff } from './AgentHandoff';
 import { createRoomText } from './roomHandoff';
-import { MESH_SPLIT_LIMITS, MESH_SPLIT_MODEL, type MeshSplitRole } from '../../../services/meshSplitExecutor';
+import { MESH_OUTPUT_LIMITS, MESH_SPLIT_LIMITS, MESH_SPLIT_MODEL } from '../../../services/meshSplitExecutor';
 
 const ms = (n: number) => `${n.toLocaleString(undefined, { maximumFractionDigits: 1 })} ms`;
 const kib = (n: number) => `${(n / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB`;
@@ -18,6 +20,7 @@ function RunDetails({ timing }: { timing: SplitTiming }) {
       <dl className="verified-link-readout">
         <div><dt>Prompt with template</dt><dd>{timing.promptPositions} tokens</dd></div>
         {timing.firstTokenMs !== null && <div><dt>First token</dt><dd>{ms(timing.firstTokenMs)}</dd></div>}
+        {timing.decodeTokensPerSecond != null && <div><dt>Decode speed</dt><dd>{timing.decodeTokensPerSecond.toLocaleString(undefined, { maximumFractionDigits: 1 })} tokens/s</dd></div>}
         {timing.medianGapMs !== null && <div><dt>Median gap</dt><dd>{ms(timing.medianGapMs)}</dd></div>}
         {timing.p95GapMs !== null && <div><dt>95th percentile gap</dt><dd>{ms(timing.p95GapMs)}</dd></div>}
         <div><dt>Activation messages sent</dt><dd>{kib(timing.activationPacketBytes)}</dd></div>
@@ -121,9 +124,15 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState('');
   const [splitPrompt, setSplitPrompt] = useState('');
-  const [splitAvailability, setSplitAvailability] = useState<{ available: boolean; reason: string; role?: MeshSplitRole }>({
-    available: false, reason: 'Checking the pinned local runner…',
-  });
+  const [limit, setLimit] = useState(String(MESH_SPLIT_LIMITS.maxOutputTokens));
+  const job = roomSnapshot.splitJob;
+  const activeJob = ['offered', 'waiting-peer', 'running'].includes(job.phase);
+  type Availability = Awaited<ReturnType<MeshRoomController['getSplitAvailability']>>;
+  const [checked, setChecked] = useState<{ job: typeof job; result: Availability }>();
+  const splitAvailability: Availability = checked?.job === job ? checked.result
+    : { available: false, reason: 'Checking the pinned local runner…' };
+  const stageRole = activeJob ? job.role : splitAvailability.available ? splitAvailability.role : null;
+  const stages = stageRole && <SplitStageMap key={job.jobId ?? 'ready'} room={room} snapshot={roomSnapshot} role={stageRole} />;
   const [splitActionError, setSplitActionError] = useState('');
   const [starting, setStarting] = useState(false);
   const promptBytes = new TextEncoder().encode(splitPrompt.trim()).byteLength;
@@ -132,6 +141,7 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
     setSplitPrompt('');
     setSplitActionError('');
     setStarting(false);
+    setLimit(String(MESH_SPLIT_LIMITS.maxOutputTokens));
     return () => { requestVersion.current++; };
   }, [room, snapshot.roomId, snapshot.peerAgentId, snapshot.active]);
 
@@ -155,13 +165,31 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
   useEffect(() => { setDraft(''); }, [snapshot.roomId, snapshot.peerAgentId, snapshot.active]);
   useEffect(() => {
     let active = true;
-    if (!snapshot.active || typeof room.getSplitAvailability !== 'function') {
-      setSplitAvailability({ available: false, reason: 'A pinned local split runner is not connected.' });
-      return () => { active = false; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!snapshot.active || activeJob || typeof room.getSplitAvailability !== 'function') {
+      setChecked(undefined);
+      return;
     }
-    void room.getSplitAvailability().then(result => { if (active) setSplitAvailability(result); });
-    return () => { active = false; };
-  }, [room, snapshot.active, roomSnapshot.trust, roomSnapshot.peerPresent, roomSnapshot.splitJob.phase]);
+    void room.getSplitAvailability().then(result => {
+      if (!active) return;
+      const expires = result.expiresAt;
+      if (result.available && expires !== undefined) {
+        // Group presence can outlive compute permission. The controller
+        // independently rechecks the durable roster before every admission.
+        const expire = () => {
+          if (!active) return;
+          const left = expires - Date.now();
+          if (left > 0) timer = setTimeout(expire, Math.min(left, 2_147_483_647));
+          else setChecked({ job, result: { available: false, reason: 'Compute permission expired. Reconnect to verify both devices.' } });
+        };
+        setChecked({ job, result });
+        expire();
+      } else setChecked({ job, result });
+    }).catch(() => {
+      if (active) setChecked({ job, result: { available: false, reason: 'Couldn’t verify the local stage.' } });
+    });
+    return () => { active = false; clearTimeout(timer); };
+  }, [room, snapshot.active, snapshot.roomId, snapshot.peerAgentId, roomSnapshot.trust, roomSnapshot.peerPresent, job, activeJob]);
 
   const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -212,7 +240,9 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
       <section aria-label="Two-device split inference" className="verified-room-split-inference">
         {roomSnapshot.splitJob.phase === 'offered' && roomSnapshot.splitJob.jobId && <div>
           <h4>Shared model · SmolLM2 135M</h4>
-          <p>A verified peer requests this device’s split stage. This Mac processes model activations and returns token IDs; the initiating Mac keeps its prompt text. Activations can reveal prompt content. Only accept work from someone you trust.</p>
+          {stages}
+          <p>This Mac returns token IDs while the initiating Mac keeps its prompt text. Activations can reveal prompt content. Only accept work from someone you trust.</p>
+          {splitActionError && <p role="alert">{splitActionError}</p>}
           <Button type="button" colors={colors} size="small" variant="primary" flashSuccess={false}
             onClick={() => { setSplitActionError(''); void room.acceptSplitJob(roomSnapshot.splitJob.jobId!).catch(error => setSplitActionError(error instanceof Error ? error.message : String(error))); }}>Accept and process prompt</Button>{' '}
           <Button type="button" colors={colors} size="small" flashSuccess={false}
@@ -220,8 +250,9 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
         </div>}
         {roomSnapshot.splitJob.phase !== 'offered' && <details open={['waiting-peer', 'running', 'complete', 'cancelled', 'error'].includes(roomSnapshot.splitJob.phase)}>
           <summary>Shared model · SmolLM2 135M</summary>
-          <p>The first Mac reads the prompt. The second processes activations and chooses each output token. Both participants may learn the content. Use public test material only. Chat history stays out of this request.</p>
-          {!splitAvailability.available && <p role="status">Unavailable: {splitAvailability.reason}</p>}
+          {stages}
+          {!activeJob && <p>Both participants may learn the content. Use public test material only. Chat history stays out of this request.</p>}
+          {!activeJob && !splitAvailability.available && <p role="status">{splitAvailability.reason}</p>}
           {roomSnapshot.splitJob.role === 'rank0' && roomSnapshot.splitJob.phase === 'waiting-peer' && <div>
             <p>{roomSnapshot.splitJob.message}</p>
             <Button type="button" colors={colors} size="small" flashSuccess={false}
@@ -249,16 +280,22 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
             if (starting || !promptBytes || promptBytes > 4096) return;
             const version = requestVersion.current;
             setStarting(true);
-            void room.startSplitJob(splitPrompt).catch(error => {
+            const request = Number(limit) === MESH_SPLIT_LIMITS.maxOutputTokens
+              ? room.startSplitJob(splitPrompt) : room.startSplitJob(splitPrompt, Number(limit));
+            void request.catch(error => {
               if (requestVersion.current === version) setSplitActionError(error instanceof Error ? error.message : String(error));
             }).finally(() => { if (requestVersion.current === version) setStarting(false); });
           }}>
             <TextArea disabled={starting} label="Prompt to share" value={splitPrompt} onChange={event => setSplitPrompt(event.currentTarget.value)} rows={3} maxLength={4_096} />
             {promptBytes > 4096 && <p role="alert">Shorten this prompt to 4,096 UTF-8 bytes or less.</p>}
+            <span>Output token limit</span>
+            <Segmented kind="value" label="Output token limit" value={limit} onChange={setLimit}
+              items={MESH_OUTPUT_LIMITS.map(value => ({ key: String(value), label: value, disabled: starting }))} />
+            {Number(limit) < MESH_SPLIT_LIMITS.maxOutputTokens && <small>Older peers may require 64 tokens.</small>}
             <Button type="submit" colors={colors} size="small" variant="primary" flashSuccess={false}
               disabled={starting || !promptBytes || promptBytes > 4096}>{starting ? 'Checking runner…' : 'Send to peer'}</Button>
           </form>}
-          {splitAvailability.available && splitAvailability.role === 'rank1' && roomSnapshot.splitJob.phase === 'idle' && <p>This device is ready to process a peer-approved prompt as the second stage.</p>}
+          {splitAvailability.available && splitAvailability.role === 'rank1' && roomSnapshot.splitJob.phase === 'idle' && <p>You decide whether to accept each prompt.</p>}
           <details>
             <summary>Model and request limits</summary>
             <p>Optional research model, separate from usual Chat. Each Mac runs 15 consecutive layers. Maximum {MESH_SPLIT_LIMITS.maxPromptTokens} input tokens, {MESH_SPLIT_LIMITS.maxOutputTokens} output tokens, eight activation positions per message, one job per room, and a two-minute request lifetime.</p>

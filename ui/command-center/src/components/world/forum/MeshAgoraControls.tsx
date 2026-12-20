@@ -42,8 +42,12 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
   const [relayMessage, setRelayMessage] = useState('');
   const supported = meshRtcSupported();
   const terminal = room.phase === 'disconnected' || room.phase === 'error';
+  const currentProof = proof && room.trust === 'verified' && room.peerPresent && proof.roomId === room.roomId
+    && proof.sessionId === room.roomId && proof.peer.agentId === room.peerAgent
+    && proof.peerAgentId === room.peerAgent && proof.expiresAt > Date.now() ? proof : null;
   const statusText = room.peerPresent ? room.trust === 'verified'
-    ? `Verified ${room.peerAgent ?? 'group member'}${room.peerLocation ? ` is in the ${room.peerLocation === 'forum' ? 'Forum' : 'Agora'}` : ' is connected'}`
+    ? currentProof ? `Verified device · ${currentProof.peer.agentId}${room.peerLocation ? ` · ${room.peerLocation === 'forum' ? 'Forum' : 'Agora'}` : ''}`
+      : 'Connected · checking device proof'
     : room.trust === 'verifying' ? 'Friend connected; checking enrolled device'
       : room.trust === 'failed' ? 'Friend connected; device proof failed (unverified)'
         : room.peerLocation ? `Friend is in the ${room.peerLocation === 'forum' ? 'Forum' : 'Agora'} (unverified guest)` : 'Friend is connected (unverified guest)' : ({
@@ -152,24 +156,24 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
       <strong>{room.peerPresent ? 'Private room' : 'Meet a friend'}</strong>
       {onCollapse && <Button size="small" colors={colors} variant="ghost" flashSuccess={false} onClick={onCollapse}>Minimize</Button>}
     </header>
-    <div className="agora-presence" data-trust={room.trust}>
+    <div className="agora-presence" data-trust={room.trust === 'verified' && !currentProof ? 'verifying' : room.trust}>
       <span role="status" aria-live="polite">{statusText}</span>
     </div>
-    {proof && room.trust === 'verified' && proof.roomId === room.roomId && <details className="agora-proof">
+    {currentProof && <details className="agora-proof">
       <summary>Permagent ID · View device proof</summary>
       <dl>
-        <div><dt>Local agent</dt><dd><bdi>{proof.local.agentId}</bdi></dd></div>
-        <div><dt>Peer agent</dt><dd><bdi>{proof.peer.agentId}</bdi></dd></div>
-        <div><dt>Group</dt><dd>{proof.groupId}</dd></div>
-        <div><dt>Peer key</dt><dd>{proof.peer.deviceKeyId}</dd></div>
-        <div><dt>Roster epoch</dt><dd>{proof.membershipEpoch}</dd></div>
-        <div><dt>Expires</dt><dd>{new Date(proof.expiresAt).toLocaleString()}</dd></div>
+        <div><dt>Local agent</dt><dd><bdi>{currentProof.local.agentId}</bdi></dd></div>
+        <div><dt>Peer agent</dt><dd><bdi>{currentProof.peer.agentId}</bdi></dd></div>
+        <div><dt>Group</dt><dd>{currentProof.groupId}</dd></div>
+        <div><dt>Peer key</dt><dd>{currentProof.peer.deviceKeyId}</dd></div>
+        <div><dt>Roster epoch</dt><dd>{currentProof.membershipEpoch}</dd></div>
+        <div><dt>Expires</dt><dd>{new Date(currentProof.expiresAt).toLocaleString()}</dd></div>
       </dl>
       <p>This connection proved control of an enrolled device key. It does not establish a person’s identity or grant permission to run a model.</p>
     </details>}
-    {proof && room.trust === 'verified' && room.peerPresent && proof.roomId === room.roomId &&
-      <RoomPassports key={JSON.stringify([proof.roomId,proof.local.deviceKeyId,proof.peer.deviceKeyId,
-        proof.membershipEpoch,proof.localDtlsFingerprint,proof.remoteDtlsFingerprint])} room={controller} proof={proof} />}
+    {currentProof &&
+      <RoomPassports key={JSON.stringify([currentProof.roomId,currentProof.local.deviceKeyId,currentProof.peer.deviceKeyId,
+        currentProof.membershipEpoch,currentProof.localDtlsFingerprint,currentProof.remoteDtlsFingerprint])} room={controller} proof={currentProof} />}
     <p>{room.peerPresent
       ? 'Choose where to meet. Moving to the Forum keeps the room connected. Leaving World ends the session.'
       : 'Invite a guest for presence only. For private messages, set up Permagent ID in Verified groups before connecting.'}</p>
@@ -203,7 +207,7 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
     </Button>}
     {room.peerPresent && room.location === 'forum' && <Button size="regular" colors={colors} flashSuccess={false} onClick={() => { controller.setLocation('agora'); onReturnToAgora?.(); }}>Return to Agora</Button>}
     {supported && room.phase === 'preparing' && <p role="status">{room.message}</p>}
-    {supported && room.message && room.phase !== 'preparing' && room.phase !== 'idle' && !(room.peerPresent && room.message.replace(/[.!?]$/, '') === statusText) && <p role={room.phase === 'error' ? 'alert' : 'status'}>{room.message}</p>}
+    {supported && room.message && (room.trust !== 'verified' || currentProof) && room.phase !== 'preparing' && room.phase !== 'idle' && !(room.peerPresent && room.message.replace(/[.!?]$/, '') === statusText) && <p role={room.phase === 'error' ? 'alert' : 'status'}>{room.message}</p>}
     {copyMessage && <p role="status">{copyMessage}</p>}
     {(room.phase !== 'idle') &&
       <Button size="regular" colors={colors} variant="ghost" flashSuccess={false} onClick={terminal ? () => { leave(); onReturnToAgora?.(); } : leave}>{terminal ? 'Start again' : 'Disconnect'}</Button>}
