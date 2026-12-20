@@ -5875,6 +5875,22 @@ mod tests {
                 .unwrap();
         assert_eq!(kind, "standard");
         assert!(!description.contains("Our pilot"));
+        let mut reordered = reply;
+        reordered["todos"].as_array_mut().unwrap().reverse();
+        reordered["todos"][1]["draft"] = serde_json::json!("Our pilot starts Monday.");
+        let regenerated = finish_writeup(&pool, &project, &saved.triage.id, &reordered)
+            .await
+            .unwrap();
+        assert_eq!(regenerated[1], drafted.id);
+        let next = meetings::meeting_cards(&pool, &meeting).await.unwrap();
+        assert_eq!(
+            next.iter()
+                .find(|c| c.id == drafted.id)
+                .unwrap()
+                .draft
+                .as_deref(),
+            Some("Our pilot starts Monday.")
+        );
         sqlx::query("UPDATE cards SET title = 'Different work' WHERE id = ?")
             .bind(&drafted.id)
             .execute(&pool)

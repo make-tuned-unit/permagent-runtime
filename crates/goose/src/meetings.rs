@@ -2625,7 +2625,7 @@ pub async fn meeting_cards(
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let drafts = crate::meeting_triage::review_drafts(&mut tx, meeting).await?;
     let rows = sqlx::query(
-        "SELECT c.id AS id, c.title AS title, bc.name AS column_name, \
+        "SELECT c.id AS id, c.title AS title, bc.name AS column_name, group_concat(i.item_key) AS item_keys, \
                 bc.state_binding AS state_binding, \
                 c.metadata_json AS metadata_json, (c.archived_at IS NOT NULL) AS archived \
          FROM meeting_triage_items i \
@@ -2666,11 +2666,17 @@ pub async fn meeting_cards(
                 && !done
                 && metadata["owner_attendee"].as_u64() == Some(0)
             {
-                metadata["source_item_key"]
-                    .as_str()
-                    .and_then(|key| drafts.get(key))
-                    .filter(|(original, _)| original == &title)
-                    .map(|(_, draft)| draft.clone())
+                // A regenerate may move an existing card to another item
+                // index. Use its actual links to the current write-up.
+                let keys: String = r.get("item_keys");
+                let mut matches = keys
+                    .split(',')
+                    .filter_map(|key| drafts.get(key))
+                    .filter(|(original, _)| original == &title);
+                match (matches.next(), matches.next()) {
+                    (Some((_, draft)), None) => Some(draft.clone()),
+                    _ => None,
+                }
             } else {
                 None
             };
