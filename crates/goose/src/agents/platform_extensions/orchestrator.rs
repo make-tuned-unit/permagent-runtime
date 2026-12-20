@@ -14154,7 +14154,7 @@ impl OrchestratorClient {
         // chose to run — A14 measured 500 s on glm47/fx05, ending only when the
         // eval driver killed the process. A third exit, named and honest.
         let budget = send_message_reply_budget_from_env();
-        crate::events::voice_origin::scope_non_voice(async {
+        crate::events::voice_origin::scope_non_voice(Box::pin(async {
             let mut stream = agent
                 // Text one agent wrote for another session is never the owner's.
                 .reply_agent_authored(user_message, session_config, Some(cancel_token.clone()))
@@ -14197,7 +14197,7 @@ impl OrchestratorClient {
 
             drop(stream);
             Ok::<(), String>(())
-        })
+        }))
         .await?;
         guard.disarm();
         manager.unregister_cancel_token(&session_id).await;

@@ -263,9 +263,9 @@ impl GatewayHandler {
         message: &IncomingMessage,
         session_id: &str,
     ) -> anyhow::Result<()> {
-        crate::events::voice_origin::scope_non_voice(
+        crate::events::voice_origin::scope_non_voice(Box::pin(
             self.relay_to_session_inner(message, session_id),
-        )
+        ))
         .await
     }
 

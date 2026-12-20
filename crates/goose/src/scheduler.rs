@@ -3674,14 +3674,16 @@ async fn execute_job(
     if let Some((id, name)) = announce {
         crate::events::emit(crate::events::agent_state_changed(id, name, "working"));
     }
-    let result = crate::providers::inflight::background(execute_job_inner(
-        job,
-        jobs,
-        job_id,
-        cancel_token,
-        brain,
-        persona,
-        agent_config,
+    let result = crate::events::voice_origin::scope_non_voice(Box::pin(
+        crate::providers::inflight::background(execute_job_inner(
+            job,
+            jobs,
+            job_id,
+            cancel_token,
+            brain,
+            persona,
+            agent_config,
+        )),
     ))
     .await;
     if let Some((id, name)) = announce {
@@ -3995,41 +3997,37 @@ async fn execute_job_inner(
         retry_config: None,
     };
 
+    let stream = agent
+        .reply(user_message, session_config, Some(cancel_token))
+        .await?;
+
+    use futures::StreamExt;
+    let mut stream = std::pin::pin!(stream);
+
     let mut stream_error: Option<String> = None;
     let mut runtime_outcome: Option<AgentRuntimeOutcome> = None;
-    crate::events::voice_origin::scope_non_voice(async {
-        let stream = agent
-            .reply(user_message, session_config, Some(cancel_token))
-            .await?;
+    while let Some(message_result) = stream.next().await {
+        tokio::task::yield_now().await;
 
-        use futures::StreamExt;
-        let mut stream = std::pin::pin!(stream);
-
-        while let Some(message_result) = stream.next().await {
-            tokio::task::yield_now().await;
-
-            match message_result {
-                Ok(AgentEvent::Message(msg)) => {
-                    conversation.push(msg);
-                }
-                Ok(AgentEvent::HistoryReplaced(updated)) => {
-                    conversation = updated;
-                }
-                Ok(event) => {
-                    if let Some(outcome) = runtime_outcome_of(&event) {
-                        runtime_outcome = Some(outcome);
-                    }
-                }
-                Err(e) => {
-                    tracing::error!("Error in agent stream: {}", e);
-                    stream_error = Some(e.to_string());
-                    break;
+        match message_result {
+            Ok(AgentEvent::Message(msg)) => {
+                conversation.push(msg);
+            }
+            Ok(AgentEvent::HistoryReplaced(updated)) => {
+                conversation = updated;
+            }
+            Ok(event) => {
+                if let Some(outcome) = runtime_outcome_of(&event) {
+                    runtime_outcome = Some(outcome);
                 }
             }
+            Err(e) => {
+                tracing::error!("Error in agent stream: {}", e);
+                stream_error = Some(e.to_string());
+                break;
+            }
         }
-        Ok::<(), anyhow::Error>(())
-    })
-    .await?;
+    }
     let has_runtime_outcome = runtime_outcome.is_some();
     let had_stream_error = stream_error.is_some();
     // Reported at the SAME terminal point as a stream error (end of this fn),
