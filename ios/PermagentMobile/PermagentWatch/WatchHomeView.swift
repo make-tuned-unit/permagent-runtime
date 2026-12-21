@@ -131,6 +131,7 @@ struct WatchChatView: View {
     @State private var denied = false
     @State private var listenError: String?
     @State private var active = false
+    @State private var renderedChatText = AttributedString()
 
     var body: some View {
         ZStack {
@@ -151,6 +152,12 @@ struct WatchChatView: View {
                         .foregroundStyle(ChatSurface.muted)
                         .multilineTextAlignment(.center)
 
+                    if recorder.isRecording && relay.chatUserText.isEmpty && relay.chatText.isEmpty {
+                        Text("Try “Send to Home, project Cedar, add a note…”")
+                            .font(.brandCaption)
+                            .foregroundStyle(ChatSurface.muted)
+                            .multilineTextAlignment(.center)
+                    }
                     if !relay.chatUserText.isEmpty {
                         Text("You: \(relay.chatUserText)")
                             .font(.brandCaption)
@@ -159,7 +166,7 @@ struct WatchChatView: View {
                             .transition(.enterScaleFade)
                     }
                     if !relay.chatText.isEmpty {
-                        Text(markdownAttributed(relay.chatText))
+                        Text(renderedChatText)
                             .font(.brandCaption)
                             .foregroundStyle(ChatSurface.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -195,8 +202,12 @@ struct WatchChatView: View {
         .navigationTitle(relay.agentName)
         .onAppear {
             active = true
+            renderedChatText = relay.chatText.isEmpty ? AttributedString() : markdownAttributed(relay.chatText)
             armRecorder()
             beginListening()
+        }
+        .onChange(of: relay.chatText) { _, next in
+            renderedChatText = next.isEmpty ? AttributedString() : markdownAttributed(next)
         }
         .onDisappear {
             active = false
@@ -231,10 +242,13 @@ struct WatchChatView: View {
     }
 
     private func beginListening() {
-        guard !recorder.isRecording, !relay.chatBusy else { return }
+        guard active, !recorder.isRecording, !relay.chatBusy else { return }
         Task {
-            guard await recorder.requestPermission() else { denied = true; return }
-            guard !recorder.isRecording, !relay.chatBusy else { return }
+            guard await recorder.requestPermission() else {
+                if active { denied = true }
+                return
+            }
+            guard active, !recorder.isRecording, !relay.chatBusy else { return }
             denied = false
             listenError = nil
             do {
@@ -394,10 +408,13 @@ struct WatchNoteView: View {
 
     private func beginListening() {
         // A recovered note waits for its project choice before the next listen.
-        guard !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
+        guard active, !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
         Task {
-            guard await recorder.requestPermission() else { denied = true; return }
-            guard !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
+            guard await recorder.requestPermission() else {
+                if active { denied = true }
+                return
+            }
+            guard active, !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
             denied = false
             listenError = nil
             do {

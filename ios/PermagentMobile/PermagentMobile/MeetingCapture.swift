@@ -458,14 +458,9 @@ final class MeetingCapture: NSObject, ObservableObject {
     }
 
     private func adopt(url: URL, index: Int, duration: TimeInterval, success: Bool, recordingId id: UUID) {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
-        // A file this small is a stub from a recorder that was armed and then
-        // cancelled — it carries no audio. Nothing else is ever discarded:
-        // "the recording failed" is NOT grounds for deleting audio, which is
-        // the mistake this whole feature exists to undo, so an unsuccessful
-        // recorder's file is still adopted and still uploaded.
-        guard size > 1_024 else {
+        // An armed recorder may leave a header-only stub. A short file or
+        // failed metadata lookup is not evidence that its samples are empty.
+        if WavInspector.isEmptyStub(at: url) {
             try? FileManager.default.removeItem(at: url)
             return
         }

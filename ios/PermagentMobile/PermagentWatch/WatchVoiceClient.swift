@@ -173,7 +173,12 @@ final class WatchVoiceClient: ObservableObject {
             // grants networking during an audio session (TN3135).
             let activated = try await session.activate(options: [])
             guard activated else { throw WatchVoiceError.sessionRefused }
-            guard active, epoch == epochAtStart else { return }
+            guard active, epoch == epochAtStart else {
+                // Only a stopped client releases the session; a retry (still
+                // active, newer epoch) owns it now.
+                if !active { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+                return
+            }
             try buildGraph(withInput: !injecting)
             observeAudioSession()
             audioReady = true
@@ -654,7 +659,9 @@ final class WatchVoiceClient: ObservableObject {
     private func setPhase(_ next: WatchVoicePhase) {
         guard phase != next else { return }
         watchVoiceLog.info("watch_voice_state \(self.phase.label, privacy: .public) -> \(next.label, privacy: .public)")
+        #if DEBUG
         NSLog("permagent-watchvoice: state %@ -> %@", phase.label, next.label)
+        #endif
         phase = next
     }
 

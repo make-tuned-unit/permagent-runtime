@@ -43,6 +43,12 @@ struct WatchVoiceView: View {
                         .foregroundStyle(ChatSurface.muted)
                         .accessibilityIdentifier("watchVoiceState")
 
+                    if client.phase == .listening && client.transcript.isEmpty && client.reply.isEmpty && client.toast == nil {
+                        Text("Try “Send to Home, project Cedar, add a note…”")
+                            .font(.brandCaption)
+                            .foregroundStyle(ChatSurface.muted)
+                            .multilineTextAlignment(.center)
+                    }
                     if !client.transcript.isEmpty {
                         Text(client.transcript)
                             .font(.brandCaption)

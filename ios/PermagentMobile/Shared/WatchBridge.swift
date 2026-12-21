@@ -2,9 +2,8 @@
 // compile it without WatchConnectivity, a watch destination, or the app
 // target. Both the iOS relay and the watch app speak this JSON.
 //
-// Transport is WatchConnectivity, not the tailnet: watchOS cannot run
-// Tailscale, so the phone (which already holds the hub pairing) is the
-// hop. A dictated note that arrives while the phone is unreachable is
+// The relay is separate from direct Watch voice. A dictated note that
+// arrives while the phone is unreachable is
 // queued on the watch and sent on reconnect — never dropped.
 
 import Foundation
@@ -22,6 +21,55 @@ struct WatchRequest: Codable, Equatable, Sendable {
     var id: String
     var text: String?
     var projectId: String?
+    var device: UUID? = nil
+}
+
+/// The phone's non-secret pairing UUID travels with a queued clip. It is
+/// never an authorization token. Missing or malformed pins require local
+/// recovery on the phone, including pre-upgrade inbox files.
+struct WatchClip: Equatable, Sendable {
+    let id: String
+    let kind: String
+    let device: UUID?
+
+    init(id: String, kind: String, device: UUID?) {
+        self.id = UUID(uuidString: id)?.uuidString ?? UUID().uuidString
+        self.kind = kind == "chat" ? "chat" : "note"
+        self.device = device
+    }
+
+    var filename: String { "\(id)~\(kind)~\(device?.uuidString ?? "local").wav" }
+
+    init?(file: URL) {
+        guard file.pathExtension == "wav" else { return nil }
+        let parts = file.deletingPathExtension().lastPathComponent.split(separator: "~", omittingEmptySubsequences: false)
+        guard parts.count >= 2 else { return nil }
+        let kind = String(parts[1])
+        let valid = parts.count == 3 && UUID(uuidString: String(parts[0])) != nil &&
+            (kind == "chat" || kind == "note")
+        self.init(id: String(parts[0]), kind: kind,
+                  device: valid ? UUID(uuidString: String(parts[2])) : nil)
+    }
+
+    func matches(_ current: UUID?) -> Bool { device != nil && device == current }
+
+    /// Bind a failed chat recording to its original route across phone
+    /// restarts. A second transcription must never reinterpret a Home
+    /// request as a regular model turn, or vice versa.
+    static func reserveRoute(for wav: URL, home: Bool) throws -> Bool {
+        let marker = routeMarker(for: wav)
+        let route = Data((home ? "home" : "chat").utf8)
+        do {
+            try route.write(to: marker, options: .withoutOverwriting)
+            return true
+        } catch {
+            return try Data(contentsOf: marker) == route
+        }
+    }
+
+    static func routeMarker(for wav: URL) -> URL {
+        wav.deletingPathExtension().appendingPathExtension("route")
+    }
 }
 
 struct WatchProject: Codable, Equatable, Sendable {
@@ -42,6 +90,7 @@ struct WatchResponse: Codable, Equatable, Sendable {
     var done: Bool?
     var projects: [WatchProject]?
     var error: String?
+    var device: UUID? = nil
 
     static func ack(_ id: String, op: String) -> WatchResponse {
         WatchResponse(id: id, ok: true, op: op, text: nil, agentName: nil,

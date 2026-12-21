@@ -34,6 +34,7 @@ import {
   applyEvent,
   bufferEvent,
   browserNavigationReady,
+  browserNavigationTiming,
   downloadCapturedDecision,
   extractTitle,
   isPlaceholderUrl,
@@ -728,6 +729,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           pageLoadStatesRef.current.get(payload.webview_id),
           payload.url,
           payload.loading,
+          performance.now(),
         ),
       );
       if (payload.loading) {
@@ -969,9 +971,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       // IDs may be reused; both cases are handled by comparing the resulting
       // generation against this pre-request baseline.
       const pageLoadGenerationsBeforeOpen = new Map<string, number>();
-      pageLoadStatesRef.current.forEach((state, id) => {
-        pageLoadGenerationsBeforeOpen.set(id, state.generation);
-      });
+      let openedAt: number | undefined;
 
       try {
         if (navigationRequestId && !(await canStartBrowserNavigation(
@@ -981,6 +981,14 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           navigationIsCurrent,
           isNavigationPending,
         ))) return;
+        if (navigationRequestId) {
+          // Sample after the last asynchronous ownership check. A stale
+          // commit during that check must be part of the old baseline.
+          pageLoadStatesRef.current.forEach((state, id) => {
+            pageLoadGenerationsBeforeOpen.set(id, state.generation);
+          });
+          openedAt = performance.now();
+        }
         const webviewId = (await apiRef.current.invoke('create_browser_webview', {
           url,
           windowLabel: ownerWindowLabel,
@@ -1057,6 +1065,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               webview_id: tab.webviewId ?? undefined,
               url: loaded?.url,
               navigation_generation: loaded?.generation,
+              timing: browserNavigationTiming(openedAt, loaded),
             }
           : { ok: false, requested_url: url, error: 'The requested page did not finish loading in the active browser tab.' });
         if (!selected || !acknowledged) {

@@ -387,7 +387,34 @@ pub fn probe_worker_quota(worker_key: &str, dispatches_24h: usize) -> WorkerQuot
 /// refreshed on a background thread; with nothing known yet this returns the
 /// dispatch-only (unknown) quota. Never waits on a log scan.
 pub fn probe_worker_quota_nonblocking(worker_key: &str, dispatches_24h: usize) -> WorkerQuota {
-    match adapter_for_worker(worker_key) {
+    probe_worker_quota_nonblocking_with_adapter(
+        worker_key,
+        adapter_for_worker(worker_key),
+        dispatches_24h,
+    )
+}
+
+/// Same as [`probe_worker_quota_nonblocking`], using a binary name already
+/// loaded from `AgentConfig` so hot HTTP polling never re-reads `agent.yaml` or
+/// `config.yaml` on every worker.
+pub fn probe_worker_quota_nonblocking_with_bin(
+    worker_key: &str,
+    bin: Option<&str>,
+    dispatches_24h: usize,
+) -> WorkerQuota {
+    probe_worker_quota_nonblocking_with_adapter(
+        worker_key,
+        adapter_for(worker_key, bin),
+        dispatches_24h,
+    )
+}
+
+fn probe_worker_quota_nonblocking_with_adapter(
+    worker_key: &str,
+    adapter: Option<Adapter>,
+    dispatches_24h: usize,
+) -> WorkerQuota {
+    match adapter {
         Some(adapter) => match Tool::of(adapter).current_without_waiting() {
             Some(q) => retarget(q, worker_key, dispatches_24h),
             // The first reading is still running: say so, never "idle".

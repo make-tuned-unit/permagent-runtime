@@ -10493,12 +10493,39 @@ async fn dispatch_goal_with_checkpoint_pin(
     // ONCE, ahead of the match, and applies to BOTH arms — see
     // `select_requested_worker`'s own doc comment for why the explicit-pin
     // arm needs it too now (fx08).
-    let restrict_to_internal_engine =
+    let policy_restricts_to_internal_engine =
         policy.is_some_and(|p| p.restrict_ranked_selection_to_internal_engine);
     let passive_task = crate::goal_attempts::passive_advisory_task(&pool, card_id)
         .await
         .map_err(|e| e.to_string())?;
+    let owner_code_task = if passive_task.is_none() {
+        crate::goal_attempts::owner_project_code_task(&pool, card_id)
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+    // An external CLI run never records native provider accounting, so its
+    // owner project-code attempt could never be approved. Keep these goals on
+    // the internal engine, for both the pinned and the ranked selection.
+    let restrict_to_internal_engine =
+        policy_restricts_to_internal_engine || owner_code_task.is_some();
+    if owner_code_task.is_some() {
+        crate::goal_attempts::check_owner_project_code_card(&pool, &card)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if passive_task.is_none() && crate::security_autopatch::is_passive_advisory(&card.metadata_json)
+    {
+        return Err("Hold this imported dependency goal. It has no native project and task binding. Review it in Guard.".to_owned());
+    }
     if passive_task.is_some() {
+        // This same card snapshot supplies the worker brief below. Check it
+        // against the frozen task before selecting any paid route. The atomic
+        // claim also checks the then-current projection inside its transaction.
+        crate::goal_attempts::check_passive_card(&pool, &card)
+            .await
+            .map_err(|e| e.to_string())?;
         // The contributor families of an external CLI cannot be proved by
         // the native call ledger. Hold before an attempt or paid invocation.
         let owner_session = context
@@ -11885,7 +11912,7 @@ async fn dispatch_goal_with_checkpoint_pin(
     let (output_tx, mut output_rx) = tokio::sync::mpsc::unbounded_channel();
     let caller_session_id = context.session.as_ref().map(|session| session.id.as_str());
     let native_passive = passive_task.is_some();
-    let durable_task_id = if let Some(task) = passive_task {
+    let durable_task_id = if let Some(task) = passive_task.or(owner_code_task) {
         // An owner can launch the standalone goal from a different Chat
         // turn. Charge its transaction-bound original task, not that turn.
         Some(task)
@@ -12319,6 +12346,12 @@ async fn dispatch_goal_with_checkpoint_pin(
     // removes the key (goal_transition::apply_patch).
     claim_patch.insert(
         crate::cost_router::ROUTING_SNAPSHOT_KEY.to_string(),
+        serde_json::Value::Null,
+    );
+    // Clear any prior attempt's daemon completion-verification projection so
+    // an older attempt never poisons a retried candidate's landing check.
+    claim_patch.insert(
+        "native_completion_verification".to_string(),
         serde_json::Value::Null,
     );
     if card.metadata_json.get("first_dispatched_at").is_none() {
@@ -19566,7 +19599,10 @@ async fn eligible_ready_goals(
     // (guarded tier-0 transitions; parked goals are skipped).
     goal_transition::promote_eligible_dependents(pool, project_id).await?;
 
-    let ready = cards::list_cards(pool, project_id, Some("goal"), Some(&ready_col.id)).await?;
+    let mut ready = cards::list_cards(pool, project_id, Some("goal"), Some(&ready_col.id)).await?;
+    // Imported advisories require an explicit native worker selection. A
+    // parked card must not take a slot from other eligible maintenance.
+    ready.retain(|c| !crate::security_autopatch::is_passive_advisory(&c.metadata_json));
     // Security fixes jump the queue (most severe, then oldest) but are capped:
     // one worker per project and two overall, the rest wait their turn.
     let ready = crate::security_autopatch::apply_caps(pool, project_id, ready).await;
@@ -20326,6 +20362,88 @@ pub async fn dispatch_after_roadmap_insert(
 ) -> u32 {
     let dispatch_hook = goal_dispatch_hook_snapshot();
     dispatch_after_roadmap_insert_with(pool, project_id, inserted, dispatch_hook.as_deref()).await
+}
+
+/// A phone approval or a maintenance retry names exactly one card. Unlike a
+/// project-wide roadmap nudge, it cannot promote dependencies or start other
+/// Ready work. Apply the same pause, spend, queue and worker claim checks.
+pub async fn dispatch_single_ready_goal(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project_id: &str,
+    inserted: &cards::Card,
+) -> bool {
+    let hook = goal_dispatch_hook_snapshot();
+    dispatch_single_ready_goal_with(pool, project_id, inserted, hook.as_deref()).await
+}
+
+async fn dispatch_single_ready_goal_with(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project_id: &str,
+    inserted: &cards::Card,
+    dispatch: Option<&GoalDispatchHook>,
+) -> bool {
+    let Some(dispatch) = dispatch else {
+        return false;
+    };
+    if inserted.project_id != project_id
+        || inserted.card_type != "goal"
+        || inserted.metadata_json["goal_state"] != "ready"
+        || crate::cost_router::spend_governor::ensure_run_active_from_env().is_err()
+    {
+        return false;
+    }
+    let Ok(Some(project)) = crate::projects::get_project(pool, project_id).await else {
+        return false;
+    };
+    if project.status != "active" || project.tags.iter().any(|tag| tag == "roadmap_paused") {
+        return false;
+    }
+    let Ok(Some(column)) = cards::get_goal_column(pool, project_id, "ready").await else {
+        return false;
+    };
+    if column.id != inserted.column_id {
+        return false;
+    }
+    if crate::security_autopatch::is_security_goal(&inserted.metadata_json) {
+        // A pre-native card can be recovered from the protected finding
+        // after a crash. Missing bindings never authorize a CLI fallback.
+        if crate::security_autopatch::is_passive_advisory(&inserted.metadata_json)
+            || !matches!(
+                crate::goal_attempts::passive_advisory_task(pool, &inserted.id).await,
+                Ok(None)
+            )
+        {
+            return false;
+        }
+        let Ok(mut all) = cards::list_cards(pool, project_id, Some("goal"), Some(&column.id)).await
+        else {
+            return false;
+        };
+        // Imported advisories require an explicit native worker selection. A
+        // parked card must not take a slot from other eligible maintenance.
+        all.retain(|c| !crate::security_autopatch::is_passive_advisory(&c.metadata_json));
+        if !crate::security_autopatch::apply_caps(pool, project_id, all)
+            .await
+            .iter()
+            .any(|allowed| allowed.id == inserted.id)
+        {
+            return false;
+        }
+    }
+    let Ok(Some(current)) = cards::get_card(pool, &inserted.id).await else {
+        return false;
+    };
+    if current.archived_at.is_some()
+        || current.project_id != project_id
+        || current.column_id != column.id
+        || current.card_type != inserted.card_type
+        || current.title != inserted.title
+        || current.description != inserted.description
+        || current.metadata_json != inserted.metadata_json
+    {
+        return false;
+    }
+    dispatch(current.id).await.is_ok()
 }
 
 /// [`dispatch_after_roadmap_insert`] with an injected dispatcher (tests).
@@ -87024,6 +87142,187 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_eq!(started, 1);
         assert!(seen.lock().unwrap().contains(&card.id));
         assert_eq!(state_of(&pool, &card.id).await, "in_progress");
+    }
+
+    #[tokio::test]
+    async fn recovered_import_without_a_native_binding_never_uses_the_generic_dispatcher() {
+        use crate::projects::PERSONAL_PROJECT_ID as PROJECT;
+        let pool = test_pool().await;
+        crate::cards::seed_goal_columns(&pool, PROJECT)
+            .await
+            .unwrap();
+        let inserted = crate::goal_transition::insert_roadmap_goal(
+            &pool,
+            PROJECT,
+            crate::goal_transition::NewRoadmapGoal {
+                title: "Dependency update".into(),
+                tags: vec![crate::security_autopatch::GOAL_TAG.into()],
+                ..Default::default()
+            },
+            crate::decisions::ACTOR_SYSTEM,
+        )
+        .await
+        .unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = recording_dispatcher(std::sync::Arc::clone(&seen), Some(pool.clone()));
+        for field in ["source", "fingerprint"] {
+            // Equivalent to a crash after the protected record and before
+            // the ledger, including earlier cards with no source field.
+            let mut state = serde_json::json!({"finding_id":"f","short_id":"12345678",
+                "fingerprint":"fixture","severity":"medium","title":"dependency","branch_alias":"b","stage":"created"});
+            state[field] = serde_json::json!("local-sarif:fixture");
+            sqlx::query("UPDATE cards SET metadata_json = json_set(metadata_json, '$.security_fix', json(?)) WHERE id=?")
+                .bind(state.to_string()).bind(&inserted.id).execute(&pool).await.unwrap();
+            let card = crate::cards::get_card(&pool, &inserted.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(crate::security_autopatch::state_of(&card.metadata_json).is_some());
+            assert!(crate::goal_attempts::passive_advisory_task(&pool, &card.id)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(!dispatch_single_ready_goal_with(&pool, PROJECT, &card, Some(&hook)).await);
+            assert!(eligible_ready_goals(&pool, PROJECT)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_approved_goal_never_dispatches_another_ready_goal() {
+        use crate::projects::PERSONAL_PROJECT_ID as PROJECT;
+        let pool = test_pool().await;
+        crate::cards::seed_goal_columns(&pool, PROJECT)
+            .await
+            .unwrap();
+        let mut cards = Vec::new();
+        for title in ["Unrelated work", "Approved work"] {
+            cards.push(
+                crate::goal_transition::insert_roadmap_goal(
+                    &pool,
+                    PROJECT,
+                    crate::goal_transition::NewRoadmapGoal {
+                        title: title.into(),
+                        ..Default::default()
+                    },
+                    crate::decisions::ACTOR_JESSE,
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = recording_dispatcher(std::sync::Arc::clone(&seen), Some(pool.clone()));
+        let goal = &cards[1];
+        let mut stale = goal.clone();
+        stale.description.push_str("changed");
+        assert!(!dispatch_single_ready_goal_with(&pool, PROJECT, &stale, Some(&hook)).await);
+        assert!(!dispatch_single_ready_goal_with(&pool, "other", goal, Some(&hook)).await);
+        assert!(!dispatch_single_ready_goal_with(&pool, PROJECT, goal, None).await);
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(dispatch_single_ready_goal_with(&pool, PROJECT, goal, Some(&hook)).await);
+        assert!(!dispatch_single_ready_goal_with(&pool, PROJECT, goal, Some(&hook)).await);
+        assert_eq!(*seen.lock().unwrap(), vec![goal.id.clone()]);
+        assert_eq!(state_of(&pool, &cards[0].id).await, "ready");
+        assert_eq!(state_of(&pool, &goal.id).await, "in_progress");
+    }
+
+    #[tokio::test]
+    async fn parked_passive_advisory_never_starves_active_security_single_dispatch() {
+        use crate::projects::PERSONAL_PROJECT_ID as PROJECT;
+        use crate::security_autopatch as sa;
+
+        let pool = test_pool().await;
+        crate::cards::seed_goal_columns(&pool, PROJECT)
+            .await
+            .unwrap();
+
+        let make_state = |finding: &sa::FindingInput| {
+            let short = sa::short_id(finding);
+            sa::SecurityFixState {
+                finding_id: finding.id.clone(),
+                source: finding.source.clone(),
+                short_id: short.clone(),
+                fingerprint: sa::fingerprint(finding),
+                severity: finding.severity.clone(),
+                title: finding.title.clone(),
+                branch_alias: sa::branch_alias(&short),
+                stage: sa::Stage::Created,
+                stage_at: chrono::Utc::now().to_rfc3339(),
+                retries: 0,
+                gates: None,
+                stopped_reason: None,
+                retry_context: None,
+                last_failed_head: None,
+                notified: false,
+            }
+        };
+
+        let passive_finding = sa::FindingInput {
+            id: "OSV-2026-0001".into(),
+            source: Some("local-sarif:osv-scanner".into()),
+            title: "Critical dependency advisory".into(),
+            severity: "critical".into(),
+            cwe: Some("OSV-2026-0001".into()),
+            location: Some("Cargo.lock".into()),
+            remediation: None,
+        };
+        let passive = crate::goal_transition::insert_roadmap_goal(
+            &pool,
+            PROJECT,
+            crate::goal_transition::NewRoadmapGoal {
+                title: "Passive critical advisory".into(),
+                tags: vec![sa::GOAL_TAG.into()],
+                ..Default::default()
+            },
+            crate::decisions::ACTOR_SYSTEM,
+        )
+        .await
+        .unwrap();
+        sa::write_state(&pool, &passive.id, &make_state(&passive_finding))
+            .await
+            .unwrap();
+
+        let active_finding = sa::FindingInput {
+            id: "CWE-79:src/app.rs".into(),
+            source: None,
+            title: "XSS in src/app.rs".into(),
+            severity: "high".into(),
+            cwe: Some("CWE-79".into()),
+            location: Some("src/app.rs".into()),
+            remediation: None,
+        };
+        let active = crate::goal_transition::insert_roadmap_goal(
+            &pool,
+            PROJECT,
+            crate::goal_transition::NewRoadmapGoal {
+                title: "Active high security fix".into(),
+                tags: vec![sa::GOAL_TAG.into()],
+                ..Default::default()
+            },
+            crate::decisions::ACTOR_SYSTEM,
+        )
+        .await
+        .unwrap();
+        sa::write_state(&pool, &active.id, &make_state(&active_finding))
+            .await
+            .unwrap();
+        let passive = cards::get_card(&pool, &passive.id).await.unwrap().unwrap();
+        let active = cards::get_card(&pool, &active.id).await.unwrap().unwrap();
+
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = recording_dispatcher(std::sync::Arc::clone(&seen), Some(pool.clone()));
+
+        // The parked passive advisory itself must not auto-dispatch, and must
+        // not occupy the per-project Guard slot ahead of an active security fix.
+        assert!(!dispatch_single_ready_goal_with(&pool, PROJECT, &passive, Some(&hook)).await);
+        assert!(dispatch_single_ready_goal_with(&pool, PROJECT, &active, Some(&hook)).await);
+        assert_eq!(*seen.lock().unwrap(), vec![active.id.clone()]);
+        assert_eq!(state_of(&pool, &passive.id).await, "ready");
+        assert_eq!(state_of(&pool, &active.id).await, "in_progress");
     }
 
     /// The insert trigger adds no eligibility rule: a Triage insert (unmet

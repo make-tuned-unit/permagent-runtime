@@ -135,6 +135,7 @@ struct MeetingTriageSessionState {
 #[derive(Debug)]
 pub enum MeetingSaveError {
     EmptyBody,
+    CaptureConflict,
     BodyConflict {
         note_id: String,
     },
@@ -149,6 +150,9 @@ impl MeetingSaveError {
             Self::EmptyBody => "note body is empty".to_string(),
             Self::BodyConflict { note_id } => {
                 format!("recording body conflict (existing note {note_id})")
+            }
+            Self::CaptureConflict => {
+                "this recording is already filed with a different destination".to_string()
             }
             Self::Deleted => "this meeting was deleted".to_string(),
             Self::Database(e) => e.clone(),
@@ -284,6 +288,17 @@ fn load_orchestrator_persona() -> PrimaryPersona {
 }
 
 pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
+    // This mapping outlives a deleted quick note so replay cannot recreate it.
+    // Keep identifiers only. Transcript text belongs solely to the note.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS recording_note_receipts (
+            recording_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            note_id TEXT NOT NULL UNIQUE
+        )",
+    )
+    .execute(pool)
+    .await?;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS meeting_triage (
             id              TEXT PRIMARY KEY,
@@ -337,6 +352,24 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
     sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_meeting_triage_recording
+         ON meeting_triage(recording_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_meeting_triage_pending
+         ON meeting_triage(created_at ASC) WHERE status = 'pending'",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_recording_note_receipts_project
+         ON recording_note_receipts(project_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
         "CREATE TABLE IF NOT EXISTS meeting_triage_items (
             triage_id   TEXT NOT NULL REFERENCES meeting_triage(id) ON DELETE CASCADE,
             item_key    TEXT NOT NULL,
@@ -345,6 +378,12 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             card_id     TEXT,
             PRIMARY KEY (triage_id, item_key)
         )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_meeting_triage_items_card
+         ON meeting_triage_items(card_id) WHERE card_id IS NOT NULL AND card_id != ''",
     )
     .execute(pool)
     .await?;
@@ -559,18 +598,131 @@ impl MeetingTriageSessionState {
     }
 }
 
-async fn repair_note_catalogue(
+// A delete can commit between the optimistic reads and the writer lock.
+// Both a first save and a catalogue retry must see the deletion before writing.
+async fn begin_meeting_save(
     pool: &Pool<Sqlite>,
-    brain: Option<&crate::brain_handle::SafeBrain>,
-    project_id: &str,
-    note_id: &str,
-) -> Result<ProjectNote, MeetingSaveError> {
-    // Read and enqueue under the same writer reservation: a retry must not
-    // publish a raw snapshot after triage has committed an enhanced note.
+    recording_id: &str,
+) -> Result<Transaction<'static, Sqlite>, MeetingSaveError> {
+    let mut tx = begin_recording_save(pool, recording_id).await?;
+    let captured: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM recording_note_receipts WHERE recording_id=?)",
+    )
+    .bind(recording_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| MeetingSaveError::Database(e.to_string()))?;
+    if captured {
+        return Err(MeetingSaveError::CaptureConflict);
+    }
+    Ok(tx)
+}
+
+async fn begin_recording_save(
+    pool: &Pool<Sqlite>,
+    recording_id: &str,
+) -> Result<Transaction<'static, Sqlite>, MeetingSaveError> {
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| MeetingSaveError::Database(e.to_string()))?;
+    if meetings::recording_deleted_conn(&mut tx, recording_id)
+        .await
+        .map_err(MeetingSaveError::Database)?
+    {
+        return Err(MeetingSaveError::Deleted);
+    }
+    Ok(tx)
+}
+
+/// A quick note can be recovered from a recording whose original metadata
+/// was lost. Its replay must neither duplicate a note nor create a meeting,
+/// contact or task. The same writer lock protects both recording kinds.
+pub async fn save_recorded_note(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    recording: uuid::Uuid,
+    title: Option<&str>,
+    body: &str,
+) -> Result<(ProjectNote, bool), MeetingSaveError> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(MeetingSaveError::EmptyBody);
+    }
+    let id = recording.to_string();
+    let db = |e: sqlx::Error| MeetingSaveError::Database(e.to_string());
+    let mut tx = begin_recording_save(pool, &id).await?;
+    let prior = sqlx::query_as::<_, (String, String)>(
+        "SELECT project_id, note_id FROM recording_note_receipts WHERE recording_id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    if let Some((target, note_id)) = prior {
+        if target != project_id {
+            return Err(MeetingSaveError::CaptureConflict);
+        }
+        let note = project_notes::get_note_in_tx(&mut tx, project_id, &note_id)
+            .await
+            .map_err(MeetingSaveError::Database)?
+            .ok_or(MeetingSaveError::Deleted)?;
+        // Titles are formatted in the phone's local time zone. Never rewrite
+        // one, even when the owner travelled between the first post and retry.
+        if note.body != body {
+            return Err(MeetingSaveError::BodyConflict { note_id });
+        }
+        tx.commit().await.map_err(db)?;
+        return Ok((note, false));
+    }
+    let meeting: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM meeting_triage WHERE recording_id = ?)
+             OR EXISTS(SELECT 1 FROM meetings WHERE id = ?)",
+    )
+    .bind(&id)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    if meeting {
+        return Err(MeetingSaveError::CaptureConflict);
+    }
+    let note_id = uuid::Uuid::now_v7().to_string();
+    let title = title.map(str::trim).filter(|s| !s.is_empty());
+    let key = format!("note:{project_id}:{note_id}");
+    project_notes::insert_note_tx(&mut tx, &note_id, project_id, title, body, Some(&key))
+        .await
+        .map_err(MeetingSaveError::Database)?;
+    project_notes::enqueue_note_catalogue_in_tx(&mut tx, project_id, &note_id, title, body)
+        .await
+        .map_err(MeetingSaveError::Database)?;
+    sqlx::query(
+        "INSERT INTO recording_note_receipts (recording_id, project_id, note_id) VALUES (?,?,?)",
+    )
+    .bind(&id)
+    .bind(project_id)
+    .bind(&note_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    let note = project_notes::get_note_in_tx(&mut tx, project_id, &note_id)
+        .await
+        .map_err(MeetingSaveError::Database)?
+        .ok_or_else(|| MeetingSaveError::Database("recorded note missing".into()))?;
+    tx.commit().await.map_err(db)?;
+    Ok((note, true))
+}
+
+async fn repair_note_catalogue(
+    pool: &Pool<Sqlite>,
+    brain: Option<&crate::brain_handle::SafeBrain>,
+    project_id: &str,
+    recording_id: &str,
+    note_id: &str,
+) -> Result<ProjectNote, MeetingSaveError> {
+    // Read and enqueue under the same writer reservation: a retry must not
+    // publish a raw snapshot after triage has committed an enhanced note.
+    let mut tx = begin_meeting_save(pool, recording_id).await?;
     let note = project_notes::get_note_in_tx(&mut tx, project_id, note_id)
         .await
         .map_err(MeetingSaveError::Database)?
@@ -609,7 +761,8 @@ async fn fetch_existing_save(
             note_id: existing.note_id.clone(),
         });
     }
-    let note = repair_note_catalogue(pool, brain, project_id, &existing.note_id).await?;
+    let note =
+        repair_note_catalogue(pool, brain, project_id, recording_id, &existing.note_id).await?;
     Ok(MeetingSaveResult {
         note,
         triage: with_writeup_flag(pool, row_to_receipt(&existing, false), &existing).await,
@@ -676,7 +829,8 @@ pub async fn save_meeting_note_with_meta(
                 note_id: existing.note_id.clone(),
             });
         }
-        let note = repair_note_catalogue(pool, brain, project_id, &existing.note_id).await?;
+        let note =
+            repair_note_catalogue(pool, brain, project_id, recording_id, &existing.note_id).await?;
         let attendees_before = meetings::list_attendees(pool, recording_id)
             .await
             .map_or(0, |rows| rows.len());
@@ -736,10 +890,7 @@ pub async fn save_meeting_note_with_meta(
     let orchestrator_name = load_orchestrator_persona().display_name();
     let title = title.map(str::trim).filter(|t| !t.is_empty());
 
-    let mut tx = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| MeetingSaveError::Database(e.to_string()))?;
+    let mut tx = begin_meeting_save(pool, recording_id).await?;
 
     if let Err(e) = project_notes::insert_note_tx(
         &mut tx,
@@ -3142,16 +3293,25 @@ fn stored_writeup_text(text: Option<&str>) -> Option<(Vec<String>, ParsedWriteup
     Some((snapshot_ids, writeup))
 }
 
-/// Return unsent suggestions from the current write-up only. Do not put
-/// draft text into the general board feed, attendee notes or goal queue.
-/// Read under the same snapshot as the cards to avoid mixing generations.
+pub(crate) struct ReviewMaterial {
+    pub triage_id: String,
+    pub key: String,
+    pub title: String,
+    pub draft: Option<String>,
+    pub preparation: Option<meeting_writeup::OwnerPreparation>,
+}
+
+/// Build a lookup by the exact current card ID. Historical item links remain
+/// after regeneration, so matching a title or an old key alone is insufficient.
+/// These suggestions stay out of the board feed, CRM notes and goal queue.
 pub(crate) async fn review_drafts(
     tx: &mut Transaction<'_, Sqlite>,
     meeting: &Meeting,
-) -> Result<std::collections::HashMap<String, (String, String)>, String> {
-    let text: Option<String> = sqlx::query_scalar(
-        "SELECT result_json FROM meeting_triage WHERE project_id = ? AND recording_id = ?
-         AND note_id = ? AND status = 'completed' AND summary_conflict = 0
+) -> Result<std::collections::HashMap<String, ReviewMaterial>, String> {
+    let row = sqlx::query(
+        "SELECT id, result_json, card_ids_json FROM meeting_triage
+         WHERE project_id = ? AND recording_id = ? AND note_id = ?
+         AND status = 'completed' AND summary_conflict = 0 AND regenerate_pending = 0
          AND result_json IS NOT NULL",
     )
     .bind(&meeting.project_id)
@@ -3160,20 +3320,42 @@ pub(crate) async fn review_drafts(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| e.to_string())?;
-    let mut drafts = std::collections::HashMap::new();
-    if let Some((_, writeup)) = stored_writeup_text(text.as_deref()) {
-        for (index, todo) in writeup
-            .todos
-            .into_iter()
-            .enumerate()
-            .take(MAX_MEETING_TODOS)
-        {
-            if let Some(draft) = todo.draft {
-                drafts.insert(item_key(index, &todo.title), (todo.title, draft));
-            }
+    let mut material = std::collections::HashMap::new();
+    let Some(row) = row else { return Ok(material) };
+    let Some((_, mut writeup)) = stored_writeup_text(Some(row.get("result_json"))) else {
+        return Ok(material);
+    };
+    let ids: Vec<String> = serde_json::from_str(row.get("card_ids_json")).unwrap_or_default();
+    if ids.len() != writeup.todos.len().min(MAX_MEETING_TODOS)
+        || ids.iter().any(String::is_empty)
+        || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+    {
+        return Ok(material);
+    }
+    if writeup.todos.iter().any(|todo| todo.preparation.is_some()) {
+        // Recheck cached results against the original recording, not the
+        // generated summary. Never include the transcript in the response.
+        let parts = meetings::get_parts_tx(tx, &meeting.id).await?;
+        writeup.ground_preparations(
+            parts.as_ref().and_then(|p| p.user_notes.as_deref()),
+            parts.as_ref().map_or("", |p| p.transcript.as_str()),
+        );
+    }
+    for (index, (card_id, todo)) in ids.into_iter().zip(writeup.todos).enumerate() {
+        if todo.owner == Some(0) && (todo.draft.is_some() || todo.preparation.is_some()) {
+            material.insert(
+                card_id,
+                ReviewMaterial {
+                    triage_id: row.get("id"),
+                    key: item_key(index, &todo.title),
+                    title: todo.title,
+                    draft: todo.draft,
+                    preparation: todo.preparation,
+                },
+            );
         }
     }
-    Ok(drafts)
+    Ok(material)
 }
 
 /// Re-file a meeting under its confirmed attendees after the owner changed who
@@ -4177,7 +4359,9 @@ async fn run_triage(
     // Route and provenance are those of the plan that produced the result,
     // which is the fallback plan when the first route failed.
     let run_route = privacy_route_label(&run.plan);
-    let stored = stored_result(&run.parsed, &context.attendee_ids)?;
+    let mut parsed = run.parsed;
+    parsed.ground_preparations(work.user_notes.as_deref(), &work.transcript);
+    let stored = stored_result(&parsed, &context.attendee_ids)?;
     let result_json = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
     persist_canonical_result(
         pool,
@@ -4749,6 +4933,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovered_quick_note_retries_once_without_triage_and_respects_deletion() {
+        let pool = test_pool().await;
+        let p = test_project(&pool, "Aurora").await;
+        let other = test_project(&pool, "Other").await;
+        let rec = uuid::Uuid::now_v7();
+        let (first, created) = save_recorded_note(&pool, &p, rec, Some("Morning"), " One note ")
+            .await
+            .unwrap();
+        assert!(created);
+        let (again, created) = save_recorded_note(&pool, &p, rec, Some("Evening"), "One note")
+            .await
+            .unwrap();
+        assert!(!created);
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.title.as_deref(), Some("Morning"));
+        assert!(matches!(
+            save_recorded_note(&pool, &p, rec, None, "changed").await,
+            Err(MeetingSaveError::BodyConflict { .. })
+        ));
+        assert!(matches!(
+            save_recorded_note(&pool, &other, rec, None, "One note").await,
+            Err(MeetingSaveError::CaptureConflict)
+        ));
+        assert!(matches!(
+            save_meeting_note(&pool, None, &p, &rec.to_string(), true, None, "One note").await,
+            Err(MeetingSaveError::CaptureConflict)
+        ));
+        assert!(fetch_by_recording(&pool, &p, &rec.to_string())
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(project_notes::list_notes(&pool, &p).await.unwrap().len(), 1);
+        assert!(project_notes::list_notes(&pool, &other)
+            .await
+            .unwrap()
+            .is_empty());
+        project_notes::delete_note(&pool, &p, &first.id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            save_recorded_note(&pool, &p, rec, None, "One note").await,
+            Err(MeetingSaveError::Deleted)
+        ));
+        assert!(project_notes::list_notes(&pool, &p)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_filed_or_deleted_meeting_cannot_reappear_as_a_quick_note() {
+        let pool = test_pool().await;
+        let p = test_project(&pool, "Demo").await;
+        let rec = uuid::Uuid::now_v7();
+        save_meeting_note(
+            &pool,
+            None,
+            &p,
+            &rec.to_string(),
+            true,
+            None,
+            "Discuss plans",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            save_recorded_note(&pool, &p, rec, None, "Discuss plans").await,
+            Err(MeetingSaveError::CaptureConflict)
+        ));
+        let removed = uuid::Uuid::now_v7();
+        sqlx::query("INSERT INTO meeting_tombstones (project_id,recording_id) VALUES (?,?)")
+            .bind(&p)
+            .bind(removed.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            save_recorded_note(&pool, &p, removed, None, "Discuss plans").await,
+            Err(MeetingSaveError::Deleted)
+        ));
+        assert_eq!(project_notes::list_notes(&pool, &p).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn idempotent_repair_catalogues_latest_committed_note() {
         let dir = tempfile::tempdir().unwrap();
         let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -4795,7 +5063,7 @@ mod tests {
         .unwrap();
         // Start the retry while the enhancement is still uncommitted on a
         // separate WAL connection. It must wait, then read the new body.
-        let repair = repair_note_catalogue(&pool, None, &project, &saved.note.id);
+        let repair = repair_note_catalogue(&pool, None, &project, "repair", &saved.note.id);
         tokio::pin!(repair);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(100), &mut repair)
@@ -5124,6 +5392,71 @@ mod tests {
         assert!(!second.triage.created);
         assert_eq!(first.note.id, second.note.id);
         assert_eq!(first.triage.id, second.triage.id);
+    }
+
+    #[tokio::test]
+    async fn a_delete_while_waiting_for_the_writer_blocks_new_and_replayed_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("delete-race.db"))
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(3));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(2)
+            .min_connections(2)
+            .connect_with(options)
+            .await
+            .unwrap();
+        init_spectral_db(&pool).await.unwrap();
+        let project = test_project(&pool, "Phone retry").await;
+        for (recording, replay) in [("new", false), ("replay", true)] {
+            if replay {
+                save_meeting_note(&pool, None, &project, recording, true, None, "notes")
+                    .await
+                    .unwrap();
+            }
+            let (_, note) = stable_triage_ids(&project, recording);
+            let key = note_memory_key(&project, &note);
+            // The Mac is deleting this global recording ID. WAL readers can
+            // still see the old state until this writer commits. The replay
+            // case leaves a separate project's note, as a real delete does.
+            let mut writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("INSERT INTO meeting_tombstones (recording_id,project_id) VALUES (?,?)")
+                .bind(recording)
+                .bind(PERSONAL_PROJECT_ID)
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM brain_feed_outbox WHERE memory_key=?")
+                .bind(&key)
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            let save = save_meeting_note(&pool, None, &project, recording, true, None, "notes");
+            tokio::pin!(save);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), &mut save)
+                    .await
+                    .is_err()
+            );
+            writer.commit().await.unwrap();
+            assert!(matches!(save.await, Err(MeetingSaveError::Deleted)));
+            assert_eq!(
+                fetch_by_recording(&pool, &project, recording)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                replay,
+            );
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM brain_feed_outbox WHERE memory_key=?")
+                    .bind(&key)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0, "a replay must not republish deleted content");
+        }
     }
 
     #[tokio::test]
@@ -5839,6 +6172,106 @@ mod tests {
             "people": people,
             "attendee_ids": ids,
         })
+    }
+
+    #[tokio::test]
+    async fn owner_preparation_follows_the_current_card_and_never_dispatches() {
+        let pool = test_pool().await;
+        let quote = "I will compare plans";
+        let (project, saved) = saved_meeting(&pool, "rec-plan", quote, vec![]).await;
+        let before = agent_side_effect_counts(&pool).await;
+        let mut reply = writeup(
+            &[],
+            "Pilot decisions",
+            serde_json::json!([
+                {"title":"Compare","context":quote,"owner":0,"draft":"Summary for review.",
+                    "preparation":{"evidence":quote,"steps":["Check renewal fees"]}},
+                {"title":"Other work","context":"I will call tomorrow","owner":0,
+                    "preparation":{"evidence":"I will call tomorrow","steps":["Missing quote"]}},
+            ]),
+            serde_json::json!([]),
+        );
+        let ids = finish_writeup(&pool, &project, &saved.triage.id, &reply)
+            .await
+            .unwrap();
+        let meeting = meetings::get_meeting(&pool, "rec-plan")
+            .await
+            .unwrap()
+            .unwrap();
+        let cards = meetings::meeting_cards(&pool, &meeting).await.unwrap();
+        assert_eq!(cards.iter().filter(|c| c.preparation.is_some()).count(), 1);
+        let prepared = cards.iter().find(|c| c.id == ids[0]).unwrap();
+        let prep = prepared.preparation.as_ref().unwrap();
+        assert_eq!(prep.evidence, quote);
+        assert_eq!(prep.steps, ["Check renewal fees"]);
+        let description: String = sqlx::query_scalar("SELECT description FROM cards WHERE id = ?")
+            .bind(&ids[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!description.contains("renewal fees"));
+
+        reply["todos"].as_array_mut().unwrap().reverse();
+        let reordered = finish_writeup(&pool, &project, &saved.triage.id, &reply)
+            .await
+            .unwrap();
+        assert_eq!(reordered[1], ids[0]);
+        let cards = meetings::meeting_cards(&pool, &meeting).await.unwrap();
+        assert_eq!(
+            cards.iter().find(|c| c.preparation.is_some()).unwrap().id,
+            ids[0]
+        );
+        assert_eq!(agent_side_effect_counts(&pool).await, before);
+
+        let assert_hidden = || async {
+            assert!(meetings::meeting_cards(&pool, &meeting)
+                .await
+                .unwrap()
+                .iter()
+                .all(|c| c.preparation.is_none() && c.draft.is_none()));
+        };
+        sqlx::query("UPDATE meeting_triage SET card_ids_json = '[]' WHERE id = ?")
+            .bind(&saved.triage.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_hidden().await;
+        sqlx::query("UPDATE meeting_triage SET card_ids_json = ? WHERE id = ?")
+            .bind(serde_json::to_string(&reordered).unwrap())
+            .bind(&saved.triage.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let original: String = sqlx::query_scalar("SELECT metadata_json FROM cards WHERE id = ?")
+            .bind(&ids[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        for (key, value) in [
+            ("owner_attendee", serde_json::json!(1)),
+            ("owner_entity_uuid", serde_json::json!("different")),
+            ("source_recording_id", serde_json::json!("other")),
+            ("source_triage_id", serde_json::json!("other")),
+            ("source_note_id", serde_json::json!("other")),
+            ("superseded", serde_json::json!(true)),
+        ] {
+            let mut metadata: serde_json::Value = serde_json::from_str(&original).unwrap();
+            metadata[key] = value;
+            sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+                .bind(metadata.to_string())
+                .bind(&ids[0])
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_hidden().await;
+        }
+        sqlx::query("UPDATE cards SET metadata_json = ?, archived_at = '2026-12-20' WHERE id = ?")
+            .bind(&original)
+            .bind(&ids[0])
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_hidden().await;
     }
 
     #[tokio::test]

@@ -86,7 +86,7 @@ enum CaptureText {
 
     /// h:mm:ss (or m:ss under an hour) for the elapsed readout.
     static func elapsed(_ seconds: TimeInterval) -> String {
-        let s = max(0, Int(seconds))
+        let s = seconds.isFinite ? Int(min(Double(Int32.max), max(0, seconds))) : 0
         let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
         return h > 0
             ? String(format: "%d:%02d:%02d", h, m, sec)
@@ -163,6 +163,20 @@ enum WavInspector {
         return nil
     }
 
+    /// Only a proven empty file or header with no payload can be discarded.
+    /// A short tail may contain real speech. Failed metadata reads prove nothing.
+    static func isEmptyStub(at url: URL) -> Bool {
+        // URL resource values can be cached from before the recorder wrote
+        // its first sample. Ask the filesystem for the final size instead.
+        guard let file = try? FileManager.default.attributesOfItem(atPath: url.path),
+              file[.type] as? FileAttributeType == .typeRegular,
+              let size = (file[.size] as? NSNumber)?.intValue, size <= 8_192,
+              let data = try? Data(contentsOf: url), data.count == size else { return false }
+        if size == 0 { return true }
+        guard let header = layout(of: data) else { return false }
+        return header.payloadOffset == data.count && header.declaredDataSize == 0
+    }
+
     /// Rewrite the RIFF and `data` lengths from the file's real size when they
     /// disagree with it. Returns true if the file was changed.
     @discardableResult
@@ -226,6 +240,9 @@ struct CapturedSegment: Codable, Identifiable, Equatable {
     /// Set at the same moment `state` becomes `.sent`, and persisted before
     /// the audio file is removed.
     var transcript: String?
+    /// A silent response is ambiguous. Keep its bytes and wait for a manual
+    /// retry instead of re-sending it every time the phone wakes up.
+    var needsRetry: Bool?
 
     init(
         id: UUID = UUID(),
@@ -249,7 +266,39 @@ struct CapturedSegment: Codable, Identifiable, Equatable {
 
     /// True while this segment's audio file must still exist on disk. The one
     /// place the retention rule is written down.
-    var holdsAudio: Bool { state != .sent }
+    var hasTranscript: Bool {
+        state == .sent && !(transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var holdsAudio: Bool { !hasTranscript }
+}
+
+/// A claim gives this phone a fresh device UUID, even on the same Mac.
+/// A legacy host name or a hub ID alone cannot prove who paired this phone.
+struct MeetingPairing: Codable, Equatable {
+    let key: String
+    let deviceId: UUID
+
+    init?(key: String, deviceId: String?) {
+        guard let deviceId, let device = UUID(uuidString: deviceId) else { return nil }
+        self.key = key
+        self.deviceId = device
+        guard isValid else { return nil }
+    }
+
+    var isValid: Bool {
+        if key == "dev:\(deviceId.uuidString.lowercased())" { return true }
+        return key.hasPrefix("hub:") && UUID(uuidString: String(key.dropFirst(4))) != nil
+    }
+
+    func matches(_ current: MeetingPairing) -> Bool {
+        isValid && current.isValid && deviceId == current.deviceId &&
+            (key == current.key || (key.hasPrefix("dev:") && current.key.hasPrefix("hub:")))
+    }
+
+    func destination(project: String, attendee: MeetingDestination.Attendee? = nil) -> MeetingDestination {
+        MeetingDestination(projectId: project, pairingKey: key, attendee: attendee, deviceId: deviceId)
+    }
 }
 
 /// Bind a manual CRM selection to the exact project and paired Mac presented
@@ -276,11 +325,20 @@ struct MeetingDestination: Codable, Equatable {
     let projectId: String
     let pairingKey: String
     let attendee: Attendee?
+    var deviceId: UUID?
+
+    var pairing: MeetingPairing? {
+        // Older dev: entries already carry a unique pairing ID. Older hub:
+        // entries need the owner's confirmation before they're sent.
+        let device = deviceId?.uuidString ?? (pairingKey.hasPrefix("dev:") ? String(pairingKey.dropFirst(4)) : nil)
+        return MeetingPairing(key: pairingKey, deviceId: device)
+    }
 
     // A paired phone can learn the Mac's install ID after recording started.
     // Its original daemon-minted device ID remains valid for that migration.
     func matches(key: String, deviceId: String?) -> Bool {
         guard !pairingKey.isEmpty else { return false }
+        if let expected = self.deviceId, expected != deviceId.flatMap(UUID.init(uuidString:)) { return false }
         if pairingKey == key { return true }
         guard let deviceId, !deviceId.isEmpty, key.hasPrefix("hub:") else { return false }
         return pairingKey == "dev:\(deviceId)"
@@ -290,6 +348,55 @@ struct MeetingDestination: Codable, Equatable {
         !id.isEmpty && id.utf8.count <= 128 && id.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
         }
+    }
+}
+
+/// The only durable return path for a completed meeting. Keep content (even
+/// the project and person's names) out of this record. Re-read it from the
+/// verified Mac. startedAt keeps a slow older retry from replacing a newer save.
+struct MeetingBookmark: Identifiable, Codable, Equatable {
+    let id: UUID
+    let projectId: String
+    let noteId: String
+    let pairing: MeetingPairing
+    let contactId: UUID?
+    let startedAt: Date
+
+    init?(recording: CapturedRecording, noteId: String, receipt: MeetingReceipt, pairing: MeetingPairing) {
+        guard recording.kind == .meeting, recording.isReadyToFile,
+              let projectId = recording.projectId, recording.canSend(to: pairing),
+              receipt.matches(recording: recording.id, project: projectId, note: noteId) else { return nil }
+        id = recording.id
+        self.projectId = projectId
+        self.noteId = noteId
+        self.pairing = pairing
+        self.contactId = recording.destination?.attendee.flatMap { UUID(uuidString: $0.entityUuid) }
+        startedAt = recording.startedAt
+        guard isValid else { return nil }
+    }
+
+    var isValid: Bool {
+        pairing.isValid && MeetingDestination.validProject(projectId)
+            && noteId.hasPrefix("mn-") && noteId.utf8.count == 35
+            && noteId.utf8.dropFirst(3).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+/// Recovered audio can be explicitly assigned to a project as a quick note.
+/// Its stable URL keeps a lost reply from turning one recording into two notes.
+struct QuickNoteFiling: Encodable {
+    let path: String
+    let title: String
+    let body: String
+
+    private enum CodingKeys: CodingKey { case title, body }
+
+    init?(_ recording: CapturedRecording) {
+        guard recording.kind == .note, recording.isReadyToFile, let project = recording.projectId,
+              let pairing = recording.destination?.pairing, recording.canSend(to: pairing) else { return nil }
+        path = "/api/projects/\(project)/recordings/\(recording.id.uuidString.lowercased())/note"
+        title = CaptureText.noteTitle(startedAt: recording.startedAt)
+        body = recording.transcript
     }
 }
 
@@ -306,6 +413,7 @@ struct MeetingFiling: Encodable {
     let title: String
     let body: String
     let kind = "meeting"
+    let expectedProjectId: String
     let recordingId: String
     let meeting: Metadata
 
@@ -314,6 +422,7 @@ struct MeetingFiling: Encodable {
               MeetingDestination.validProject(project),
               recording.destination.map({ $0.projectId == project && !$0.pairingKey.isEmpty }) ?? true,
               recording.destination?.attendee?.isValid != false else { return nil }
+        expectedProjectId = project
         recordingId = recording.id.uuidString.lowercased()
         title = CaptureText.meetingTitle(startedAt: recording.startedAt)
         // Keep spoken text in the transcript field even when it contains the
@@ -363,18 +472,51 @@ struct MeetingReceipt: Decodable, Equatable {
 /// returns historical proposals. Only the cards on the matching receipt
 /// belong here, and drafts never become actions or durable queue entries.
 struct MeetingReview {
+    struct Preparation: Decodable {
+        let evidence: String
+        let steps: [String]
+
+        private enum Keys: String, CodingKey { case evidence, steps }
+        init(from decoder: Decoder) {
+            // Malformed optional material should never hide the card itself.
+            let fields = try? decoder.container(keyedBy: Keys.self)
+            evidence = (try? fields?.decode(String.self, forKey: .evidence)) ?? ""
+            steps = (try? fields?.decode([String].self, forKey: .steps)) ?? []
+        }
+
+        var isValid: Bool {
+            func validLine(_ text: String, length: ClosedRange<Int>) -> Bool {
+                length.contains(text.unicodeScalars.count)
+                    && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && text.rangeOfCharacter(from: .controlCharacters) == nil
+                    && text.rangeOfCharacter(from: CharacterSet(charactersIn: "<>\u{0060}")) == nil
+                    && !text.contains("://")
+            }
+            return validLine(evidence, length: 12...200) && (1...3).contains(steps.count)
+                && steps.allSatisfy { validLine($0, length: 1...160) }
+                && Set(steps).count == steps.count
+        }
+    }
+
     struct FollowUp: Identifiable {
         let id: String
         let title: String
         let closed: Bool
         let draft: String?
+        let preparation: Preparation?
     }
 
     let cards: [FollowUp]
     let contactConfirmed: Bool
+    let contactName: String?
+    let projectName: String?
 
     init?(data: Data, receipt: MeetingReceipt, attendee: MeetingDestination.Attendee?) throws {
-        struct Person: Decodable { let personMeetingId: String; let entityUuid: String }
+        try self.init(data: data, receipt: receipt, contactId: attendee?.entityUuid)
+    }
+
+    init?(data: Data, receipt: MeetingReceipt, contactId: String?) throws {
+        struct Person: Decodable { let personMeetingId: String; let entityUuid: String; let displayName: String? }
         struct Card: Decodable {
             let id: String
             let title: String
@@ -382,10 +524,12 @@ struct MeetingReview {
             let archived: Bool
             let superseded: Bool
             let draft: String?
+            let preparation: Preparation?
         }
         struct Detail: Decodable {
             let id: String
             let projectId: String
+            let projectName: String?
             let noteId: String
             let receipt: MeetingReceipt?
             let people: [Person]
@@ -400,9 +544,10 @@ struct MeetingReview {
               latest.recordingId == detail.id, latest.projectId == detail.projectId,
               latest.noteId == detail.noteId, Set(latest.cardIds) == Set(receipt.cardIds) else { return nil }
 
-        contactConfirmed = detail.people.contains {
-            $0.entityUuid == attendee?.entityUuid && !$0.personMeetingId.isEmpty
-        }
+        projectName = detail.projectName
+        let linked = detail.people.first { $0.entityUuid == contactId && !$0.personMeetingId.isEmpty }
+        contactConfirmed = linked != nil
+        contactName = linked?.displayName
         let rows = Dictionary(grouping: detail.cards, by: \.id)
         var seen = Set<String>()
         // Match the server's MAX_MEETING_TODOS limit. Never pick between
@@ -414,7 +559,8 @@ struct MeetingReview {
                   !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             let draft = row.draft?.trimmingCharacters(in: .whitespacesAndNewlines)
             return FollowUp(id: id, title: row.title, closed: row.status == "done",
-                draft: row.status == "open" && draft?.isEmpty == false ? draft : nil)
+                draft: row.status == "open" && draft?.isEmpty == false ? draft : nil,
+                preparation: row.status == "open" && row.preparation?.isValid == true ? row.preparation : nil)
         }
     }
 }
@@ -438,6 +584,20 @@ struct CapturedRecording: Codable, Identifiable, Equatable {
     /// nothing left to do.
     var savedNoteId: String?
     var lastError: String?
+    /// Ambiguous on-disk segments stay local until their identity is clear.
+    var recoveryBlocked: Bool?
+    /// An undecodable row can be the only copy of a transcript. Keep it
+    /// under the queue's file protection and local deletion policy, never
+    /// as a destination, a segment to upload or part of a note.
+    fileprivate var unreadableManifest: Data?
+    var hasUnreadableManifest: Bool { unreadableManifest != nil }
+
+    fileprivate static func heldManifest(_ bytes: Data, id: UUID = UUID(), date: Date = Date()) -> CapturedRecording {
+        var local = CapturedRecording(id: id, kind: .note, startedAt: date, isClosed: true)
+        local.recoveryBlocked = true
+        local.unreadableManifest = bytes
+        return local
+    }
 
     init(
         id: UUID = UUID(),
@@ -469,29 +629,55 @@ extension CapturedRecording {
 
     var duration: TimeInterval { segments.reduce(0) { $0 + $1.duration } }
 
-    var sentCount: Int { segments.filter { $0.state == .sent }.count }
+    var sentCount: Int { segments.filter(\.hasTranscript).count }
 
-    /// Segments whose words the hub has not taken yet. This is the number the
-    /// UI must show: it is exactly how much of the meeting is still only on
-    /// this phone.
+    /// Every delayed upload needs both an exact target and an active device claim.
+    func canSend(to pairing: MeetingPairing) -> Bool {
+        guard recoveryBlocked != true, let projectId, MeetingDestination.validProject(projectId),
+              let destination, destination.projectId == projectId,
+              destination.attendee?.isValid != false,
+              destination.pairing?.matches(pairing) == true else { return false }
+        return kind == .meeting || destination.attendee == nil
+    }
+
+    /// A recovered or pre-binding capture never opts itself into a new
+    /// pairing. Older hub-bound items require the original hub AND an
+    /// explicit confirmation. A different device ID stays held.
+    func canConfirm(on pairing: MeetingPairing) -> Bool {
+        guard recoveryBlocked != true, isClosed, savedNoteId == nil, pairing.isValid else { return false }
+        guard let destination else { return true }
+        guard destination.deviceId == nil, destination.pairing == nil,
+              destination.projectId == projectId else { return false }
+        return destination.pairingKey == pairing.key || destination.pairingKey.hasPrefix("host:")
+    }
+
+    /// The local-only list never exposes a prior project, contact or text.
+    /// Items here have no transfer or retarget action.
+    func heldLocally(for pairing: MeetingPairing?) -> Bool {
+        guard isClosed, !isFinished else { return false }
+        guard let pairing else { return true }
+        return !canSend(to: pairing) && !canConfirm(on: pairing)
+    }
+
     var waitingCount: Int { segments.filter { $0.state == .pending || $0.state == .uploading }.count }
 
-    /// The next segment to upload — lowest index first, always. Upload order
-    /// is transcript order; a segment is never overtaken by a later one.
+    var unheardCount: Int { segments.filter { $0.state == .pending && $0.needsRetry == true }.count }
+
+    /// A silent response holds that piece for review. Later pieces may keep
+    /// transcribing, but no partial note is filed without a separate choice.
     var nextToSend: CapturedSegment? {
-        segments.filter { $0.state == .pending }.min { $0.index < $1.index }
+        guard recoveryBlocked != true, savedNoteId == nil else { return nil }
+        return segments.filter { $0.state == .pending && $0.needsRetry != true }.min { $0.index < $1.index }
     }
 
     /// Nothing left in flight: every segment has either transcribed or been
     /// explicitly given up on.
-    var isDrained: Bool { !segments.isEmpty && waitingCount == 0 }
+    var isDrained: Bool {
+        !segments.isEmpty && segments.allSatisfy { $0.hasTranscript || $0.state == .skipped }
+    }
 
     /// Any real words at all. A recording of only gap markers is not a note.
-    var hasWords: Bool {
-        segments.contains {
-            $0.state == .sent && !($0.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-    }
+    var hasWords: Bool { segments.contains(where: \.hasTranscript) }
 
     /// The note body: transcribed segments in index order, with a gap marker
     /// where the user gave up on one. Recovered and live recordings compose
@@ -514,13 +700,13 @@ extension CapturedRecording {
 
     /// Ready for the note to be written to the hub.
     var isReadyToFile: Bool {
-        isClosed && savedNoteId == nil && isDrained && hasWords && projectId != nil
+        recoveryBlocked != true && isClosed && savedNoteId == nil && isDrained && hasWords && projectId != nil
     }
 
     /// Everything done — the note is filed and no audio is being held back.
     /// Only such a recording may be removed from the queue automatically.
     var isFinished: Bool {
-        savedNoteId != nil && !segments.contains { $0.holdsAudio }
+        recoveryBlocked != true && savedNoteId != nil && !segments.contains { $0.holdsAudio }
     }
 
     /// The ONLY sanctioned answer to "which audio files may be deleted".
@@ -538,7 +724,7 @@ extension CapturedRecording {
 
     mutating func markUploading(_ segmentId: UUID) {
         apply({ seg in
-            guard seg.state == .pending else { return }
+            guard seg.state == .pending, seg.needsRetry != true else { return }
             seg.state = .uploading
             seg.attempts += 1
         }, to: segmentId)
@@ -548,17 +734,27 @@ extension CapturedRecording {
     /// file is deleted by the store only AFTER this state has been persisted.
     mutating func markSent(_ segmentId: UUID, transcript: String) {
         apply({ seg in
-            seg.state = .sent
-            seg.transcript = transcript
+            guard seg.state == .uploading || seg.state == .pending else { return }
+            let hasWords = !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            seg.state = hasWords ? .sent : .pending
+            seg.needsRetry = hasWords ? nil : true
+            seg.transcript = hasWords ? transcript : nil
             seg.lastError = nil
         }, to: segmentId)
         lastError = nil
+    }
+
+    mutating func retryUnheard() {
+        for i in segments.indices where segments[i].state == .pending {
+            segments[i].needsRetry = nil
+        }
     }
 
     /// The upload failed. Back to `pending` — never to a terminal state, and
     /// never anywhere that would let the audio be deleted.
     mutating func markFailed(_ segmentId: UUID, error: String) {
         apply({ seg in
+            guard seg.state == .uploading || seg.state == .pending else { return }
             seg.state = .pending
             seg.lastError = error
         }, to: segmentId)
@@ -577,8 +773,16 @@ extension CapturedRecording {
     /// A process that died mid-upload leaves `uploading` segments nobody would
     /// retry. Run at launch, before anything reads `nextToSend`.
     mutating func recoverInterruptedUploads() {
-        for i in segments.indices where segments[i].state == .uploading {
-            segments[i].state = .pending
+        for i in segments.indices {
+            if segments[i].state == .uploading {
+                segments[i].state = .pending
+            } else if segments[i].state == .sent && !segments[i].hasTranscript {
+                // Older versions accepted an empty transcription as sent.
+                // Never treat it as a successful completion on upgrade.
+                segments[i].state = .pending
+                segments[i].needsRetry = true
+                segments[i].transcript = nil
+            }
         }
     }
 }
@@ -619,11 +823,9 @@ final class RecordingStore: ObservableObject {
 
     let root: URL
     private let manifestURL: URL
-    /// True once a manifest has been read or written successfully. The orphan
-    /// sweep refuses to run while this is false: an unreadable manifest and an
-    /// empty queue look identical from the outside, and mistaking one for the
-    /// other would delete every recording on the phone.
-    private var manifestTrusted = false
+    /// An unreadable protected manifest may become available after unlock.
+    /// Never overwrite it with a transient empty view of the queue.
+    private var manifestUnavailable = false
 
     /// `root` is injectable so tests run against a temp directory instead of
     /// the real Application Support.
@@ -761,9 +963,8 @@ final class RecordingStore: ObservableObject {
     }
 
     /// Move a finished audio file into the recording's directory and record it
-    /// in the manifest. The move happens BEFORE the manifest is written, so a
-    /// crash can leave an orphan file (harmless, swept at launch) but can
-    /// never leave a manifest entry pointing at audio that does not exist.
+    /// in the manifest. If the process stops between the move and the write,
+    /// reconciliation adopts the canonical file at its original index.
     @discardableResult
     func adopt(
         fileAt source: URL,
@@ -776,22 +977,42 @@ final class RecordingStore: ObservableObject {
         }
         let dir = directory(for: recordingId)
         try Self.makeDirectory(dir)
-        let filename = String(format: "segment-%04d.%@", index, source.pathExtension.isEmpty ? "m4a" : source.pathExtension)
+        let ext = source.pathExtension.isEmpty ? "m4a" : source.pathExtension
+        guard !recordings[slot].isClosed, Self.isRegularAudio(source),
+              let filename = Self.segmentName(index: index, ext: ext),
+              !recordings[slot].segments.contains(where: { $0.index == index }) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
         let destination = dir.appendingPathComponent(filename)
+        // Never replace an unindexed file left by an interrupted adoption.
         if source.standardizedFileURL != destination.standardizedFileURL {
-            try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: source, to: destination)
         }
         let segment = CapturedSegment(index: index, filename: filename, duration: duration)
         recordings[slot].segments.append(segment)
-        persist()
+        if !persist() {
+            recordings[slot].lastError = "Audio is safe. Free some space on this phone to save progress."
+        }
         return segment
+    }
+
+    /// Explicitly adopt a legacy item after the owner chooses an exact project.
+    /// Never copy a previous contact to a new authorization.
+    func confirmTarget(_ id: UUID, projectId: String, projectName: String, pairing: MeetingPairing) {
+        guard let recording = recording(id), recording.canConfirm(on: pairing),
+              MeetingDestination.validProject(projectId),
+              recording.projectId == nil || recording.projectId == projectId else { return }
+        mutate(id) {
+            $0.projectId = projectId
+            $0.projectName = projectName
+            $0.destination = pairing.destination(project: projectId)
+        }
     }
 
     func setTarget(_ recordingId: UUID, projectId: String, projectName: String) {
         mutate(recordingId) {
             if $0.projectId != projectId, let original = $0.destination {
-                $0.destination = MeetingDestination(projectId: projectId, pairingKey: original.pairingKey, attendee: nil)
+                $0.destination = MeetingDestination(projectId: projectId, pairingKey: original.pairingKey, attendee: nil, deviceId: original.deviceId)
             }
             $0.projectId = projectId
             $0.projectName = projectName
@@ -800,28 +1021,79 @@ final class RecordingStore: ObservableObject {
 
     /// The recording is over; no more segments are coming.
     func close(_ recordingId: UUID) {
-        mutate(recordingId) {
-            if !$0.isClosed { $0.endedAt = Date() }
-            $0.isClosed = true
-        }
+        guard let i = recordings.firstIndex(where: { $0.id == recordingId }) else { return }
+        if !recordings[i].isClosed { recordings[i].endedAt = Date() }
+        recordings[i].isClosed = true
+        // A failed final move can leave recording-NNNN.wav outside the
+        // manifest even when Stop succeeded. Check it before filing a prefix.
+        reconcile(i)
+        persist()
     }
 
-    func markUploading(_ recordingId: UUID, segment segmentId: UUID) {
-        mutate(recordingId) { $0.markUploading(segmentId) }
+    /// The last check before a note leaves the phone. Revalidate the on-disk
+    /// inventory and persist the exact snapshot the uploader is about to send.
+    func prepareToFile(_ id: UUID) -> CapturedRecording? {
+        guard let i = recordings.firstIndex(where: { $0.id == id }), recordings[i].isReadyToFile else { return nil }
+        reconcile(i)
+        guard persist() else {
+            recordings[i].lastError = "Couldn’t save the meeting here. Check your phone’s storage."
+            return nil
+        }
+        return recordings[i].isReadyToFile ? recordings[i] : nil
+    }
+
+    @discardableResult
+    func markUploading(_ recordingId: UUID, segment segmentId: UUID) -> Bool {
+        guard let i = recordings.firstIndex(where: { $0.id == recordingId }),
+              recordings[i].nextToSend?.id == segmentId else { return false }
+        recordings[i].markUploading(segmentId)
+        guard persist() else {
+            recordings[i].markFailed(segmentId, error: "Couldn’t save progress. Check your phone’s storage.")
+            return false
+        }
+        return true
+    }
+
+    /// Recheck the claim and the exact regular file immediately before
+    /// reading audio. An interrupted write can never authorize a transfer.
+    func beginUpload(_ id: UUID, segment: CapturedSegment, pairing: MeetingPairing) -> Data? {
+        guard let item = recording(id), item.canSend(to: pairing),
+              item.nextToSend == segment, Self.isCanonical(segment) else { return nil }
+        let url = audioURL(recordingId: id, segment: segment)
+        guard Self.isRegularAudio(url), let audio = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
+            markFailed(id, segment: segment.id, error: "This piece of audio isn’t available on this phone.")
+            return nil
+        }
+        return markUploading(id, segment: segment.id) ? audio : nil
     }
 
     /// The hub confirmed receipt. Transcript first (persisted), audio second —
     /// in that order, so a crash in between costs a stale file, never words.
-    func confirmSent(_ recordingId: UUID, segment segmentId: UUID, transcript: String) {
+    @discardableResult
+    func confirmSent(_ recordingId: UUID, segment segmentId: UUID, transcript: String) -> Bool {
         guard let slot = recordings.firstIndex(where: { $0.id == recordingId }),
-              let seg = recordings[slot].segments.first(where: { $0.id == segmentId })
-        else { return }
+              let seg = recordings[slot].segments.first(where: { $0.id == segmentId }),
+              seg.state == .pending || seg.state == .uploading,
+              Self.isCanonical(seg), recordings[slot].recoveryBlocked != true
+        else { return false }
         recordings[slot].markSent(segmentId, transcript: transcript)
-        persist()
-        // Only now, and only for this exact segment.
-        if case .deleteNow = RetentionPolicy.disposition(hubConfirmedReceipt: true) {
-            try? FileManager.default.removeItem(at: audioURL(recordingId: recordingId, filename: seg.filename))
+        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            persist()
+            return false
         }
+        guard persist() else {
+            // The server transcribed the segment but the note does not exist
+            // yet. Retain the audio and let a later pass retry.
+            recordings[slot].apply({ $0 = seg }, to: segmentId)
+            recordings[slot].markFailed(segmentId, error: "Couldn’t save the transcript here. The audio is safe. Check your phone’s storage.")
+            return false
+        }
+        // Only now, and only for this exact segment.
+        let audio = audioURL(recordingId: recordingId, segment: seg)
+        if Self.isRegularAudio(audio) {
+            try? FileManager.default.removeItem(at: audio)
+        }
+        return true
     }
 
     /// The upload failed. Nothing is deleted, ever, on this path — this is the
@@ -830,17 +1102,24 @@ final class RecordingStore: ObservableObject {
         mutate(recordingId) { $0.markFailed(segmentId, error: error) }
     }
 
+    func retryUnheard(_ recordingId: UUID, pairing: MeetingPairing) {
+        guard let recording = recording(recordingId), recording.canSend(to: pairing),
+              recording.isClosed, recording.savedNoteId == nil else { return }
+        mutate(recordingId) { $0.retryUnheard() }
+    }
+
     func skipRemaining(_ recordingId: UUID) {
         mutate(recordingId) { $0.skipRemaining() }
     }
 
     func markNoteSaved(_ recordingId: UUID, noteId: String) {
-        mutate(recordingId) {
-            $0.savedNoteId = noteId
-            $0.lastError = nil
-        }
-        // Filed AND holding no audio → nothing left to keep.
-        if let rec = recording(recordingId), rec.isFinished { remove(recordingId) }
+        guard let i = recordings.firstIndex(where: { $0.id == recordingId }), !noteId.isEmpty else { return }
+        // The server may already have accepted this exact ID. Keep its
+        // receipt even if a late file appears, without sending a second note.
+        recordings[i].savedNoteId = noteId
+        recordings[i].lastError = nil
+        reconcile(i)
+        if persist() { retireFinished() }
     }
 
     func noteError(_ recordingId: UUID, _ message: String?) {
@@ -849,10 +1128,24 @@ final class RecordingStore: ObservableObject {
 
     /// Delete a recording and every byte of its audio. USER-INITIATED ONLY —
     /// nothing in the upload path may call this.
-    func remove(_ recordingId: UUID) {
-        try? FileManager.default.removeItem(at: directory(for: recordingId))
-        recordings.removeAll { $0.id == recordingId }
-        persist()
+    @discardableResult
+    func remove(_ recordingId: UUID) -> Bool {
+        guard let i = recordings.firstIndex(where: { $0.id == recordingId }) else { return false }
+        let recording = recordings.remove(at: i)
+        guard persist() else {
+            recordings.insert(recording, at: i)
+            return false
+        }
+        do {
+            try FileManager.default.removeItem(at: directory(for: recordingId))
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return true
+        } catch {
+            recordings.insert(recording, at: i)
+            persist()
+            return false
+        }
+        return true
     }
 
     private func mutate(_ recordingId: UUID, _ change: (inout CapturedRecording) -> Void) {
@@ -863,94 +1156,147 @@ final class RecordingStore: ObservableObject {
 
     // ── Launch recovery ──────────────────────────────────────────────────────
 
-    /// Run once at launch, before anything uploads.
-    ///
-    /// Two jobs. Uploads that were in flight when the process died go back to
-    /// `pending` so they are retried rather than stranded. And a recording
-    /// still marked open belongs to a process that no longer exists — the app
-    /// was killed or the phone restarted mid-meeting — so it is closed here
-    /// and its captured segments proceed to upload. Whatever was written to
-    /// disk before the kill is kept and sent; only the segment being written
-    /// at the instant of the kill is at risk.
+    /// Recover the manifest and disk together. A missing, corrupt, or older
+    /// manifest must never authorize deleting an unreferenced directory.
     func recoverAfterLaunch() {
-        // A manifest that would not decode is not an empty queue. Rebuild what
-        // can be rebuilt from the directories themselves, so the audio stays
-        // referenced (and therefore stays un-swept) instead of being orphaned
-        // by a single bad byte.
-        if !manifestTrusted { rebuildFromDisk() }
+        guard !manifestUnavailable else { return }
+        discoverUnboundAudio()
         for i in recordings.indices {
             recordings[i].recoverInterruptedUploads()
             recordings[i].isClosed = true
+            reconcile(i)
         }
-        persist()
-        adoptStrandedSegments()
+        if persist() { retireFinished() }
         adoptStagedClips()
-        sweepOrphanDirectories()
     }
 
-    /// Segments a killed recorder wrote but never handed over.
-    ///
-    /// The file is sitting in the recording's own directory under its
-    /// in-progress name, with a RIFF header that was never finalised. Nothing
-    /// would ever have looked at it again. Repair the header — without which
-    /// the hub rejects the whole piece — and put it in the queue at the end,
-    /// where its filename order says it belongs.
-    private func adoptStrandedSegments() {
-        for slot in recordings.indices {
-            let id = recordings[slot].id
-            let files = ((try? FileManager.default.contentsOfDirectory(
-                at: directory(for: id), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-            )) ?? [])
-                .filter { $0.lastPathComponent.hasPrefix(Self.inProgressPrefix) }
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            guard !files.isEmpty else { continue }
+    private static func isRegularAudio(_ url: URL) -> Bool {
+        guard let file = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+        return file.isRegularFile == true && file.isSymbolicLink == false
+    }
 
-            var nextIndex = (recordings[slot].segments.map(\.index).max() ?? -1) + 1
-            for file in files {
-                WavInspector.repairHeaderIfNeeded(at: file)
-                let size = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.intValue ?? 0
-                guard size > 1_024 else {
-                    // A stub with no audio in it — the only file this whole
-                    // system is allowed to discard without being asked.
+    private static func segmentName(index: Int, ext: String) -> String? {
+        guard (0...Int(Int32.max)).contains(index), ext == "wav" || ext == "m4a" else { return nil }
+        return String(format: "segment-%04ld.%@", index, ext)
+    }
+
+    private static func isCanonical(_ segment: CapturedSegment) -> Bool {
+        let ext = (segment.filename as NSString).pathExtension
+        return segmentName(index: segment.index, ext: ext) == segment.filename
+    }
+
+    /// Accept only the recorder's two filename forms. Both name the same
+    /// ordinal, even when recorder callbacks arrived out of order.
+    private static func audioIndex(_ file: URL) -> Int? {
+        let name = file.lastPathComponent
+        let prefix = name.hasPrefix(inProgressPrefix) ? inProgressPrefix : "segment-"
+        let digits = file.deletingPathExtension().lastPathComponent.dropFirst(prefix.count)
+        guard let index = Int(digits), let canonical = segmentName(index: index, ext: file.pathExtension),
+              name == prefix + canonical.dropFirst("segment-".count) else { return nil }
+        return index
+    }
+
+    private func files(in dir: URL) throws -> [URL] {
+        let attributes = try dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard attributes.isDirectory == true, attributes.isSymbolicLink == false else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return try FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        )
+    }
+
+    /// A missing parent entry supplies no authority to use a project, a
+    /// contact or a pairing. Offer recovered audio as a local note that the
+    /// owner can explicitly assign. Never infer permission to create tasks.
+    private func discoverUnboundAudio() {
+        let known = Set(recordings.map(\.id))
+        guard let directories = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.creationDateKey], options: [.skipsHiddenFiles]
+        ) else { return }
+        for dir in directories {
+            guard let id = UUID(uuidString: dir.lastPathComponent), !known.contains(id),
+                  id.uuidString == dir.lastPathComponent,
+                  let entries = try? files(in: dir),
+                  entries.contains(where: { Self.audioIndex($0) != nil && Self.isRegularAudio($0) })
+            else { continue }
+            let created = (try? dir.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
+            recordings.append(CapturedRecording(id: id, kind: .note, startedAt: created, isClosed: true))
+        }
+    }
+
+    /// Reconcile a closed recording in one pass. Existing entries keep their
+    /// IDs and transcripts. New files keep their recorder indices. A crash
+    /// before or after renaming the tail therefore reaches the same queue.
+    private func reconcile(_ slot: Int) {
+        var recording = recordings[slot]
+        // Ambiguous manifest rows are not evidence of a segment's state.
+        // Keep the folder intact even if it looks like a completed upload.
+        guard !recording.hasUnreadableManifest else { return }
+        recording.recoveryBlocked = nil
+        do {
+            let dir = directory(for: recording.id)
+            var byName: [String: CapturedSegment] = [:]
+            var indexes = Set<Int>()
+            var ids = Set<UUID>()
+            for segment in recording.segments {
+                guard Self.isCanonical(segment), indexes.insert(segment.index).inserted,
+                      ids.insert(segment.id).inserted else { throw CocoaError(.fileReadCorruptFile) }
+                byName[segment.filename] = segment
+            }
+            for file in try files(in: dir) {
+                guard Self.isRegularAudio(file), let index = Self.audioIndex(file),
+                      let name = Self.segmentName(index: index, ext: file.pathExtension)
+                else { throw CocoaError(.fileReadCorruptFile) }
+                if let existing = byName[file.lastPathComponent] {
+                    // A crash after the transcript write may leave its exact
+                    // confirmed file. Never queue those words a second time.
+                    if existing.hasTranscript { try? FileManager.default.removeItem(at: file) }
+                    continue
+                }
+                if WavInspector.isEmptyStub(at: file) {
                     try? FileManager.default.removeItem(at: file)
                     continue
                 }
-                let duration = WavInspector.duration(at: file) ?? 0
-                if (try? adopt(fileAt: file, into: id, index: nextIndex, duration: duration)) != nil {
-                    nextIndex += 1
+                guard indexes.insert(index).inserted else { throw CocoaError(.fileReadCorruptFile) }
+                let url = dir.appendingPathComponent(name)
+                if file.pathExtension == "wav" { WavInspector.repairHeaderIfNeeded(at: file) }
+                if name != file.lastPathComponent {
+                    try FileManager.default.moveItem(at: file, to: url)
                 }
+                recording.segments.append(CapturedSegment(index: index, filename: name,
+                    duration: WavInspector.duration(at: url) ?? 0))
             }
+            // A late tail cannot be appended by posting another note under
+            // the same ID. Keep it local and never silently discard it.
+            if recording.savedNoteId != nil && recording.waitingCount > 0 {
+                recording.recoveryBlocked = true
+            }
+        } catch let error as CocoaError where recording.isFinished
+                    && (error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile) {
+            // A crash may follow rmdir and precede the final manifest write.
+            // A confirmed, fully drained row then needs retirement only.
+        } catch {
+            recording.recoveryBlocked = true
         }
+        if recordings[slot] != recording { recordings[slot] = recording }
     }
 
-    /// Reconstruct the queue from what is on disk. Loses the metadata the
-    /// manifest carried — which project, how long each piece was — but keeps
-    /// the audio and its order, which is what cannot be recreated.
-    private func rebuildFromDisk() {
-        let entries = (try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: [.creationDateKey], options: [.skipsHiddenFiles]
-        )) ?? []
-        var rebuilt: [CapturedRecording] = []
-        for dir in entries
-        where dir.hasDirectoryPath && dir.lastPathComponent != Self.stagingFolder {
-            guard let id = UUID(uuidString: dir.lastPathComponent) else { continue }
-            let files = ((try? FileManager.default.contentsOfDirectory(
-                at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-            )) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
-            guard !files.isEmpty else { continue }
-            let created = (try? dir.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
-            var recording = CapturedRecording(id: id, kind: .meeting, startedAt: created, isClosed: true)
-            // Segment filenames are zero-padded by index, so sorting by name
-            // restores speech order.
-            for (position, file) in files.enumerated() {
-                recording.segments.append(
-                    CapturedSegment(index: position, filename: file.lastPathComponent, duration: 0)
-                )
+    /// rmdir is atomic and fails on nonempty directories. Only an explicit
+    /// Delete may recursively remove a recording and its remaining bytes.
+    private func retireFinished() {
+        let finished = recordings.filter(\.isFinished)
+        guard !finished.isEmpty else { return }
+        for recording in finished {
+            let dir = directory(for: recording.id)
+            if rmdir(dir.path) == 0 || errno == ENOENT {
+                recordings.removeAll { $0.id == recording.id }
+            } else if let i = recordings.firstIndex(where: { $0.id == recording.id }) {
+                recordings[i].recoveryBlocked = true
             }
-            rebuilt.append(recording)
         }
-        recordings = rebuilt
-        manifestTrusted = true
+        persist()
     }
 
     /// A clip left in staging belongs to a process that died between recording
@@ -963,60 +1309,116 @@ final class RecordingStore: ObservableObject {
             includingPropertiesForKeys: [.creationDateKey],
             options: [.skipsHiddenFiles]
         )) ?? []
-        for file in files where !file.hasDirectoryPath {
+        for file in files where Self.isRegularAudio(file) && file.lastPathComponent.hasPrefix("clip-") {
             let created = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
             keepStranded(clipAt: file, kind: .note, startedAt: created)
         }
     }
 
-    /// Directories with no manifest entry (a crash between the file move and
-    /// the manifest write). Audio nothing references cannot be recovered and
-    /// nothing will ever retry it.
-    private func sweepOrphanDirectories() {
-        guard manifestTrusted else { return }
-        let known = Set(recordings.map(\.id.uuidString))
-        let entries = (try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
-        )) ?? []
-        for url in entries
-        where url.hasDirectoryPath
-            && url.lastPathComponent != Self.stagingFolder
-            && !known.contains(url.lastPathComponent) {
-            try? FileManager.default.removeItem(at: url)
-        }
+    // A separate file: a corrupt bookmark must never invalidate the queue.
+    private var bookmarkURL: URL { root.appendingPathComponent("last-meeting.json") }
+
+    func latestMeeting(for pairing: MeetingPairing) -> MeetingBookmark? {
+        guard let data = try? Data(contentsOf: bookmarkURL),
+              let bookmark = try? JSONDecoder().decode(MeetingBookmark.self, from: data),
+              bookmark.isValid, bookmark.pairing.matches(pairing) else { return nil }
+        return bookmark
+    }
+
+    func remember(_ bookmark: MeetingBookmark) throws {
+        guard bookmark.isValid else { throw CocoaError(.fileWriteInvalidFileName) }
+        if let current = latestMeeting(for: bookmark.pairing), current.startedAt > bookmark.startedAt { return }
+        let data = try JSONEncoder().encode(bookmark)
+        var url = bookmarkURL
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
     }
 
     // ── Persistence ──────────────────────────────────────────────────────────
 
-    private func persist() {
+    @discardableResult
+    private func persist() -> Bool {
+        guard !manifestUnavailable else { return false }
         do {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(recordings)
-            try data.write(to: manifestURL, options: [.atomic])
-            try? FileManager.default.setAttributes(
-                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                ofItemAtPath: manifestURL.path
-            )
+            try data.write(to: manifestURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
         } catch {
-            // A manifest we cannot write is bad, but the audio is still on
-            // disk and the sweep will not delete a directory it cannot prove
-            // is orphaned — see `sweepOrphanDirectories`, which only runs
-            // against a manifest that loaded.
+            return false
         }
     }
 
-    private func load() {
-        guard FileManager.default.fileExists(atPath: manifestURL.path) else {
-            // No manifest yet is a legitimate empty queue on a fresh install.
-            manifestTrusted = true
-            return
+    /// Decode independent rows so one unsupported version cannot erase an
+    /// unrelated meeting's words after its audio has already been retired.
+    private struct ManifestRow: Decodable {
+        private enum Keys: String, CodingKey { case id }
+        let id: UUID
+        let item: CapturedRecording?
+
+        init(from decoder: Decoder) {
+            if let row = try? CapturedRecording(from: decoder) {
+                id = row.id
+                if let bytes = row.unreadableManifest {
+                    // A held row mixed with project data or transcribed
+                    // segments is ambiguous. Preserve both without sending.
+                    let held = CapturedRecording.heldManifest(bytes, id: row.id, date: row.startedAt)
+                    item = row == held ? held : nil
+                } else {
+                    item = row
+                }
+            } else {
+                id = (try? decoder.container(keyedBy: Keys.self).decode(UUID.self, forKey: .id)) ?? UUID()
+                item = nil
+            }
         }
-        guard let data = try? Data(contentsOf: manifestURL) else { return }
+    }
+
+    private static func recoverManifest(_ data: Data) -> [CapturedRecording] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let decoded = try? decoder.decode([CapturedRecording].self, from: data) else { return }
-        recordings = decoded
-        manifestTrusted = true
+        guard let rows = try? decoder.decode([ManifestRow].self, from: data) else {
+            return [.heldManifest(data)]
+        }
+        let groups = Dictionary(grouping: rows.indices) { rows[$0].id }
+        if groups.count == rows.count, rows.allSatisfy({ $0.item != nil }) {
+            return rows.compactMap(\.item)
+        }
+        // Only the damaged rows need opaque storage. In particular, deleting
+        // a healthy meeting must not leave its words in a second hidden file.
+        guard let objects = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              objects.count == rows.count else { return [.heldManifest(data)] }
+        var result: [CapturedRecording] = []
+        for (index, row) in rows.enumerated() {
+            guard let group = groups[row.id], group.first == index else { continue }
+            if group.count == 1, let item = row.item {
+                result.append(item)
+            } else {
+                // A duplicate recording ID is ambiguous even when both
+                // entries decode. Do not choose whose words or pairing win.
+                guard let bytes = try? JSONSerialization.data(withJSONObject: group.map({ objects[$0] }))
+                else { return [.heldManifest(data)] }
+                result.append(.heldManifest(bytes, id: row.id))
+            }
+        }
+        return result
+    }
+
+    private func load() {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: manifestURL.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                manifestUnavailable = true
+                return
+            }
+            recordings = Self.recoverManifest(try Data(contentsOf: manifestURL))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            // First launch. Any surviving audio still needs explicit assignment.
+        } catch {
+            manifestUnavailable = true
+        }
     }
 }

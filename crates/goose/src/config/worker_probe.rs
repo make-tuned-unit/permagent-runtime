@@ -86,6 +86,13 @@ impl ProbeCache {
         self.probe_with(worker_key, check, probe_worker)
     }
 
+    /// Cached availability probe without consulting the disabled-worker list.
+    /// Used by `/api/agent/workers`, which reports `available` and `enabled`
+    /// independently so disabled tools still show whether they are installed.
+    pub fn probe_availability(&self, worker_key: &str, check: &str) -> (bool, Option<String>) {
+        self.probe_with(worker_key, check, probe_worker)
+    }
+
     fn probe_with<F>(&self, worker_key: &str, check: &str, probe: F) -> (bool, Option<String>)
     where
         F: FnOnce(&str) -> (bool, Option<String>),

@@ -154,11 +154,29 @@ pub fn budget_config_from(
     }
 }
 
+/// Parse one ceiling from an environment string. Non-numeric and non-finite
+/// values (`NaN`, `inf`, `-inf`, `Infinity`) are treated as unset.
+fn parse_ceiling(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 /// Load the budget config from env / config, falling back to the spec defaults
-/// for any unset key. Thin wrapper over `budget_config_from`.
+/// for any unset key. Thin wrapper over `budget_config_from`. Reads `config.yaml`
+/// at most once instead of 6 separate disk reads.
 pub fn load_budget_config() -> BudgetConfig {
     let cfg = crate::config::Config::global();
-    let read = |key: &str| cfg.get_param::<f64>(key).ok();
+    let values = cfg.all_values().ok();
+    let read = |key: &str| -> Option<f64> {
+        let env_key = key.to_uppercase();
+        if let Ok(val) = std::env::var(&env_key) {
+            return parse_ceiling(&val);
+        }
+        values
+            .as_ref()
+            .and_then(|map| map.get(key))
+            .and_then(|v| serde_json::from_value::<f64>(v.clone()).ok())
+            .filter(|v| v.is_finite())
+    };
     budget_config_from(
         read(KEY_TASK_SOFT),
         read(KEY_TASK_GATE),
@@ -734,6 +752,15 @@ mod tests {
 
     fn approx(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9, "expected {b}, got {a}");
+    }
+
+    #[test]
+    fn env_ceiling_parsing_rejects_non_finite_values() {
+        for bad in ["NaN", "inf", "-inf", "Infinity", "abc", ""] {
+            assert_eq!(parse_ceiling(bad), None, "{bad}");
+        }
+        assert_eq!(parse_ceiling(" 5 "), Some(5.0));
+        assert_eq!(parse_ceiling("1e3"), Some(1000.0));
     }
 
     // ── Defaults are the spec's dollar figures ─────────────────────────────

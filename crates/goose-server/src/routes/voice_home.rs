@@ -93,6 +93,15 @@ async fn read_current(manager: &SessionManager, path: &Path) -> Option<Session> 
     is_plain_chat(&session).then_some(session)
 }
 
+/// Resolve only an existing, currently selected plain chat. A maintenance
+/// approval can use a real interactive context but must never synthesize one.
+pub(crate) async fn selected_chat(manager: &SessionManager, expected: &str) -> Option<Session> {
+    let _selection = CREATE_LOCK.lock().await;
+    read_current(manager, &state_path())
+        .await
+        .filter(|s| s.id == expected)
+}
+
 /// Create a fresh plain chat and record it as current. Nothing here is a coding
 /// or project session: no recipe, no parent, no project hint.
 async fn create_current(
@@ -336,6 +345,19 @@ async fn run_approved_call(
         gate::note_approval_delivered(session_id, id);
     }
     // The tap is what permits this one execution; the desktop tools check for it.
+    // An RAII guard ensures the ticket is always revoked even on timeout or cancellation.
+    struct DesktopTicketGuard<'a> {
+        session_id: &'a str,
+        confirm_id: &'a str,
+        active: bool,
+    }
+    impl Drop for DesktopTicketGuard<'_> {
+        fn drop(&mut self) {
+            if self.active {
+                voice_origin::revoke_ticket(self.session_id, self.confirm_id);
+            }
+        }
+    }
     let desktop_tool = voice_origin::is_desktop_voice_tool(&tool);
     if desktop_tool {
         voice_origin::issue_ticket(
@@ -346,28 +368,58 @@ async fn run_approved_call(
             target.as_ref().is_some_and(|t| t.reads_screen),
         );
     }
+    let _ticket_guard = DesktopTicketGuard {
+        session_id,
+        confirm_id,
+        active: desktop_tool,
+    };
     let ctx =
         permagent::agents::ToolCallContext::new(session_id.to_string(), None, request_id.clone());
-    let dispatched = agent
-        .extension_manager
-        .dispatch_tool_call(&ctx, params, tokio_util::sync::CancellationToken::default())
-        .await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    const CONFIRMED_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+    let dispatched = match tokio::time::timeout(
+        CONFIRMED_TOOL_TIMEOUT,
+        agent
+            .extension_manager
+            .dispatch_tool_call(&ctx, params, cancel.clone()),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => {
+            cancel.cancel();
+            if let Some(id) = &request_id {
+                gate::forget_approval(session_id, id);
+            }
+            tracing::warn!(target: "permagentd::voice", tool = %tool, "confirmed voice call timed out before starting");
+            return (
+                false,
+                Some(format!("{tool} timed out before starting.")),
+                true,
+            );
+        }
+    };
     let outcome = match dispatched {
-        Ok(call) => call.result.await,
+        Ok(call) => match tokio::time::timeout(CONFIRMED_TOOL_TIMEOUT, call.result).await {
+            Ok(res) => res,
+            Err(_) => {
+                cancel.cancel();
+                if let Some(id) = &request_id {
+                    gate::forget_approval(session_id, id);
+                }
+                tracing::warn!(target: "permagentd::voice", tool = %tool, "confirmed voice call timed out");
+                return (true, Some(format!("{tool} timed out.")), true);
+            }
+        },
         Err(e) => {
             tracing::warn!(target: "permagentd::voice", tool = %tool, "confirmed voice call not dispatched: {e}");
             if let Some(id) = &request_id {
                 gate::forget_approval(session_id, id);
             }
-            if desktop_tool {
-                voice_origin::revoke_ticket(session_id, confirm_id);
-            }
             return (false, Some(format!("{tool} could not be started.")), true);
         }
     };
-    if desktop_tool {
-        voice_origin::revoke_ticket(session_id, confirm_id);
-    }
+    drop(_ticket_guard);
     match outcome {
         Ok(result) => {
             let text = result.content.iter().find_map(|c| {

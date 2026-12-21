@@ -54,6 +54,10 @@ struct PairingView: View {
                 if repairing {
                     Text("Your current pairing stays in place until the new one connects.")
                         .foregroundStyle(ChatSurface.dim)
+                    if RecordingStore.shared.unfinished.contains(where: { $0.destination?.pairing != nil && $0.savedNoteId == nil }) {
+                        Text("Finish sending recordings first. Pairing again, even with the same Mac, leaves any unfinished recordings on this phone.")
+                            .foregroundStyle(Brand.warning)
+                    }
                 }
             }
             .font(.brandCaption)
@@ -337,12 +341,12 @@ struct QRScannerView: UIViewRepresentable {
         }
 
         func start() {
-            queue.async { [session] in session.startRunning() }
+            queue.async { [self] in self.session.startRunning() }
         }
 
         func stop() {
-            queue.async { [session] in
-                if session.isRunning { session.stopRunning() }
+            queue.async { [self] in
+                if self.session.isRunning { self.session.stopRunning() }
             }
         }
 
@@ -375,12 +379,21 @@ private final class MobileDecisionInbox: ObservableObject {
     @Published var notice: Notice?
     @Published var loadFailed = false
     @Published var resolvedCount = 0
+    @Published var workRevision = 0
     private var generation = 0
 
     struct Notice: Identifiable {
         let id = UUID()
         let title: String
         let message: String
+    }
+
+    func resetPairing() {
+        generation += 1
+        items = []
+        review = nil
+        notice = nil
+        loadFailed = false
     }
 
     func load() async {
@@ -392,7 +405,11 @@ private final class MobileDecisionInbox: ObservableObject {
             items = latest
             loadFailed = false
         } catch {
-            if generation == started && !Task.isCancelled { loadFailed = true }
+            if generation == started && !Task.isCancelled {
+                items.removeAll(where: \.isVoiceRequest)
+                if review?.isVoiceRequest == true { review = nil }
+                loadFailed = true
+            }
         }
     }
 
@@ -419,7 +436,7 @@ private final class MobileDecisionInbox: ObservableObject {
                     resolvedCount += 1
                     Motion.animate(Motion.expand) { items.removeAll { $0.id == decision.id } }
                     onAnswered(decision.payload?.request_id)
-                    if decision.isVoiceAudit, let effect, !effect.isEmpty {
+                    if decision.isVoiceRequest, let effect, !effect.isEmpty {
                         notice = Notice(title: "Decision recorded", message: effect)
                     }
                 }
@@ -427,8 +444,190 @@ private final class MobileDecisionInbox: ObservableObject {
                 notice = Notice(title: "No confirmation",
                                 message: "Check Decisions on your Mac before trying again.")
             }
+            workRevision += 1
             await load()
         }
+    }
+}
+
+/// One quiet row for the latest request. Opening it shows the complete
+/// device-bound history with independent evidence for each goal.
+private struct WorkReceiptRow: View {
+    let tick: Int
+    let revision: Int
+    @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var hub: HubSession
+    @State private var items: [MobileWorkReceipt] = []
+    @State private var loadedEpoch: Int?
+    @State private var showingReceipts = false
+
+    private struct Poll: Equatable {
+        let phase: ScenePhase
+        let epoch: Int
+        let tick: Int
+        let revision: Int
+    }
+
+    private var visible: [MobileWorkReceipt] {
+        phase == .active && loadedEpoch == hub.pairingEpoch ? items : []
+    }
+
+    var body: some View {
+        // Keep the task alive while the row is empty. Nothing is cached on disk.
+        VStack(spacing: 0) {
+            if let first = visible.first {
+                Button { showingReceipts = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: first.status == .failed ? "exclamationmark.circle" : "list.bullet.rectangle")
+                            .foregroundStyle(first.status == .failed ? Brand.danger : ChatSurface.spark)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: first.title).font(.brandLabel).foregroundStyle(ChatSurface.text)
+                            Text(verbatim: first.summary).font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                        }
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if visible.count > 1 {
+                            Text("+\(visible.count - 1)").font(.brandCaption)
+                        }
+                        Image(systemName: "chevron.right").font(.caption)
+                    }
+                    .foregroundStyle(ChatSurface.dim)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(ChatSurface.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.pressable)
+                .accessibilityHint("Show request history and verification details")
+            }
+        }
+        .sheet(isPresented: $showingReceipts) {
+            NavigationStack {
+                ScrollView {
+                    LazyVStack(spacing: 16) {
+                        ForEach(visible) { item in WorkReceiptDetail(item: item) }
+                    }.padding()
+                }
+                .background(ChatSurface.bg.ignoresSafeArea())
+                .navigationTitle("Your requests")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showingReceipts = false }
+                    }
+                }
+            }
+        }
+        .task(id: Poll(phase: phase, epoch: hub.pairingEpoch, tick: tick, revision: revision)) {
+            guard phase == .active else { clear(); return }
+            let epoch = hub.pairingEpoch
+            var failures = 0
+            while !Task.isCancelled {
+                var failureStatus: Int?
+                do {
+                    let latest = try await APIClient.shared.workReceipts()
+                    guard !Task.isCancelled, epoch == hub.pairingEpoch else { return }
+                    if items != latest { items = latest }
+                    loadedEpoch = epoch
+                    if latest.isEmpty { showingReceipts = false }
+                    failures = 0
+                } catch {
+                    guard !Task.isCancelled, epoch == hub.pairingEpoch else { return }
+                    clear()
+                    failures += 1
+                    switch error {
+                    case APIError.badStatus(let status): failureStatus = status
+                    case APIError.notPaired, APIError.unauthorized: failureStatus = 401
+                    default: break
+                    }
+                }
+                let wait = MobileWorkReceipt.retryDelay(failures: failures, status: failureStatus)
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+            }
+        }
+        .onChange(of: hub.pairingEpoch) { _, _ in clear() }
+        .onDisappear { clear() }
+    }
+
+    private func clear() {
+        items = []
+        loadedEpoch = nil
+        showingReceipts = false
+    }
+}
+
+private struct WorkReceiptDetail: View {
+    let item: MobileWorkReceipt
+
+    var body: some View {
+        RaisedCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(verbatim: item.title).font(.brandHeadline).accessibilityAddTraits(.isHeader)
+                Text(verbatim: item.stateLabel)
+                    .font(.brandLabel)
+                    .foregroundStyle(item.status == .failed ? Brand.danger : ChatSurface.spark)
+                ForEach(item.steps.indices, id: \.self) { index in
+                    Text(verbatim: item.steps[index]).font(.subheadline)
+                }
+                if let traffic = item.traffic {
+                    Divider()
+                    Text("\(traffic.days) days · \(traffic.pageviews) pageviews · \(traffic.unique_visitors) unique visitors")
+                        .font(.subheadline.monospacedDigit())
+                }
+                if let vitals = item.vitals {
+                    Divider()
+                    WorkVitalsSummary(vitals: vitals)
+                }
+                ForEach(item.goals) { goal in
+                    let proof = goal.evidence(for: item.kind)
+                    Divider()
+                    Text(verbatim: "\(goal.progress) · \(goal.id.prefix(8))").font(.brandLabel)
+                    if proof.lines.isEmpty {
+                        Text("No verification or release evidence yet.").font(.brandCaption)
+                    }
+                    ForEach(proof.lines, id: \.self) { line in
+                        Text(verbatim: line).font(.subheadline)
+                    }
+                    if let revision = proof.revision {
+                        DisclosureGroup {
+                            Text(verbatim: revision).font(.caption.monospaced())
+                        } label: {
+                            Text(verbatim: "Commit \(revision.prefix(12))").font(.caption.monospaced())
+                        }
+                        .tint(ChatSurface.muted)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(ChatSurface.text)
+            .textSelection(.enabled)
+        }
+    }
+}
+
+private struct WorkVitalsSummary: View {
+    let vitals: MobileWorkReceipt.Vitals
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Visitor performance · 30 days").font(.brandLabel).accessibilityAddTraits(.isHeader)
+            Text(verbatim: vitals.caption).font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            ForEach(vitals.rows) { row in
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: row.name).fixedSize()
+                        Spacer(minLength: 0)
+                        Text(verbatim: row.reading).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: row.name)
+                        Text(verbatim: row.reading)
+                    }
+                }
+                .font(.subheadline.monospacedDigit())
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -466,6 +665,7 @@ private struct DecisionControls: View {
 
 private struct DecisionPresentation: ViewModifier {
     @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var hub: HubSession
     @State private var presentingReview = false
     @ObservedObject var inbox: MobileDecisionInbox
     let onAnswered: (String?) -> Void
@@ -478,6 +678,10 @@ private struct DecisionPresentation: ViewModifier {
                     await inbox.load()
                     try? await Task.sleep(for: .seconds(4))
                 }
+            }
+            .onChange(of: hub.pairingEpoch) { _, _ in
+                inbox.resetPairing()
+                if phase == .active { Task { await inbox.load() } }
             }
             .sensoryFeedback(.success, trigger: inbox.resolvedCount)
             // A local hub may reply before UIKit finishes dismissing the sheet.
@@ -550,6 +754,7 @@ struct InboxView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    WorkReceiptRow(tick: 0, revision: inbox.workRevision)
                     if inbox.loadFailed {
                         Text("Couldn’t refresh decisions. Pull to retry.")
                             .font(.brandCaption).foregroundStyle(Brand.danger)
@@ -610,12 +815,16 @@ struct InboxView: View {
 /// Compact entry point while chatting or talking. Full review is shared with Inbox.
 struct ChatDecisionStrip: View {
     var tick: Int = 0
+    var allowWorkRequests = true
     var onAnswered: (String?) -> Void = { _ in }
     @StateObject private var inbox = MobileDecisionInbox()
 
     var body: some View {
         VStack(spacing: 8) {
-            ForEach(OpenDecision.chatItems(inbox.items)) { decision in
+            if allowWorkRequests {
+                WorkReceiptRow(tick: tick, revision: inbox.workRevision)
+            }
+            ForEach(OpenDecision.chatItems(inbox.items.filter { allowWorkRequests || !$0.isVoiceRequest })) { decision in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: decision.headline ?? "Decision")
                         .font(.brandCaption)
@@ -802,7 +1011,109 @@ extension Notification.Name {
     static let watchTurnChanged = Notification.Name("permagent.watchTurnChanged")
 }
 
+/// Deliberately separate from replyStream, which the Watch relay also uses.
+/// Editing here edits the same draft. Only a confirmed 202 clears it.
+private struct WorkRequestEditor: View {
+    struct Context: Identifiable {
+        let id = UUID()
+        let sessionID: String?
+        let pairingEpoch: Int
+    }
+
+    let context: Context
+    @Binding var draft: String
+    @Binding var retry: MobileWorkDraft?
+    let onStaged: () -> Void
+    @EnvironmentObject private var hub: HubSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var sending = false
+    @State private var failure: String?
+    @State private var transmission: Task<Void, Never>?
+
+    private static let example = "Audit project Aurora for security via the Guard and performance in the built-in browser."
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Review as request").font(.brandTitle)
+                    Text("Use the exact project name. Review the plan in Decisions. “Send to Home” and all-project Guard requests need review on your Mac.")
+                        .font(.subheadline).foregroundStyle(ChatSurface.muted)
+                    TextField("Describe the work", text: $draft, axis: .vertical)
+                        .lineLimit(3...8)
+                        .font(.body)
+                        .disabled(sending)
+                        .padding(14)
+                        .background(ChatSurface.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    if let failure {
+                        Text(verbatim: failure).font(.subheadline).foregroundStyle(Brand.danger)
+                    }
+                    Button(action: stage) {
+                        Text(sending ? "Requesting review…" : "Request review")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(ChatSurface.spark)
+                            .foregroundStyle(ChatSurface.onSpark)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.pressable)
+                    .disabled(sending || !MobileWorkDraft.canSubmit(draft) || hub.pairingEpoch != context.pairingEpoch)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Example").font(.brandLabel)
+                        Text(verbatim: Self.example).font(.subheadline).foregroundStyle(ChatSurface.muted)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(ChatSurface.text)
+                .padding(20)
+            }
+            .background(ChatSurface.bg.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back to chat") { dismiss() }.disabled(sending)
+                }
+            }
+        }
+        .interactiveDismissDisabled(sending)
+        .onChange(of: draft) { _, _ in failure = nil }
+        .onDisappear { transmission?.cancel() }
+    }
+
+    private func stage() {
+        guard !sending, hub.pairingEpoch == context.pairingEpoch else { return }
+        let request = MobileWorkDraft(draft, retry: retry)
+        guard MobileWorkDraft.canSubmit(request.text) else { return }
+        retry = request
+        sending = true
+        failure = nil
+        transmission = Task {
+            defer { sending = false }
+            do {
+                _ = try await APIClient.shared.stageWork(request, in: context.sessionID)
+                guard !Task.isCancelled, hub.pairingEpoch == context.pairingEpoch else { return }
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines).utf8.elementsEqual(request.text.utf8) {
+                    draft = ""
+                }
+                retry = nil
+                onStaged()
+                dismiss()
+            } catch {
+                guard !Task.isCancelled, hub.pairingEpoch == context.pairingEpoch,
+                      retry?.client_request_id == request.client_request_id else { return }
+                let reason = (error as? MobileWorkDraft.SubmissionError) ?? .unavailable
+                retry = request.retryAfter(reason)
+                failure = reason.rawValue
+            }
+        }
+    }
+}
+
 struct ChatView: View {
+    @EnvironmentObject private var hub: HubSession
+    @State private var workEditor: WorkRequestEditor.Context?
+    @State private var requestRetry: MobileWorkDraft?
+    @State private var privacyKnown = false
     @ObservedObject private var identity = AgentIdentity.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
@@ -849,6 +1160,9 @@ struct ChatView: View {
     /// The hub runs a turn this phone is not streaming (or has just ended it).
     private var hubTurnLive: Bool { model.isRunning && !model.isStreamingHere }
     private var turnRunning: Bool { model.isRunning }
+    private var allowWorkRequests: Bool {
+        privacyKnown && !isPrivateMedia && !openingChat && !privateEntryPending
+    }
 
     private func requestTranscriptRefresh(for changedSession: String? = nil) {
         guard let sessionId, changedSession == nil || changedSession == sessionId else { return }
@@ -872,7 +1186,14 @@ struct ChatView: View {
     /// Hand the runner what only the screen knows. Idempotent.
     private func wireRunner() {
         runner.animate = { change in Motion.animate(Motion.enter) { change() } }
-        runner.onPrivacy = { isPrivate in isPrivateMedia = isPrivate }
+        runner.onPrivacy = { isPrivate in
+            isPrivateMedia = isPrivate
+            privacyKnown = true
+            if isPrivate {
+                workEditor = nil
+                requestRetry = nil
+            }
+        }
         // The stored copy has landed: only now is the background grace done.
         runner.onSettled = { endBackgroundGrace() }
         // The message never reached the hub: it goes back in the composer.
@@ -887,6 +1208,9 @@ struct ChatView: View {
     /// confirmation.
     private func switchDraft(to id: String) {
         guard id != sessionId else { return }
+        workEditor = nil
+        requestRetry = nil
+        privacyKnown = false
         if let sessionId, !draft.isEmpty { draftsBySession[sessionId] = draft }
         draft = draftsBySession.removeValue(forKey: id) ?? ""
     }
@@ -913,6 +1237,7 @@ struct ChatView: View {
                 if notifications.alertTaps == tapsAtStart { notifications.forgetSelection() }
                 switchDraft(to: id)
                 isPrivateMedia = privateMedia
+                privacyKnown = true
                 privateEntryPending = false
                 browsingNonCurrent = !madeCurrent
                 sessionError = nil
@@ -1085,7 +1410,9 @@ struct ChatView: View {
                             }
                         }
                     }
-                    ChatDecisionStrip(tick: decisionTick, onAnswered: { requestId in dispatch(.approvalAnswered(decisionId: requestId)) })
+                    ChatDecisionStrip(tick: decisionTick, allowWorkRequests: allowWorkRequests,
+                                      onAnswered: { requestId in dispatch(.approvalAnswered(decisionId: requestId)) })
+                        .id(allowWorkRequests)
                     if let sessionError {
                         Text(sessionError).font(.brandCaption).foregroundStyle(ChatSurface.muted)
                             .padding(.horizontal)
@@ -1097,6 +1424,17 @@ struct ChatView: View {
             // (No keyboard "Done" accessory: tap-out and drag-down both
             // dismiss now, and the floating button read as clutter — removed
             // on Jesse's report 2026-08-06.)
+            .sheet(item: $workEditor) { context in
+                WorkRequestEditor(context: context, draft: $draft, retry: $requestRetry) {
+                    decisionTick += 1
+                }
+            }
+            .onChange(of: hub.pairingEpoch) { _, _ in
+                workEditor = nil
+                requestRetry = nil
+                privacyKnown = false
+                requestTranscriptRefresh()
+            }
             .sheet(isPresented: $showHistory) {
                 ChatHistorySheet(currentSessionId: sessionId) { id in
                     Task { await openSession(id) }
@@ -1174,6 +1512,7 @@ struct ChatView: View {
                 currentChat.start()
                 await modelSelection.refresh(scope: .chat)
                 await initialRestore()
+                if sessionId == nil { privacyKnown = true }
                 await currentChat.refresh()
             }
             // A Watch turn runs through this phone into the same hub session.
@@ -1336,6 +1675,15 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 10) {
                 Menu {
+                    if allowWorkRequests && !PrivateMediaChat.isCommand(draft) {
+                        Button {
+                            composerFocused = false
+                            workEditor = .init(sessionID: sessionId, pairingEpoch: hub.pairingEpoch)
+                        } label: {
+                            Label("Review as request", systemImage: "checklist")
+                        }
+                        .disabled(sending || checkingSend || transcribing || dictation.isRecording)
+                    }
                     Button {
                         newConversation(privateMedia: true)
                     } label: {

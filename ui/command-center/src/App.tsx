@@ -24,6 +24,7 @@ import { NotificationHost } from './components/notifications/NotificationHost';
 import { VersionSkewBanner } from './components/version/VersionSkewBanner';
 import { StateBlock } from './components/common/StateBlock';
 import { useAppNavigate } from './hooks/useAppNavigate';
+import { HenryFollowProvider, FollowHenryBar } from './components/dashboard/HenryFollow';
 import { applyOpenOnLaunch, getOpenOnLaunch } from './lib/openOnLaunch';
 import { useVersionSkew } from './hooks/useVersionSkew';
 import { useDictationReadiness } from './lib/dictationReadiness';
@@ -418,7 +419,9 @@ function App() {
       <div className="pa-canvas-col flex flex-col flex-1 min-w-0">
         <div className="pa-titlebar-spacer" data-tauri-drag-region />
         <div className="pa-canvas flex flex-col flex-1 min-h-0">
+        <HenryFollowProvider enabled={desktopWindow}>
         <VersionSkewBanner skew={versionSkew} />
+        <FollowHenryBar />
         {desktopWindow && (dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
           <div role="status" className="pa-transcription-notice" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
             <span style={{ flex: 1 }}>{dictationReadiness.message}</span>
@@ -433,6 +436,7 @@ function App() {
           <ChatLauncher />
           <ChatDock />
         </div>
+        </HenryFollowProvider>
         </div>
       </div>
       <RecordDetails />

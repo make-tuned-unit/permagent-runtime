@@ -1563,3 +1563,362 @@ final class MobileDecisionPreviewTests: XCTestCase {
         guard case .failed = mismatch else { return XCTFail("A different receipt cannot confirm the tap") }
     }
 }
+
+final class MobileWorkRequestTests: XCTestCase {
+    private let hub = URL(string: "https://hub.invalid")!
+    private let heading = "X-Permagent-Reviewed-Decision"
+    private let audit = "Audit project Aurora for security via the Guard and performance in the built-in browser."
+
+    func testWatchRelayIsExplicitMacReviewWithStableTransferID() throws {
+        let id = UUID()
+        for intro in ["Send to Home", "Henry, please send to home", "  Hey Henry! SEND TO HOME", "Please send to home"] {
+            let spoken = "\(intro), \(audit)"
+            let draft = try XCTUnwrap(MobileWorkDraft.watchRequest(spoken, id: id.uuidString))
+            let repeated = try XCTUnwrap(MobileWorkDraft.watchRequest(spoken, id: id.uuidString.lowercased()))
+            XCTAssertEqual(draft.client_request_id, id.uuidString.lowercased())
+            XCTAssertEqual(repeated.client_request_id, draft.client_request_id)
+            let req = try draft.request(baseURL: hub)
+            XCTAssertEqual(req.value(forHTTPHeaderField: "X-Permagent-Watch-Relay"), "1")
+            let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(req.httpBody))
+            XCTAssertEqual(body, ["text": spoken.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 "client_request_id": id.uuidString.lowercased()])
+        }
+        let phone = try MobileWorkDraft(audit).request(baseURL: hub)
+        XCTAssertNil(phone.value(forHTTPHeaderField: "X-Permagent-Watch-Relay"))
+    }
+
+    func testIncompleteWatchWorkNeverFallsThroughToChatButOrdinarySpeechStillCan() throws {
+        for ordinary in [audit, "Hey Henry what can I send to Home?", "send to Homebase", "Send to homeowner", "/media hey"] {
+            XCTAssertNil(try MobileWorkDraft.watchRequest(ordinary, id: UUID().uuidString))
+        }
+        for invalid in ["Henry, send to Home.", "send to home " + String(repeating: "ø", count: 2200)] {
+            XCTAssertThrowsError(try MobileWorkDraft.watchRequest(invalid, id: UUID().uuidString))
+        }
+        for invalid in ["bad", "00000000-0000-0000-0000-000000000000"] {
+            XCTAssertThrowsError(try MobileWorkDraft.watchRequest("Send to Home. \(audit)", id: invalid))
+        }
+    }
+
+    func testRequestTransportIsExplicitAndRetryUsesOneNoncePerDraft() throws {
+        let listing = MobileWorkReceipt.listRequest(baseURL: hub)
+        XCTAssertEqual(listing.url?.absoluteString, "https://hub.invalid/api/voice/requests")
+        XCTAssertEqual(listing.cachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertNil(listing.httpBody)
+        XCTAssertNil(listing.value(forHTTPHeaderField: heading))
+
+        let draft = MobileWorkDraft(audit)
+        let retry = MobileWorkDraft("  \(audit)\n", retry: draft)
+        let edited = MobileWorkDraft(audit + " today", retry: draft)
+        XCTAssertNotNil(UUID(uuidString: draft.client_request_id))
+        XCTAssertEqual(retry.client_request_id, draft.client_request_id)
+        XCTAssertNotEqual(edited.client_request_id, draft.client_request_id)
+        let post = try draft.request(baseURL: hub)
+        XCTAssertEqual(post.url, listing.url)
+        XCTAssertEqual(post.httpMethod, "POST")
+        XCTAssertNil(post.value(forHTTPHeaderField: heading))
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(post.httpBody)),
+                       ["text": audit, "client_request_id": draft.client_request_id])
+        for refused in ["", "\t\n", "/MEDIA my photos", "  /media\nprivate", String(repeating: "é", count: 2049)] {
+            XCTAssertThrowsError(try MobileWorkDraft(refused).request(baseURL: hub))
+        }
+    }
+
+    func testOnlyANeverStartedReviewCanRotateItsNonceOnTheNextTap() {
+        let request = MobileWorkDraft(audit)
+        for failure: MobileWorkDraft.SubmissionError in [.expired, .unsupported] {
+            let next = MobileWorkDraft(audit, retry: request.retryAfter(failure))
+            XCTAssertEqual(next.text, request.text)
+            XCTAssertNotEqual(next.client_request_id, request.client_request_id)
+        }
+        for failure: MobileWorkDraft.SubmissionError in [.interrupted, .unavailable, .duplicate, .unpaired, .outdated, .privateChat] {
+            let next = MobileWorkDraft(audit, retry: request.retryAfter(failure))
+            XCTAssertEqual(next.text, request.text)
+            XCTAssertEqual(next.client_request_id, request.client_request_id)
+        }
+    }
+
+    func testOnly202WithReceiptIDConfirmsSubmission() throws {
+        let data = Data(#"{"id":"request-1"}"#.utf8)
+        XCTAssertEqual(try MobileWorkDraft.acceptedID(status: 202, data: data), "request-1")
+        for wire in [#"{}"#, #"{"id":" "}"#, #"{"id":34}"#] {
+            XCTAssertThrowsError(try MobileWorkDraft.acceptedID(status: 202, data: Data(wire.utf8)))
+        }
+        let rejected: [Int: MobileWorkDraft.SubmissionError] = [
+            200: .unavailable, 204: .unavailable, 302: .unavailable, 401: .unpaired, 403: .unpaired,
+            404: .outdated, 405: .outdated, 409: .duplicate, 410: .expired, 412: .interrupted,
+            422: .unsupported, 500: .unavailable,
+        ]
+        for (status, failure) in rejected {
+            XCTAssertThrowsError(try MobileWorkDraft.acceptedID(status: status, data: data)) { error in
+                XCTAssertEqual(error as? MobileWorkDraft.SubmissionError, failure)
+            }
+        }
+    }
+
+    func testOnlyReviewedTierTwoWorkCanCreateAProjectWithoutAnID() throws {
+        func preview(action: String = "voice_project_work", project: String? = nil, tier: Int = 2,
+                     title: String? = nil, description: String? = nil, issuer: String = "paired_phone_request",
+                     update: Bool = false) throws -> OpenDecision {
+            let actionName = update ? "Update" : "Create"
+            let detail = "\(actionName) project “Aurora”.\n\nReview within 15 minutes."
+            var values: [String: Any] = [
+                "id": "request-1", "status": "open", "kind": "risk_gate", "tier": tier,
+                "headline": title ?? "\(actionName) Aurora?", "detail": detail,
+                "payload": ["action_class": action, "description": description ?? detail, "requested_by": issuer],
+            ]
+            values["project_id"] = project
+            return try JSONDecoder().decode(OpenDecision.self, from: JSONSerialization.data(withJSONObject: values))
+        }
+        let create = try preview()
+        let update = try preview(project: "project-1", issuer: "paired_phone_voice", update: true)
+        for d in [create, update] {
+            let post = try XCTUnwrap(d.request(for: .approveAfterReview, matching: [d], baseURL: hub))
+            XCTAssertEqual(post.value(forHTTPHeaderField: heading), d.id)
+            let reject = try XCTUnwrap(d.request(for: .reject, matching: [d], baseURL: hub))
+            XCTAssertNil(reject.value(forHTTPHeaderField: heading))
+        }
+        XCTAssertNil(try create.request(for: .approveAfterReview, matching: [update], baseURL: hub))
+        for invalid in [try preview(action: "voice_project_audit"), try preview(action: "voice_guard_fixes"),
+                        try preview(tier: 1), try preview(project: ""), try preview(title: " "),
+                        try preview(description: "Perform another action."), try preview(update: true),
+                        try preview(project: "existing"), try preview(issuer: "other"),
+                        try preview(title: "Update Aurora?"), try preview(project: "   ", update: true)] {
+            XCTAssertFalse(invalid.canApprove)
+            XCTAssertNil(try invalid.request(for: .approveAfterReview, matching: [invalid], baseURL: hub))
+        }
+    }
+
+    func testRequestAndGoalCompletionAreIndependentOfVerificationAndRelease() throws {
+        let wire = #"""
+        [
+          {"id":"1","kind":"project","project":"Aurora","status":"completed","steps":["Created a goal."],
+           "goals":[{"id":"goal-1","stage":"complete","verified_commit":null,"landed_commit":null,"live_commit":null,"guard_recheck":null}]},
+          {"id":"2","kind":"audit","project":"Aurora","status":"running","steps":["Checked Guard."],
+           "traffic":{"days":30,"pageviews":10,"unique_visitors":4},
+           "goals":[{"id":"goal-2","stage":"review","verified_commit":"abc","guard_recheck":"pending"}]},
+          {"id":"3","kind":"guard","project":null,"status":"pending","steps":[],"goals":[]},
+          {"id":"4","kind":"project","status":"completed","steps":[],"goals":[
+           {"id":"goal-3","stage":"complete","verified_commit":"abc","landed_commit":"def","live_commit":"ghi","guard_recheck":"passed"}]},
+          {"id":"5","kind":"audit","status":"pending","decision_id":"d","steps":[],"goals":[]}
+        ]
+        """#
+        let items = try JSONDecoder().decode([MobileWorkReceipt].self, from: Data(wire.utf8))
+        XCTAssertEqual(items[0].stateLabel, "Request processed")
+        XCTAssertEqual(items[0].summary, "Marked complete on the board")
+        XCTAssertEqual(items[0].goals[0].evidence(for: items[0].kind).lines, [])
+        XCTAssertNil(items[0].vitals)
+        XCTAssertEqual(items[1].traffic?.unique_visitors, 4)
+        XCTAssertEqual(items[1].summary, "Checked Guard.")
+        XCTAssertNil(items[1].goals[0].evidence(for: items[1].kind).revision)
+        XCTAssertEqual(items[2].summary, "Review on your Mac")
+        XCTAssertEqual(items[3].summary, "Evidence unavailable")
+        XCTAssertNil(items[3].goals[0].evidence(for: items[3].kind).revision)
+        XCTAssertEqual(items[4].summary, "Review in Decisions")
+    }
+
+    private func projection(_ verified: String?, _ landed: String?, _ live: String?,
+                            stage: MobileWorkReceipt.Goal.Stage = .complete,
+                            kind: MobileWorkReceipt.Kind = .project,
+                            guardCheck: String? = nil) -> MobileWorkReceipt.Goal.Evidence {
+        MobileWorkReceipt.Goal(id: "goal", stage: stage, verified_commit: verified,
+                               landed_commit: landed, live_commit: live,
+                               guard_recheck: guardCheck).evidence(for: kind)
+    }
+
+    func testOnlyCompleteMatchingFullCommitsCanShowLive() {
+        for count in [40, 64] {
+            let revision = String(repeating: "aB91", count: count / 4)
+            let proof = projection(revision, revision, revision)
+            XCTAssertEqual(proof.revision, revision)
+            XCTAssertEqual(proof.lines, ["Verified · Landed · Live"])
+            XCTAssertEqual(proof.summary, "Live and verified")
+            let changed = String(revision.dropLast()) + "3"
+            for mismatch in [projection(changed, revision, revision),
+                             projection(revision, changed, revision),
+                             projection(revision, revision, changed),
+                             projection(nil, revision, revision),
+                             projection(revision, nil, revision),
+                             projection(nil, nil, revision),
+                             projection(revision, revision, revision, stage: .review)] {
+                XCTAssertNil(mismatch.revision)
+                XCTAssertEqual(mismatch.summary, "Evidence unavailable")
+            }
+        }
+    }
+
+    func testWrongProofTypeDoesNotHideAnotherRequestOrPromotePartialProof() throws {
+        let head = String(repeating: "a", count: 40)
+        let wire = #"""
+        [{"id":"a","kind":"audit","status":"completed","steps":[],
+          "goals":[{"id":"maintenance","stage":"complete","verified_commit":"\#(head)",
+                    "landed_commit":"\#(head)","live_commit":true,"guard_recheck":"passed"}]},
+         {"id":"b","kind":"project","status":"pending","steps":[],"decision_id":"d","goals":[]}]
+        """#
+        let items = try JSONDecoder().decode([MobileWorkReceipt].self, from: Data(wire.utf8))
+        XCTAssertEqual(items.map(\.summary), ["Evidence unavailable", "Review in Decisions"])
+        XCTAssertNil(items[0].goals[0].evidence(for: .audit).revision)
+    }
+
+    func testMalformedOrUnrelatedProofNeverSuppliesACommitLabel() {
+        let valid = String(repeating: "e", count: 40)
+        for short in ["", " ", "abcde", String(valid.dropLast()), valid + " ", " " + valid,
+                      String(repeating: "0", count: 40), String(repeating: "0", count: 64),
+                      String(repeating: "z", count: 40), String(repeating: "é", count: 20),
+                      String(valid.dropLast()) + "\n"] {
+            let invalid = projection(short, short, short, kind: .audit, guardCheck: "passed")
+            XCTAssertNil(invalid.revision)
+            XCTAssertEqual(invalid.lines, ["Evidence unavailable. Check the goal on your Mac."])
+        }
+        for stage in [MobileWorkReceipt.Goal.Stage.blocked, .stopped, .queued, .running, .unknown] {
+            XCTAssertNil(projection(valid, nil, nil, stage: stage).revision)
+        }
+    }
+
+    func testHistoricalLandingAndVerificationRemainDistinctFromDeployment() {
+        let id = String(repeating: "f", count: 40)
+        XCTAssertEqual(projection(id, nil, nil, stage: .review).lines, ["Verified"])
+        XCTAssertEqual(projection(nil, id, nil).lines,
+                       ["Landed", "Verification unconfirmed", "Deployment unconfirmed"])
+        XCTAssertEqual(projection(id, id, nil).lines, ["Verified · Landed", "Deployment unconfirmed"])
+        XCTAssertNil(projection(nil, id, nil, stage: .review).revision)
+        XCTAssertEqual(projection(id, id, nil).summary, "Landed · Deployment unconfirmed")
+    }
+
+    func testGuardRecheckCannotBeInferredFromBoardOrDeployment() {
+        let head = String(repeating: "2", count: 40)
+        for kind in [MobileWorkReceipt.Kind.audit, .guardAll] {
+            for check in [nil, "pending", "failed", "PASSED", ""] {
+                let held = projection(head, head, head, kind: kind, guardCheck: check)
+                XCTAssertEqual(held.summary, "Landed · Deployment unconfirmed")
+                XCTAssertEqual(held.lines.last, "Deployment unconfirmed")
+                XCTAssertFalse(held.lines.joined().contains("Verified"))
+                XCTAssertFalse(held.lines.joined().contains("Live"))
+            }
+            XCTAssertEqual(projection(head, head, head, kind: kind, guardCheck: "passed").lines,
+                           ["Verified · Landed · Live", "Guard recheck passed"])
+        }
+        XCTAssertEqual(projection(head, head, head, guardCheck: "pending").lines,
+                       ["Tests passed · Landed", "Guard recheck pending", "Deployment unconfirmed"])
+        XCTAssertEqual(projection(nil, nil, nil, kind: .audit, guardCheck: "passed").lines,
+                       ["Guard recheck unconfirmed"])
+    }
+
+    private func reading(_ field: String) throws -> MobileWorkReceipt {
+        let wire = #"{"id":"r","kind":"audit","status":"completed","steps":[],"goals":[],"vitals":\#(field)}"#
+        return try JSONDecoder().decode(MobileWorkReceipt.self, from: Data(wire.utf8))
+    }
+
+    func testFieldVitalsCountEachMetricAndDistinguishZeroFromMissing() throws {
+        let valid = try XCTUnwrap(reading(#"""
+        {"truncated":true,"lcp_ms":{"samples":50000,"p75":926.6},
+         "inp_ms":{"samples":30,"p75":0},"cls":{"samples":34,"p75":0.032}}
+        """#).vitals)
+        XCTAssertTrue(valid.caption.contains("Latest 50,000 events"))
+        XCTAssertEqual(valid.rows.map(\.reading), ["927 ms · 50000 samples", "0 ms · 30 samples", "0.032 · 34 samples"])
+        let sparse = try XCTUnwrap(reading(#"""
+        {"truncated":false,"lcp_ms":{"samples":29,"p75":25},"inp_ms":{"samples":0},"cls":{"samples":1}}
+        """#).vitals)
+        XCTAssertFalse(sparse.caption.contains("Latest"))
+        XCTAssertEqual(sparse.rows.map(\.reading), ["Too few · 29 samples", "No samples", "Too few · 1 sample"])
+        let empty = try XCTUnwrap(reading(#"""
+        {"truncated":false,"lcp_ms":{"samples":0},"inp_ms":{"samples":0},"cls":{"samples":0}}
+        """#).vitals)
+        XCTAssertTrue(empty.rows.isEmpty)
+        XCTAssertTrue(empty.caption.contains("No visitor measurements"))
+        XCTAssertNil(try reading("null").vitals)
+    }
+
+    func testMalformedFieldVitalsCannotInvalidateOtherReceiptData() throws {
+        for invalid in [#"[]"#, #""unknown""#, #"{"truncated":"yes"}"#] {
+            let receipt = try reading(invalid)
+            XCTAssertEqual(receipt.id, "r")
+            XCTAssertEqual(receipt.vitals?.caption, "Field measurements unavailable.")
+            XCTAssertEqual(receipt.vitals?.rows.count, 0)
+        }
+        for invalid in [#"""
+        {"truncated":false,"lcp_ms":{"samples":50001,"p75":1},"inp_ms":{"samples":-1},"cls":[]}
+        """#, #"""
+        {"truncated":false,"lcp_ms":{},"inp_ms":{"samples":30,"p75":"text"},"cls":null}
+        """#] {
+            XCTAssertEqual(try reading(invalid).vitals?.rows.map(\.reading), Array(repeating: "Unavailable", count: 3))
+        }
+        let invalid = try XCTUnwrap(reading(#"""
+        {"truncated":false,"lcp_ms":{"samples":31,"p75":60001},
+         "inp_ms":{"samples":31,"p75":-1},"cls":{"samples":31,"p75":11}}
+        """#).vitals)
+        XCTAssertEqual(invalid.rows.map(\.reading), Array(repeating: "Unavailable · 31 samples", count: 3))
+    }
+
+    func testIncompleteOrMacOnlyRequestsDoNotNeedADecisionID() throws {
+        let wire = #"""
+        [
+          {"id":"1","kind":"project","project":"Aurora","status":"failed","steps":["Project not found."],"goals":[]},
+          {"id":"2","kind":"audit","status":"stopped","steps":[],"goals":[]},
+          {"id":"3","kind":"project","status":"pending","decision_id":null,"steps":[],"goals":[]}
+        ]
+        """#
+        let items = try JSONDecoder().decode([MobileWorkReceipt].self, from: Data(wire.utf8))
+        XCTAssertEqual(items.map(\.summary), ["Request incomplete", "Stopped", "Review on your Mac"])
+        XCTAssertEqual(items.first?.steps, ["Project not found."])
+    }
+
+    func testReceiptPollBacksOffOnOldHubsAndRecovers() {
+        XCTAssertEqual(MobileWorkReceipt.retryDelay(failures: 0), 4)
+        XCTAssertEqual(MobileWorkReceipt.retryDelay(failures: 1), 8)
+        XCTAssertEqual(MobileWorkReceipt.retryDelay(failures: 9999), 60)
+        XCTAssertEqual(MobileWorkReceipt.retryDelay(failures: 1, status: 404), 60)
+        XCTAssertEqual(MobileWorkReceipt.retryDelay(failures: 1, status: 405), 60)
+    }
+
+    func testSinglePassStepsFiltersByRequestIdAndPreservesBreaks() {
+        var p = ReplyStreamParser()
+        let other = #"data: {"type":"Message","chat_request_id":"r2","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"wrong turn"}]}}"#
+        let mine1 = #"data: {"type":"Message","chat_request_id":"r1","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"first."}]}}"#
+        let toolOther = #"data: {"type":"Message","chat_request_id":"r2","message":{"role":"assistant","created":0,"content":[{"type":"toolRequest","id":"t0"}]}}"#
+        let toolMine = #"data: {"type":"Message","chat_request_id":"r1","message":{"role":"assistant","created":0,"content":[{"type":"toolRequest","id":"t1"}]}}"#
+        let mine2 = #"data: {"type":"Message","chat_request_id":"r1","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"second."}]}}"#
+        let done = #"data: {"type":"Finish","chat_request_id":"r1","reason":"stop"}"#
+
+        XCTAssertEqual(p.steps(for: other, matchingRequestId: "r1"), [])
+        XCTAssertEqual(p.steps(for: toolOther, matchingRequestId: "r1"), [])
+        let s1 = p.steps(for: mine1, matchingRequestId: "r1")
+        XCTAssertEqual(s1.count, 1)
+        if case .delta(let d) = s1[0] {
+            XCTAssertEqual(d.text, "first.")
+            XCTAssertFalse(d.segmentBreak)
+        } else { XCTFail("expected delta") }
+        let sTool = p.steps(for: toolMine, matchingRequestId: "r1")
+        XCTAssertEqual(sTool.count, 1)
+        let s2 = p.steps(for: mine2, matchingRequestId: "r1")
+        XCTAssertEqual(s2.count, 1)
+        if case .delta(let d) = s2[0] {
+            XCTAssertEqual(d.text, "second.")
+            XCTAssertTrue(d.segmentBreak)
+        } else { XCTFail("expected delta with segment break") }
+        XCTAssertEqual(p.steps(for: done, matchingRequestId: "r1"), [.finish])
+    }
+
+    func testAdoptIdentitiesPrefersSameSlotAndMatchesDuplicatesInOrder() {
+        let a = ChatBubble(role: "user", text: "ok")
+        let b = ChatBubble(role: "assistant", text: "done")
+        let c = ChatBubble(role: "user", text: "ok")
+        var released = ChatBubble(role: "assistant", text: "done")
+        released.released = true
+        let prev = [a, b, c, released]
+
+        // Shift a new row in front and repeat "ok" at index 2 (same slot as c) + index 1 (matches a).
+        let incoming = [
+            ChatBubble(role: "assistant", text: "new"),
+            ChatBubble(role: "user", text: "ok"),
+            ChatBubble(role: "user", text: "ok"),
+            ChatBubble(role: "assistant", text: "done"),
+            ChatBubble(role: "assistant", text: "done"),
+        ]
+        let adopted = ChatTranscript.adoptIdentities(incoming, from: prev)
+        XCTAssertEqual(adopted[2].id, c.id, "exact same-position match must keep its slot identity")
+        XCTAssertEqual(adopted[1].id, a.id, "shifted duplicate must reuse earliest unused eligible bubble")
+        XCTAssertEqual(adopted[3].id, b.id, "eligible assistant row reused once")
+        XCTAssertNotEqual(adopted[4].id, b.id, "cannot reuse the same previous row twice")
+        XCTAssertNotEqual(adopted[4].id, released.id, "released rows must not donate identity")
+    }
+}

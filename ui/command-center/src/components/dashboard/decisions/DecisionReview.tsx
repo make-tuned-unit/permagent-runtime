@@ -3,7 +3,7 @@
  *
  *   ② eyebrow   human kind name · age                 [Henry suggests …]
  *   ③ title     the goal's full title (2-line clamp, Tooltip when cut)
- *   ④ cause     ≤2 plain sentences — never the raw `detail`
+ *   ④ cause     ≤2 plain sentences, or the exact scope of a mobile request
  *   ⑤ If you choose   one row per button, from the same record as ⑨
  *   ⑥ Evidence  inline digest + "Open full evidence…"
  *   ⑦ Technical details   verbatim detail, ids, raw error (collapsed)
@@ -45,6 +45,7 @@ import {
   plainCause, technicalDetails, unblockReason,
 } from './decisionEvidence';
 import { decisionsClient } from './client';
+import { hasMobileScope, isMobileGate, MobileReview, safeHeadline } from './mobileReview';
 import { commandForKey } from './DecisionReview.keymap';
 import { useHeldElsewhere } from './DecisionReview.heldStore';
 import { UNDO_MS, useHeldAnswers } from './DecisionReview.undo';
@@ -70,7 +71,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   const [announcement, setAnnouncement] = useState('');
   const [refocus, setRefocus] = useState<string | null>(null);
   const titles = useRef(new Map<string, string>());
-  for (const d of all) titles.current.set(d.id, decisionTitle(d));
+  for (const d of all) titles.current.set(d.id, safeHeadline(d, decisionTitle(d)));
   const titleOf = (id: string) => titles.current.get(id) ?? 'This decision';
   /** Decision id → the toast offering its Undo, while that Undo can work. */
   const undoToasts = useRef(new Map<string, string>());
@@ -145,16 +146,16 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     if (!focusId || focusApplied.current || !queue.ordered.some(item => item.id === focusId)) return;
     focusApplied.current = true;
     queue.focus(focusId);
-  }, [focusId, queue]);
+  }, [focusId, queue.ordered, queue.focus]);
   useEffect(() => {
     if (refocus && queue.ordered.some(item => item.id === refocus)) {
       queue.focus(refocus);
       setRefocus(null);
     }
-  });
+  }, [refocus, queue.ordered, queue.focus]);
   useEffect(() => {
     if (!d && queue.ordered.length > 0) queue.focus(queue.ordered[0].id);
-  });
+  }, [d, queue.ordered, queue.focus]);
 
   const [field, setField] = useState<FieldState | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
@@ -169,7 +170,15 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   // from the list's ownerReviews (survives a reload), a 202 answer, or a
   // decision_review_changed event (useDecisions).
   const review = d ? inbox.reviews?.[d.id] ?? null : null;
-  const plan = useMemo(() => (d ? planForReview(decisionPlan(d, agentName), review) : null), [d, agentName, review]);
+  const [approving, setApproving] = useState<string | null>(null);
+  const plan = useMemo(() => {
+    if (!d) return null;
+    const actions = planForReview(decisionPlan(d, agentName), review);
+    // The sticky bar, number keys and Return all draw from this list.
+    return isMobileGate(d)
+      ? { ...actions, actions: actions.actions.filter(a => a.body?.answer !== 'approve') }
+      : actions;
+  }, [d, agentName, review]);
   const fieldAction = d && plan && field?.decisionId === d.id
     ? plan.actions.find(a => a.id === field.actionId) ?? null
     : null;
@@ -223,11 +232,12 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     // Only an approval the server says starts the paid review is worded and
     // held as one (and discarded, not flushed, when the page closes).
     const startsReview = approveStartsReview(target) && body.answer === 'approve';
-    held.hold(target.id, body, action.doneLabel, decisionTitle(target), startsReview);
+    const title = safeHeadline(target, decisionTitle(target));
+    held.hold(target.id, body, action.doneLabel, title, startsReview);
     setField(null);
     setShortcutsOpen(false);
     setAnnouncement(startsReview ? `Starting independent review in ${UNDO_MS / 1000} seconds. Press Z to undo.` : `${action.doneLabel}. Press Z to undo.`);
-    const toastId = toast(startsReview ? `Starting independent review in ${UNDO_MS / 1000} s` : action.doneLabel, decisionTitle(target), undefined, {
+    const toastId = toast(startsReview ? `Starting independent review in ${UNDO_MS / 1000} s` : action.doneLabel, title, undefined, {
       force: true,
       // The toast closes itself after firing this, so its entry goes first.
       action: { label: 'Undo', onAction: () => { undoToasts.current.delete(target.id); undo(target.id); } },
@@ -237,7 +247,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
 
   /** A verdict was chosen (click, key or Return). */
   const choose = (action: VerdictAction, text?: string) => {
-    if (!d) return;
+    if (!d || approving === d.id || (isMobileGate(d) && action.body?.answer === 'approve')) return;
     if (action.id === 'cancel_goal') { setConfirm({ decision: d, action, body: null }); return; }
     // Approve & Land goes through the same Undo hold as every answer: an
     // accidental click must not start a paid review at once.
@@ -258,7 +268,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
       body.note = trimmed;
     }
     const staged = d.staged_answer;
-    if (!body.note && staged?.note && staged.answer === body.answer) body.note = staged.note;
+    if (!isMobileGate(d) && !body.note && staged?.note && staged.answer === body.answer) body.note = staged.note;
     if (action.confirm) { setConfirm({ decision: d, action, body }); return; }
     // Send back while a review runs is its cancel. The reason field has been
     // filled (or skipped) by now; the confirm says what stopping means.
@@ -295,6 +305,41 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   const later = () => {
     setField(null);
     queue.later();
+  };
+
+  // The scope is private and short-lived. Send only from this tap, without
+  // creating a persisted Undo, a staged approval or a page-exit retry.
+  const approveMobile = async (button: HTMLButtonElement) => {
+    if (!d || approving || confirm || report || shortcutsOpen) return;
+    const reviewed = MobileReview.begin(d, button);
+    if (!reviewed) return;
+    setApproving(d.id);
+    setRefusal(null);
+    resolvedHere.current.add(d.id);
+    try {
+      const result = await inbox.answer(d.id, { answer: 'approve' }, { reviewed });
+      if (!result.ok) {
+        resolvedHere.current.delete(d.id);
+        if ('reviewing' in result) setAnnouncement('Independent review started.');
+        else refuse(d.id, result.reason || 'Review the latest request before approving.');
+        void inbox.refresh();
+        return false;
+      }
+      if (result.effect_error) {
+        toast('Approval recorded, but the request failed', result.effect_error, undefined, { tone: 'danger', force: true });
+        return false;
+      }
+      setAnnouncement('Approval recorded.');
+      toast('Approval recorded', 'Follow progress in Home.', undefined, { force: true });
+      return true;
+    } catch {
+      resolvedHere.current.delete(d.id);
+      refuse(d.id, 'Could not confirm approval. Check the request status in Home before trying again.');
+      void inbox.refresh();
+      return false;
+    } finally {
+      setApproving(null);
+    }
   };
 
   const runConfirm = async () => {
@@ -364,7 +409,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     shortcutsOpen, setShortcutsOpen,
     report, openReport, closeReport,
     evidenceGoal, setEvidenceGoal,
-    choose, submitField, activate, later,
+    choose, submitField, activate, later, approveMobile, approving,
     discardStaged: inbox.discardStaged,
   };
 }
@@ -440,7 +485,7 @@ export function ReviewActionBar({ state }: { state: DecisionReviewState }) {
       shortcutsOpen={shortcutsOpen}
       onToggleShortcuts={() => setShortcutsOpen(o => !o)}
       fieldWarning={fieldAction?.body?.answer === 'reject' ? pushedRejectWarning(d.kind, pushTarget) : null}
-      disabled={!!confirm}
+      disabled={!!confirm || state.approving === d.id}
     />
   );
 }
@@ -620,7 +665,8 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   const goalDetail = useCommandCenter(s => s.goalDetail);
   const closeGoalDetail = useCommandCenter(s => s.closeGoalDetail);
   const plan = state.plan!;
-  const title = decisionTitle(d);
+  const mobileScope = isMobileGate(d);
+  const title = mobileScope ? d.headline : decisionTitle(d);
   const { ref: titleRef, clamped } = useClamped(title);
   const target = evidenceTargetFor(d);
   const suggestion = recommendedLabel(d);
@@ -629,13 +675,12 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   // The hub's own note on a request (e.g. a prompt-injection finding): the owner reads it before allowing.
   const securityNote = typeof d.payload?.security_message === 'string' && d.payload.security_message.trim() ? d.payload.security_message.trim() : null;
   const technical = technicalDetails(d);
-  const mobileScope = d.kind === 'risk_gate' && (d.payload?.action_class === 'voice_project_audit'
-    || d.payload?.action_class === 'voice_guard_fixes');
   const staged = d.staged_answer ?? null;
   // A spoken "approve" is not offered for commit while the review rules
   // approving out (the bar hides Approve for the same reason).
   const commit = d.kind === 'approve_review' && d.staged_answer?.answer === 'approve' && approveHiddenByReview(state.review)
-    ? null : stagedCommit(d, plan);
+    ? null : mobileScope && staged?.answer === 'approve'
+      ? { barAction: null, rowAction: null } : stagedCommit(d, plan);
   const intelItems = d.kind === 'project_intel_proposal' && Array.isArray(d.payload?.items)
     ? (d.payload!.items as unknown[]).filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
     : [];
@@ -651,10 +696,11 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   const titleEl = (
     <h2
       ref={titleRef}
-      tabIndex={clamped ? -1 : undefined}
+      tabIndex={clamped ? 0 : undefined}
       style={{
         margin: 0, ...type.title, fontFamily: font.display, color: colors.text,
-        display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+        ...(mobileScope ? { whiteSpace: 'pre-wrap' } :
+          { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
         overflowWrap: 'anywhere',
       } as CSSProperties}
     >
@@ -670,7 +716,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   return (
     <article data-testid={`decision-${d.id}`} className="pa-enter" style={{ display: 'flex', flexDirection: 'column', gap: space.huge, minWidth: 0 }}>
       {/* ②–④ The question */}
-      <header style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
+      <header data-mobile-review={mobileScope ? d.id : undefined} style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl, minHeight: type.label.fontSize + space.md }}>
           <SectionLabel>
             {kindLabel(d)}
@@ -687,8 +733,22 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
         </div>
         {clamped ? <Tooltip content={title}>{titleEl}</Tooltip> : titleEl}
         <p data-testid="decision-cause" style={{ margin: 0, ...type.body, lineHeight: readingLeading, color: colors.textMuted, maxWidth: '64ch' }}>
-          {mobileScope ? <bdi data-testid="mobile-action-scope" style={{ display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: colors.text }}>{d.detail}</bdi> : plainCause(d, agentName)}
+          {mobileScope ? <bdi data-testid="mobile-action-scope" data-mobile-scope="" style={{ display: 'block', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: colors.text }}>{d.detail}</bdi> : plainCause(d, agentName)}
         </p>
+        {mobileScope && (hasMobileScope(d) ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+            <Button type="button" variant="primary" colors={colors} flashSuccess={false}
+              disabled={!!goalDetail || !!state.approving || !!state.confirm || state.shortcutsOpen}
+              onClick={e => state.approveMobile(e.currentTarget)}>
+              Approve request
+            </Button>
+            <span style={{ ...type.small, color: colors.textMuted }}>Sends immediately.</span>
+          </div>
+        ) : (
+          <span role="status" style={{ ...type.small, color: colors.textMuted }}>
+            Approval needs a complete, current preview. Reopen this request on your phone or Mac.
+          </span>
+        ))}
       </header>
 
       {/* C8: the daemon refused the last answer (409) and said why. Plain
@@ -827,7 +887,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
       )}
 
       {/* ⑧ Ask Henry */}
-      <DiscussionPane decisionId={d.id} headline={d.headline} agentName={agentName} inputRef={state.askRef} />
+      <DiscussionPane decisionId={d.id} headline={safeHeadline(d)} agentName={agentName} inputRef={state.askRef} />
     </article>
   );
 }

@@ -60,15 +60,16 @@ struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
 
     static func chatItems(_ all: [OpenDecision]) -> [OpenDecision] {
         let binary = all.filter(\.isBinary)
-        let audits = binary.filter(\.isVoiceAudit)
-        return Array((audits + binary.filter { !$0.isVoiceAudit }).prefix(3))
+        let requests = binary.filter(\.isVoiceRequest)
+        return Array((requests + binary.filter { !$0.isVoiceRequest }).prefix(3))
     }
 
     var isBinary: Bool { kind != "choice" && kind != "input" }
 
-    var isVoiceAudit: Bool {
+    var isVoiceRequest: Bool {
         kind == "risk_gate" && (payload?.action_class == "voice_project_audit" ||
-                                payload?.action_class == "voice_guard_fixes")
+                                payload?.action_class == "voice_guard_fixes" ||
+                                payload?.action_class == "voice_project_work")
     }
 
     var canApprove: Bool {
@@ -76,9 +77,19 @@ struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
               let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return false }
         if kind == "risk_gate" && payload?.action_class?.isEmpty != false { return false }
-        guard isVoiceAudit else { return true }
-        return tier == 2 && project_id?.isEmpty == false && headline?.isEmpty == false &&
-            payload?.description == detail
+        guard isVoiceRequest else { return true }
+        // A project creation has no project ID yet. Every existing target must
+        // stay bound to the exact identifier that was shown for review.
+        guard tier == 2, let headline, !headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              payload?.description?.utf8.elementsEqual(detail.utf8) == true else { return false }
+        let existing = project_id?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        guard payload?.action_class == "voice_project_work" else { return existing }
+        guard payload?.requested_by == "paired_phone_request" || payload?.requested_by == "paired_phone_voice"
+        else { return false }
+        if project_id == nil {
+            return headline.hasPrefix("Create ") && detail.hasPrefix("Create project “")
+        }
+        return existing && headline.hasPrefix("Update ") && detail.hasPrefix("Update project “")
     }
 
     /// Identifiers alone don't establish that this is still what was shown.
@@ -95,10 +106,332 @@ struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(["answer": choice])
-        if choice == .approveAfterReview && isVoiceAudit {
+        if choice == .approveAfterReview && isVoiceRequest {
             req.setValue(id, forHTTPHeaderField: "X-Permagent-Reviewed-Decision")
         }
         return req
+    }
+}
+
+// Private to a paired phone. Receipts are snapshots, never chat messages.
+// Request completion, goal completion and release evidence are separate.
+struct MobileWorkReceipt: Decodable, Identifiable, Equatable, Sendable {
+    enum Kind: String, Decodable { case audit, project, guardAll = "guard" }
+    enum Status: String, Decodable { case pending, running, completed, failed, stopped }
+
+    struct Traffic: Decodable, Equatable, Sendable {
+        let days: Int
+        let pageviews: Int
+        let unique_visitors: Int
+    }
+
+    /// A fixed, bounded snapshot from the project report. Optional readings
+    /// can never prevent the phone from displaying a decision or a goal.
+    struct Vitals: Decodable, Equatable, Sendable {
+        private struct Metric: Decodable, Equatable, Sendable {
+            let samples: Int
+            let p75: Double?
+        }
+        private enum Keys: String, CodingKey { case truncated, lcp_ms, inp_ms, cls }
+        private let truncated: Bool?
+        private let lcp: Metric?
+        private let inp: Metric?
+        private let cls: Metric?
+
+        init(from decoder: Decoder) throws {
+            let fields = try? decoder.container(keyedBy: Keys.self)
+            truncated = try? fields?.decode(Bool.self, forKey: .truncated)
+            lcp = try? fields?.decode(Metric.self, forKey: .lcp_ms)
+            inp = try? fields?.decode(Metric.self, forKey: .inp_ms)
+            cls = try? fields?.decode(Metric.self, forKey: .cls)
+        }
+
+        struct Row: Identifiable, Equatable, Sendable {
+            let name: String
+            let reading: String
+            var id: String { name }
+        }
+
+        var caption: String {
+            guard let truncated else { return "Field measurements unavailable." }
+            let scope = truncated ? "Latest 50,000 events · " : ""
+            if lcp?.samples == 0 && inp?.samples == 0 && cls?.samples == 0 {
+                return scope + "No visitor measurements in this period."
+            }
+            return scope + "75th percentile with at least 30 samples per metric"
+        }
+
+        var rows: [Row] {
+            guard truncated != nil, lcp?.samples != 0 || inp?.samples != 0 || cls?.samples != 0 else { return [] }
+            return [
+                Row(name: "Loading (LCP)", reading: reading(lcp)),
+                Row(name: "Interaction (INP)", reading: reading(inp)),
+                Row(name: "Layout shift (CLS)", reading: reading(cls, isShift: true)),
+            ]
+        }
+
+        private func reading(_ metric: Metric?, isShift: Bool = false) -> String {
+            guard let metric, (0...50_000).contains(metric.samples) else { return "Unavailable" }
+            guard metric.samples > 0 else { return "No samples" }
+            let count = metric.samples == 1 ? "1 sample" : "\(metric.samples) samples"
+            guard metric.samples >= 30 else { return "Too few · \(count)" }
+            guard let value = metric.p75, value.isFinite, (0...(isShift ? 10.0 : 60_000.0)).contains(value) else {
+                return "Unavailable · \(count)"
+            }
+            let measurement: String
+            if isShift {
+                measurement = value > 0 && value < 0.001 ? "<0.001" : String(format: "%.3f", max(0, value))
+            } else {
+                measurement = value > 0 && value < 1 ? "<1 ms" : "\(Int(value.rounded())) ms"
+            }
+            return "\(measurement) · \(count)"
+        }
+    }
+
+    struct Goal: Decodable, Identifiable, Equatable, Sendable {
+        enum Stage: String, Decodable { case queued, running, review, complete, stopped, blocked, unknown }
+        let id: String
+        let stage: Stage
+        let verified_commit: String?
+        let landed_commit: String?
+        let live_commit: String?
+        let guard_recheck: String?
+
+        struct Evidence: Equatable {
+            let revision: String?
+            let lines: [String]
+            let summary: String?
+        }
+
+        // A short prefix is for display only. Compare full IDs, including the
+        // suffix, before drawing any conclusion from independent records.
+        func evidence(for kind: Kind) -> Evidence {
+            let commits = [verified_commit, landed_commit, live_commit].compactMap { $0 }
+            let revision = commits.first
+            let verified = verified_commit != nil
+            let landed = landed_commit != nil
+            let requiresGuard = kind != .project || guard_recheck != nil
+            if let revision {
+                let bytes = revision.utf8
+                guard (bytes.count == 40 || bytes.count == 64), bytes.contains(where: { $0 != 48 }),
+                      bytes.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) || (65...70).contains($0) }),
+                      commits.allSatisfy({ $0 == revision }),
+                      stage == .complete || (stage == .review && !landed && live_commit == nil),
+                      live_commit == nil || (verified && landed)
+                else {
+                    return Evidence(revision: nil, lines: ["Evidence unavailable. Check the goal on your Mac."],
+                                    summary: "Evidence unavailable")
+                }
+            }
+
+            let rechecked = guard_recheck == "passed" && revision != nil
+            let live = live_commit != nil && (!requiresGuard || rechecked)
+            var lines: [String] = []
+            var labels: [String] = []
+            if verified { labels.append(requiresGuard && !rechecked ? "Tests passed" : "Verified") }
+            if landed { labels.append("Landed") }
+            if live { labels.append("Live") }
+            if !labels.isEmpty { lines.append(labels.joined(separator: " · ")) }
+            if landed && !verified { lines.append("Verification unconfirmed") }
+            if requiresGuard {
+                if rechecked { lines.append("Guard recheck passed") }
+                else if guard_recheck == "pending" { lines.append("Guard recheck pending") }
+                else { lines.append("Guard recheck unconfirmed") }
+            }
+            if landed && !live { lines.append("Deployment unconfirmed") }
+            let summary: String? = live ? "Live and verified" : landed ? "Landed · Deployment unconfirmed" : nil
+            return Evidence(revision: revision, lines: lines, summary: summary)
+        }
+
+        var progress: String {
+            switch stage {
+            case .complete: "Marked complete on the board"
+            case .review: "Goal in review"
+            case .unknown: "Goal status unavailable"
+            default: "Goal \(stage.rawValue)"
+            }
+        }
+    }
+
+    let id: String
+    let kind: Kind
+    let project: String?
+    let status: Status
+    let decision_id: String?
+    let steps: [String]
+    let traffic: Traffic?
+    let vitals: Vitals?
+    let goals: [Goal]
+
+    var title: String {
+        let action = switch kind {
+        case .audit: "Audit"
+        case .project: "Project work"
+        case .guardAll: "Guard"
+        }
+        guard let project, !project.isEmpty else { return action }
+        return "\(project) · \(action)"
+    }
+
+    var stateLabel: String {
+        switch status {
+        case .pending: kind == .guardAll || decision_id == nil ? "Review on your Mac" : "Review in Decisions"
+        case .running: "In progress"
+        case .completed: "Request processed"
+        case .failed: "Request incomplete"
+        case .stopped: "Stopped"
+        }
+    }
+
+    var summary: String {
+        if status == .completed {
+            if let goal = goals.first(where: { $0.stage == .blocked }) { return goal.progress }
+            if goals.count == 1 { return goals[0].evidence(for: kind).summary ?? goals[0].progress }
+            if !goals.isEmpty { return "\(goals.count) goals · See progress" }
+        }
+        if status == .running || status == .completed, let last = steps.last, !last.isEmpty { return last }
+        return stateLabel
+    }
+
+    /// Healthy polls follow the foreground cadence. An older hub that lacks
+    /// the receipt endpoint gets only an occasional capability probe.
+    static func retryDelay(failures: Int, status: Int? = nil) -> Int {
+        if status == 404 || status == 405 || status == 401 || status == 403 { return 60 }
+        return min(60, 4 << min(4, max(0, failures)))
+    }
+
+    static func listRequest(baseURL: URL) -> URLRequest {
+        URLRequest(url: baseURL.appendingPathComponent("/api/voice/requests"),
+                   cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+    }
+}
+
+// Preserve unrelated receipts if an older or malformed response carries the
+// wrong proof type. Missing keys and null mean absent. A supplied value of an
+// unexpected type is invalid and must prevent a partial claim from passing.
+extension MobileWorkReceipt.Goal {
+    private enum Keys: String, CodingKey {
+        case id, stage, verified_commit, landed_commit, live_commit, guard_recheck
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Keys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        stage = try fields.decode(Stage.self, forKey: .stage)
+        func field(_ key: Keys) -> String? {
+            do { return try fields.decodeIfPresent(String.self, forKey: key) }
+            catch { return "" }
+        }
+        verified_commit = field(.verified_commit)
+        landed_commit = field(.landed_commit)
+        live_commit = field(.live_commit)
+        guard_recheck = field(.guard_recheck)
+    }
+}
+
+/// An explicit composer action. Retry an unconfirmed draft with the same ID,
+/// without sending the text into the shared chat, Watch relay or a model.
+struct MobileWorkDraft: Encodable, Sendable {
+    let text: String
+    let client_request_id: String
+    private var viaWatch = false
+
+    // The route hint never becomes a field in the strict submission body.
+    private enum CodingKeys: String, CodingKey {
+        case text, client_request_id
+    }
+
+    private init(watchText: String, id: UUID) {
+        text = watchText
+        client_request_id = id.uuidString.lowercased()
+        viaWatch = true
+    }
+
+    /// Explicit Watch commands are never ordinary model turns. The hub owns
+    /// the work grammar and approval. Keep the same transfer ID on retry.
+    static func watchRequest(_ source: String, id: String) throws -> Self? {
+        let boundary = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",:;.!?"))
+        var phrase = source.trimmingCharacters(in: boundary)
+        func take(_ words: String) -> Bool {
+            guard phrase.prefix(words.count).lowercased() == words else { return false }
+            let tail = phrase.dropFirst(words.count)
+            guard tail.unicodeScalars.first.map(boundary.contains) ?? true else { return false }
+            phrase = tail.trimmingCharacters(in: boundary)
+            return true
+        }
+        if !take("hey henry") { _ = take("henry") }
+        _ = take("please")
+        guard take("send to home") else { return nil }
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !phrase.isEmpty, canSubmit(text), let uuid = UUID(uuidString: id),
+              uuid.uuidString != "00000000-0000-0000-0000-000000000000" else {
+            throw SubmissionError.unsupported
+        }
+        return Self(watchText: text, id: uuid)
+    }
+
+    init(_ text: String, retry: Self? = nil) {
+        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let retry, retry.text.utf8.elementsEqual(self.text.utf8) {
+            client_request_id = retry.client_request_id
+        } else {
+            client_request_id = UUID().uuidString.lowercased()
+        }
+    }
+
+    static func canSubmit(_ source: String) -> Bool {
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !text.isEmpty && text.utf8.count <= 4096 &&
+            text.split(whereSeparator: { $0.isWhitespace }).first?.lowercased() != "/media"
+    }
+
+    func request(baseURL: URL) throws -> URLRequest {
+        guard Self.canSubmit(text) else { throw SubmissionError.unsupported }
+        var request = MobileWorkReceipt.listRequest(baseURL: baseURL)
+        request.httpMethod = "POST"
+        if viaWatch { request.setValue("1", forHTTPHeaderField: "X-Permagent-Watch-Relay") }
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(self)
+        return request
+    }
+
+    enum SubmissionError: String, Error {
+        case unsupported = "Try one project request with its exact name."
+        case duplicate = "A matching request already exists. Check Decisions."
+        case expired = "That review expired before work started. Request a new review."
+        case interrupted = "Check the previous request on your Mac before trying again."
+        case unpaired = "Pair this phone with your Mac to request work."
+        case outdated = "Update the Mac app to review requests from your phone."
+        case unavailable = "No confirmation yet. Check Decisions before retrying."
+        case privateChat = "Use a regular chat to request project work."
+    }
+
+    /// Retain the same request identity after an uncertain delivery, even
+    /// if it was approved on the Mac while the phone was disconnected.
+    /// A fresh review always requires another explicit tap.
+    func retryAfter(_ failure: SubmissionError) -> Self? {
+        switch failure {
+        case .expired, .unsupported: return nil
+        default: return self
+        }
+    }
+
+    static func acceptedID(status: Int, data: Data) throws -> String {
+        struct Accepted: Decodable { let id: String }
+        switch status {
+        case 202:
+            guard let reply = try? JSONDecoder().decode(Accepted.self, from: data),
+                  !reply.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { throw SubmissionError.unavailable }
+            return reply.id
+        case 401, 403: throw SubmissionError.unpaired
+        case 404, 405: throw SubmissionError.outdated
+        case 409: throw SubmissionError.duplicate
+        case 410: throw SubmissionError.expired
+        case 412: throw SubmissionError.interrupted
+        case 422: throw SubmissionError.unsupported
+        default: throw SubmissionError.unavailable
+        }
     }
 }
 
@@ -244,7 +577,7 @@ enum SessionFrame {
     static func chatRequestId(of line: String) -> String? {
         struct Tag: Decodable { let chat_request_id: String? }
         guard line.hasPrefix("data: "),
-              let data = String(line.dropFirst(6)).data(using: .utf8),
+              let data = line.dropFirst(6).data(using: .utf8),
               let tag = try? JSONDecoder().decode(Tag.self, from: data)
         else { return nil }
         return tag.chat_request_id
@@ -253,6 +586,7 @@ enum SessionFrame {
 
 struct ReplyEvent: Decodable {
     let type: String
+    let chat_request_id: String?
     let message: ReplyMessage?
     let error: String?
 }
@@ -272,6 +606,7 @@ struct ReplyStreamParser {
         case error(String)
     }
 
+    private let decoder = JSONDecoder()
     private var segmentBreakPending = false
     /// How many frames of tool activity have been seen. The stream reader
     /// compares this before and after `consume` to emit a `toolActivity`
@@ -280,10 +615,17 @@ struct ReplyStreamParser {
     private(set) var toolActivityCount = 0
 
     mutating func consume(line: String) -> Outcome {
+        consume(line: line, matchingRequestId: nil)
+    }
+
+    mutating func consume(line: String, matchingRequestId: String?) -> Outcome {
         guard line.hasPrefix("data: ") else { return .none }
-        guard let data = String(line.dropFirst(6)).data(using: .utf8),
-              let event = try? JSONDecoder().decode(ReplyEvent.self, from: data)
+        guard let data = line.dropFirst(6).data(using: .utf8),
+              let event = try? decoder.decode(ReplyEvent.self, from: data)
         else { return .none }
+        if let expected = matchingRequestId, event.chat_request_id != expected {
+            return .none
+        }
 
         switch event.type {
         case "Message":
@@ -443,18 +785,46 @@ enum ChatTranscript {
     /// Rows that read the same as what is already on screen keep the identity
     /// they had, so a reload redraws only what changed.
     static func adoptIdentities(_ rows: [ChatBubble], from previous: [ChatBubble]) -> [ChatBubble] {
-        func same(_ a: ChatBubble, _ b: ChatBubble) -> Bool {
-            a.kind == .prose && !a.released && a.role == b.role && a.text == b.text && a.thinking == b.thinking
+        struct Key: Hashable {
+            let role: String
+            let text: String
+            let thinking: String
         }
+        @inline(__always)
+        func eligible(_ b: ChatBubble) -> Bool { b.kind == .prose && !b.released }
+
         var out = rows
-        var used = Set<Int>()
-        for i in out.indices {
-            // The same position first; otherwise any unused row that reads the
-            // same (one mismatch must not make everything after it redraw).
-            if i < previous.count, !used.contains(i), same(previous[i], out[i]) {
-                out[i].id = previous[i].id; used.insert(i)
-            } else if let j = previous.indices.first(where: { !used.contains($0) && same(previous[$0], out[i]) }) {
-                out[i].id = previous[j].id; used.insert(j)
+        var used = [Bool](repeating: false, count: previous.count)
+        // First pass: exact same-position matches keep their slot directly.
+        var matched = [Bool](repeating: false, count: out.count)
+        for i in out.indices where i < previous.count {
+            let prev = previous[i]
+            let curr = out[i]
+            if eligible(prev) && prev.role == curr.role && prev.text == curr.text && prev.thinking == curr.thinking {
+                out[i].id = prev.id
+                used[i] = true
+                matched[i] = true
+            }
+        }
+        // Index remaining eligible previous rows by content for O(N) fallback matching.
+        var buckets: [Key: [Int]] = [:]
+        var cursor: [Key: Int] = [:]
+        for j in previous.indices where !used[j] && eligible(previous[j]) {
+            let p = previous[j]
+            buckets[Key(role: p.role, text: p.text, thinking: p.thinking), default: []].append(j)
+        }
+        for i in out.indices where !matched[i] {
+            let key = Key(role: out[i].role, text: out[i].text, thinking: out[i].thinking)
+            guard let indices = buckets[key] else { continue }
+            var pos = cursor[key] ?? 0
+            while pos < indices.count && used[indices[pos]] { pos += 1 }
+            if pos < indices.count {
+                let j = indices[pos]
+                out[i].id = previous[j].id
+                used[j] = true
+                cursor[key] = pos + 1
+            } else {
+                cursor[key] = pos
             }
         }
         return out
@@ -474,10 +844,10 @@ extension ReplyStreamParser {
     /// for or answers a tool yields its text (if any) and THEN a text-free
     /// `toolActivity` marker, so everything written so far is known to be a
     /// note even when no more text ever follows.
-    mutating func steps(for line: String) -> [ReplyStreamStep] {
+    mutating func steps(for line: String, matchingRequestId: String? = nil) -> [ReplyStreamStep] {
         let before = toolActivityCount
         var out: [ReplyStreamStep] = []
-        switch consume(line: line) {
+        switch consume(line: line, matchingRequestId: matchingRequestId) {
         case .none: break
         case .delta(let d): out.append(.delta(d))
         case .finish: return [.finish]

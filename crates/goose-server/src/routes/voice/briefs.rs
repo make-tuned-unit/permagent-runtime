@@ -1,6 +1,9 @@
-//! Mobile speech can propose a draft on Home. A paired phone can also
-//! request a read-only named audit decision. Work starts only after an
-//! authenticated tap. The transcript stays out of mobile read endpoints.
+//! Mobile speech and explicit typed requests propose work for the owner.
+//! Named requests from a paired iPhone get an exact review in Decisions.
+//! Everything else stays on Home. Speech alone never authorizes work.
+mod evidence;
+mod requests;
+mod vitals;
 use super::guard_brief;
 use crate::{
     middleware::auth::{AuthPrincipal, StreamPrincipal},
@@ -13,13 +16,14 @@ use axum::{
     Json,
 };
 use permagent::{
-    agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert,
+    agents::platform_extensions::orchestrator::dispatch_single_ready_goal,
     app_views, decisions,
     events::voice_origin::{VoiceClient, VoiceOrigin},
     goal_transition::{self, NewRoadmapGoal},
     project_notes, projects,
 };
 use regex::Regex;
+pub(super) use requests::{activity, submit};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -77,23 +81,31 @@ fn valid_project_name(name: &str) -> bool {
         && !name.chars().any(|c| ",:;!?".contains(c))
 }
 
-fn parse(origin: &VoiceOrigin, transcript: &str) -> Option<Result<Plan, &'static str>> {
-    if origin.client == VoiceClient::Desktop || transcript.len() > 4096 {
-        return None;
-    }
+fn introduction(transcript: &str) -> &str {
     let text = clean(transcript);
     let text = prefix(text, "hey henry")
         .or_else(|| prefix(text, "henry"))
         .unwrap_or(text);
-    let text = prefix(text, "please").unwrap_or(text);
-    let sent = prefix(text, "send to home");
+    prefix(text, "please").unwrap_or(text)
+}
+
+fn sent_to_home(transcript: &str) -> Option<&str> {
+    prefix(introduction(transcript), "send to home")
+}
+
+fn parse(origin: &VoiceOrigin, transcript: &str) -> Option<Result<Plan, &'static str>> {
+    if origin.client == VoiceClient::Desktop || transcript.len() > 4096 {
+        return None;
+    }
+    let text = introduction(transcript);
+    let sent = sent_to_home(transcript);
     if origin.voice_only && sent.is_none() {
         return None;
     }
     let body = sent.unwrap_or(text);
     if transcript
         .chars()
-        .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .any(|c| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
     {
         return sent.map(|_| Err(HELP));
     }
@@ -121,7 +133,7 @@ fn parse(origin: &VoiceOrigin, transcript: &str) -> Option<Result<Plan, &'static
     static NAMED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)^audit (?:project )?(.+?) for security",
-            r"(?: (?:via|with|using) (?:the )?guard)? and performance",
+            r"(?: (?:via|with|using) (?:the )?guard)?,? and performance",
             r"(?: in (?:the )?built[- ]in browser)?$"
         ))
         .unwrap()
@@ -212,6 +224,12 @@ enum Status {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct CodeAnchor {
+    canonical_root: std::path::PathBuf,
+    base_revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Guard,
     Create,
@@ -219,6 +237,7 @@ enum Target {
         id: String,
         root: Option<String>,
         site_url: Option<String>,
+        code_anchor: Option<CodeAnchor>,
     },
 }
 
@@ -236,7 +255,30 @@ struct Brief {
     approval_id: Option<String>,
     #[serde(skip)]
     phone: Option<String>,
+    // The location of the tap governs browser focus only. The author of
+    // the request can differ from the person reviewing it on the Mac.
+    #[serde(skip)]
+    approved_on_phone: bool,
+    #[serde(skip)]
+    issued_scope: Option<(Plan, Target)>,
+    // Separate provenance from permission to open a review on a phone.
+    #[serde(skip)]
+    requester: Option<String>,
+    #[serde(skip)]
+    typed: bool,
+    #[serde(skip)]
+    chat: Option<String>,
+    #[serde(skip)]
+    publishing: bool,
     goal_id: Option<String>,
+    note_id: Option<String>,
+    #[serde(skip)]
+    observed_at: Option<i64>,
+    #[serde(skip)]
+    readings: Option<requests::AuditReadings>,
+    fix_decision_id: Option<String>,
+    fix_goal_ids: Vec<String>,
+    goals: Vec<Value>,
     analytics: Option<Value>,
     #[serde(skip)]
     target: Option<Target>,
@@ -260,7 +302,19 @@ impl Brief {
             site_url: None,
             approval_id: None,
             phone: None,
+            approved_on_phone: false,
+            issued_scope: None,
+            requester: None,
+            typed: false,
+            chat: None,
+            publishing: false,
             goal_id: None,
+            note_id: None,
+            observed_at: None,
+            readings: None,
+            fix_decision_id: None,
+            fix_goal_ids: Vec::new(),
+            goals: Vec::new(),
             analytics: None,
             target: None,
             stop: Arc::new(AtomicBool::new(false)),
@@ -276,6 +330,7 @@ impl Brief {
     }
 
     fn finish(&mut self, result: Result<(), String>) {
+        self.observed_at = Some(chrono::Utc::now().timestamp());
         self.status = if self.stop.load(Ordering::Acquire) {
             self.progress(
                 "Stopped further steps. Saved work and submitted goals remain on the board.".into(),
@@ -305,7 +360,8 @@ impl Queue {
     fn propose(&mut self, brief: Brief) -> &'static str {
         self.prune();
         if self.0.iter().any(|b| {
-            b.phone == brief.phone
+            b.requester == brief.requester
+                && b.phone == brief.phone
                 && b.plan == brief.plan
                 && matches!(b.status, Status::Pending | Status::Running)
         }) {
@@ -328,7 +384,8 @@ impl Queue {
             .iter_mut()
             .find(|b| b.id == id)
             .ok_or(StatusCode::NOT_FOUND)?;
-        if b.status != Status::Pending
+        if b.publishing
+            || b.status != Status::Pending
             || b.target.is_none()
             || b.approval_id.as_deref() != approval
             || b.phone.is_some() != approval.is_some()
@@ -336,7 +393,7 @@ impl Queue {
             return Err(StatusCode::CONFLICT);
         }
         b.status = Status::Running;
-        b.progress("Owner approved. Checking the project scope.".into());
+        b.progress(WAITING.into());
         Ok(b.clone())
     }
 
@@ -348,7 +405,10 @@ impl Queue {
             .position(|b| b.id == id)
             .ok_or(StatusCode::NOT_FOUND)?;
         let b = &mut self.0[i];
-        if b.status != expected || (b.status == Status::Pending && b.phone.is_some()) {
+        if b.publishing
+            || b.status != expected
+            || (b.status == Status::Pending && b.phone.is_some())
+        {
             return Err(StatusCode::CONFLICT);
         }
         if b.status == Status::Running {
@@ -431,7 +491,7 @@ pub(super) fn paired_device(
     }
 }
 
-fn still_paired(state: &AppState, id: &str) -> bool {
+pub(super) fn still_paired(state: &AppState, id: &str) -> bool {
     state
         .device_registry
         .get(id)
@@ -459,102 +519,337 @@ fn audit_text(plan: &Plan, url: Option<&str>) -> Result<(String, String), String
     ))
 }
 
+const WORK: &str = "voice_project_work";
+
+fn preview(
+    plan: &Plan,
+    url: Option<&str>,
+    code_anchor: Option<&CodeAnchor>,
+) -> Result<(&'static str, String, String), String> {
+    if plan.kind == Kind::Guard {
+        let (headline, detail) = audit_text(plan, url)?;
+        return Ok((AUDIT, headline, detail));
+    }
+    let project = plan.project.as_deref().ok_or("Missing project.")?;
+    let verb = if plan.create { "Create" } else { "Update" };
+    let mut lines = vec![format!("{verb} project “{project}”.")];
+    if let Some(note) = &plan.note {
+        lines.push(format!("Save note\n{note}"));
+    }
+    if plan.analytics {
+        lines.push("Read the last 30 days of first-party traffic.".into());
+    }
+    if let Some(topic) = &plan.research {
+        lines.push(format!("Research\n{topic}"));
+    }
+    if let Some(goal) = &plan.goal {
+        lines.push(format!("Requested outcome\n{goal}"));
+    }
+    if plan.goal.is_some() || plan.research.is_some() {
+        if let Some(anchor) = code_anchor.filter(|_| plan.goal.is_some()) {
+            let short = anchor
+                .base_revision
+                .get(..8)
+                .unwrap_or(&anchor.base_revision);
+            lines.push(format!(
+                "Save one goal (pinned to local Git revision {short} under an immutable native code contract) and request dispatch under this project’s worker, budget and review rules."
+            ));
+        } else {
+            lines.push("Save one goal (board-only; no native Git code contract) and request dispatch under this project’s worker, budget and review rules.".into());
+        }
+    }
+    lines.push("Review within 15 minutes.".into());
+    let headline = decisions::truncate_for_headline(&format!("{verb} {project}?"));
+    Ok((WORK, headline, lines.join("\n\n")))
+}
+
+fn gate_payload(b: &Brief, class: &str, detail: &str) -> Value {
+    json!({
+        "action_class": class, "description": detail,
+        "requested_by": if b.typed { "paired_phone_request" } else { "paired_phone_voice" }
+    })
+}
+
+fn target_code_anchor(target: Option<&Target>) -> Option<&CodeAnchor> {
+    match target {
+        Some(Target::Existing { code_anchor, .. }) => code_anchor.as_ref(),
+        _ => None,
+    }
+}
+
+// The durable Decisions inbox is also readable by the agent. A project
+// proposal can contain private dictation. Give the inbox a neutral marker,
+// then reconstruct the actual preview only for the owner review surface.
+fn durable_preview(b: &Brief) -> Result<(&'static str, String, String), String> {
+    if b.plan.kind == Kind::Project {
+        return Ok((
+            WORK,
+            "Project request from a phone".into(),
+            "Review the full scope on the originating phone or Mac within 15 minutes.".into(),
+        ));
+    }
+    preview(
+        &b.plan,
+        b.site_url.as_deref(),
+        target_code_anchor(b.target.as_ref()),
+    )
+}
+
+fn render_owner_scope(b: &Brief, d: &mut decisions::Decision) -> Result<(), StatusCode> {
+    let (class, headline, detail) = preview(
+        &b.plan,
+        b.site_url.as_deref(),
+        target_code_anchor(b.target.as_ref()),
+    )
+    .map_err(|_| StatusCode::CONFLICT)?;
+    d.payload = gate_payload(b, class, &detail);
+    d.headline = headline;
+    d.detail = detail;
+    Ok(())
+}
+
+/// A different device cannot answer or even expire someone else's proposal.
+/// A request issued on the hub has no phone principal at all.
+pub(super) fn admit_origin(
+    principal: &AuthPrincipal,
+    origin: Option<&str>,
+    paired: impl FnOnce(&str) -> bool,
+) -> Result<(), StatusCode> {
+    if matches!(principal, AuthPrincipal::Device(caller) if Some(caller.as_str()) != origin) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if origin.is_some_and(|id| !paired(id)) {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(())
+}
+
+#[test]
+fn owner_and_origin_are_the_only_reviewers_while_paired() {
+    let master = AuthPrincipal::Master;
+    let phone = AuthPrincipal::Device("phone".into());
+    let other = AuthPrincipal::Device("different".into());
+    for actor in [&master, &phone] {
+        assert!(admit_origin(actor, Some("phone"), |_| true).is_ok());
+        assert_eq!(
+            admit_origin(actor, Some("phone"), |_| false),
+            Err(StatusCode::CONFLICT)
+        );
+    }
+    assert_eq!(
+        admit_origin(&other, Some("phone"), |_| panic!()),
+        Err(StatusCode::FORBIDDEN)
+    );
+    assert_eq!(
+        admit_origin(&phone, None, |_| panic!()),
+        Err(StatusCode::FORBIDDEN)
+    );
+    assert!(admit_origin(&master, None, |_| panic!()).is_ok());
+}
+
+/// Re-read the unexpired in-memory proposal before displaying or committing
+/// an answer. A daemon restart cannot convert an orphaned row into work.
+pub(crate) async fn owner_preview(
+    state: &Arc<AppState>,
+    principal: &AuthPrincipal,
+    d: &mut decisions::Decision,
+) -> Result<bool, StatusCode> {
+    if d.kind != "risk_gate" || d.status != "open" {
+        return Ok(false);
+    }
+    match d.payload["action_class"].as_str() {
+        Some("voice_guard_fixes") => {
+            return guard_brief::reviewable(state, principal, d).await;
+        }
+        Some(AUDIT | WORK) => {}
+        _ => return Ok(false),
+    }
+    let _gate = AUDIT_GATE.lock().await;
+    let queue = inbox(state);
+    let mut q = locked(&queue);
+    q.prune();
+    let b =
+        q.0.iter()
+            .find(|b| b.approval_id.as_ref() == Some(&d.id))
+            .ok_or(StatusCode::CONFLICT)?;
+    let id = b.phone.as_deref().ok_or(StatusCode::CONFLICT)?;
+    admit_origin(principal, Some(id), |id| still_paired(state, id))?;
+    if !matches_scope(b, d) {
+        return Err(StatusCode::CONFLICT);
+    }
+    render_owner_scope(b, d)?;
+    Ok(true)
+}
+
 async fn request_audit(pool: &SqlitePool, b: &mut Brief) -> Result<(), String> {
     let target = resolve(pool, &b.plan).await?;
-    let Target::Existing { id, site_url, .. } = &target else {
-        return Err("A named existing project is required.".into());
-    };
-    let (headline, detail) = audit_text(&b.plan, site_url.as_deref())?;
-    if decisions::tier_for_action_class(pool, AUDIT).await != 2 {
-        return Err("Owner review is required for this audit.".into());
+    match &target {
+        Target::Existing { id, site_url, .. } if !b.plan.create => {
+            b.project_id = Some(id.clone());
+            b.site_url.clone_from(site_url);
+        }
+        Target::Create if b.plan.create && b.plan.kind == Kind::Project => {}
+        _ => return Err("A named project is required.".into()),
+    }
+    let (class, headline, detail) = durable_preview(b)?;
+    if decisions::tier_for_action_class(pool, class).await != 2 {
+        return Err("Owner review is required for this request.".into());
     }
     let decision = decisions::create_decision(
         pool,
         decisions::NewDecision {
             kind: "risk_gate".into(),
-            project_id: Some(id.clone()),
-            payload: json!({
-                "action_class": AUDIT, "description": detail, "requested_by": "paired_phone_voice"
-            }),
+            project_id: b.project_id.clone(),
+            payload: gate_payload(b, class, &detail),
             headline: Some(headline),
             detail: Some(detail),
             ..Default::default()
         },
     )
     .await
-    .map_err(|_| "Couldn’t request an audit decision.")?;
+    .map_err(|_| "Couldn’t request a decision.")?;
     if decision.kind != "risk_gate" || decision.tier != 2 {
-        let _ = decisions::supersede_decision(pool, &decision.id, "Invalid audit gate.").await;
-        return Err("Couldn’t confirm the audit gate.".into());
+        let _ = decisions::supersede_decision(pool, &decision.id, "Invalid phone gate.").await;
+        return Err("Couldn’t confirm the owner gate.".into());
     }
-    b.project_id = Some(id.clone());
-    b.site_url.clone_from(site_url);
+    b.issued_scope = Some((b.plan.clone(), target.clone()));
     b.target = Some(target);
     b.approval_id = Some(decision.id);
     Ok(())
 }
+
+fn mobile_brief(origin: &VoiceOrigin, transcript: &str, plan: Plan, phone: Option<&str>) -> Brief {
+    let source = if origin.client == VoiceClient::Watch {
+        "watch"
+    } else {
+        "phone"
+    };
+    let mut b = Brief::new(source, transcript, plan);
+    if origin.client == VoiceClient::Ios && !origin.voice_only {
+        b.requester = phone.map(String::from);
+        if b.plan.project.is_some() && sent_to_home(transcript).is_none() {
+            b.phone.clone_from(&b.requester);
+        }
+    }
+    b
+}
+
+const CUT_REQUEST: &str = "That request was cut off. Please repeat it when you're ready.";
+const NO_GATE: &str = "I couldn't request that work. Check the project name and its settings.";
 
 pub(super) async fn stage(
     state: &Arc<AppState>,
     origin: &VoiceOrigin,
     transcript: &str,
     phone: Option<&str>,
+    chat: Option<&str>,
+    complete: bool,
 ) -> Option<&'static str> {
-    let plan = match parse(origin, transcript)? {
+    let proposal = parse(origin, transcript)?;
+    // A cut command belongs neither in the review queue nor in model history.
+    if !complete {
+        return Some(CUT_REQUEST);
+    }
+    let plan = match proposal {
         Ok(plan) => plan,
         Err(hint) => return Some(hint),
     };
-    let source = match origin.client {
-        VoiceClient::Ios => "phone",
-        VoiceClient::Watch => "watch",
-        VoiceClient::Desktop => return None,
-    };
-    let queue = inbox(state);
-    let mut b = Brief::new(source, transcript, plan);
-    if origin.client == VoiceClient::Ios
-        && !origin.voice_only
-        && b.plan.kind == Kind::Guard
-        && b.plan.project.is_some()
-    {
-        b.phone = phone.map(String::from);
+    let mut brief = mobile_brief(origin, transcript, plan, phone);
+    if let Some(id) = chat {
+        if crate::routes::private_media::is_private(state, id)
+            .await
+            .unwrap_or(true)
+        {
+            return Some("Please make this request in an ordinary chat.");
+        }
+        if brief.phone.is_some() {
+            brief.chat = Some(id.to_owned());
+        }
     }
+    let result = prepare(state, brief, None).await;
+    Some(match result {
+        Ok((_, reply)) => reply,
+        Err((_, message)) if !origin.voice_only => message,
+        _ => BUSY,
+    })
+}
+
+type Prepared = Result<(String, &'static str), (StatusCode, &'static str)>;
+
+async fn prepare(state: &Arc<AppState>, mut b: Brief, nonce: Option<String>) -> Prepared {
+    // Serialize nonce lookup, gate publication and binding. The event announcing
+    // a decision can beat the return of create_decision, including over LAN.
+    let _gate = AUDIT_GATE.lock().await;
+    let queue = inbox(state);
+    let pool = if let Some(device) = &b.requester {
+        if !still_paired(state, device) {
+            return Err((StatusCode::FORBIDDEN, BUSY));
+        }
+        let pool = state
+            .session_manager()
+            .pool_clone()
+            .await
+            .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, BUSY))?;
+        if let Some(id) =
+            requests::prior(&pool, &queue, device, nonce.as_deref(), &b.transcript).await?
+        {
+            return Ok((id, SENT));
+        }
+        Some(pool)
+    } else {
+        None
+    };
+    b.publishing = pool.is_some();
     let result = locked(&queue).propose(b.clone());
     if result != SENT {
-        // Do not tell a standalone watch whether its owner has already
-        // proposed the same work on a different device.
-        return Some(if origin.voice_only { BUSY } else { result });
+        return Err((StatusCode::CONFLICT, result));
     }
     let mut reply = SENT;
     let mut expire = None;
-    if b.phone.is_some() {
-        let _gate = AUDIT_GATE.lock().await;
-        let result = match state.session_manager().pool_clone().await {
-            Ok(pool) => {
-                let result = request_audit(&pool, &mut b).await;
-                if let Some(id) = b.approval_id.clone() {
-                    expire = Some((pool, id));
-                }
-                result
-            }
-            Err(_) => Err("Project storage is unavailable.".into()),
-        };
-        if let Err(reason) = result {
-            b.finish(Err(reason));
-            reply = "I couldn't request that audit. Check the project name and its settings.";
-        } else {
-            reply = "Your audit is in Decisions. Approve it there to start.";
+    if let Some(pool) = &pool {
+        if requests::reserve(pool, &b, nonce.as_deref()).await.is_err() {
+            locked(&queue).0.retain(|draft| draft.id != b.id);
+            return Err((StatusCode::SERVICE_UNAVAILABLE, BUSY));
         }
+        if b.phone.is_some() {
+            if let Err(reason) = request_audit(pool, &mut b).await {
+                b.finish(Err(reason));
+                reply = NO_GATE;
+            } else {
+                expire = b.approval_id.clone();
+                reply = if b.plan.kind == Kind::Guard {
+                    "Your audit is in Decisions. Approve it there to start."
+                } else {
+                    "Your project request is in Decisions. Review it there to start."
+                };
+            }
+            if !requests::snapshot(pool, &b).await && b.typed {
+                locked(&queue).0.retain(|draft| draft.id != b.id);
+                if let Some(gate) = &b.approval_id {
+                    let _ = decisions::supersede_decision(pool, gate, "Phone receipt unavailable.")
+                        .await;
+                }
+                return Err((StatusCode::SERVICE_UNAVAILABLE, BUSY));
+            }
+            if b.typed && b.status == Status::Failed {
+                // The phone keeps this editable draft. Don't fill all eight
+                // Home slots with failed attempts that have no approval.
+                locked(&queue).0.retain(|draft| draft.id != b.id);
+                return Err((StatusCode::UNPROCESSABLE_ENTITY, NO_GATE));
+            }
+        }
+        b.publishing = false;
         update(&queue, &b.id, |draft| draft.clone_from(&b));
     }
     // Also erase expired drafts when Home is closed and nobody polls it.
     tokio::spawn(async move {
         tokio::time::sleep(TTL).await;
         locked(&queue).prune();
-        if let Some((pool, id)) = expire {
-            let _ = decisions::supersede_decision(&pool, &id, "Voice audit preview expired.").await;
+        if let (Some(pool), Some(id)) = (pool, expire) {
+            let _ = decisions::supersede_decision(&pool, &id, "Phone preview expired.").await;
         }
     });
-    Some(reply)
+    Ok((b.id, reply))
 }
 
 fn owner(principal: &AuthPrincipal) -> Result<(), StatusCode> {
@@ -563,6 +858,57 @@ fn owner(principal: &AuthPrincipal) -> Result<(), StatusCode> {
     } else {
         Err(StatusCode::FORBIDDEN)
     }
+}
+
+async fn resolve_code_anchor(root: Option<&str>) -> Option<CodeAnchor> {
+    let raw = root?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let canonical_root = std::fs::canonicalize(raw).ok()?;
+    if !canonical_root.is_dir() {
+        return None;
+    }
+    // A subfolder of a larger repository resolves HEAD too. Pin only a root
+    // that is itself the Git worktree root, never an enclosing repository.
+    let mut top = tokio::process::Command::new("git");
+    top.arg("-C")
+        .arg(&canonical_root)
+        .args(["rev-parse", "--show-toplevel"])
+        .kill_on_drop(true);
+    let top_out = tokio::time::timeout(std::time::Duration::from_secs(10), top.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !top_out.status.success() {
+        return None;
+    }
+    let toplevel = std::fs::canonicalize(String::from_utf8(top_out.stdout).ok()?.trim()).ok()?;
+    if toplevel != canonical_root {
+        return None;
+    }
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.arg("-C")
+        .arg(&canonical_root)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let base_revision = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    if !matches!(base_revision.len(), 40 | 64)
+        || !base_revision.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(CodeAnchor {
+        canonical_root,
+        base_revision,
+    })
 }
 
 async fn resolve(pool: &SqlitePool, plan: &Plan) -> Result<Target, String> {
@@ -597,15 +943,240 @@ async fn resolve(pool: &SqlitePool, plan: &Plan) -> Result<Target, String> {
             } else {
                 None
             };
+            // Pin a Git code anchor ONLY for explicit code goals (`plan.goal`),
+            // keeping research-only goals visibly board-only.
+            let code_anchor = if plan.goal.is_some() {
+                resolve_code_anchor(root.as_deref()).await
+            } else {
+                None
+            };
             Ok(Target::Existing {
                 id: id.clone(),
                 root: root.clone(),
                 site_url,
+                code_anchor,
             })
         }
         [_] => Err("This project is paused or archived.".into()),
         _ => Err("More than one project matches. Choose a unique name.".into()),
     }
+}
+
+// Link the decision to the exact originating queue without extending
+// its lifetime or retaining the speech transcript in the approval map.
+pub(super) struct FixTracker {
+    queue: Weak<Mutex<Queue>>,
+    id: String,
+    has_receipt: bool,
+    pub(super) chat: Option<String>,
+    pub(super) device: Option<String>,
+    pub(super) approved_on_phone: bool,
+}
+
+impl FixTracker {
+    fn new(queue: &Inbox, b: &Brief) -> Self {
+        Self {
+            queue: Arc::downgrade(queue),
+            id: b.id.clone(),
+            has_receipt: b.requester.is_some(),
+            chat: b.chat.clone(),
+            device: b.phone.clone(),
+            approved_on_phone: b.approved_on_phone,
+        }
+    }
+
+    pub(super) fn record_load(
+        &self,
+        nav: Option<crate::routes::browser_content::ProjectLoadTiming>,
+    ) {
+        if let Some(q) = self.queue.upgrade() {
+            update(&q, &self.id, |b| {
+                b.readings = Some(requests::AuditReadings {
+                    loaded_ms: nav.and_then(|v| u64::try_from(v.elapsed_ms).ok()),
+                    phases_ms: nav
+                        .and_then(|v| v.phases)
+                        .map(|s| (s.open_to_commit_ms, s.commit_to_finish_ms)),
+                    advisories: None,
+                })
+            });
+        }
+    }
+
+    pub(super) fn record_report(&self, total: usize, eligible: usize) {
+        if let Some(q) = self.queue.upgrade() {
+            update(&q, &self.id, |b| {
+                b.readings.get_or_insert_with(Default::default).advisories =
+                    Some((total, eligible));
+            });
+        }
+    }
+
+    pub(super) async fn bind(
+        &self,
+        pool: &SqlitePool,
+        project: &str,
+        gate: &str,
+    ) -> Result<(), String> {
+        if self.has_receipt {
+            requests::bind_fix(pool, &self.id, project, gate).await?;
+        }
+        if let Some(q) = self.queue.upgrade() {
+            update(&q, &self.id, |b| b.fix_decision_id = Some(gate.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn dispatched(
+        &self,
+        pool: &SqlitePool,
+        gate: &str,
+        created: &[String],
+        started: usize,
+    ) -> Result<String, String> {
+        let line = requests::dispatch_label(started, created.len());
+        if let Some(q) = self.queue.upgrade() {
+            update(&q, &self.id, |b| {
+                if b.fix_goal_ids == created {
+                    b.progress(line.clone());
+                }
+            });
+        }
+        if self.has_receipt {
+            requests::dispatched(pool, &self.id, gate, created, started).await?;
+        }
+        Ok(line)
+    }
+
+    pub(super) async fn issued(
+        &self,
+        pool: &SqlitePool,
+        gate: &str,
+        result: &guard_brief::FixBatch,
+    ) -> Result<(), String> {
+        if let Some(q) = self.queue.upgrade() {
+            update(&q, &self.id, |b| {
+                if b.fix_decision_id.as_deref() == Some(gate) {
+                    b.fix_decision_id = None;
+                    b.fix_goal_ids.clone_from(&result.goals);
+                    b.progress(result.label());
+                }
+            });
+        }
+        if self.has_receipt {
+            requests::fix_issued(pool, &self.id, gate, result).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn project_receipts(pool: Option<&SqlitePool>, b: &mut Brief) {
+    if let Some(gate) = &b.fix_decision_id {
+        let available = match pool {
+            Some(pool) if guard_brief::fix_pending(gate).await => {
+                decisions::get_decision(pool, gate)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|d| {
+                        d.kind == "risk_gate"
+                            && d.tier == 2
+                            && d.status == "open"
+                            && d.project_id == b.project_id
+                            && d.payload["action_class"] == "voice_guard_fixes"
+                    })
+            }
+            _ => false,
+        };
+        if !available {
+            b.fix_decision_id = None;
+        }
+    }
+    if let Some(project) = &b.project_id {
+        let goal_ids: Vec<String> = b
+            .goal_id
+            .iter()
+            .chain(b.fix_goal_ids.iter())
+            .take(requests::MAX_GOALS)
+            .cloned()
+            .collect();
+        if !goal_ids.is_empty() {
+            let guard = b.plan.kind == Kind::Guard;
+            let projected = match pool {
+                Some(pool) => evidence::goals(pool, project, &goal_ids, guard).await,
+                None => Vec::new(),
+            };
+            if projected.is_empty() {
+                for id in goal_ids {
+                    b.goals.push(json!({
+                        "id": id,
+                        "stage": "unknown",
+                        "verified_commit": Value::Null,
+                        "landed_commit": Value::Null,
+                        "live_commit": Value::Null,
+                        "guard_recheck": guard.then_some("pending"),
+                    }));
+                }
+            } else {
+                for goal in projected {
+                    b.goals.push(json!(goal));
+                }
+            }
+        }
+    }
+}
+
+/// Lightweight projection for an owner who has chosen to follow Henry in
+/// this Mac window. No drafts, URLs, commands, approvals or executable paths.
+pub(super) async fn follow(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+) -> Result<impl IntoResponse, StatusCode> {
+    owner(&principal)?;
+    let inbox = inbox(&state);
+    let mut q = locked(&inbox);
+    q.prune();
+    let items =
+        q.0.iter()
+            .filter(|b| !b.publishing)
+            .map(|b| {
+                let waiting =
+                    b.status == Status::Running && b.steps.last().is_some_and(|s| s == WAITING);
+                let has_browser = !waiting && b.plan.kind == Kind::Guard && b.site_url.is_some();
+                let phase = match b.status {
+                    Status::Pending if b.approval_id.is_some() => "Review in Decisions",
+                    Status::Pending => "Review on Home",
+                    Status::Running if waiting => WAITING,
+                    Status::Running if has_browser => "Checking Guard and the built-in browser",
+                    Status::Running if b.plan.kind == Kind::Guard => "Reviewing local reports",
+                    Status::Running if b.goal_id.is_some() => "Requesting dispatch",
+                    Status::Running if b.plan.create && b.project_id.is_none() => {
+                        "Creating the project"
+                    }
+                    Status::Running if b.plan.analytics => "Preparing the traffic report",
+                    Status::Running => "Updating the project",
+                    Status::Stopped => "Request stopped",
+                    Status::Failed => "Request incomplete",
+                    Status::Completed if !b.fix_goal_ids.is_empty() => "Guard goals saved",
+                    Status::Completed if b.goal_id.is_some() => "Goal saved",
+                    Status::Completed if b.plan.kind == Kind::Guard => "Report ready",
+                    Status::Completed if b.note_id.is_some() => "Note saved",
+                    Status::Completed if b.plan.analytics => "Traffic report ready",
+                    Status::Completed => "Project created",
+                };
+                json!({
+                    "id": b.id, "source": b.source, "status": b.status,
+                    "project": b.plan.project, "project_id": b.project_id,
+                    "browser": has_browser, "phase": phase,
+                    "goal_id": b.goal_id.as_ref().or_else(|| b.fix_goal_ids.first()),
+                    "note_id": b.note_id, "created": b.plan.create,
+                    "report": b.plan.analytics || b.plan.kind == Kind::Guard,
+                })
+            })
+            .collect::<Vec<_>>();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"items":items})),
+    ))
 }
 
 pub(super) async fn list(
@@ -618,7 +1189,12 @@ pub(super) async fn list(
         let mut q = locked(&queue);
         q.prune();
         q.0.iter()
-            .filter(|b| b.phone.is_none() && b.target.is_none() && b.status == Status::Pending)
+            .filter(|b| {
+                !b.publishing
+                    && b.phone.is_none()
+                    && b.target.is_none()
+                    && b.status == Status::Pending
+            })
             .map(|b| (b.id.clone(), b.plan.clone()))
             .collect()
     };
@@ -648,14 +1224,26 @@ pub(super) async fn list(
             }
         }
     }
-    let briefs: Vec<_> = {
+    let mut briefs: Vec<_> = {
         let mut q = locked(&queue);
         q.prune();
         q.0.iter()
-            .filter(|b| b.target.is_some() || b.status != Status::Pending)
+            .filter(|b| !b.publishing && (b.target.is_some() || b.status != Status::Pending))
             .cloned()
             .collect()
     };
+    let needs_pool = briefs.iter().any(|b| {
+        b.fix_decision_id.is_some()
+            || (b.project_id.is_some() && (b.goal_id.is_some() || !b.fix_goal_ids.is_empty()))
+    });
+    let pool = if needs_pool {
+        state.session_manager().pool_clone().await.ok()
+    } else {
+        None
+    };
+    for b in &mut briefs {
+        project_receipts(pool.as_ref(), b).await;
+    }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({ "briefs": briefs })),
@@ -707,6 +1295,7 @@ pub(super) async fn approve(
 pub(crate) async fn resolve_audit(
     state: &Arc<AppState>,
     decision: &decisions::Decision,
+    principal: &AuthPrincipal,
 ) -> Result<String, String> {
     let _gate = AUDIT_GATE.lock().await;
     let queue = inbox(state);
@@ -715,72 +1304,135 @@ pub(crate) async fn resolve_audit(
         .pool_clone()
         .await
         .map_err(|_| "Project storage is unavailable.")?;
-    let b = {
+    let mut declined = None;
+    let mut b = {
         let mut q = locked(&queue);
         q.prune();
         let index =
             q.0.iter()
                 .position(|b| b.approval_id.as_deref() == Some(&decision.id))
-                .ok_or("Audit expired. Please request another.")?;
+                .ok_or("Request expired. Please try again.")?;
         let pending = &q.0[index];
         if !matches_approval(pending, decision) {
-            return Err("The audit preview did not match. No work started.".into());
+            return Err("The preview did not match. No work started.".into());
         }
         if decision.answer.as_deref() == Some("reject") {
-            q.0.remove(index);
-            return Ok("Audit dismissed.".into());
-        }
-        if !pending
+            let draft = &mut q.0[index];
+            draft.status = Status::Stopped;
+            draft.progress("Owner declined. No work started.".into());
+            declined = Some(draft.clone());
+            None
+        } else if !pending
             .phone
             .as_deref()
             .is_some_and(|id| still_paired(state, id))
         {
-            q.0[index].finish(Err("Phone pairing revoked. No audit started.".into()));
-            return Err("Phone pairing revoked. No audit started.".into());
+            q.0[index].finish(Err("Phone pairing revoked. No work started.".into()));
+            return Err("Phone pairing revoked. No work started.".into());
+        } else {
+            let id = pending.id.clone();
+            Some(
+                q.claim(&id, Some(&decision.id))
+                    .map_err(|_| "Couldn’t start this request.")?,
+            )
         }
-        let id = pending.id.clone();
-        q.claim(&id, Some(&decision.id))
-            .map_err(|_| "Couldn’t start this audit.")?
+    };
+    if let Some(declined) = declined {
+        requests::snapshot(&pool, &declined).await;
+        return Ok("Request dismissed.".into());
+    }
+    let Some(mut b) = b.take() else {
+        return Err("Couldn’t start this request.".into());
+    };
+    b.approved_on_phone = matches!(principal, AuthPrincipal::Device(_));
+    let action = if b.plan.kind == Kind::Guard {
+        "Audit requested."
+    } else {
+        "Project work requested."
     };
     launch(Arc::clone(state), pool, queue, b);
-    Ok("Audit requested. Follow progress in Home.".into())
+    Ok(format!("{action} Follow progress in Home."))
 }
 
 fn matches_approval(b: &Brief, decision: &decisions::Decision) -> bool {
-    let Ok((headline, detail)) = audit_text(&b.plan, b.site_url.as_deref()) else {
+    matches_scope(b, decision)
+        && decision.status == "answered"
+        && decision.acted_by.as_deref() == Some(decisions::ACTOR_JESSE)
+        && matches!(decision.answer.as_deref(), Some("approve" | "reject"))
+}
+
+fn matches_scope(b: &Brief, decision: &decisions::Decision) -> bool {
+    let Ok((class, headline, detail)) = durable_preview(b) else {
         return false;
     };
+    let scoped = match b.target.as_ref() {
+        Some(Target::Existing { id, site_url, .. }) => {
+            !b.plan.create && b.project_id.as_ref() == Some(id) && &b.site_url == site_url
+        }
+        Some(Target::Create) => {
+            b.plan.create
+                && b.plan.kind == Kind::Project
+                && b.project_id.is_none()
+                && b.site_url.is_none()
+        }
+        _ => false,
+    };
     b.status == Status::Pending
-        && b.plan.kind == Kind::Guard
-        && b.project_id.is_some()
+        && !b.publishing
+        && scoped
+        && b.phone.is_some()
         && b.approval_id.as_deref() == Some(decision.id.as_str())
         && decision.kind == "risk_gate"
         && decision.tier == 2
         && decision.project_id == b.project_id
-        && decision.status == "answered"
-        && decision.acted_by.as_deref() == Some(decisions::ACTOR_JESSE)
-        && matches!(decision.answer.as_deref(), Some("approve" | "reject"))
+        && b.issued_scope
+            .as_ref()
+            .is_some_and(|(plan, target)| plan == &b.plan && Some(target) == b.target.as_ref())
         && decision.headline == headline
         && decision.detail == detail
-        && decision.payload
-            == json!({
-                "action_class": AUDIT, "description": detail, "requested_by": "paired_phone_voice"
-            })
+        && decision.payload == gate_payload(b, class, &detail)
 }
 
-fn launch(state: Arc<AppState>, pool: SqlitePool, queue: Inbox, b: Brief) {
+const WAITING: &str = "Approved. Waiting for a turn on the Mac.";
+
+fn launch(state: Arc<AppState>, pool: SqlitePool, queue: Inbox, mut b: Brief) {
     static RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let id = b.id.clone();
     let worker = Arc::clone(&queue);
+    let storage = pool.clone();
     let task = tokio::spawn(async move {
         let _run = RUN.lock().await;
+        if b.requester
+            .as_ref()
+            .is_some_and(|id| !still_paired(&state, id))
+        {
+            return Err("Phone pairing revoked. No work started.".into());
+        }
+        if b.stop.load(Ordering::Acquire) {
+            return Err("Request stopped.".into());
+        }
+        let started = "Owner approved. Checking the project scope.";
+        b.progress(started.into());
+        update(&worker, &b.id, |v| v.progress(started.into()));
+        if !requests::snapshot(&pool, &b).await && b.typed {
+            return Err("Couldn’t record the request. No work started.".into());
+        }
         execute(&pool, Some(&state), &b, &worker).await
     });
     tokio::spawn(async move {
         let result = task.await.unwrap_or_else(|_| {
             Err("Work was interrupted. Check the project before trying again.".into())
         });
-        update(&queue, &id, |b| b.finish(result));
+        let finished = {
+            let mut q = locked(&queue);
+            q.0.iter_mut().find(|b| b.id == id).map(|b| {
+                b.finish(result);
+                b.clone()
+            })
+        };
+        if let Some(finished) = finished {
+            requests::snapshot(&storage, &finished).await;
+        }
         tokio::time::sleep(TTL).await;
         locked(&queue).prune();
     });
@@ -821,6 +1473,7 @@ async fn report(pool: &SqlitePool, id: &str) -> Result<Value, String> {
     Ok(json!({
         "days": 30,
         "including_bots": false,
+        "vitals": vitals::read(pool, id).await,
         "event_count": s.event_count,
         "pageviews": s.pageviews,
         "unique_visitors": s.unique_visitors,
@@ -856,7 +1509,7 @@ async fn execute(
     let progress = |s: String| update(queue, &b.id, |v| v.progress(s));
     let target = b.target.as_ref().ok_or("Missing project preview.")?;
     check_scope(pool, b, target).await?;
-    let (project_id, root) = match target {
+    let (project_id, root, code_anchor) = match target {
         Target::Guard => return guard_brief::run(pool, &b.stop, progress).await,
         Target::Create => {
             let project = projects::create_project(
@@ -876,14 +1529,20 @@ async fn execute(
             .map_err(|_| "Couldn’t confirm project creation. Check Projects before retrying.")?;
             update(queue, &b.id, |v| v.project_id = Some(project.id.clone()));
             progress("Project created.".into());
-            (project.id, project.root_path)
+            (project.id, project.root_path, None)
         }
-        Target::Existing { id, root, .. } => (id.clone(), root.clone()),
+        Target::Existing {
+            id,
+            root,
+            code_anchor,
+            ..
+        } => (id.clone(), root.clone(), code_anchor.clone()),
     };
     let scope = Target::Existing {
         id: project_id.clone(),
         root,
         site_url: b.site_url.clone(),
+        code_anchor: code_anchor.clone(),
     };
     let mut audit = Ok(());
     if b.plan.kind == Kind::Guard {
@@ -899,6 +1558,7 @@ async fn execute(
             state.ok_or("Browser unavailable.")?,
             pool,
             &project,
+            Some(FixTracker::new(queue, b)),
             &b.stop,
             progress,
         )
@@ -909,7 +1569,7 @@ async fn execute(
     }
     if let Some(note) = &b.plan.note {
         check_scope(pool, b, &scope).await?;
-        project_notes::create_note_indexed(
+        let saved = project_notes::create_note_indexed(
             pool,
             state.and_then(|s| s.brain.as_ref()),
             &project_id,
@@ -918,6 +1578,7 @@ async fn execute(
         )
         .await
         .map_err(|_| "Couldn’t confirm the note was saved. Check Notes before retrying.")?;
+        update(queue, &b.id, |v| v.note_id = Some(saved.id));
         progress("Project note saved.".into());
     }
     if b.plan.analytics {
@@ -936,22 +1597,61 @@ async fn execute(
     audit?;
     if let Some(input) = goal_input(&b.plan) {
         check_scope(pool, b, &scope).await?;
-        // The persisted card and dispatch both use the ordinary roadmap
-        // path. Only a master approval tap reaches this human attribution.
-        let card = goal_transition::insert_roadmap_goal(
-            pool,
-            &project_id,
-            input,
-            permagent::decisions::ACTOR_JESSE,
-        )
-        .await
-        .map_err(|_| "Couldn’t confirm the goal was saved. Check the board before retrying.")?;
+        // Code goals on a Git-backed project freeze an immutable native
+        // project-code contract at creation; research-only or repo-less goals
+        // remain visibly board-only.
+        let card = if let Some(anchor) = code_anchor.as_ref().filter(|_| b.plan.goal.is_some()) {
+            let channel = if b.approval_id.is_some() {
+                "voice_project_work"
+            } else {
+                "home_master"
+            };
+            goal_transition::insert_owner_project_code_goal(
+                pool,
+                &project_id,
+                input,
+                permagent::decisions::ACTOR_JESSE,
+                goal_transition::OwnerProjectCodeContract {
+                    validated_root: &anchor.canonical_root,
+                    base_revision: &anchor.base_revision,
+                    approval_channel: channel,
+                    approval_decision_id: b.approval_id.as_deref(),
+                },
+            )
+            .await
+            .map_err(|_| {
+                "Couldn’t confirm the code goal contract. Check the board before retrying."
+            })?
+        } else {
+            goal_transition::insert_roadmap_goal(
+                pool,
+                &project_id,
+                input,
+                permagent::decisions::ACTOR_JESSE,
+            )
+            .await
+            .map_err(|_| "Couldn’t confirm the goal was saved. Check the board before retrying.")?
+        };
         update(queue, &b.id, |v| v.goal_id = Some(card.id.clone()));
-        progress("Goal saved. Checking dispatch policy.".into());
+        if b.requester.is_some() {
+            let latest = locked(queue).0.iter().find(|v| v.id == b.id).cloned();
+            if let Some(v) = latest {
+                requests::snapshot(pool, &v).await;
+            }
+        }
+        let saved_msg = if code_anchor.is_some() && b.plan.goal.is_some() {
+            requests::CODE_GOAL_SAVED
+        } else {
+            requests::BOARD_GOAL_SAVED
+        };
+        progress(saved_msg.into());
         check_scope(pool, b, &scope).await?;
-        // This call returns a project-wide count, not proof our goal ran.
-        dispatch_after_roadmap_insert(pool, &project_id, &card).await;
-        progress("Dispatch requested. Track verification and landing on the goal.".into());
+        let line = if dispatch_single_ready_goal(pool, &project_id, &card).await {
+            "Worker dispatch accepted. Track verification on the goal."
+        } else {
+            "Goal saved. Check the board for dispatch status."
+        };
+        progress(line.into());
     }
     Ok(())
 }
@@ -959,6 +1659,36 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_code_anchor_pins_only_a_repository_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let sub = repo.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(sub.join("a.txt"), "a").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let anchor = resolve_code_anchor(repo.to_str()).await.unwrap();
+        assert_eq!(anchor.canonical_root, std::fs::canonicalize(&repo).unwrap());
+        assert!(resolve_code_anchor(sub.to_str()).await.is_none());
+        assert!(resolve_code_anchor(sub.join("a.txt").to_str())
+            .await
+            .is_none());
+        assert!(resolve_code_anchor(None).await.is_none());
+    }
 
     fn phone(text: &str) -> Plan {
         parse(&VoiceOrigin::resolve(Some("ios_voice"), None), text)
@@ -1050,6 +1780,7 @@ mod tests {
         assert!(q.claim(&id, None).is_err());
         q.0[0].target = Some(Target::Guard);
         let work = q.claim(&id, None).unwrap();
+        assert_eq!(work.steps.last().map(String::as_str), Some(WAITING));
         assert!(q.claim(&id, None).is_err());
         assert_eq!(q.dismiss(&id, Status::Pending), Err(StatusCode::CONFLICT));
         assert!(!work.stop.load(Ordering::Acquire));
@@ -1194,6 +1925,373 @@ mod tests {
     }
 
     #[test]
+    fn review_intent_comes_from_the_authenticated_surface() {
+        let origin = VoiceOrigin::resolve(Some("ios_voice"), None);
+        for text in [
+            "Audit project Aurora for security via The Guard, and performance in the built-in browser",
+            "Set up a project named Aurora",
+            "Project Aurora, add a note ask Alice",
+            "Project Aurora, research retention and dispatch a goal improve onboarding",
+            "Give me a full analytics report for project Aurora",
+        ] {
+            let plan = parse(&origin, text).unwrap().unwrap();
+            let gated = mobile_brief(&origin,text,plan.clone(),Some("device"));
+            assert_eq!(gated.phone.as_deref(), Some("device"));
+            let home = mobile_brief(&origin, &format!("Henry, please send to Home, {text}"),plan,Some("device"));
+            assert_eq!(home.requester.as_deref(), Some("device"));
+            assert!(home.phone.is_none());
+        }
+        let all = "Check for security flaws in all my projects";
+        assert!(mobile_brief(&origin, all, phone(all), Some("device"))
+            .phone
+            .is_none());
+        let invalid = "Project Aurora, add a note X\u{2028}dispatch a goal Y";
+        assert!(parse(&origin, invalid).and_then(Result::ok).is_none());
+    }
+
+    #[tokio::test]
+    async fn project_gate_fixes_exact_content_actor_and_scope() {
+        let pool = test_pool().await;
+        let origin = VoiceOrigin::resolve(Some("ios_voice"), None);
+        let name = "Create project Aurora, add a note Blue sky, research demand, dispatch a goal improve retention";
+        let mut b = mobile_brief(&origin, name, phone(name), Some("device"));
+        request_audit(&pool, &mut b).await.unwrap();
+        let gate = b.approval_id.as_deref().unwrap();
+        let (decision, _) = decisions::answer_decision_with_principal(
+            &pool,
+            gate,
+            &decisions::DecisionAnswer {
+                answer: "approve".into(),
+                ..Default::default()
+            },
+            decisions::ACTOR_JESSE,
+            "device",
+        )
+        .await
+        .unwrap();
+        assert_eq!(decision.payload["action_class"], WORK);
+        assert!(decision.project_id.is_none());
+        assert!(!decision.detail.contains("Blue sky"));
+        let mut displayed = decision.clone();
+        render_owner_scope(&b, &mut displayed).unwrap();
+        for part in [
+            "Create project “Aurora”",
+            "Blue sky",
+            "demand",
+            "improve retention",
+            "one goal",
+        ] {
+            assert!(displayed.detail.contains(part), "{part}");
+        }
+        assert!(matches_approval(&b, &decision));
+        let mut forgery = decision.clone();
+        forgery.project_id = Some("other".into());
+        assert!(!matches_approval(&b, &forgery));
+        let mut forgery = decision.clone();
+        forgery.acted_by = None;
+        assert!(!matches_approval(&b, &forgery));
+        let mut forgery = decision.clone();
+        forgery.tier = 1;
+        assert!(!matches_approval(&b, &forgery));
+        let mut forgery = decision.clone();
+        forgery.payload["action_class"] = json!(AUDIT);
+        assert!(!matches_approval(&b, &forgery));
+        b.plan.goal = Some("do something else".into());
+        assert!(!matches_approval(&b, &decision));
+    }
+
+    #[tokio::test]
+    async fn lost_phone_response_after_a_committed_tap_cannot_request_a_fresh_nonce() {
+        let pool = test_pool().await;
+        let origin = VoiceOrigin::resolve(Some("ios_voice"), None);
+        let text = "Create project Aurora, add a note Plan";
+        let mut b = mobile_brief(&origin, text, phone(text), Some("device"));
+        b.typed = true;
+        let queue = Arc::new(Mutex::new(Queue::default()));
+        let nonce = Some("reviewed");
+        assert!(requests::prior(&pool, &queue, "device", nonce, text)
+            .await
+            .unwrap()
+            .is_none());
+        requests::reserve(&pool, &b, nonce).await.unwrap();
+        request_audit(&pool, &mut b).await.unwrap();
+        assert!(requests::snapshot(&pool, &b).await);
+        decisions::answer_decision_with_principal(
+            &pool,
+            b.approval_id.as_deref().unwrap(),
+            &decisions::DecisionAnswer {
+                answer: "approve".into(),
+                ..Default::default()
+            },
+            decisions::ACTOR_JESSE,
+            "device",
+        )
+        .await
+        .unwrap();
+        // The answer committed, but the daemon stopped before taking the
+        // request from the queue. The answer is never itself a retry token.
+        assert_eq!(
+            requests::prior(&pool, &queue, "device", nonce, text)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::PRECONDITION_FAILED,
+        );
+    }
+
+    async fn request(
+        app: &axum::Router,
+        token: &str,
+        payload: Option<&Value>,
+        expected: StatusCode,
+    ) -> Value {
+        use axum::{
+            body::{to_bytes, Body},
+            http::Request,
+        };
+        use tower::ServiceExt;
+        let req = Request::builder()
+            .method(if payload.is_some() { "POST" } else { "GET" })
+            .uri("/api/voice/requests")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(payload.map_or_else(Body::empty, |p| Body::from(p.to_string())))
+            .unwrap();
+        let reply = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(reply.status(), expected);
+        if !expected.is_success() {
+            return Value::Null;
+        }
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+        serde_json::from_slice(&to_bytes(reply.into_body(), 1_000_000).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn typed_phone_retries_are_private_and_the_preview_is_consumed_once() {
+        use StatusCode as S;
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let registry = &state.device_registry;
+        let (token, paired) = registry.pair("Typed voice fixture").unwrap();
+        let (other, other_device) = registry.pair("Second device fixture").unwrap();
+        let owner = state.daemon_token.as_deref().unwrap();
+        let app = crate::routes::configure(Arc::clone(&state));
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let name = format!("TypedFixture{}", uuid::Uuid::new_v4().simple());
+        let mut body = json!({
+            "client_request_id":uuid::Uuid::new_v4().to_string(),
+            "text":format!("Set up project {name}, add a note Very private contents, give me a full analytics report"),
+        });
+        request(&app, owner, None, S::FORBIDDEN).await;
+        request(&app, owner, Some(&body), S::FORBIDDEN).await;
+        let mut invalid = body.clone();
+        invalid["text"] = json!("hello");
+        request(&app, &token, Some(&invalid), S::UNPROCESSABLE_ENTITY).await;
+        invalid["client_request_id"] = json!("not-a-uuid");
+        invalid["text"] = body["text"].clone();
+        request(&app, &token, Some(&invalid), S::UNPROCESSABLE_ENTITY).await;
+
+        let voice = VoiceOrigin::resolve(Some("ios_voice"), None);
+        for text in [
+            "Send to Home, create project Interrupted",
+            "Audit Aurora for security and performance",
+        ] {
+            assert_eq!(
+                stage(&state, &voice, text, Some(&paired.id), None, false).await,
+                Some(CUT_REQUEST)
+            );
+        }
+        assert!(stage(
+            &state,
+            &voice,
+            "How is your day?",
+            Some(&paired.id),
+            None,
+            false
+        )
+        .await
+        .is_none());
+        let (a, b) = tokio::join!(
+            request(&app, &token, Some(&body), S::ACCEPTED),
+            request(&app, &token, Some(&body), S::ACCEPTED),
+        );
+        assert_eq!(a, b);
+        let mut changed = body.clone();
+        changed["text"] = json!("Create project Unexpected");
+        request(&app, &token, Some(&changed), S::CONFLICT).await;
+        let original = body.clone();
+        body["client_request_id"] = json!(uuid::Uuid::new_v4().to_string());
+        request(&app, &token, Some(&body), S::CONFLICT).await;
+        assert!(request(&app, &other, None, S::OK).await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        let pending = request(&app, &token, None, S::OK).await;
+        assert_eq!(pending["items"].as_array().unwrap().len(), 1);
+        let item = &pending["items"][0];
+        assert_eq!(item["id"], a["id"]);
+        assert_eq!(item["status"], "pending");
+        assert_eq!(item["kind"], "project");
+        call(&app, &token, "/api/voice/follow", S::FORBIDDEN).await;
+        let following = call(&app, owner, "/api/voice/follow", S::OK).await;
+        assert_eq!(following["items"][0]["id"], a["id"]);
+        assert!(following["items"][0].get("transcript").is_none());
+        assert!(!following.to_string().contains("Very private"));
+        assert!(!item.to_string().contains("Very private"));
+        assert!(!item.to_string().contains(&paired.id));
+        assert!(item.get("transcript").is_none());
+        let decision = item["decision_id"].as_str().unwrap();
+        let route = format!("/api/decisions/{decision}/answer");
+        let d = decisions::get_decision(&pool, decision)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!d.detail.contains("Very private contents"));
+        assert!(!d.payload.to_string().contains("Very private contents"));
+        let open = "/api/decisions?all=true";
+        for caller in [owner, token.as_str()] {
+            let visible = call(&app, caller, open, S::OK).await;
+            let row = visible["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == decision)
+                .unwrap();
+            assert!(row["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Very private contents"));
+            assert_eq!(row["detail"], row["payload"]["description"]);
+            call(&app, caller, &route, S::PRECONDITION_REQUIRED).await;
+        }
+        let hidden = call(&app, &other, open, S::OK).await;
+        assert!(!hidden.to_string().contains("Very private contents"));
+        assert!(!hidden.to_string().contains(decision));
+        reviewed_call(&app, &other, &route, S::FORBIDDEN, Some(decision)).await;
+        assert_eq!(d.payload["requested_by"], "paired_phone_request");
+        assert!(d.project_id.is_none());
+        call(&app, &token, &route, S::PRECONDITION_REQUIRED).await;
+        let created: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE name=?")
+            .bind(&name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(created, 0);
+        let receipt = reviewed_call(&app, &token, &route, S::OK, Some(decision)).await;
+        assert!(receipt["effect"]
+            .as_str()
+            .is_some_and(|message| message.contains("Project work requested")));
+        call(&app, &token, &route, S::CONFLICT).await;
+
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let state: String =
+                    sqlx::query_scalar("SELECT status FROM voice_request_receipts WHERE id=?")
+                        .bind(a["id"].as_str().unwrap())
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                match state.as_str() {
+                    "completed" => break,
+                    "pending" | "running" => tokio::time::sleep(Duration::from_millis(15)).await,
+                    _ => panic!("unexpected request status {state}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        // Simulate dropping the in-memory draft. Only a device-private
+        // progress record survives. Retrying will not reissue the decision.
+        locked(&inbox(&state)).0.clear();
+        let after = request(&app, &token, None, S::OK).await;
+        let item = &after["items"][0];
+        assert_eq!(item["status"], "completed");
+        assert_eq!(item["project"], name);
+        assert_eq!(item["traffic"]["days"], 30);
+        assert!(item["traffic"].get("top_paths").is_none());
+        assert!(item["decision_id"].is_null());
+        assert!(!item.to_string().contains("Very private"));
+        assert_eq!(request(&app, &token, Some(&original), S::ACCEPTED).await, a);
+        let id: String = sqlx::query_scalar("SELECT id FROM projects WHERE name=?")
+            .bind(&name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let notes = project_notes::list_notes(&pool, &id).await.unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].body, "Very private contents");
+        assert!(item["steps"].to_string().contains("Project note saved."));
+        assert!(item["steps"].to_string().contains("30-day traffic through"));
+        // Drop a second, still-pending draft as on a hub restart. Neither
+        // the old approval nor retrying the same POST can resurrect it.
+        let follow_up = json!({
+            "client_request_id":uuid::Uuid::new_v4().to_string(),
+            "text":format!("Project {name}, add a note Never saved after restart"),
+        });
+        let staged = request(&app, &token, Some(&follow_up), S::ACCEPTED).await;
+        let latest = request(&app, &token, None, S::OK).await;
+        let entry = &latest["items"][0];
+        assert_eq!(entry["id"], staged["id"]);
+        assert_eq!(entry["status"], "pending");
+        let expired = entry["decision_id"].as_str().unwrap();
+        locked(&inbox(&state)).0.clear();
+        // A lost response followed by a restart must leave the note on
+        // the phone, even before a Mac inbox refresh closes the stale row.
+        request(&app, &token, Some(&follow_up), S::GONE).await;
+        let expired_route = format!("/api/decisions/{expired}/answer");
+        reviewed_call(&app, &token, &expired_route, S::CONFLICT, Some(expired)).await;
+        let expired_gate = decisions::get_decision(&pool, expired)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(expired_gate.status, "open");
+        assert!(expired_gate.answer.is_none());
+        request(&app, &token, Some(&follow_up), S::GONE).await;
+        let after = request(&app, &token, None, S::OK).await;
+        assert_eq!(after["items"][0]["status"], "stopped");
+        assert!(after["items"][0]["decision_id"].is_null());
+        assert_eq!(
+            project_notes::list_notes(&pool, &id).await.unwrap().len(),
+            1
+        );
+        assert!(!call(&app, owner, open, S::OK)
+            .await
+            .to_string()
+            .contains(expired));
+        let no_project = json!({
+            "client_request_id":uuid::Uuid::new_v4().to_string(),
+            "text":format!("Audit Missing{name} for security and performance"),
+        });
+        for _ in 0..2 {
+            request(&app, &token, Some(&no_project), S::UNPROCESSABLE_ENTITY).await;
+        }
+        // After fixing the project, the next explicit review uses a new
+        // nonce with exactly the same text. Replaying the old one still fails.
+        projects::create_project(
+            &pool,
+            projects::CreateProject {
+                name: format!("Missing{name}"),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        request(&app, &token, Some(&no_project), S::UNPROCESSABLE_ENTITY).await;
+        let mut retry = no_project.clone();
+        retry["client_request_id"] = json!(uuid::Uuid::new_v4().to_string());
+        let retry_id = request(&app, &token, Some(&retry), S::ACCEPTED).await;
+        let resumed = request(&app, &token, None, S::OK).await;
+        assert_eq!(resumed["items"][0]["id"], retry_id["id"]);
+        assert_eq!(resumed["items"][0]["status"], "pending");
+        assert!(resumed["items"][0]["decision_id"].is_string());
+        registry.revoke(&paired.id).unwrap();
+        request(&app, &token, None, S::UNAUTHORIZED).await;
+        registry.revoke(&other_device.id).unwrap();
+    }
+
+    #[test]
     fn cut_cancelled_and_interrupted_speech_cannot_stage_work() {
         use super::super::VoiceTurnEndReason::*;
         let cancelled = AtomicBool::new(false);
@@ -1233,11 +2331,16 @@ mod tests {
         };
         use tower::ServiceExt;
         let request = Request::builder()
-            .method(if uri == "/api/voice/briefs" {
-                "GET"
-            } else {
-                "POST"
-            })
+            .method(
+                if matches!(
+                    uri,
+                    "/api/voice/briefs" | "/api/voice/follow" | "/api/decisions?all=true"
+                ) {
+                    "GET"
+                } else {
+                    "POST"
+                },
+            )
             .uri(uri)
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json");
@@ -1258,7 +2361,7 @@ mod tests {
         if expected != StatusCode::OK {
             return Value::Null;
         }
-        if uri == "/api/voice/briefs" {
+        if matches!(uri, "/api/voice/briefs" | "/api/voice/follow") {
             assert_eq!(response.headers()["cache-control"], "no-store");
         }
         let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
@@ -1306,7 +2409,9 @@ mod tests {
                 &state,
                 &watch.origin,
                 "Henry, send to Home, set up project VoiceFixture",
-                None
+                None,
+                None,
+                true
             )
             .await,
             Some(SENT)
@@ -1361,6 +2466,8 @@ mod tests {
             &origin,
             "Audit project VoiceFixture for security and performance",
             Some(&paired.id),
+            None,
+            true,
         )
         .await;
         let preview = call(&app, owner, path, S::OK).await;
@@ -1408,5 +2515,90 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn project_code_goal_binds_immutable_native_contract_while_research_stays_board_only() {
+        let pool = test_pool().await;
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("aurora");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("README.md"), "# aurora\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        let root = std::fs::canonicalize(&repo).unwrap();
+        let head = git(&["rev-parse", "HEAD"]);
+
+        let p = projects::create_project(
+            &pool,
+            projects::CreateProject {
+                name: "Aurora".into(),
+                root_path: Some(root.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. Code goal gets an immutable native `owner_approved_project_code` binding.
+        let code_plan = phone("project Aurora, dispatch a goal speed up checkout");
+        let code_target = resolve(&pool, &code_plan).await.unwrap();
+        let (_, _, code_preview) =
+            preview(&code_plan, None, target_code_anchor(Some(&code_target))).unwrap();
+        assert!(code_preview.contains(head.get(..8).unwrap()));
+        let queue = Inbox::default();
+        let mut code_brief = Brief::new("phone", "code", code_plan);
+        code_brief.project_id = Some(p.id.clone());
+        code_brief.target = Some(code_target);
+        locked(&queue).propose(code_brief.clone());
+        let claimed = locked(&queue).claim(&code_brief.id, None).unwrap();
+        execute(&pool, None, &claimed, &queue).await.unwrap();
+        let code_goal_id = locked(&queue).0[0].goal_id.clone().unwrap();
+        assert_eq!(
+            permagent::goal_attempts::owner_project_code_task(&pool, &code_goal_id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(code_goal_id.as_str())
+        );
+
+        // 2. Research-only goal on the exact same Git project stays board-only (no native binding).
+        let research_plan = phone("project Aurora, research competitor pricing");
+        let research_target = resolve(&pool, &research_plan).await.unwrap();
+        assert!(target_code_anchor(Some(&research_target)).is_none());
+        let (_, _, research_preview) = preview(
+            &research_plan,
+            None,
+            target_code_anchor(Some(&research_target)),
+        )
+        .unwrap();
+        assert!(research_preview.contains("board-only"));
+        let queue2 = Inbox::default();
+        let mut research_brief = Brief::new("phone", "research", research_plan);
+        research_brief.project_id = Some(p.id.clone());
+        research_brief.target = Some(research_target);
+        locked(&queue2).propose(research_brief.clone());
+        let claimed2 = locked(&queue2).claim(&research_brief.id, None).unwrap();
+        execute(&pool, None, &claimed2, &queue2).await.unwrap();
+        let research_goal_id = locked(&queue2).0[0].goal_id.clone().unwrap();
+        assert!(
+            permagent::goal_attempts::owner_project_code_task(&pool, &research_goal_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

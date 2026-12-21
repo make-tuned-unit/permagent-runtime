@@ -25,6 +25,7 @@
 import { getApiBaseUrl, loadDaemonToken } from '../../../lib/api';
 import type {
   AnswerBody,
+  AnswerOptions,
   AnswerOutcome,
   AttentionGoal,
   Decision,
@@ -36,6 +37,7 @@ import type {
   HistoryItem,
   InboxSummary,
 } from './types';
+import { MobileReview } from './mobileReview';
 import { DecisionConflictError, conflictReasonFrom, plainReason } from './types';
 import type { OwnerReviewView } from './types';
 
@@ -86,7 +88,9 @@ type Handled = 202 | 404 | 422;
  * comes back as `{ status, body }` for the caller to read; any other non-2xx
  * throws. The body is parsed as JSON when it is JSON, else left as text.
  */
-async function decisionsRequest<T>(endpoint: string, options?: RequestInit, handled: readonly Handled[] = []): Promise<{ status: number; body: T }> {
+async function decisionsRequest<T>(
+  endpoint: string, options?: RequestInit, handled: readonly Handled[] = [], review?: MobileReview,
+): Promise<{ status: number; body: T }> {
   const token = options?.keepalive && lastToken ? lastToken : await loadDaemonToken();
   lastToken = token;
   const headers: Record<string, string> = {
@@ -94,7 +98,24 @@ async function decisionsRequest<T>(endpoint: string, options?: RequestInit, hand
     ...((options?.headers as Record<string, string>) ?? {}),
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
-  const response = await fetch(`${getApiBaseUrl()}${endpoint}`, { ...options, headers });
+  const base = getApiBaseUrl();
+  if (review) {
+    // Bind the reviewed scope and POST to the same daemon and credential.
+    // No marker on the GET, redirects, later holds or rejected previews.
+    if (!token) throw new Error('Reconnect to review this request.');
+    const fresh = await fetch(`${base}/api/decisions?all=1`, {
+      headers: { ...headers }, cache: 'no-store', redirect: 'error',
+    });
+    if (fresh.status !== 200) throw new Error('Could not refresh the request.');
+    const inbox: WireInboxResponse = await fresh.json();
+    if (getApiBaseUrl() !== base || !review.consume(inbox?.items)) {
+      throw new DecisionConflictError('This preview changed or closed. Review the latest request before approving.');
+    }
+    headers['X-Permagent-Reviewed-Decision'] = review.id;
+  }
+  const response = await fetch(`${base}${endpoint}`, {
+    ...options, headers, ...(review ? { redirect: 'error' } : {}),
+  });
   // The body is the daemon's reason (text/plain, routes/decisions.rs): carry
   // it, bounded and as plain text, so the card can say why in place.
   if (response.status === 409) {
@@ -183,10 +204,32 @@ export function normalizeReview(raw: OwnerReviewView): OwnerReviewView {
   };
 }
 
+interface WireCardMetadataResponse {
+  metadataJson?: Record<string, unknown> | null;
+}
+
+// Coalesce concurrent card metadata fetches (e.g. evidence + dispatchEvidence
+// mounting together for the same goal) without caching stale responses.
+const inflightCardMeta = new Map<string, Promise<WireCardMetadataResponse>>();
+
+function fetchCardMetadata(projectId: string, goalId: string): Promise<WireCardMetadataResponse> {
+  const key = `${projectId}\0${goalId}`;
+  const existing = inflightCardMeta.get(key);
+  if (existing) return existing;
+  const req = decisionsFetch<WireCardMetadataResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(goalId)}`,
+  ).finally(() => {
+    inflightCardMeta.delete(key);
+  });
+  inflightCardMeta.set(key, req);
+  return req;
+}
+
 export const realDecisionsClient: DecisionsClient = {
   async list(opts?: { all?: boolean }): Promise<DecisionsResponse> {
     const { items, summary, attentionGoals, ownerReviews } = await decisionsFetch<WireInboxResponse>(
       `/api/decisions${opts?.all ? '?all=1' : ''}`,
+      { cache: 'no-store', redirect: 'error' },
     );
     return {
       decisions: items,
@@ -204,7 +247,12 @@ export const realDecisionsClient: DecisionsClient = {
     };
   },
 
-  async answer(id: string, body: AnswerBody, opts?: { keepalive?: boolean }): Promise<AnswerOutcome> {
+  async answer(id: string, body: AnswerBody, opts?: AnswerOptions): Promise<AnswerOutcome> {
+    const review = opts?.reviewed;
+    if (review && (!(review instanceof MobileReview) || review.id !== id || opts?.keepalive
+      || body.answer !== 'approve' || Object.keys(body).length !== 1)) {
+      throw new DecisionConflictError('Open the request to approve it.');
+    }
     // Wire body is camelCase (AnswerRequest rename_all, routes/decisions.rs:53-60).
     const wireBody: Record<string, unknown> = { answer: body.answer };
     if (body.note !== undefined) wireBody.note = body.note;
@@ -213,7 +261,7 @@ export const realDecisionsClient: DecisionsClient = {
     const { status, body: res } = await decisionsRequest<WireAnswerResponse & WireRefusedResponse>(
       `/api/decisions/${encodeURIComponent(id)}/answer`,
       { method: 'POST', body: JSON.stringify(wireBody), ...(opts?.keepalive ? { keepalive: true } : {}) },
-      [202, 422],
+      [202, 422], review,
     );
     // The status alone decides what happened.
     if (status === 422) return { kind: 'refused', decision: asDecision(res?.decision), reason: refusalReason(res) };
@@ -229,6 +277,9 @@ export const realDecisionsClient: DecisionsClient = {
       };
     }
     if (status !== 200) throw new Error(`Unexpected response (HTTP ${status}) to the answer`);
+    if (review && (res?.decision?.id !== id || res.decision.status !== 'answered' || res.decision.answer !== 'approve')) {
+      throw new Error('Could not confirm the recorded approval.');
+    }
     return { kind: 'answered', decision: res.decision, effect: res.effect, effect_error: res.effectError };
   },
 
@@ -244,9 +295,7 @@ export const realDecisionsClient: DecisionsClient = {
 
   async evidence(projectId: string, goalId: string): Promise<EvidenceDigestData | null> {
     try {
-      const card = await decisionsFetch<{ metadataJson?: Record<string, unknown> | null }>(
-        `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(goalId)}`,
-      );
+      const card = await fetchCardMetadata(projectId, goalId);
       // #466 single-source: the verifier appends its verdict onto
       // dispatch_evidence. The legacy top-level `verification` key is read as
       // a fallback so goals verified before the consolidation still render.
@@ -269,9 +318,7 @@ export const realDecisionsClient: DecisionsClient = {
 
   async dispatchEvidence(projectId: string, goalId: string): Promise<DispatchEvidenceData | null> {
     try {
-      const card = await decisionsFetch<{ metadataJson?: Record<string, unknown> | null }>(
-        `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(goalId)}`,
-      );
+      const card = await fetchCardMetadata(projectId, goalId);
       const ev = card.metadataJson?.dispatch_evidence as DispatchEvidenceData | undefined;
       // Minimal shape check before handing to the renderer.
       if (ev && Array.isArray(ev.commits) && typeof ev.diffstat === 'string') {

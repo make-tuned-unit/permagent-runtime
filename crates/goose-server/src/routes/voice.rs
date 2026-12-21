@@ -62,8 +62,9 @@
 
 mod briefs;
 mod guard_brief;
+mod maintenance;
 
-pub(crate) use briefs::resolve_audit;
+pub(crate) use briefs::{owner_preview, resolve_audit};
 pub(crate) use guard_brief::resolve_fixes;
 
 use crate::routes::errors::ErrorResponse;
@@ -486,6 +487,11 @@ const KOKORO_DOWNLOAD_ID: &str = "kokoro-voice";
 pub fn http_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/voice/briefs", get(briefs::list))
+        .route("/api/voice/follow", get(briefs::follow))
+        .route(
+            "/api/voice/requests",
+            get(briefs::activity).post(briefs::submit),
+        )
         .route("/api/voice/briefs/{id}/approve", post(briefs::approve))
         .route("/api/voice/briefs/{id}/dismiss", post(briefs::dismiss))
         .route("/voice/models", get(voice_models_status))
@@ -4566,13 +4572,7 @@ async fn handle_voice_socket(
                         // inspect in Home. An authenticated phone can propose a
                         // named, read-only audit in Decisions. A standalone
                         // watch never gets project reads or action authority.
-                        if (watch_gate.is_some() || paired_device.is_some())
-                            && briefs::complete_capture(
-                                capture_was_cut,
-                                stop.end_reason,
-                                &cancelled,
-                            )
-                        {
+                        if watch_gate.is_some() || paired_device.is_some() {
                             if !briefs::credential_current(
                                 &state,
                                 watch_gate.as_ref(),
@@ -4588,6 +4588,12 @@ async fn handle_voice_socket(
                                 paired_device
                                     .as_ref()
                                     .and_then(briefs::PairedDevice::phone_id),
+                                session_id.as_deref(),
+                                briefs::complete_capture(
+                                    capture_was_cut,
+                                    stop.end_reason,
+                                    &cancelled,
+                                ),
                             )
                             .await
                             {

@@ -50,6 +50,23 @@ final class WatchBridgeTests: XCTestCase {
         XCTAssertTrue(e.shouldStop(heardSpeech: true, spokenFor: 2, silentFor: 1.8, elapsed: 3.8))
     }
 
+    func testWatchInboxRequiresOriginalDeviceAndCannotSwitchRoutes() throws {
+        let id = UUID().uuidString
+        let device = UUID()
+        let clip = WatchClip(id: id, kind: "chat", device: device)
+        let wav = FileManager.default.temporaryDirectory.appendingPathComponent(clip.filename)
+        defer { try? FileManager.default.removeItem(at: WatchClip.routeMarker(for: wav)) }
+        XCTAssertEqual(WatchClip(file: wav), clip)
+        XCTAssertTrue(clip.matches(device))
+        XCTAssertFalse(clip.matches(UUID()))
+        let legacy = try XCTUnwrap(WatchClip(file: URL(fileURLWithPath: "/\(id)~chat.wav")))
+        XCTAssertFalse(legacy.matches(nil))
+        XCTAssertFalse(legacy.matches(device))
+        XCTAssertTrue(try WatchClip.reserveRoute(for: wav, home: true))
+        XCTAssertTrue(try WatchClip.reserveRoute(for: wav, home: true))
+        XCTAssertFalse(try WatchClip.reserveRoute(for: wav, home: false))
+    }
+
     func testRoundTripEnvelope() throws {
         let req = WatchRequest(op: .saveNote, id: "abc", text: "hello", projectId: "1")
         let data = try JSONEncoder().encode(req)

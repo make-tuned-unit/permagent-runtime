@@ -9,7 +9,7 @@ import {
   type PageContentResult,
 } from '../lib/pageContentAnswer';
 import type { MutableRefObject } from 'react';
-import type { BrowserPageLoadState } from '../components/browser/tabIdentity';
+import type { BrowserNavigationTiming, BrowserPageLoadState } from '../components/browser/tabIdentity';
 
 interface BrowserReadExpectation {
   webview_id: string;
@@ -216,6 +216,7 @@ export async function acknowledgeNavigation(
     ok: boolean;
     requested_url?: string;
     navigation_started?: boolean;
+    timing?: BrowserNavigationTiming;
     webview_id?: string;
     url?: string;
     navigation_generation?: number;

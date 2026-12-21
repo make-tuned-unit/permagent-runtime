@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { browserNavigationReady, updateBrowserPageLoadState } from './tabIdentity';
+import { browserNavigationReady, browserNavigationTiming, updateBrowserPageLoadState } from './tabIdentity';
 
 describe('browser navigation readiness', () => {
   it('advances generation at commit and marks it ready only after finish', () => {
@@ -127,5 +127,40 @@ describe('browser navigation readiness', () => {
     );
     expect(redirectedFinish.generation).toBeGreaterThan(oldFinished.generation);
     expect(browserNavigationReady({ ...base, page: redirectedFinish })).toBe(true);
+  });
+});
+
+describe('app-observed main-frame timing', () => {
+  const url = 'https://example.test/';
+
+  it('times the final committed generation, including an early finish before tab selection', () => {
+    const first = updateBrowserPageLoadState(undefined, url, true, 15);
+    const redirect = updateBrowserPageLoadState(first, url + 'home', true, 31.8);
+    const done = updateBrowserPageLoadState(redirect, url + 'home', false, 94.2);
+    const timing = { navigation_generation: 2, open_to_commit_ms: 21, commit_to_finish_ms: 62 };
+    expect(browserNavigationTiming(10, done)).toEqual(timing);
+    const duplicate = updateBrowserPageLoadState(done, url + 'home', false, 255);
+    expect(browserNavigationTiming(10, duplicate)).toEqual(timing);
+    expect(browserNavigationTiming(10, updateBrowserPageLoadState(done, url, true, 300))).toBeUndefined();
+  });
+
+  it('omits stale, unfinished, unpaired and mismatched observations', () => {
+    const started = updateBrowserPageLoadState(undefined, url, true, 8);
+    const done = updateBrowserPageLoadState(started, url, false, 20);
+    expect(browserNavigationTiming(12, done)).toBeUndefined();
+    expect(browserNavigationTiming(0, started)).toBeUndefined();
+    expect(browserNavigationTiming(0, updateBrowserPageLoadState(undefined, url, false, 20))).toBeUndefined();
+    expect(browserNavigationTiming(0, updateBrowserPageLoadState(started, url + 'old', false, 20))).toBeUndefined();
+    expect(browserNavigationTiming(undefined, done)).toBeUndefined();
+  });
+
+  it('rejects invalid clocks and preserves legitimate sub-millisecond durations', () => {
+    const start = updateBrowserPageLoadState(undefined, url, true, 32);
+    const finished = (at: number) => updateBrowserPageLoadState(start, url, false, at);
+    for (const at of [31, NaN, Infinity]) expect(browserNavigationTiming(10, finished(at))).toBeUndefined();
+    expect(browserNavigationTiming(NaN, finished(50))).toBeUndefined();
+    expect(browserNavigationTiming(31.8, finished(32.1))).toEqual({
+      navigation_generation: 1, open_to_commit_ms: 0, commit_to_finish_ms: 0,
+    });
   });
 });

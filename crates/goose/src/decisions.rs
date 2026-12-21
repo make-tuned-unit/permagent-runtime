@@ -2400,6 +2400,25 @@ pub async fn find_open_decision_for_goal(
     Ok(row.as_ref().map(row_to_decision))
 }
 
+/// List every open decision of `kind` for a goal, newest first.
+pub async fn list_open_decisions_for_goal(
+    pool: &Pool<Sqlite>,
+    goal_id: &str,
+    kind: &str,
+) -> Result<Vec<Decision>, String> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM decisions WHERE goal_id = ? AND kind = ? AND status = 'open' \
+         ORDER BY created_at DESC, id DESC",
+        DECISION_COLUMNS
+    )))
+    .bind(goal_id)
+    .bind(kind)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(row_to_decision).collect())
+}
+
 /// Find an open [`PROPOSAL_CHECK_APPROVAL`] decision filed by `skill_run` for
 /// the exact action, to avoid filing a duplicate card every time
 /// a caller retries a still-parked skill. Skill-run decisions carry no

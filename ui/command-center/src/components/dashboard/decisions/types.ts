@@ -588,6 +588,13 @@ export class DecisionConflictError extends Error {
   }
 }
 
+export interface AnswerOptions {
+  /** Send an ordinary held answer on page exit. */
+  keepalive?: boolean;
+  /** One tap on the full mobile preview. Never queued for Undo or retry. */
+  reviewed?: import('./mobileReview').MobileReview;
+}
+
 /**
  * The hook seam: useDecisions() talks to this interface only, so the mock
  * server (VITE_DECISIONS_MOCK=1) and the real daemon client are drop-in swaps.
@@ -595,7 +602,7 @@ export class DecisionConflictError extends Error {
 export interface DecisionsClient {
   list(opts?: { all?: boolean }): Promise<DecisionsResponse>;
   /** `keepalive`: the request must outlive the page (a hold flushed on exit). */
-  answer(id: string, body: AnswerBody, opts?: { keepalive?: boolean }): Promise<AnswerOutcome>;
+  answer(id: string, body: AnswerBody, opts?: AnswerOptions): Promise<AnswerOutcome>;
   history(): Promise<DecisionHistoryResponse>;
   /** L2 digest for a goal-bound decision; null when none recorded yet. */
   evidence(projectId: string, goalId: string): Promise<EvidenceDigestData | null>;

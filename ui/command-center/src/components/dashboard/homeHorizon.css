@@ -52,7 +52,7 @@
   .pa-home-lead[data-paired="true"] { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
   .pa-home-lead[data-paired="true"] .pa-home-mast {
     padding: var(--pa-space-huge) 35% var(--pa-space-huge) var(--pa-space-huge);
-    min-height: 192px;
+    min-height: 174px;
     max-height: 320px;
     overflow-y: auto;
   }
@@ -73,6 +73,70 @@
 @container (max-width: 560px) {
   .pa-home-mast { padding-right: 30%; min-height: 130px; }
   .pa-home-horizon { right: -6%; width: 43%; }
+}
+/* The request shares the lead row with the next decision. Use the DOM
+   state so switching between phone, watch and quiet stays on one poller. */
+.pa-home-request { min-width: 0; --home-request-bottom: 0px; --home-request-height: 100%; }
+.pa-home-request:empty { display: none; }
+.pa-home-operations { min-width: 0; grid-column: 1 / -1; }
+.pa-home-mast > p { margin: var(--pa-space-md) 0 0; }
+.pa-home-chat { margin-top: var(--pa-space-xxl); }
+.pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-mast {
+  grid-column: 1 / -1;
+  min-height: 78px;
+  max-height: none;
+  padding: var(--pa-space-xl) var(--pa-space-xxl);
+  background: radial-gradient(ellipse 40% 200% at 68% 0%, var(--home-wash), transparent),
+              linear-gradient(100deg, var(--home-paper), transparent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--pa-space-md);
+  align-content: center;
+}
+.pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-mast h2 {
+  font-size: clamp(1.25rem, 2.5cqi, 1.85rem);
+}
+.pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-mast > p {
+  margin-top: var(--pa-space-xs);
+  font-size: var(--pa-text-small);
+}
+.pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-chat {
+  margin: 0;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  max-width: max(132px, 35cqi);
+  overflow-wrap: anywhere;
+}
+.pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-horizon {
+  top: -48%; right: 18%; width: 40%; height: 204%;
+}
+@container (min-width: 820px) {
+  .pa-home-lead[data-paired="true"]:has(.pa-home-request:not(:empty)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pa-home-lead:has(details[open]) { align-items: start; }
+  /* Keep the same order on narrow panes and when the user opens a
+     decision's full scope. Let an expanded report use the left track. */
+  .pa-home-lead:has(.pa-home-request details[open]):has(.pa-home-operations) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto auto 1fr;
+  }
+  .pa-home-lead:has(.pa-home-operations) .pa-home-request:has(details[open]) {
+    grid-column: 1;
+    grid-row: 2 / 4;
+    --home-request-height: auto;
+  }
+  .pa-home-lead:has(.pa-home-request details[open]) .pa-home-operations { grid-column: 2; }
+}
+@container (max-width: 560px) {
+  .pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-horizon { display: none; }
+  .pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-mast { padding-inline: var(--pa-space-xl); }
+  .pa-home-mast button { max-width: 100%; white-space: normal; height: auto; min-height: 28px; }
+}
+@container (max-width: 305px) {
+  .pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-mast { display: flex; gap: var(--pa-space-xs); }
+  .pa-home-lead:has(.pa-home-request:not(:empty)) .pa-home-chat { align-self: start; max-width: 100%; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .pa-home-horizon[data-moving="true"] {

@@ -106,12 +106,16 @@ private struct RootView: View {
                 Task {
                     await ConversationNotifications.shared.activate(await APIClient.shared.currentConfig())
                     await HubSession.reconcileIfHubIdUnknown()
+                    await HubWatchRelay.shared.drainPendingFiles()
                 }
                 CaptureDrain.shared.requestDrain()
+                MeetingUploader.shared.requestDrain()
+            } else if phase != .active && !isDesignPreview {
+                MeetingUploader.shared.hideReview()
             }
         }
         .fullScreenCover(isPresented: $route.showVoice) {
-            VoiceView()
+            VoiceView().environmentObject(session)
         }
     }
 
@@ -241,6 +245,7 @@ final class HubSession: ObservableObject {
         // predates it. Off the launch path: it can wait on a short network call.
         Task { await Self.reconcileCaptureMarker() }
         if paired {
+            CurrentChatMonitor.shared.start()
             HubWatchRelay.shared.pushStatus()
             await listen()
         } else {
@@ -264,7 +269,10 @@ final class HubSession: ObservableObject {
     func pair(from url: String, flow: PairingFlow = .live) async -> Result<Void, PairingError> {
         // The flow replaces the stored pairing only after the new one succeeds;
         // on any failure the old pairing (if there is one) is untouched.
-        switch await flow.run(url: url) {
+        MeetingUploader.shared.pairingWillChange()
+        let outcome = await flow.run(url: url)
+        MeetingUploader.shared.pairingDidChange()
+        switch outcome {
         case .failure(let error): return .failure(error)
         case .success:
             break
@@ -273,7 +281,8 @@ final class HubSession: ObservableObject {
         await ConversationNotifications.shared.activate(await APIClient.shared.currentConfig())
         isPaired = true
         pairingEpoch += 1
-        HubWatchRelay.shared.pushStatus()
+        CurrentChatMonitor.shared.start()
+        HubWatchRelay.shared.pushStatus(durable: true)
         await listen()
         return .success(())
     }

@@ -592,6 +592,29 @@ pub(crate) async fn has_native_binding(pool: &Pool<Sqlite>, goal: &str) -> Resul
     Ok(native != 0)
 }
 
+/// Batch variant of [`has_native_binding`]: return the subset of `goals` that
+/// have an `authority='native'` execution binding, in a single SQLite query.
+pub(crate) async fn native_binding_ids(
+    pool: &Pool<Sqlite>,
+    goals: &[String],
+) -> Result<std::collections::HashSet<String>> {
+    let mut out = std::collections::HashSet::new();
+    if goals.is_empty() {
+        return Ok(out);
+    }
+    let marks = vec!["?"; goals.len()].join(", ");
+    let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        "SELECT goal_id FROM goal_execution_bindings WHERE authority='native' AND goal_id IN ({marks})"
+    )));
+    for goal in goals {
+        query = query.bind(goal);
+    }
+    for id in query.fetch_all(pool).await? {
+        out.insert(id);
+    }
+    Ok(out)
+}
+
 /// The `authority` of `goal`'s execution binding, `None` when it has no row.
 /// Every goal created by a roadmap and every goal dispatched through a native
 /// claim has a row (`claim_tx` writes `legacy_unverified` when none exists),
@@ -639,16 +662,53 @@ pub(crate) async fn resolve_candidate(
     pool: &Pool<Sqlite>,
     goal: &str,
 ) -> Result<LineageResolution> {
-    let mut connection = pool.acquire().await?;
-    match resolve_candidate_inner(&mut connection, goal).await {
-        Ok(value) => Ok(value),
+    // Release the pooled SQLite connection before running canonicalize/Git
+    // subprocesses (up to 10s timeout each) so slow repos never tie up the pool.
+    let loaded = {
+        let mut connection = pool.acquire().await?;
+        load_candidate_chain(&mut connection, goal).await
+    };
+    match loaded {
+        Ok(LoadedChain::NoGit) => Ok(LineageResolution::NoGit),
+        Ok(LoadedChain::Git(chain)) => match verify_candidate_worktree(*chain).await {
+            Ok(lineage) => Ok(LineageResolution::Verified(lineage)),
+            Err(error) => Ok(LineageResolution::Unverifiable(error.to_string())),
+        },
         Err(error) => Ok(LineageResolution::Unverifiable(error.to_string())),
     }
 }
+
+enum LoadedChain {
+    NoGit,
+    Git(Box<LoadedGitChain>),
+}
+
+struct LoadedGitChain {
+    candidate: NativeCandidate,
+    editing_attempts: Vec<String>,
+    task_id: String,
+    contract_json: String,
+    project_id: String,
+    root_status: String,
+    canonical_root: Option<String>,
+}
+
 async fn resolve_candidate_inner(
     connection: &mut sqlx::SqliteConnection,
     goal: &str,
 ) -> Result<LineageResolution> {
+    match load_candidate_chain(connection, goal).await? {
+        LoadedChain::NoGit => Ok(LineageResolution::NoGit),
+        LoadedChain::Git(chain) => Ok(LineageResolution::Verified(
+            verify_candidate_worktree(*chain).await?,
+        )),
+    }
+}
+
+async fn load_candidate_chain(
+    connection: &mut sqlx::SqliteConnection,
+    goal: &str,
+) -> Result<LoadedChain> {
     let binding = sqlx::query(
         "SELECT authority,task_id,contract_json,project_id,canonical_root,root_status FROM goal_execution_bindings WHERE goal_id=?",
     )
@@ -661,27 +721,44 @@ async fn resolve_candidate_inner(
     }
     let task_id: String = binding.try_get("task_id")?;
     let contract_json: String = binding.try_get("contract_json")?;
-    let mut next:Option<String>=sqlx::query_scalar("SELECT attempt_id FROM goal_attempts WHERE goal_id=? AND execution_state<>'spawn_failed' ORDER BY ordinal DESC LIMIT 1")
-        .bind(goal).fetch_optional(&mut *connection).await?;
+    let project_id: String = binding.try_get("project_id")?;
+    let root_status: String = binding.try_get("root_status")?;
+    let canonical_root: Option<String> = binding.try_get("canonical_root")?;
+    let mut next: Option<String> = sqlx::query_scalar(
+        "SELECT attempt_id FROM goal_attempts WHERE goal_id=? AND execution_state<>'spawn_failed' ORDER BY ordinal DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(&mut *connection)
+    .await?;
     if next.is_none() {
         bail!("No native worker candidate observation");
     }
+    // Load every sealed attempt observation for this goal in one query instead
+    // of walking the parent chain with N round-trips.
+    let rows = sqlx::query(
+        "SELECT a.ordinal,a.execution_state,a.baseline_authority,a.worker_session_id,o.*
+         FROM goal_attempts a JOIN goal_candidate_observations o ON o.attempt_id=a.attempt_id
+         WHERE a.goal_id=? AND o.goal_id=?",
+    )
+    .bind(goal)
+    .bind(goal)
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut by_attempt = std::collections::HashMap::with_capacity(rows.len());
+    for row in rows {
+        let attempt_id: String = row.try_get("attempt_id")?;
+        by_attempt.insert(attempt_id, row);
+    }
+
     let mut candidate = None;
     let mut editing_attempts = Vec::new();
     let mut expected_head: Option<String> = None;
     let mut expected_trunk: Option<String> = None;
     let mut child_ordinal = i64::MAX;
     while let Some(attempt) = next {
-        let row = sqlx::query(
-            "SELECT a.ordinal,a.execution_state,a.baseline_authority,a.worker_session_id,o.*
-            FROM goal_attempts a JOIN goal_candidate_observations o ON o.attempt_id=a.attempt_id
-            WHERE a.attempt_id=? AND a.goal_id=?",
-        )
-        .bind(&attempt)
-        .bind(goal)
-        .fetch_optional(&mut *connection)
-        .await?
-        .ok_or_else(|| anyhow!("Native attempt has no sealed candidate"))?;
+        let row = by_attempt
+            .get(&attempt)
+            .ok_or_else(|| anyhow!("Native attempt has no sealed candidate"))?;
         let ordinal: i64 = row.try_get("ordinal")?;
         if ordinal >= child_ordinal {
             bail!("Candidate parent chain is not monotonic");
@@ -695,11 +772,11 @@ async fn resolve_candidate_inner(
             bail!("Candidate is not terminally sealed with native baseline authority");
         }
         match row.try_get::<String, _>("provenance_state")?.as_str() {
-            "no_git" if candidate.is_none() => return Ok(LineageResolution::NoGit),
+            "no_git" if candidate.is_none() => return Ok(LoadedChain::NoGit),
             "verified" => {}
             _ => bail!("Candidate Git provenance is unverifiable"),
         }
-        let current = candidate_from_row(&row)?;
+        let current = candidate_from_row(row)?;
         if expected_head
             .as_ref()
             .is_some_and(|head| head != &current.head)
@@ -720,6 +797,27 @@ async fn resolve_candidate_inner(
         expected_trunk = Some(current.trunk_head);
     }
     let candidate = candidate.ok_or_else(|| anyhow!("Native Git candidate absent"))?;
+    Ok(LoadedChain::Git(Box::new(LoadedGitChain {
+        candidate,
+        editing_attempts,
+        task_id,
+        contract_json,
+        project_id,
+        root_status,
+        canonical_root,
+    })))
+}
+
+async fn verify_candidate_worktree(chain: LoadedGitChain) -> Result<CandidateLineage> {
+    let LoadedGitChain {
+        candidate,
+        editing_attempts,
+        task_id,
+        contract_json,
+        project_id,
+        root_status,
+        canonical_root,
+    } = chain;
     // A durable candidate is exact-head evidence, not permission to silently
     // review a subsequently changed or dirty checkout.
     if std::fs::canonicalize(&candidate.worktree)? != candidate.worktree
@@ -747,22 +845,23 @@ async fn resolve_candidate_inner(
             bail!("Sealed candidate worktree is dirty: {error}")
         }
     }
-    if binding.try_get::<String, _>("root_status")? != "resolved" {
+    if root_status != "resolved" {
         bail!("Code candidate has no resolved native root");
     }
-    let canonical_root = PathBuf::from(binding.try_get::<String, _>("canonical_root")?);
+    let canonical_root = PathBuf::from(
+        canonical_root.ok_or_else(|| anyhow!("Code candidate has no resolved native root"))?,
+    );
     if std::fs::canonicalize(&canonical_root)? != canonical_root {
         bail!("Native root identity changed");
     }
-    let project_id: String = binding.try_get("project_id")?;
-    Ok(LineageResolution::Verified(CandidateLineage {
+    Ok(CandidateLineage {
         candidate,
         editing_attempts,
         task_id,
         contract_json,
         project_id,
         canonical_root,
-    }))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

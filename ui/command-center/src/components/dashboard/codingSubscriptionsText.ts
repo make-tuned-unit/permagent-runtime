@@ -45,6 +45,8 @@ export interface WorkerCapacityEntry {
   enabled?: boolean;
   /** The turned-off setting could not be read: nothing is known to be on or off, and nothing is started. */
   settings_unreadable?: boolean;
+  /** Journaled goal starts only. Oldest rolling hour first. */
+  starts_by_hour_24h?: number[] | null;
   quota?: WorkerQuotaSnapshot | null;
 }
 

@@ -118,12 +118,12 @@ function computeAuthorization(fixture: Awaited<ReturnType<typeof verifiedPair>>,
           deviceComputeConsentPayload(claims, challenge, expiresAt)),
       };
     },
-    currentComputeAuthorizationProvider: async () => ({
+    currentComputeAuthorizationProvider: vi.fn(async () => ({
       groupId: claims.groupId, membershipEpoch: claims.membershipEpoch,
       localDeviceKeyId: claims.deviceKeyId, localComputeEligible: localEligible,
       peerDeviceKeyId: fixture.claims[1 - index].deviceKeyId, peerComputeEligible: peerEligible,
       localComputeConsentExpiresAt: consentExpiresAt,
-    }),
+    })),
     withdraw: () => { localEligible = false; consentExpiresAt = null; },
   };
 }
@@ -189,6 +189,55 @@ async function setupComputeRoomPair(options: {
   hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
   return { fixture, host, guest, hostPc, guestPc, hostService, hostCompute, guestCompute };
 }
+async function completeOneTokenJob() {
+  const pair = await setupComputeRoomPair();
+  const { host, guest, hostPc, guestPc } = pair;
+  const source = splitExecutor('rank0', {
+    runRank0: async ({ transport, signal }) => {
+      await transport.sendActivation(activation(0, 'prefill', 0));
+      await transport.receiveToken(signal);
+      return { answer: 'Public test response', generatedTokens: 1 };
+    },
+  });
+  const describe = vi.spyOn(source, 'describe');
+  host.configureSplitExecutor(source);
+  guest.configureSplitExecutor(splitExecutor('rank1', {
+    runRank1: async ({ transport, signal }) => {
+      const frame = await transport.receiveActivation(signal);
+      await transport.sendToken({ sequence: frame!.sequence, tokenId: 42 });
+      await transport.receiveActivation(signal);
+      return { generatedTokens: 1 };
+    },
+  }));
+  const run = async () => {
+    await host.startSplitJob('public', 16);
+    await exchangePackets(hostPc.channel, guestPc.channel, 8);
+    hostPc.channel.sent.length = 0;
+    await guest.acceptSplitJob(guest.getSnapshot().splitJob.jobId!);
+    await exchangePackets(hostPc.channel, guestPc.channel, 16);
+    hostPc.channel.sent.length = 0;
+    guestPc.channel.sent.length = 0;
+    for (const side of [host, guest]) {
+      expect(side.getSnapshot().splitJob).toMatchObject({
+        phase: 'complete', receipt: { tokenExchanges: 1 },
+        resultExpiresAt: side.getVerifiedComputeBinding()!.expiresAt,
+      });
+    }
+    return host.getSnapshot().splitJob.jobId!;
+  };
+  const jobId = await run();
+  return { ...pair, jobId, run, describe };
+}
+
+function expectRetiredResult(side: MeshRoomController) {
+  const current = side.getSnapshot();
+  expect(current.trust).toBe('verified');
+  expect(current.splitJob).toMatchObject({ phase: 'idle', jobId: null, answer: null });
+  expect(current.splitJob.receipt).toBeUndefined();
+  expect(current.splitJob.timing).toBeUndefined();
+  expect(current.splitJob.resultExpiresAt).toBeUndefined();
+}
+
 const signal = (roomId: string, type: 'offer' | 'answer', expiresAt = 10_000 + MESH_SIGNAL_TTL_MS) => JSON.stringify({
   protocol: MESH_SIGNAL_PROTOCOL, version: 1, roomId, createdAt: 10_000,
   expiresAt, description: { type, sdp: candidateSdp },
@@ -625,6 +674,87 @@ describe('MeshRoomController', () => {
     host.leave(); guest.leave();
   });
 
+  it('retires results at the bilateral compute deadline while verified text remains active', async () => {
+    vi.useFakeTimers();
+    const { host, guest, hostPc, guestPc, describe, hostCompute } = await completeOneTokenJob();
+    describe.mockClear();
+    const remaining = host.getSnapshot().splitJob.resultExpiresAt! - Date.now();
+    expect(remaining).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(remaining - 1);
+    expect(host.getSnapshot().splitJob.answer).toBe('Public test response');
+    await vi.advanceTimersByTimeAsync(1);
+    expectRetiredResult(host);
+    expectRetiredResult(guest);
+    hostCompute.currentComputeAuthorizationProvider.mockClear();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(hostCompute.currentComputeAuthorizationProvider).not.toHaveBeenCalled();
+    expect(describe).not.toHaveBeenCalled();
+    expect(hostPc.channel.sent).toHaveLength(0);
+    expect(guestPc.channel.sent).toHaveLength(0);
+    expect(() => host.publishVerifiedText('Still here')).not.toThrow();
+    host.leave(); guest.leave();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rechecks retained results on explicit refresh and a second-tab withdrawal without polling the runner', async () => {
+    vi.useFakeTimers();
+    const { host, guest, hostPc, guestPc, describe, hostCompute, guestCompute } = await completeOneTokenJob();
+    describe.mockClear();
+    hostCompute.withdraw();
+    host.refreshVerifiedState();
+    await vi.advanceTimersByTimeAsync(0);
+    expectRetiredResult(host);
+    // The remote opt-in is not inferred from this controller's local read.
+    expect(guest.getSnapshot().splitJob.receipt).toBeDefined();
+    guestCompute.withdraw();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expectRetiredResult(guest);
+    expect(describe).not.toHaveBeenCalled();
+    expect(hostPc.channel.sent).toHaveLength(0);
+    expect(guestPc.channel.sent).toHaveLength(0);
+    expect((await host.getSplitAvailability()).available).toBe(false);
+    host.leave(); guest.leave();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never lets a late authorization response clear a newer result or resurrect a disconnected one', async () => {
+    vi.useFakeTimers();
+    const { host, guest, hostPc, jobId, run, hostCompute } = await completeOneTokenJob();
+    const durable = hostCompute.currentComputeAuthorizationProvider;
+    const grant = await durable();
+    let resolve!: (value: typeof grant) => void;
+    durable.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+    const checking = host.recheckSplitResult(jobId);
+    const next = await run();
+    expect(next).not.toBe(jobId);
+    resolve({ ...grant, peerComputeEligible: false });
+    expect(await checking).toBe(false);
+    expect(host.getSnapshot().splitJob).toMatchObject({ phase: 'complete', jobId: next });
+    durable.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+    const finalCheck = host.recheckSplitResult(next);
+    hostPc.disconnect();
+    resolve(grant);
+    expect(await finalCheck).toBe(false);
+    expect(host.getSnapshot().splitJob.answer).toBeNull();
+    expect(host.getSnapshot().splitJob.receipt).toBeUndefined();
+    host.leave(); guest.leave();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fails closed when the durable roster is unreadable or does not answer', async () => {
+    vi.useFakeTimers();
+    const { host, guest, jobId, hostCompute, guestCompute } = await completeOneTokenJob();
+    hostCompute.currentComputeAuthorizationProvider.mockRejectedValueOnce(new Error('Unavailable'));
+    expect(await host.recheckSplitResult(jobId)).toBe(false);
+    expectRetiredResult(host);
+    guestCompute.currentComputeAuthorizationProvider.mockImplementationOnce(() => new Promise(() => {}));
+    guest.refreshVerifiedState();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expectRetiredResult(guest);
+    host.leave(); guest.leave();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('rejects invalid token budgets before dispatch and on incoming offers', async () => {
     const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
     host.configureSplitExecutor(splitExecutor('rank0'));
@@ -675,7 +805,7 @@ describe('MeshRoomController', () => {
   });
 
   it.each([16, 32, 64])('runs a bounded, user-accepted two-rank exchange with a %i token limit', async limit => {
-    const { host, guest, hostPc, guestPc } = await setupComputeRoomPair();
+    const { host, guest, hostPc, guestPc, fixture, hostService } = await setupComputeRoomPair();
     const rank0 = splitExecutor('rank0', {
       runRank0: async ({ job, prompt, transport, signal }) => {
         expect(prompt).toBe('Summarize the public test input.');
@@ -732,7 +862,26 @@ describe('MeshRoomController', () => {
     expect(guest.getSnapshot().splitJob.timing).toBeUndefined();
     expect(guest.getSnapshot().splitJob.phase).toBe('complete');
     expect(guest.getSnapshot().splitJob.message).toContain('released its request cache');
-    expect(host.getSnapshot().splitJob.message).toContain('completed on the two pinned stages');
+    expect(host.getSnapshot().splitJob.message).toContain('finished its stage');
+
+    // Exact shape on both sides. No prompt, answer, token IDs, job handles or proof material.
+    for (const side of [host, guest]) {
+      expect(side.getSnapshot().splitJob.receipt).toStrictEqual({
+        requesterAgentId: 'fixture-agent-0', contributorAgentId: 'fixture-agent-1',
+        promptPositions: 4, tokenExchanges: 2, activationBytes: 5 * 1_152,
+      });
+    }
+    expect(guest.getSnapshot().splitJob.answer).toBeNull();
+    hostPc.channel.sent.length = 0; guestPc.channel.sent.length = 0;
+    fixture.group.members[1].revoked = true;
+    hostService.refreshFrom(fixture.makeService());
+    host.refreshVerifiedState();
+    await exchangePackets(hostPc.channel, guestPc.channel, 2);
+    for (const side of [host, guest]) {
+      expect(side.getSnapshot().trust).toBe('failed');
+      expect(side.getSnapshot().splitJob.receipt).toBeUndefined();
+      expect(side.getSnapshot().splitJob.answer).toBeNull();
+    }
     host.leave(); guest.leave();
   });
 
@@ -770,7 +919,15 @@ describe('MeshRoomController', () => {
     await exchangePackets(hostPc.channel, guestPc.channel);
     expect(guest.getSnapshot().splitJob).toMatchObject({ phase: 'error', answer: null });
     if (failure !== 'failed terminal send') expect(guest.getSnapshot().splitJob.message).toContain('without a matching completion');
-    if (failure !== 'incorrect count') expect(host.getSnapshot().splitJob).toMatchObject({ phase: 'error', answer: null });
+    expect(guest.getSnapshot().splitJob.receipt).toBeUndefined();
+    expect(host.getSnapshot().splitJob.receipt).toBeUndefined();
+    if (failure === 'incorrect count') {
+      // A later error from rank 1 closes the channel, dropping any prior local result.
+      expect(host.getSnapshot().phase).toBe('disconnected');
+      expect(host.getSnapshot().splitJob.answer).toBeNull();
+    } else {
+      expect(host.getSnapshot().splitJob).toMatchObject({ phase: 'error', answer: null });
+    }
     host.leave(); guest.leave();
   });
 

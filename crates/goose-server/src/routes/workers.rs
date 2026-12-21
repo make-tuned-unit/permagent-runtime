@@ -40,6 +40,8 @@ struct WorkerResponse {
     /// Local-first usage/quota snapshot for external coding CLIs.
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<WorkerQuota>,
+    /// Recorded external goal launches, oldest hour first. Null when unknown.
+    starts_by_hour_24h: Option<[u32; 24]>,
 }
 
 impl WorkerResponse {
@@ -67,8 +69,91 @@ impl WorkerResponse {
             enabled,
             settings_unreadable: false,
             quota,
+            starts_by_hour_24h: None,
         }
     }
+}
+
+/// Quota readers retain their card-based signal. For usage graphs, an actual
+/// CLI start requires the PID persisted after a successful child spawn. The
+/// journal's start permit alone fires before spawn, even for failed launches.
+#[derive(Default)]
+struct WorkerUsage {
+    dispatches: HashMap<String, usize>,
+    starts: HashMap<String, [u32; 24]>,
+}
+
+static WORKER_ROUTE_PROBE_CACHE: std::sync::LazyLock<worker_probe::ProbeCache> =
+    std::sync::LazyLock::new(worker_probe::ProbeCache::new);
+
+fn worker_cli_bin(engine: &agent_identity::WorkerEngineKind) -> Option<&str> {
+    match engine {
+        agent_identity::WorkerEngineKind::ExternalCli { bin, .. }
+        | agent_identity::WorkerEngineKind::SupervisedCli { bin } => Some(bin.as_str()),
+        _ => None,
+    }
+}
+
+impl WorkerUsage {
+    async fn read(state: &AppState, keys: &[&str]) -> Self {
+        if keys.is_empty() {
+            return Self::default();
+        }
+        let Ok(pool) = state.session_manager().pool_clone().await else {
+            return Self::default();
+        };
+        let (dispatches, starts) = tokio::join!(
+            permagent::cards::recent_worker_dispatches_24h(&pool),
+            cli_starts(&pool, keys, chrono::Utc::now()),
+        );
+        Self {
+            dispatches: dispatches.unwrap_or_default(),
+            starts: starts.unwrap_or_default(),
+        }
+    }
+}
+
+/// The journal writes fixed-width UTC timestamps with millisecond precision.
+/// Adjacent (prior, edge] bins avoid rounding at subsecond boundaries. Loop
+/// over the 24 slots and requested keys first so the partial index supports
+/// a range seek per slot. Pin it because some SQLite plans otherwise build
+/// a temporary index on execution_kind and rescan all launches per bin.
+/// At most 24 rows per configured CLI leave SQLite.
+/// An empty journal yields zeroes. A failed query yields no readings.
+async fn cli_starts(
+    pool: &sqlx::SqlitePool,
+    keys: &[&str],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<HashMap<String, [u32; 24]>> {
+    let mut starts: HashMap<_, _> = keys.iter().map(|&k| (k.to_owned(), [0_u32; 24])).collect();
+    let requested = serde_json::to_string(&starts.keys().collect::<Vec<_>>()).ok()?;
+    let rows = sqlx::query_as::<_, (String, i64, i64)>(
+        "WITH RECURSIVE bins(slot, edge, prior) AS (
+             SELECT 23, ?1, strftime('%Y-%m-%dT%H:%M:%fZ', ?1, '-1 hour')
+             UNION ALL
+             SELECT slot - 1, prior, strftime('%Y-%m-%dT%H:%M:%fZ', prior, '-1 hour')
+             FROM bins WHERE slot > 0
+         )
+         SELECT a.worker_key, bins.slot, COUNT(*)
+           FROM bins CROSS JOIN json_each(?2) k
+                CROSS JOIN goal_attempts a INDEXED BY idx_goal_attempts_cli_starts
+          WHERE a.execution_kind='external' AND a.process_id > 0
+            AND a.started_at IS NOT NULL AND a.finalized_at IS NOT NULL
+            AND a.worker_key=k.value
+            AND a.started_at > bins.prior AND a.started_at <= bins.edge
+            AND a.started_at = strftime('%Y-%m-%dT%H:%M:%fZ', a.started_at)
+          GROUP BY a.worker_key, bins.slot",
+    )
+    .bind(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    .bind(requested)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    for (key, slot, count) in rows {
+        let bucket = starts.get_mut(&key)?.get_mut(usize::try_from(slot).ok()?)?;
+        *bucket = u32::try_from(count).ok()?;
+    }
+    Some(starts)
 }
 
 async fn list_workers(State(state): State<Arc<AppState>>) -> Json<HashMap<String, WorkerResponse>> {
@@ -79,12 +164,12 @@ async fn list_workers(State(state): State<Arc<AppState>>) -> Json<HashMap<String
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     };
-    let dispatches_24h = match state.session_manager().pool_clone().await {
-        Ok(pool) => permagent::cards::recent_worker_dispatches_24h(&pool)
-            .await
-            .unwrap_or_default(),
-        Err(_) => HashMap::new(),
-    };
+    let keys = workers
+        .iter()
+        .filter(|(_, worker)| worker.engine.label() == "external_cli")
+        .map(|(key, _)| key.as_str())
+        .collect::<Vec<_>>();
+    let usage = WorkerUsage::read(&state, &keys).await;
 
     // Probe off the async runtime — `model_loaded:` does a blocking HTTP call,
     // and quota readers scan bounded local CLI session logs.
@@ -94,15 +179,21 @@ async fn list_workers(State(state): State<Arc<AppState>>) -> Json<HashMap<String
             .into_iter()
             .map(|(k, w)| {
                 let enabled = !off.is_disabled(&k);
-                let (available, reason) = worker_probe::probe_worker(&w.availability_check);
+                let (available, reason) =
+                    WORKER_ROUTE_PROBE_CACHE.probe_availability(&k, &w.availability_check);
                 let quota = if available && enabled && w.engine.label() == "external_cli" {
-                    let count = dispatches_24h.get(&k).copied().unwrap_or(0);
-                    Some(worker_quota::probe_worker_quota_nonblocking(&k, count))
+                    let count = usage.dispatches.get(&k).copied().unwrap_or(0);
+                    Some(worker_quota::probe_worker_quota_nonblocking_with_bin(
+                        &k,
+                        worker_cli_bin(&w.engine),
+                        count,
+                    ))
                 } else {
                     None
                 };
                 let mut resp =
                     WorkerResponse::from_entry(&k, &w, available, reason, enabled, quota);
+                resp.starts_by_hour_24h = usage.starts.get(&k).copied();
                 resp.settings_unreadable =
                     off.is_unreadable() && w.engine.label() == "external_cli";
                 (k, resp)
@@ -124,24 +215,29 @@ async fn get_worker(
         ac.workers.get(&key).cloned()
     }
     .ok_or(axum::http::StatusCode::NOT_FOUND)?;
-    let dispatches_24h = match state.session_manager().pool_clone().await {
-        Ok(pool) => permagent::cards::recent_worker_dispatches_24h(&pool)
-            .await
-            .unwrap_or_default(),
-        Err(_) => HashMap::new(),
+    let usage = if worker.engine.label() == "external_cli" {
+        WorkerUsage::read(&state, &[key.as_str()]).await
+    } else {
+        WorkerUsage::default()
     };
 
     let resp = tokio::task::spawn_blocking(move || {
         let off = worker_probe::off_snapshot();
         let enabled = !off.is_disabled(&key);
-        let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
+        let (available, reason) =
+            WORKER_ROUTE_PROBE_CACHE.probe_availability(&key, &worker.availability_check);
         let quota = if available && enabled && worker.engine.label() == "external_cli" {
-            let count = dispatches_24h.get(&key).copied().unwrap_or(0);
-            Some(worker_quota::probe_worker_quota_nonblocking(&key, count))
+            let count = usage.dispatches.get(&key).copied().unwrap_or(0);
+            Some(worker_quota::probe_worker_quota_nonblocking_with_bin(
+                &key,
+                worker_cli_bin(&worker.engine),
+                count,
+            ))
         } else {
             None
         };
         let mut resp = WorkerResponse::from_entry(&key, &worker, available, reason, enabled, quota);
+        resp.starts_by_hour_24h = usage.starts.get(&key).copied();
         resp.settings_unreadable = off.is_unreadable() && worker.engine.label() == "external_cli";
         resp
     })
@@ -181,6 +277,7 @@ async fn put_worker(
     }
     // Saving a worker under a key the owner deleted earlier brings it back.
     let _ = agent_identity::set_default_worker_removed(&key, false);
+    WORKER_ROUTE_PROBE_CACHE.clear();
 
     tracing::info!(
         target: "permagentd::agent",
@@ -223,6 +320,7 @@ async fn delete_worker(
         return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     }
 
+    WORKER_ROUTE_PROBE_CACHE.clear();
     tracing::info!(target: "permagentd::agent", "Worker '{}' removed", key);
     Ok(axum::http::StatusCode::OK)
 }
@@ -258,6 +356,7 @@ async fn put_worker_enabled(
         tracing::warn!(target: "permagentd::agent", "Could not save worker '{}' setting: {}", key, e);
         axum::http::StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    WORKER_ROUTE_PROBE_CACHE.clear();
     tracing::info!(
         target: "permagentd::agent",
         "Worker '{}' turned {}",
@@ -336,6 +435,73 @@ mod tests {
         state
     }
 
+    #[tokio::test]
+    async fn cli_launches_require_post_spawn_evidence_and_count_retries_by_time() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let now: chrono::DateTime<chrono::Utc> = "2026-03-01T01:02:03.456Z".parse().unwrap();
+        let keys = ["a", "b", "idle", "a"];
+        // A failed journal read cannot be projected as a quiet day.
+        assert!(cli_starts(&pool, &keys, now).await.is_none());
+        sqlx::query(
+            "CREATE TABLE goal_attempts (
+                worker_key TEXT, started_at TEXT, execution_kind TEXT,
+                process_id INTEGER, finalized_at TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // A hub without the activity migration should also report unknown.
+        assert!(cli_starts(&pool, &keys, now).await.is_none());
+        sqlx::query(
+            "CREATE INDEX idx_goal_attempts_cli_starts ON goal_attempts(worker_key,started_at)
+             WHERE execution_kind='external' AND process_id > 0
+               AND started_at IS NOT NULL AND finalized_at IS NOT NULL",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let quiet = cli_starts(&pool, &keys, now).await.unwrap();
+        assert_eq!(quiet["a"], [0; 24]);
+        // Two separate attempts can have the same millisecond timestamp.
+        // There is no dependency on current cards, archived flags or edits.
+        sqlx::query(
+            "INSERT INTO goal_attempts VALUES
+             ('a','2026-02-28T01:02:03.456Z','external',1,'ok'),
+             ('a','2026-02-28T01:02:03.457Z','external',2,'ok'),
+             ('a','2026-03-01T00:02:03.456Z','external',3,'ok'),
+             ('a','2026-03-01T00:02:03.457Z','external',4,'ok'),
+             ('a','2026-03-01T01:02:03.456Z','external',5,'ok'),
+             ('a','2026-03-01T01:02:03.456Z','external',6,'ok'),
+             ('a','2026-03-01T01:02:03.457Z','external',7,'ok'),
+             ('a','2026-03-01T01:00:00.000Z','external',NULL,'ok'),
+             ('a','2026-03-01T01:00:00.000Z','external',0,'ok'),
+             ('a','2026-03-01T01:00:00.000Z','external',8,NULL),
+             ('a','2026-03-01T01:00:00.000Z','internal',9,'ok'),
+             ('a','2026-03-01T01:00:00.000Z',NULL,10,'ok'),
+             ('a',NULL,'external',11,'ok'),
+             ('a','2026-03-01T01:00:00.badZ','external',12,'ok'),
+             ('b','2026-03-01T01:00:00.000Z','external',13,'ok'),
+             ('unknown','2026-03-01T01:00:00.000Z','external',14,'ok')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let starts = cli_starts(&pool, &keys, now).await.unwrap();
+        let mut expected = [0; 24];
+        expected[0] = 1;
+        expected[22] = 1;
+        expected[23] = 3;
+        assert_eq!(starts["a"], expected);
+        assert_eq!(starts["b"][23], 1);
+        assert_eq!(starts["idle"], [0; 24]);
+        assert_eq!(starts.len(), 3);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     #[serial]
     async fn enabled_route_turns_a_tool_off_and_on_and_it_persists() {
@@ -359,6 +525,23 @@ mod tests {
 
         let (_, list) = call(&app, Method::GET, "/api/agent/workers", None).await;
         assert_eq!(list[key]["enabled"], false);
+        let (detail_status, detail) = call(
+            &app,
+            Method::GET,
+            &format!("/api/agent/workers/{key}"),
+            None,
+        )
+        .await;
+        assert_eq!(detail_status, StatusCode::OK);
+        assert_eq!(
+            list[key]["starts_by_hour_24h"],
+            serde_json::json!(vec![0; 24])
+        );
+        assert_eq!(
+            detail["starts_by_hour_24h"],
+            list[key]["starts_by_hour_24h"]
+        );
+        assert!(detail["quota"].is_null());
         assert!(
             list[key]["quota"].is_null(),
             "no quota scan for a tool that is off"

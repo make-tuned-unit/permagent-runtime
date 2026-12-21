@@ -185,6 +185,7 @@ struct DictateView: View {
     /// meeting screen deliberately; a live recording that is invisible outside
     /// one screen is the same dishonesty as a silent ten-minute stop.
     @ObservedObject private var capture = MeetingCapture.shared
+    @ObservedObject private var uploader = MeetingUploader.shared
     @State private var phase: Phase = .idle
     @State private var transcript = ""
     @State private var todos: [ProposedTodo] = []
@@ -308,7 +309,7 @@ struct DictateView: View {
                     }
                 }
                 .buttonStyle(.pressable)
-                .disabled(phase == .transcribing)
+                .disabled(phase == .transcribing || capture.isRecording)
                 .accessibilityLabel(phase == .recording ? "Stop recording" : "Start recording")
             }
             .frame(height: 140)
@@ -375,7 +376,7 @@ struct DictateView: View {
                 .frame(width: 34, height: 34)
                 .background(ChatSurface.control, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
-                Text(capture.isRecording ? "Meeting recording" : "Record a meeting")
+                Text(capture.isRecording ? "Meeting recording" : (uploader.lastMeeting == nil ? "Record a meeting" : "Meetings"))
                     .font(.brandHeading).foregroundStyle(ChatSurface.text)
                 Text(meetingRowCaption)
                     .font(.brandCaption).monospacedDigit()
@@ -397,22 +398,28 @@ struct DictateView: View {
         .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
-    private var waitingCount: Int { store.recordingsWaiting }
+    private var waitingCount: Int {
+        guard let pairing = uploader.pairing else { return 0 }
+        return store.unfinished.filter {
+            $0.isClosed && ($0.canSend(to: pairing) || $0.canConfirm(on: pairing))
+        }.count
+    }
 
     private var meetingRowCaption: String {
         if capture.isRecording {
             return "\(CaptureText.elapsed(capture.elapsed)) — tap to see it"
         }
         if waitingCount > 0 {
-            return "\(waitingCount) recording\(waitingCount == 1 ? "" : "s") waiting to send"
+            return "\(waitingCount) recording\(waitingCount == 1 ? "" : "s") to review"
         }
+        if uploader.lastMeeting != nil { return "Review the latest meeting and follow-ups" }
         return "Phone on the table. Runs locked, no time limit."
     }
 
     private var meetingRowTint: Color {
         if capture.isRecording { return Brand.danger }
         if waitingCount > 0 { return Brand.warning }
-        return ChatSurface.muted
+        return uploader.lastMeeting == nil ? ChatSurface.muted : ChatSurface.spark
     }
 
     /// The row that opens the notes library — a raised card in the chat
@@ -643,6 +650,7 @@ struct DictateView: View {
                 errorText = "Microphone access is off for Permagent. Enable it in Settings to dictate."
                 return
             }
+            guard !capture.isRecording else { return }
             recorder.onFinish = { url in handleClip(url) }
             do {
                 try recorder.start()

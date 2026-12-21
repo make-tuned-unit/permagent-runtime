@@ -83,7 +83,9 @@ pub(super) async fn run(
     Ok(())
 }
 
-use crate::{security_autopatch, state::AppState, strix};
+use super::{briefs, maintenance};
+use crate::{middleware::auth::AuthPrincipal, security_autopatch, state::AppState, strix};
+use axum::http::StatusCode;
 use permagent::{decisions, projects::Project, security_autopatch as policy};
 use std::{
     collections::HashMap,
@@ -124,12 +126,69 @@ pub(super) fn site_url(project: &Project) -> Option<String> {
     https_origin(project.site_url.as_deref()?)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct FixBatch {
+    #[serde(alias = "created")]
+    pub(super) goals: Vec<String>,
+    #[serde(default)]
+    queued: usize,
+    skipped: usize,
+    failed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) dispatched: Option<usize>,
+}
+
+impl FixBatch {
+    pub(super) fn from_pitch(
+        summary: &security_autopatch::PitchSummary,
+        mut queued: Vec<String>,
+    ) -> Self {
+        let reused = queued.len();
+        queued.extend(summary.created.iter().cloned());
+        Self {
+            goals: queued,
+            queued: reused,
+            skipped: summary.skipped,
+            failed: summary.failed,
+            dispatched: None,
+        }
+    }
+
+    pub(super) fn label(&self) -> String {
+        let issued = self.goals.len().saturating_sub(self.queued);
+        let prior = if self.queued > 0 {
+            format!(" · {} already queued", self.queued)
+        } else {
+            String::new()
+        };
+        format!(
+            "Guard · {issued} new fix goals{prior} · {} skipped · {} failed.",
+            self.skipped, self.failed
+        )
+    }
+}
+
 struct FixProposal {
     issued: decisions::Decision,
+    request: Option<super::briefs::FixTracker>,
     project_id: String,
     binding: String,
-    ids: Vec<String>,
+    ids: Vec<(String, Option<String>)>,
     deadline: Instant,
+    worker: Option<maintenance::Plan>,
+}
+
+impl FixProposal {
+    fn device(&self) -> Option<&str> {
+        self.request.as_ref()?.device.as_deref()
+    }
+
+    fn still_authorized(&self, state: Option<&AppState>) -> bool {
+        self.deadline > Instant::now()
+            && self
+                .device()
+                .is_none_or(|id| state.is_some_and(|s| briefs::still_paired(s, id)))
+    }
 }
 
 // A decision alone is not authority to select a report. Bind an exact, expiring
@@ -137,28 +196,104 @@ struct FixProposal {
 static FIXES: LazyLock<Mutex<HashMap<String, FixProposal>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn eligible(project: &Project, findings: Vec<strix::Finding>) -> Vec<strix::Finding> {
+pub(super) async fn reviewable(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    d: &decisions::Decision,
+) -> Result<bool, StatusCode> {
+    let pending = FIXES.lock().await;
+    let p = pending.get(&d.id).ok_or(StatusCode::CONFLICT)?;
+    briefs::admit_origin(principal, p.device(), |id| briefs::still_paired(state, id))?;
+    (p.deadline > Instant::now()
+        && d.tier == 2
+        && d.status == "open"
+        && d.kind == "risk_gate"
+        && d.project_id.as_ref() == Some(&p.project_id)
+        && d.headline == p.issued.headline
+        && d.detail == p.issued.detail
+        && d.payload == p.issued.payload)
+        .then_some(true)
+        .ok_or(StatusCode::CONFLICT)
+}
+
+pub(super) async fn fix_pending(gate: &str) -> bool {
+    FIXES
+        .lock()
+        .await
+        .get(gate)
+        .is_some_and(|p| p.deadline > Instant::now())
+}
+
+struct Candidate {
+    finding: strix::Finding,
+    queued: Option<String>,
+}
+
+impl Candidate {
+    fn binding(&self) -> (String, Option<String>) {
+        (self.finding.id.clone(), self.queued.clone())
+    }
+}
+
+/// The configured importer may have already queued some advisories. Only a
+/// matching, untouched native Ready goal can be offered to the existing chat.
+/// Never turn a prior rejection, failed attempt or shipped goal into new work.
+async fn eligible(
+    pool: &SqlitePool,
+    project: &Project,
+    findings: Vec<strix::Finding>,
+    allow_dispatch: bool,
+) -> Vec<Candidate> {
     let settings = policy::Settings::from_project_meta(&project.metadata_json);
     let stored = strix::stored_findings(&project.metadata_json);
     let mut seen = std::collections::HashSet::new();
-    findings
-        .into_iter()
-        .filter(|finding| {
-            let input = security_autopatch::finding_input(finding);
-            let ledger = policy::ledger_entry(&project.metadata_json, &policy::short_id(&input));
-            seen.insert(finding.id.clone())
-                && !stored
-                    .iter()
-                    .any(|f| f.id == finding.id && !f.status.is_active())
-                && policy::decide_trigger(&settings, &input, ledger.as_ref()).is_ok()
+    let mut candidates = Vec::new();
+    for finding in findings {
+        let input = security_autopatch::finding_input(&finding);
+        let record = stored.iter().find(|f| f.id == finding.id);
+        if !seen.insert(finding.id.clone())
+            || record.is_some_and(|f| !f.status.is_active())
+            || policy::decide_trigger(&settings, &input, None).is_err()
+        {
+            continue;
+        }
+        let ledger = policy::ledger_entry(&project.metadata_json, &policy::short_id(&input));
+        let queued = if let Some(row) = ledger {
+            if !allow_dispatch
+                || record.is_none()
+                || row.state != policy::LedgerState::Pitched
+                || row.finding_id != finding.id
+            {
+                continue;
+            }
+            let Some(id) = row.goal_id else { continue };
+            if !maintenance::unstarted(pool, project, &id, &input, &settings).await {
+                continue;
+            }
+            Some(id)
+        } else {
+            None
+        };
+        candidates.push(Candidate { finding, queued });
+    }
+    candidates
+}
+
+// A fresh item may be collected by the regular importer during the review
+// window. Its task and manifest must still be identical. A goal named in
+// the preview must never be silently swapped for a replacement.
+fn same_work(issued: &[(String, Option<String>)], current: &[Candidate]) -> bool {
+    issued.len() == current.len()
+        && issued.iter().zip(current).all(|((id, goal), candidate)| {
+            candidate.finding.id == *id && (goal.is_none() || *goal == candidate.queued)
         })
-        .collect()
 }
 
 pub(super) async fn audit(
     state: &Arc<AppState>,
     pool: &SqlitePool,
     project: &Project,
+    request: Option<super::briefs::FixTracker>,
     stopped: &AtomicBool,
     progress: impl Fn(String) + Send + Sync,
 ) -> Result<(), String> {
@@ -179,15 +314,29 @@ pub(super) async fn audit(
     check_stop()?;
     let navigation = if let Some(url) = site_url(project) {
         progress(format!("Opening {url} in the built-in browser"));
-        crate::routes::browser_content::observe_project_load(state, &url).await
+        let remote = request.as_ref().is_some_and(|r| r.approved_on_phone);
+        crate::routes::browser_content::observe_project_load(state, &url, remote).await
     } else {
         None
     };
     check_stop()?;
+    if let Some(tracker) = &request {
+        tracker.record_load(navigation);
+    }
     let timing = match navigation {
-        Some(ms) => format!(
-            "One browser load took {ms} ms including tab setup. This is a single observation."
-        ),
+        Some(reading) => {
+            let mut message = format!(
+                "One browser load took {} ms including tab setup.",
+                reading.elapsed_ms
+            );
+            if let Some(phases) = reading.phases {
+                message.push_str(&format!(
+                    " Open to page commit · {} ms. Page commit to finish · {} ms.",
+                    phases.open_to_commit_ms, phases.commit_to_finish_ms
+                ));
+            }
+            message
+        }
         None => "No confirmed browser load. Check the saved HTTPS site and Mac app.".to_string(),
     };
     progress(timing.clone());
@@ -197,14 +346,27 @@ pub(super) async fn audit(
         return Err("No local advisory source configured. Guard history alone cannot confirm the current state.".into());
     };
     let total = findings.len();
-    let candidates = eligible(project, findings);
+    let worker = maintenance::plan(state, project, request.as_ref()).await;
+    let candidates = eligible(pool, project, findings, worker.is_some()).await;
+    if let Some(tracker) = &request {
+        tracker.record_report(total, candidates.len());
+    }
     progress(format!(
         "Local dependency report · {total} advisories · {} eligible for a fix request",
         candidates.len()
     ));
     if !candidates.is_empty() {
         check_stop()?;
-        propose_fixes(pool, project, &timing, binding, &candidates).await?;
+        propose_fixes(
+            pool,
+            project,
+            &timing,
+            binding,
+            &candidates,
+            request,
+            worker,
+        )
+        .await?;
         progress(
             "Requested a decision on dependency fixes. Review it on your phone or Mac.".into(),
         );
@@ -231,13 +393,20 @@ async fn propose_fixes(
     project: &Project,
     timing: &str,
     binding: String,
-    candidates: &[strix::Finding],
+    candidates: &[Candidate],
+    request: Option<super::briefs::FixTracker>,
+    worker: Option<maintenance::Plan>,
 ) -> Result<String, String> {
     let list = candidates
         .iter()
-        .map(|f| {
+        .map(|item| {
+            let f = &item.finding;
+            let target = item
+                .queued
+                .as_deref()
+                .map_or_else(|| "New".into(), |id| format!("Queued goal {id}"));
             format!(
-                "{} · {} · {}",
+                "{target} · {} · {} · {}",
                 f.severity,
                 f.title,
                 f.location.as_deref().unwrap_or("manifest")
@@ -245,7 +414,14 @@ async fn propose_fixes(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let detail = format!("{timing}\n\nQueue eligible dependency fixes for these local advisories? Project limits, tests and review still apply. No release is authorized. Expires in 15 minutes.\n\n{list}");
+    let action = worker.as_ref().map_or_else(
+        || {
+            "Queue the listed dependency fixes? Start them separately from the project board."
+                .to_string()
+        },
+        maintenance::Plan::preview,
+    );
+    let detail = format!("{timing}\n\n{action} Project limits, tests and review still apply. No release is authorized. Expires in 15 minutes.\n\n{list}");
     let headline = decisions::truncate_for_headline(&format!(
         "Request {} Guard fixes · {}",
         candidates.len(),
@@ -279,13 +455,21 @@ async fn propose_fixes(
         return Err("Guard couldn’t confirm the approval request.".into());
     }
     let id = decision.id.clone();
+    if let Some(request) = &request {
+        if let Err(err) = request.bind(pool, &project.id, &id).await {
+            let _ = decisions::supersede_decision(pool, &id, "Could not link phone receipt.").await;
+            return Err(err);
+        }
+    }
     pending.insert(
         id.clone(),
         FixProposal {
             issued: decision,
+            request,
+            worker,
             project_id: project.id.clone(),
             binding,
-            ids: candidates.iter().map(|f| f.id.clone()).collect(),
+            ids: candidates.iter().map(Candidate::binding).collect(),
             deadline: Instant::now() + Duration::from_secs(900),
         },
     );
@@ -309,10 +493,20 @@ pub(crate) async fn resolve_fixes(
         .pool_clone()
         .await
         .map_err(|_| "Project storage is unavailable.")?;
-    apply_fixes(&pool, decision).await
+    // A phone losing its network connection must not cut a batch short
+    // after the hub committed the owner’s decision.
+    let decision = decision.clone();
+    let state = Arc::clone(state);
+    tokio::spawn(async move { apply_fixes(Some(&state), &pool, &decision).await })
+        .await
+        .map_err(|_| "Guard work interrupted. Check the project board.")?
 }
 
-async fn apply_fixes(pool: &SqlitePool, decision: &decisions::Decision) -> Result<String, String> {
+async fn apply_fixes(
+    state: Option<&AppState>,
+    pool: &SqlitePool,
+    decision: &decisions::Decision,
+) -> Result<String, String> {
     let proposal = FIXES.lock().await.remove(&decision.id);
     if decision.answer.as_deref() != Some("approve") {
         return Ok("No fixes requested.".into());
@@ -327,7 +521,7 @@ async fn apply_fixes(pool: &SqlitePool, decision: &decisions::Decision) -> Resul
         || decision.detail != proposal.issued.detail
         || decision.payload != proposal.issued.payload
         || decision.project_id.as_deref() != Some(proposal.project_id.as_str())
-        || proposal.deadline <= Instant::now()
+        || !proposal.still_authorized(state)
     {
         return Err(stale.into());
     }
@@ -340,25 +534,81 @@ async fn apply_fixes(pool: &SqlitePool, decision: &decisions::Decision) -> Resul
         .await
         .map_err(|_| stale)?
         .ok_or(stale)?;
-    let candidates = eligible(&project, findings);
-    if binding != proposal.binding || !candidates.iter().map(|f| &f.id).eq(proposal.ids.iter()) {
+    let candidates = eligible(pool, &project, findings, proposal.worker.is_some()).await;
+    if !proposal.still_authorized(state)
+        || binding != proposal.binding
+        || !same_work(&proposal.ids, &candidates)
+    {
         return Err(stale.into());
     }
-    let merged = strix::merge_passive_findings(pool, &project, candidates)
-        .await
-        .map_err(|_| stale)?;
+    let existing = candidates
+        .iter()
+        .filter_map(|c| c.queued.clone())
+        .collect::<Vec<_>>();
+    let previous = candidates
+        .iter()
+        .filter(|c| c.queued.is_some())
+        .map(|c| c.finding.id.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let merged = strix::merge_passive_findings(
+        pool,
+        &project,
+        candidates.iter().map(|c| c.finding.clone()).collect(),
+    )
+    .await
+    .map_err(|_| stale)?;
+    if !merged
+        .eligible
+        .iter()
+        .map(|f| &f.id)
+        .eq(candidates.iter().map(|c| &c.finding.id))
+    {
+        return Err(stale.into());
+    }
     let inputs = merged
         .eligible
         .iter()
         .map(security_autopatch::finding_input)
         .collect::<Vec<_>>();
-    let result = security_autopatch::pitch_passive_advisories(pool, &project, &inputs, &root).await;
-    let receipt = format!(
-        "Guard · {} new fix goals · {} skipped · {} failed. Verification and landing are separate.",
-        result.created.len(),
-        result.skipped,
-        result.failed
-    );
+    if !proposal.still_authorized(state) {
+        return Err(stale.into());
+    }
+    let fresh = inputs
+        .iter()
+        .filter(|input| !previous.contains(input.id.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let result = security_autopatch::pitch_passive_advisories(pool, &project, &fresh, &root).await;
+    let batch = FixBatch::from_pitch(&result, existing);
+    if let Some(request) = &proposal.request {
+        request.issued(pool, &decision.id, &batch).await?;
+    }
+    let mut receipt = format!("{} Verification and landing are separate.", batch.label());
+    if !batch.goals.is_empty() {
+        if let (Some(hub), Some(request), Some(worker)) =
+            (state, &proposal.request, &proposal.worker)
+        {
+            let started = worker
+                .start(
+                    hub,
+                    pool,
+                    maintenance::Batch {
+                        project: &project.id,
+                        binding: &proposal.binding,
+                        inputs: &inputs,
+                        created: &batch.goals,
+                        deadline: proposal.deadline,
+                    },
+                )
+                .await;
+            receipt.push(' ');
+            receipt.push_str(
+                &request
+                    .dispatched(pool, &decision.id, &batch.goals, started)
+                    .await?,
+            );
+        }
+    }
     if result.failed > 0 {
         Err(receipt)
     } else {
@@ -390,8 +640,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn local_report_needs_a_fresh_human_answer_and_cannot_be_replayed() {
+    async fn local_fixture() -> (
+        tempfile::TempDir,
+        SqlitePool,
+        Project,
+        std::path::PathBuf,
+        String,
+    ) {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -431,20 +686,119 @@ mod tests {
         )
         .await
         .unwrap();
-        for changed in [true, false] {
+        (dir, pool, project, path, raw)
+    }
+
+    #[tokio::test]
+    async fn a_review_cannot_read_a_redirected_or_oversize_manifest() {
+        let (_dir, pool, project, path, raw) = local_fixture().await;
+        std::fs::write(&path, raw).unwrap();
+        let manifest = path.with_file_name("Cargo.lock");
+        std::fs::File::create(&manifest)
+            .unwrap()
+            .set_len(32 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(sources::review_report(&pool, &project).await.is_err());
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            std::fs::remove_file(&manifest).unwrap();
+            std::os::unix::fs::symlink(&path, &manifest).unwrap();
+            assert!(sources::review_report(&pool, &project).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_import_during_owner_review_links_only_unchanged_new_work() {
+        let (_dir, pool, project, path, raw) = local_fixture().await;
+        std::fs::write(&path, &raw).unwrap();
+        let (_, original, findings) = sources::review_report(&pool, &project)
+            .await
+            .unwrap()
+            .unwrap();
+        let pending = eligible(&pool, &project, findings.clone(), true).await;
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].queued.is_none());
+        let issued: Vec<_> = pending.iter().map(Candidate::binding).collect();
+        let receipt = sources::import_configured_source_now(&pool, &project)
+            .await
+            .unwrap();
+        assert_eq!(receipt.goals_created, 1);
+        let fresh = projects::get_project(&pool, &project.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, digest, _) = sources::review_report(&pool, &fresh)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(original, digest);
+        assert!(eligible(&pool, &fresh, findings.clone(), false)
+            .await
+            .is_empty());
+        let current = eligible(&pool, &fresh, findings.clone(), true).await;
+        assert!(same_work(&issued, &current));
+        let goal = current[0].queued.as_ref().unwrap();
+        let bound = [current[0].binding()];
+        assert!(!same_work(&bound, &pending));
+        assert!(!same_work(
+            &[(bound[0].0.clone(), Some("different".into()))],
+            &current
+        ));
+        let batch = FixBatch::from_pitch(
+            &security_autopatch::PitchSummary::default(),
+            vec![goal.clone()],
+        );
+        assert!(batch.label().contains("1 already queued"));
+        assert!(batch.label().contains("0 new"));
+        let again = sources::import_configured_source_now(&pool, &fresh)
+            .await
+            .unwrap();
+        assert_eq!(again.goals_created, 0);
+        sqlx::query(
+            "UPDATE cards SET metadata_json=json_set(metadata_json,'$.attempt_count',1) WHERE id=?",
+        )
+        .bind(goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(eligible(&pool, &fresh, findings.clone(), true)
+            .await
+            .is_empty());
+        sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.attempt_count',0), description='different' WHERE id=?")
+            .bind(goal).execute(&pool).await.unwrap();
+        assert!(eligible(&pool, &fresh, findings, true).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_report_needs_a_fresh_human_answer_and_cannot_be_replayed() {
+        let (_dir, pool, project, path, raw) = local_fixture().await;
+        for variant in ["report", "manifest", "original"] {
+            let changed = variant != "original";
+            let manifest = path.with_file_name("Cargo.lock");
+            std::fs::write(&manifest, "before").unwrap();
             std::fs::write(&path, &raw).unwrap();
             let (_, binding, findings) = sources::review_report(&pool, &project)
                 .await
                 .unwrap()
                 .unwrap();
-            let candidates = eligible(&project, findings);
+            let candidates = eligible(&pool, &project, findings, false).await;
             assert_eq!(candidates.len(), 1);
-            let id = propose_fixes(&pool, &project, "Synthetic reading", binding, &candidates)
-                .await
-                .unwrap();
+            let id = propose_fixes(
+                &pool,
+                &project,
+                "Synthetic reading",
+                binding,
+                &candidates,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             let pending = decisions::get_decision(&pool, &id).await.unwrap().unwrap();
             assert_eq!(pending.tier, 2);
             assert!(!pending.detail.contains("Untrusted message"));
+            assert!(pending.detail.contains("Start them separately"));
+            assert!(pending.detail.contains("No release is authorized"));
             assert!(
                 permagent::cards::list_cards(&pool, &project.id, Some("goal"), None)
                     .await
@@ -468,16 +822,37 @@ mod tests {
             let mut invalid = answered.clone();
             invalid.acted_by = None;
             assert!(!valid_published_gate(&invalid));
-            if changed {
-                std::fs::write(&path, format!("{raw} ")).unwrap();
+            match variant {
+                "report" => std::fs::write(&path, format!("{raw} ")).unwrap(),
+                "manifest" => std::fs::write(&manifest, "edited").unwrap(),
+                _ => {}
             }
-            let outcome = apply_fixes(&pool, &answered).await;
+            let outcome = apply_fixes(None, &pool, &answered).await;
             assert_eq!(outcome.is_err(), changed, "{outcome:?}");
-            assert!(apply_fixes(&pool, &answered).await.is_err());
+            assert!(apply_fixes(None, &pool, &answered).await.is_err());
             let cards = permagent::cards::list_cards(&pool, &project.id, Some("goal"), None)
                 .await
                 .unwrap();
             assert_eq!(cards.len(), usize::from(!changed));
+            if let Some(card) = cards.first() {
+                let settings = policy::Settings::from_project_meta(&project.metadata_json);
+                let inputs = [security_autopatch::finding_input(&candidates[0].finding)];
+                let issued = [card.id.clone()];
+                let valid =
+                    |candidate| maintenance::approved_card(candidate, &issued, &inputs, &settings);
+                assert!(valid(card));
+                assert!(!maintenance::approved_card(card, &[], &inputs, &settings));
+                assert!(!maintenance::approved_card(card, &issued, &[], &settings));
+                let mut edited = card.clone();
+                edited.description.push_str("extra work");
+                assert!(!valid(&edited));
+                let mut edited = card.clone();
+                edited.metadata_json["dispatch_extension_scope"] = serde_json::json!(["developer"]);
+                assert!(!valid(&edited));
+                let mut edited = card.clone();
+                edited.metadata_json["goal_state"] = serde_json::json!("in_progress");
+                assert!(!valid(&edited));
+            }
         }
     }
 

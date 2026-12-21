@@ -499,6 +499,30 @@ pub async fn get_by_uuid(pool: &Pool<Sqlite>, entity_uuid: &str) -> Result<Optio
     Ok(row.as_ref().map(row_to_person))
 }
 
+/// Batch-fetch people by opaque `entity_uuid` in one SQLite query.
+pub async fn get_by_uuids(
+    pool: &Pool<Sqlite>,
+    entity_uuids: &[String],
+) -> Result<std::collections::HashMap<String, Person>, String> {
+    let mut out = std::collections::HashMap::new();
+    if entity_uuids.is_empty() {
+        return Ok(out);
+    }
+    let marks = vec!["?"; entity_uuids.len()].join(", ");
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {SELECT_COLS} FROM people WHERE entity_uuid IN ({marks})"
+    )));
+    for uuid in entity_uuids {
+        query = query.bind(uuid);
+    }
+    let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    for row in &rows {
+        let person = row_to_person(row);
+        out.insert(person.entity_uuid.clone(), person);
+    }
+    Ok(out)
+}
+
 /// Fetch a single person by mutable `canonical_id` slug.
 pub async fn get_by_canonical_id(
     pool: &Pool<Sqlite>,

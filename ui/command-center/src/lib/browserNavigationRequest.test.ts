@@ -80,6 +80,45 @@ describe('browser navigation dispatch', () => {
     expect(state.pendingBrowserNavigationDeadlineUnixMs).toBe(2_000);
   });
 
+  it('checks local focus again after the hub confirms a live remote audit', async () => {
+    let available = true;
+    const open = vi.fn(() => true);
+    const reject = vi.fn(async () => {});
+    const dispatcher = new BrowserNavigationDispatcher({
+      now: () => 1_500, isPending: async () => true,
+      canShowRemoteAudit: () => available, open, reject,
+    });
+    const audit = { ...payload('remote', 2_000), remote_audit: true };
+    const inFlight = dispatcher.dispatch(audit);
+    available = false;
+    await expect(inFlight).resolves.toBe('refused');
+    expect(reject).toHaveBeenCalledWith('remote', expect.stringContaining('Mac'));
+    expect(open).not.toHaveBeenCalled();
+    available = true;
+    await expect(dispatcher.dispatch({ ...audit, request_id: 'next' })).resolves.toBe('opened');
+    expect(open).toHaveBeenCalledWith(audit.url, 'next', 2_000);
+  });
+
+  it('a blocked audit cannot supersede the local browser request or answer an expired one', async () => {
+    let release!: (ok: boolean) => void;
+    const open = vi.fn(() => true);
+    const reject = vi.fn(async () => {});
+    const dispatcher = new BrowserNavigationDispatcher({
+      now: () => 1_500, canShowRemoteAudit: () => false,
+      isPending: id => id === 'local'
+        ? new Promise<boolean>(resolve => { release = resolve; })
+        : Promise.resolve(id !== 'closed'),
+      open, reject,
+    });
+    const local = dispatcher.dispatch(payload('local', 2_000));
+    await expect(dispatcher.dispatch({ ...payload('remote', 2_000), remote_audit: true })).resolves.toBe('refused');
+    await expect(dispatcher.dispatch({ ...payload('closed', 2_000), remote_audit: true })).resolves.toBe('expired');
+    release(true);
+    await expect(local).resolves.toBe('opened');
+    expect(reject).toHaveBeenCalledExactlyOnceWith('remote', expect.any(String));
+    expect(open).toHaveBeenCalledExactlyOnceWith(payload('local', 2_000).url, 'local', 2_000);
+  });
+
   it('drops A if B supersedes it while A is waiting for its server claim', async () => {
     let resolveA!: (pending: boolean) => void;
     const open = vi.fn(() => true);

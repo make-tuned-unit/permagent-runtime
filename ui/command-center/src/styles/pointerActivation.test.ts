@@ -55,6 +55,7 @@ const ALLOWED: Record<string, [Why, string]> = {
   "components/build/paneTabCycling.ts|addEventListener('pointerdown', onPointerDown)": ['tracking', 'records which pane was last pressed, for keyboard tab cycling'],
   'components/world/forum/ForumView.tsx|<section onPointerDown=hud.wake': ['tracking', 'wakes the auto-hiding HUD; reveals, executes nothing'],
   'components/world/forum/ForumView.tsx|<section onTouchStart=hud.wake': ['tracking', 'the same, for touch'],
+  "components/dashboard/HenryFollow.tsx|addEventListener('pointerdown', pause)": ['interrupt', 'pause automatic navigation before the owner clicks or starts a drag'],
   "components/world/camera/TourMode.tsx|addEventListener('pointerdown', cancel)": ['interrupt', 'any input stops the automatic camera tour (HIG: "let people cancel motion")'],
   "components/world/camera/TourMode.tsx|addEventListener('touchstart', cancel)": ['interrupt', 'the same, for touch'],
   "components/automate/SectionNav.tsx|addEventListener('pointerdown', releaseJump)": ['interrupt', 'a press hands scrolling back to the user mid smooth-jump'],

@@ -603,7 +603,8 @@ final class VoiceEngine: ObservableObject {
         if #available(iOS 26.0, *) {
             bluetoothOption = .allowBluetoothHFP
         } else {
-            bluetoothOption = .allowBluetooth
+            // 0x4 = allowBluetoothHFP (named allowBluetooth before iOS 26).
+            bluetoothOption = AVAudioSession.CategoryOptions(rawValue: 0x4)
         }
         try session.setCategory(
             .playAndRecord, mode: VoiceAudioRoute.sessionMode, options: [.defaultToSpeaker, bluetoothOption]

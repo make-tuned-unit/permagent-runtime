@@ -68,6 +68,31 @@ final class MeetingQueueTests: XCTestCase {
 
     private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
+    func testQuickNoteUsesOneBoundReceiptAcrossLostReplyAndRestart() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = store.begin(kind: .note).id
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 8)
+        XCTAssertNil(QuickNoteFiling(try XCTUnwrap(store.recording(id))))
+        store.close(id)
+        store.confirmTarget(id, projectId: "p1", projectName: "Aurora", pairing: pairing)
+        XCTAssertTrue(store.confirmSent(id, segment: clip.id, transcript: "Save my idea"))
+        let first = try XCTUnwrap(QuickNoteFiling(try XCTUnwrap(store.recording(id))))
+        let restarted = makeStore()
+        restarted.recoverAfterLaunch()
+        var recording = try XCTUnwrap(restarted.recording(id))
+        let retried = try XCTUnwrap(QuickNoteFiling(recording))
+        XCTAssertEqual(retried.path, "/api/projects/p1/recordings/\(id.uuidString.lowercased())/note")
+        XCTAssertEqual(first.path, retried.path)
+        XCTAssertEqual(retried.body, "Save my idea")
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(retried)) as? [String:String]
+        XCTAssertEqual(json, ["title": first.title, "body": first.body])
+        recording.projectId = "other"
+        XCTAssertNil(QuickNoteFiling(recording))
+        recording.destination = nil
+        XCTAssertNil(QuickNoteFiling(recording))
+    }
+
     func testMeetingRequestSurvivesOfflineRetryWithOneExplicitCRMContact() throws {
         let store = makeStore()
         let destination = MeetingDestination(projectId: "p1", pairingKey: "hub:private-id",
@@ -87,6 +112,7 @@ final class MeetingQueueTests: XCTestCase {
         let payload = try encoder.encode(request)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
         XCTAssertEqual(json["recordingId"] as? String, id.uuidString.lowercased())
+        XCTAssertEqual(json["expectedProjectId"] as? String, "p1")
         XCTAssertEqual(json["kind"] as? String, "meeting")
         XCTAssertEqual(json["body"] as? String, "Discussed pricing.")
         XCTAssertFalse(String(decoding: payload, as: UTF8.self).contains("private-id"))
@@ -205,6 +231,34 @@ final class MeetingQueueTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(MeetingReview(data: Data(detail.utf8), receipt: receipt, attendee: other)).contactConfirmed)
     }
 
+    func testOwnerPreparationIsOptionalBoundedAndOnlyDisplayedOnOpenCards() throws {
+        let id = UUID().uuidString.lowercased()
+        let payload = """
+        {"recordingId":"\(id)","projectId":"p","noteId":"n","status":"completed",
+         "idempotentRecording":true,"truncated":false,"cardIds":["open","closed","bad","long","link","old"]}
+        """
+        let receipt = try JSONDecoder().decode(MeetingReceipt.self, from: Data(payload.utf8))
+        let prep = #"{"evidence":"I will compare plans","steps":["Compare fees","Check the renewal date"]}"#
+        let detail = """
+        {"id":"\(id)","projectId":"p","noteId":"n","receipt":\(payload),"people":[],"cards":[
+          {"id":"open","title":"Compare","status":"open","archived":false,"superseded":false,"preparation":\(prep)},
+          {"id":"closed","title":"Done","status":"done","archived":false,"superseded":false,"preparation":\(prep)},
+          {"id":"bad","title":"Missing","status":"open","archived":false,"superseded":false,"preparation":"invalid"},
+          {"id":"long","title":"Too long","status":"open","archived":false,"superseded":false,
+           "preparation":{"evidence":"I will compare plans","steps":["\(String(repeating: "x", count: 161))"]}},
+          {"id":"link","title":"Link","status":"open","archived":false,"superseded":false,
+           "preparation":{"evidence":"I will compare plans","steps":["https://example.invalid"]}},
+          {"id":"old","title":"Legacy","status":"open","archived":false,"superseded":false}
+        ]}
+        """
+        let review = try XCTUnwrap(MeetingReview(data: Data(detail.utf8), receipt: receipt, attendee: nil))
+        XCTAssertEqual(review.cards.count, 6)
+        let material = review.cards.compactMap(\.preparation)
+        XCTAssertEqual(material.count, 1)
+        XCTAssertEqual(material.first?.evidence, "I will compare plans")
+        XCTAssertEqual(material.first?.steps, ["Compare fees", "Check the renewal date"])
+    }
+
     func testReviewRejectsStaleOrUnverifiedDetail() throws {
         let id = UUID().uuidString.lowercased()
         let payload = """
@@ -226,6 +280,126 @@ final class MeetingQueueTests: XCTestCase {
         ] {
             XCTAssertNil(try MeetingReview(data: Data(bad.utf8), receipt: receipt, attendee: nil))
         }
+    }
+
+    func testSavedShortcutSurvivesRelaunchWithoutMeetingContentOrOtherPairings() throws {
+        let store = makeStore()
+        let hub = "hub:" + UUID().uuidString.lowercased()
+        let phone = UUID().uuidString.lowercased()
+        let person = UUID().uuidString.lowercased()
+        let pairing = try XCTUnwrap(MeetingPairing(key: hub, deviceId: phone))
+        let destination = pairing.destination(project: "p1",
+            attendee: .init(entityUuid: person, displayName: "Private name"))
+        let id = store.begin(kind: .meeting, projectId: "p1", projectName: "Private project",
+                             destination: destination).id
+        let segment = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 7)
+        store.close(id)
+        store.confirmSent(id, segment: segment.id, transcript: "Private transcript")
+        let note = "mn-" + String(repeating: "e", count: 32)
+        let receipt = MeetingReceipt(recordingId: id.uuidString.lowercased(), projectId: "p1", noteId: note,
+            status: "completed", cardIds: ["private-card"], idempotentRecording: true, truncated: false)
+        let original = try XCTUnwrap(store.recording(id))
+        XCTAssertNil(MeetingBookmark(recording: original, noteId: "wrong", receipt: receipt, pairing: pairing))
+        let pointer = try XCTUnwrap(MeetingBookmark(recording: original, noteId: note, receipt: receipt, pairing: pairing))
+        try store.remember(pointer)
+        store.markNoteSaved(id, noteId: note)
+        let file = root.appendingPathComponent("last-meeting.json")
+        let data = try Data(contentsOf: file)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["id", "projectId", "noteId", "pairing", "contactId", "startedAt"])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).lowercased().contains("private"))
+        XCTAssertTrue(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+
+        let relaunched = makeStore()
+        relaunched.recoverAfterLaunch()
+        XCTAssertTrue(relaunched.recordings.isEmpty)
+        XCTAssertEqual(relaunched.latestMeeting(for: pairing), pointer)
+        XCTAssertEqual(pointer.contactId?.uuidString.lowercased(), person)
+        let anotherMac = try XCTUnwrap(MeetingPairing(key: "hub:" + UUID().uuidString, deviceId: phone))
+        let freshPairing = try XCTUnwrap(MeetingPairing(key: hub, deviceId: UUID().uuidString))
+        XCTAssertNil(relaunched.latestMeeting(for: anotherMac))
+        XCTAssertNil(relaunched.latestMeeting(for: freshPairing))
+        XCTAssertFalse(original.canSend(to: anotherMac))
+        XCTAssertFalse(original.canSend(to: freshPairing))
+        XCTAssertFalse(original.canConfirm(on: freshPairing))
+    }
+
+    func testBrokenShortcutCannotInvalidatePendingAudioOrPartialRecording() throws {
+        let store = makeStore()
+        let pairing = try XCTUnwrap(MeetingPairing(key: "hub:" + UUID().uuidString, deviceId: UUID().uuidString))
+        let id = store.begin(kind: .meeting, projectId: "p1", destination: pairing.destination(project: "p1")).id
+        let sent = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 120)
+        let held = try store.adopt(fileAt: stagedClip(store), into: id, index: 1, duration: 7)
+        store.close(id)
+        store.confirmSent(id, segment: sent.id, transcript: "Partial meeting")
+        store.skipRemaining(id)
+        store.markNoteSaved(id, noteId: "note")
+        let url = root.appendingPathComponent("last-meeting.json")
+        try Data("invalid".utf8).write(to: url)
+        let relaunched = makeStore()
+        relaunched.recoverAfterLaunch()
+        XCTAssertNil(relaunched.latestMeeting(for: pairing))
+        XCTAssertTrue(exists(relaunched.audioURL(recordingId: id, segment: held)))
+        let partial = try XCTUnwrap(relaunched.recording(id))
+        XCTAssertTrue(partial.transcript.contains("Partial meeting"))
+        XCTAssertFalse(partial.isReadyToFile)
+        XCTAssertFalse(partial.canConfirm(on: pairing))
+    }
+
+    func testDelayedUploadRequiresExactProjectAndClaimOrExplicitLegacyConfirmation() throws {
+        let hub = "hub:" + UUID().uuidString.lowercased()
+        let device = UUID().uuidString.lowercased()
+        let pairing = try XCTUnwrap(MeetingPairing(key: hub, deviceId: device))
+        let beforeMigration = try XCTUnwrap(MeetingPairing(key: "dev:" + device, deviceId: device))
+        XCTAssertTrue(beforeMigration.matches(pairing))
+        XCTAssertFalse(pairing.matches(beforeMigration))
+        XCTAssertNil(MeetingPairing(key: hub, deviceId: nil))
+        XCTAssertNil(MeetingPairing(key: "host:demo", deviceId: device))
+        XCTAssertNil(MeetingPairing(key: "dev:" + device, deviceId: UUID().uuidString))
+        let store = makeStore()
+        let id = store.begin(kind: .meeting, projectId: "p1",
+            destination: .init(projectId: "p1", pairingKey: hub,
+                attendee: .init(entityUuid: UUID().uuidString.lowercased(), displayName: "Jo"))).id
+        store.close(id)
+        let prior = try XCTUnwrap(store.recording(id))
+        XCTAssertFalse(prior.canSend(to: pairing))
+        XCTAssertTrue(prior.canConfirm(on: pairing))
+        store.confirmTarget(id, projectId: "wrong", projectName: "Other", pairing: pairing)
+        XCTAssertEqual(store.recording(id), prior)
+        store.confirmTarget(id, projectId: "p1", projectName: "Project", pairing: pairing)
+        let confirmed = try XCTUnwrap(store.recording(id))
+        XCTAssertTrue(confirmed.canSend(to: pairing))
+        XCTAssertNil(confirmed.destination?.attendee)
+        XCTAssertFalse(confirmed.canConfirm(on: pairing))
+        var mismatch = confirmed
+        mismatch.projectId = "different"
+        XCTAssertFalse(mismatch.canSend(to: pairing))
+
+        let clip = try XCTUnwrap(store.keepStranded(clipAt: stagedClip(store)))
+        XCTAssertFalse(try XCTUnwrap(store.recording(clip)).canSend(to: pairing))
+        store.confirmTarget(clip, projectId: "p1", projectName: "Project", pairing: pairing)
+        XCTAssertTrue(try XCTUnwrap(store.recording(clip)).canSend(to: pairing))
+    }
+
+    func testTranscriptMustReachDiskBeforeTheSegmentCanBeDeleted() throws {
+        let store = makeStore()
+        let id = store.begin(kind: .meeting, projectId: "p1").id
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 7)
+        store.close(id)
+        store.markUploading(id, segment: clip.id)
+        let audio = store.audioURL(recordingId: id, segment: clip)
+        // Make the atomic write impossible, without depending on filesystem permissions.
+        let manifest = root.appendingPathComponent("manifest.json")
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        XCTAssertFalse(store.confirmSent(id, segment: clip.id, transcript: "words"))
+        XCTAssertTrue(exists(audio))
+        XCTAssertEqual(store.recording(id)?.nextToSend?.id, clip.id)
+        XCTAssertEqual(store.recording(id)?.isReadyToFile, false)
+        try FileManager.default.removeItem(at: manifest)
+        XCTAssertTrue(store.confirmSent(id, segment: clip.id, transcript: "words"))
+        XCTAssertFalse(exists(audio))
+        XCTAssertEqual(makeStore().recording(id)?.transcript, "words")
     }
 
     // ── THE REGRESSION ───────────────────────────────────────────────────────
@@ -609,6 +783,451 @@ final class MeetingQueueTests: XCTestCase {
         }
     }
 
+
+    private func newPairing() throws -> MeetingPairing {
+        try XCTUnwrap(MeetingPairing(key: "hub:" + UUID().uuidString.lowercased(), deviceId: UUID().uuidString))
+    }
+
+    private func beginMeeting(_ store: RecordingStore, _ pairing: MeetingPairing) -> UUID {
+        store.begin(kind: .meeting, projectId: "p1", destination: pairing.destination(project: "p1")).id
+    }
+
+    func testInterruptedAdoptionRecoversTheMovedTailBeforeFiling() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let first = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 30)
+        XCTAssertTrue(store.confirmSent(id, segment: first.id, transcript: "Before"))
+        let manifest = root.appendingPathComponent("manifest.json")
+        let previous = try Data(contentsOf: manifest)
+        let tail = try store.adopt(fileAt: stagedClip(store), into: id, index: 1, duration: 9)
+        // Kill between the file move and the atomic manifest replacement.
+        try previous.write(to: manifest, options: .atomic)
+        let recovered = makeStore()
+        recovered.recoverAfterLaunch()
+        let after = try XCTUnwrap(recovered.recording(id))
+        XCTAssertTrue(after.canSend(to: pairing))
+        XCTAssertEqual(after.transcript, "Before")
+        XCTAssertEqual(after.ordered.map(\.index), [0, 1])
+        XCTAssertEqual(after.nextToSend?.filename, tail.filename)
+        XCTAssertNil(recovered.prepareToFile(id))
+
+        let again = makeStore()
+        again.recoverAfterLaunch()
+        let next = try XCTUnwrap(again.recording(id)?.nextToSend)
+        XCTAssertEqual(next.id, after.nextToSend?.id)
+        XCTAssertTrue(again.confirmSent(id, segment: next.id, transcript: "After"))
+        XCTAssertEqual(again.prepareToFile(id)?.transcript, "Before After")
+        again.markNoteSaved(id, noteId: "note")
+        XCTAssertNil(again.recording(id))
+        XCTAssertNil(makeStore().recording(id))
+    }
+
+    func testMalformedSiblingCannotEraseTheOnlyTranscriptBeforeFiling() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 23)
+        store.close(id)
+        XCTAssertTrue(store.confirmSent(id, segment: clip.id, transcript: "Keep these words."))
+        XCTAssertFalse(exists(store.audioURL(recordingId: id, segment: clip)))
+        let badId = beginMeeting(store, pairing)
+        let other = try store.adopt(fileAt: stagedClip(store), into: badId, index: 0, duration: 12)
+        store.close(badId)
+        let manifest = root.appendingPathComponent("manifest.json")
+        var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [[String: Any]])
+        rows[1]["kind"] = "future-format"
+        rows[1]["futureTranscript"] = "Also keep this."
+        try JSONSerialization.data(withJSONObject: rows).write(to: manifest, options: .atomic)
+
+        for _ in 0..<2 {
+            let restored = makeStore()
+            restored.recoverAfterLaunch()
+            let intact = try XCTUnwrap(restored.prepareToFile(id))
+            XCTAssertEqual(intact.transcript, "Keep these words.")
+            XCTAssertTrue(intact.canSend(to: pairing))
+            let held = try XCTUnwrap(restored.recording(badId))
+            XCTAssertTrue(held.hasUnreadableManifest)
+            XCTAssertFalse(held.canSend(to: pairing))
+            XCTAssertFalse(held.canConfirm(on: pairing))
+            XCTAssertNil(held.destination)
+            let retained = try XCTUnwrap(JSONSerialization.jsonObject(with: heldBytes(badId)) as? [[String: Any]])
+            XCTAssertEqual(retained.count, 1, "No second copy of the healthy recording")
+            XCTAssertEqual(retained.first?["futureTranscript"] as? String, "Also keep this.")
+            XCTAssertTrue(exists(restored.audioURL(recordingId: badId, segment: other)))
+        }
+        let removing = makeStore()
+        XCTAssertTrue(removing.remove(badId))
+        XCTAssertNil(makeStore().recording(badId))
+        XCTAssertEqual(makeStore().recording(id)?.transcript, "Keep these words.")
+        XCTAssertFalse(exists(removing.audioURL(recordingId: badId, segment: other)))
+    }
+
+    private func heldBytes(_ id: UUID) throws -> Data {
+        let data = try Data(contentsOf: root.appendingPathComponent("manifest.json"))
+        let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        let row = try XCTUnwrap(rows.first { $0["id"] as? String == id.uuidString })
+        return try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(row["unreadableManifest"] as? String)))
+    }
+
+    func testDuplicateManifestIDsCannotChooseARecipientOrRetireAudio() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 12)
+        store.close(id)
+        let first = try XCTUnwrap(store.recording(id))
+        var second = first
+        second.destination = try newPairing().destination(project: "p1")
+        second.markSent(clip.id, transcript: "Different account.")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode([second, first]).write(to: root.appendingPathComponent("manifest.json"))
+        for _ in 0..<2 {
+            let restored = makeStore()
+            restored.recoverAfterLaunch()
+            XCTAssertEqual(restored.recordings.count, 1)
+            let held = try XCTUnwrap(restored.recording(id))
+            XCTAssertTrue(held.hasUnreadableManifest)
+            XCTAssertTrue(held.heldLocally(for: pairing))
+            XCTAssertFalse(held.canConfirm(on: pairing))
+            XCTAssertNil(held.destination)
+            XCTAssertNil(restored.prepareToFile(id))
+            XCTAssertNil(restored.beginUpload(id, segment: clip, pairing: pairing))
+            XCTAssertTrue(exists(restored.audioURL(recordingId: id, segment: clip)))
+            let originals = try XCTUnwrap(JSONSerialization.jsonObject(with: heldBytes(id)) as? [Any])
+            XCTAssertEqual(originals.count, 2)
+        }
+    }
+
+    func testMixedHeldAndSendableDataIsPreservedWithoutChoosingEither() throws {
+        let pairing = try newPairing()
+        let store = makeStore()
+        let id = beginMeeting(store, pairing)
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 2)
+        store.close(id)
+        XCTAssertTrue(store.confirmSent(id, segment: clip.id, transcript: "Pending text."))
+        let manifest = root.appendingPathComponent("manifest.json")
+        var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [[String: Any]])
+        let opaque = Data("Held words.".utf8).base64EncodedString()
+        rows[0]["unreadableManifest"] = opaque
+        try JSONSerialization.data(withJSONObject: rows).write(to: manifest, options: .atomic)
+        for _ in 0..<2 {
+            let restored = makeStore()
+            restored.recoverAfterLaunch()
+            let held = try XCTUnwrap(restored.recording(id))
+            XCTAssertTrue(held.heldLocally(for: pairing))
+            XCTAssertNil(held.destination)
+            XCTAssertNil(restored.prepareToFile(id))
+            let originals = try XCTUnwrap(JSONSerialization.jsonObject(with: heldBytes(id)) as? [[String: Any]])
+            XCTAssertEqual(originals.first?["unreadableManifest"] as? String, opaque)
+            let pieces = try XCTUnwrap(originals.first?["segments"] as? [[String: Any]])
+            XCTAssertEqual(pieces.first?["transcript"] as? String, "Pending text.")
+        }
+    }
+
+    func testTruncatedManifestBytesSurviveUntilExplicitLocalDeletion() throws {
+        let pairing = try newPairing()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let manifest = root.appendingPathComponent("manifest.json")
+        let original = Data(#"[{"transcript":"Only copy.","segments":["#.utf8)
+        try original.write(to: manifest)
+        let restore = makeStore()
+        restore.recoverAfterLaunch()
+        let held = try XCTUnwrap(restore.recordings.first)
+        XCTAssertTrue(held.hasUnreadableManifest)
+        XCTAssertTrue(held.heldLocally(for: pairing))
+        XCTAssertNil(held.nextToSend)
+        XCTAssertEqual(try heldBytes(held.id), original)
+        let next = makeStore()
+        next.recoverAfterLaunch()
+        next.confirmTarget(held.id, projectId: "p1", projectName: "Project", pairing: pairing)
+        XCTAssertNil(next.recording(held.id)?.destination)
+        XCTAssertEqual(try heldBytes(held.id), original)
+        XCTAssertTrue(next.remove(held.id))
+        XCTAssertTrue(makeStore().recordings.isEmpty)
+    }
+
+    func testAFileLinkIsNotAuthorityToReadOrOverwriteAQueue() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 1)
+        let manifest = root.appendingPathComponent("manifest.json")
+        let elsewhere = root.appendingPathComponent("different.json")
+        let original = try Data(contentsOf: manifest)
+        try FileManager.default.moveItem(at: manifest, to: elsewhere)
+        try FileManager.default.createSymbolicLink(at: manifest, withDestinationURL: elsewhere)
+        let restored = makeStore()
+        restored.recoverAfterLaunch()
+        XCTAssertTrue(restored.recordings.isEmpty)
+        XCTAssertNil(restored.beginUpload(id, segment: clip, pairing: pairing))
+        XCTAssertTrue(exists(restored.audioURL(recordingId: id, segment: clip)))
+        XCTAssertEqual(try Data(contentsOf: elsewhere), original)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: manifest.path), elsewhere.path)
+    }
+
+    func testMissingManifestRecoversOnlyRecognizedAudioAndRequiresAProject() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 3, duration: 7)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("manifest.json"))
+        let other = writeClip(at: root.appendingPathComponent("legacy/other.wav"))
+        let unknown = writeClip(at: store.directory(for: UUID()).appendingPathComponent("unknown.wav"))
+
+        let recovered = makeStore()
+        recovered.recoverAfterLaunch()
+        let item = try XCTUnwrap(recovered.recording(id))
+        XCTAssertEqual(recovered.recordings.count, 1)
+        XCTAssertEqual(item.nextToSend?.filename, clip.filename)
+        XCTAssertEqual(item.kind, .note)
+        XCTAssertNil(item.destination)
+        XCTAssertNil(item.projectId)
+        XCTAssertFalse(item.canSend(to: pairing))
+        XCTAssertTrue(item.canConfirm(on: pairing))
+        XCTAssertTrue(exists(other))
+        XCTAssertTrue(exists(unknown))
+        recovered.confirmTarget(id, projectId: "p2", projectName: "Confirmed", pairing: pairing)
+        XCTAssertTrue(try XCTUnwrap(recovered.recording(id)).canSend(to: pairing))
+    }
+
+    func testCorruptManifestAdoptsInProgressAndFinalizedFilesExactlyOnce() throws {
+        let store = makeStore()
+        let id = beginMeeting(store, try newPairing())
+        _ = try store.adopt(fileAt: stagedClip(store), into: id, index: 2, duration: 10)
+        let pending = store.directory(for: id).appendingPathComponent("recording-0001.wav")
+        try wavBytes(seconds: 3, finalized: false).write(to: pending)
+        try Data("{broken".utf8).write(to: root.appendingPathComponent("manifest.json"))
+        let recovered = makeStore()
+        recovered.recoverAfterLaunch()
+        let item = try XCTUnwrap(recovered.recording(id))
+        XCTAssertEqual(item.ordered.map(\.filename), ["segment-0001.wav", "segment-0002.wav"])
+        XCTAssertEqual(item.ordered.first?.duration, 3)
+        XCTAssertNil(item.destination)
+        XCTAssertFalse(exists(pending))
+        let again = makeStore()
+        again.recoverAfterLaunch()
+        let repeated = try XCTUnwrap(again.recording(id))
+        XCTAssertEqual(repeated.ordered, item.ordered)
+        for segment in repeated.ordered {
+            XCTAssertTrue(exists(again.audioURL(recordingId: id, segment: segment)))
+        }
+    }
+
+    func testReadyPrefixChecksLiveStopAndTheInstantBeforeFiling() throws {
+        let store = makeStore()
+        let id = beginMeeting(store, try newPairing())
+        let first = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 9)
+        XCTAssertTrue(store.confirmSent(id, segment: first.id, transcript: "A"))
+        let liveTail = store.directory(for: id).appendingPathComponent("recording-0001.wav")
+        try wavBytes(seconds: 0.01, finalized: false).write(to: liveTail)
+        store.close(id)
+        let second = try XCTUnwrap(store.recording(id)?.nextToSend)
+        XCTAssertEqual(second.index, 1)
+        XCTAssertEqual(second.duration, 0.01, accuracy: 0.001)
+        XCTAssertTrue(store.confirmSent(id, segment: second.id, transcript: "B"))
+        XCTAssertTrue(try XCTUnwrap(store.recording(id)).isReadyToFile)
+        let late = store.directory(for: id).appendingPathComponent("segment-0002.wav")
+        try wavBytes(seconds: 1, finalized: true).write(to: late)
+        XCTAssertNil(store.prepareToFile(id))
+        XCTAssertEqual(store.recording(id)?.nextToSend?.index, 2)
+        XCTAssertTrue(exists(late))
+    }
+
+    func testUnexpectedAudioDuringFilingKeepsReceiptAndBytesWithoutReposting() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let first = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 9)
+        XCTAssertTrue(store.confirmSent(id, segment: first.id, transcript: "A"))
+        store.close(id)
+        XCTAssertNotNil(store.prepareToFile(id))
+        let late = writeClip(at: store.directory(for: id).appendingPathComponent("segment-0001.wav"))
+        store.markNoteSaved(id, noteId: "saved")
+        let again = makeStore()
+        again.recoverAfterLaunch()
+        let after = try XCTUnwrap(again.recording(id))
+        XCTAssertEqual(after.savedNoteId, "saved")
+        XCTAssertNil(after.nextToSend)
+        XCTAssertFalse(after.isReadyToFile)
+        XCTAssertTrue(after.heldLocally(for: pairing))
+        XCTAssertTrue(exists(late))
+    }
+
+    func testConflictingFilesNeverOverwriteOrDispatchEitherCandidate() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let first = writeClip(at: store.directory(for: id).appendingPathComponent("segment-0000.wav"), bytes: 3_000)
+        let second = writeClip(at: store.directory(for: id).appendingPathComponent("recording-0000.wav"), bytes: 6_000)
+        XCTAssertThrowsError(try store.adopt(fileAt: second, into: id, index: 0, duration: 10))
+        store.close(id)
+        let row = try XCTUnwrap(store.recording(id))
+        XCTAssertTrue(row.heldLocally(for: pairing))
+        XCTAssertFalse(row.canConfirm(on: pairing))
+        XCTAssertNil(row.nextToSend)
+        XCTAssertEqual(try Data(contentsOf: first).count, 3_000)
+        XCTAssertEqual(try Data(contentsOf: second).count, 6_000)
+    }
+
+    func testOnlyProvenEmptyStubsAreDisposable() throws {
+        let store = makeStore()
+        let missing = store.stageURL(fileExtension: "wav")
+        XCTAssertFalse(WavInspector.isEmptyStub(at: missing))
+        try wavBytes(seconds: 0, finalized: false).write(to: missing)
+        XCTAssertTrue(WavInspector.isEmptyStub(at: missing))
+        try wavBytes(seconds: 0.01, finalized: false).write(to: missing)
+        XCTAssertFalse(WavInspector.isEmptyStub(at: missing))
+        try Data("unknown".utf8).write(to: missing)
+        XCTAssertFalse(WavInspector.isEmptyStub(at: missing))
+    }
+
+    func testSilentSegmentSurvivesRestartAndAllowsLaterWordsWithoutAutoFiling() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let a = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 10)
+        let b = try store.adopt(fileAt: stagedClip(store), into: id, index: 1, duration: 7)
+        store.close(id)
+        store.markUploading(id, segment: a.id)
+        XCTAssertFalse(store.confirmSent(id, segment: a.id, transcript: " \t\n"))
+        XCTAssertEqual(store.recording(id)?.nextToSend?.id, b.id)
+        store.markUploading(id, segment: b.id)
+        let recovered = makeStore()
+        recovered.recoverAfterLaunch()
+        let row = try XCTUnwrap(recovered.recording(id))
+        XCTAssertEqual(row.unheardCount, 1)
+        XCTAssertEqual(row.nextToSend?.id, b.id, "only the interrupted upload is retried")
+        XCTAssertTrue(recovered.confirmSent(id, segment: b.id, transcript: "End"))
+        XCTAssertNil(recovered.prepareToFile(id))
+        XCTAssertNil(recovered.recording(id)?.nextToSend)
+        XCTAssertTrue(exists(recovered.audioURL(recordingId: id, segment: a)))
+
+        let replacement = try XCTUnwrap(MeetingPairing(key: pairing.key, deviceId: UUID().uuidString))
+        recovered.retryUnheard(id, pairing: replacement)
+        XCTAssertNil(recovered.recording(id)?.nextToSend)
+        recovered.retryUnheard(id, pairing: pairing)
+        XCTAssertEqual(recovered.recording(id)?.nextToSend?.id, a.id)
+        XCTAssertTrue(recovered.confirmSent(id, segment: a.id, transcript: "Beginning"))
+        XCTAssertEqual(recovered.prepareToFile(id)?.transcript, "Beginning End")
+        XCTAssertFalse(exists(recovered.audioURL(recordingId: id, segment: a)))
+    }
+
+    func testManualPartialFilingKeepsSilentAudioAndRejectsALateResponse() throws {
+        let store = makeStore()
+        let id = beginMeeting(store, try newPairing())
+        let a = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 9)
+        let b = try store.adopt(fileAt: stagedClip(store), into: id, index: 1, duration: 9)
+        store.close(id)
+        XCTAssertTrue(store.confirmSent(id, segment: a.id, transcript: "Start"))
+        XCTAssertFalse(store.confirmSent(id, segment: b.id, transcript: ""))
+        XCTAssertNil(store.prepareToFile(id))
+        store.skipRemaining(id)
+        XCTAssertEqual(store.prepareToFile(id)?.transcript, "Start " + CaptureText.gapMarker)
+        store.markNoteSaved(id, noteId: "saved")
+        XCTAssertFalse(store.confirmSent(id, segment: b.id, transcript: "too late"))
+        XCTAssertTrue(exists(store.audioURL(recordingId: id, segment: b)))
+    }
+
+    func testNewDeviceOnTheSameHubCannotRetargetButLocalDeletionWorks() throws {
+        let store = makeStore()
+        let original = try newPairing()
+        let replacement = try XCTUnwrap(MeetingPairing(key: original.key, deviceId: UUID().uuidString))
+        let id = beginMeeting(store, original)
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 4)
+        store.close(id)
+        let before = try XCTUnwrap(store.recording(id))
+        XCTAssertFalse(before.heldLocally(for: original))
+        XCTAssertTrue(before.heldLocally(for: replacement))
+        XCTAssertTrue(before.heldLocally(for: nil))
+        store.confirmTarget(id, projectId: "p1", projectName: "Other", pairing: replacement)
+        XCTAssertEqual(store.recording(id), before)
+        XCTAssertTrue(store.remove(id))
+        XCTAssertFalse(exists(store.audioURL(recordingId: id, segment: clip)))
+    }
+
+    func testTrustedButStaleManifestCannotAdoptAnUnlistedRecordingIntoAnExistingProject() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let bound = beginMeeting(store, pairing)
+        _ = try store.adopt(fileAt: stagedClip(store), into: bound, index: 0, duration: 4)
+        let url = root.appendingPathComponent("manifest.json")
+        let old = try Data(contentsOf: url)
+        let lost = beginMeeting(store, pairing)
+        let audio = try store.adopt(fileAt: stagedClip(store), into: lost, index: 0, duration: 9)
+        try old.write(to: url, options: .atomic)
+        let restored = makeStore()
+        restored.recoverAfterLaunch()
+        XCTAssertTrue(try XCTUnwrap(restored.recording(bound)).canSend(to: pairing))
+        let unbound = try XCTUnwrap(restored.recording(lost))
+        XCTAssertFalse(unbound.canSend(to: pairing))
+        XCTAssertTrue(unbound.canConfirm(on: pairing))
+        XCTAssertNil(restored.beginUpload(lost, segment: try XCTUnwrap(unbound.nextToSend), pairing: pairing))
+        XCTAssertTrue(exists(restored.audioURL(recordingId: lost, segment: audio)))
+    }
+
+    func testUploadChecksCurrentPairingExactIndexAndDurableManifestBeforeTransfer() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let a = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 9)
+        let b = try store.adopt(fileAt: stagedClip(store), into: id, index: 1, duration: 5)
+        store.close(id)
+        XCTAssertNil(store.beginUpload(id, segment: a, pairing: try newPairing()))
+        XCTAssertNil(store.beginUpload(id, segment: b, pairing: pairing))
+        let manifest = root.appendingPathComponent("manifest.json")
+        try FileManager.default.removeItem(at: manifest)
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
+        XCTAssertNil(store.beginUpload(id, segment: a, pairing: pairing))
+        XCTAssertEqual(store.recording(id)?.nextToSend?.id, a.id)
+        XCTAssertTrue(exists(store.audioURL(recordingId: id, segment: a)))
+        try FileManager.default.removeItem(at: manifest)
+        let latest = try XCTUnwrap(store.recording(id)?.nextToSend)
+        XCTAssertEqual(store.beginUpload(id, segment: latest, pairing: pairing)?.count, 4_096)
+        XCTAssertNil(store.beginUpload(id, segment: latest, pairing: pairing))
+        let again = makeStore()
+        again.recoverAfterLaunch()
+        XCTAssertEqual(again.recording(id)?.nextToSend?.id, a.id)
+    }
+
+    func testLegacyBlankSuccessIsHeldEvenWhenThereAreOtherWords() throws {
+        let store = makeStore()
+        let id = beginMeeting(store, try newPairing())
+        let good = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 9)
+        let silent = try store.adopt(fileAt: stagedClip(store), into: id, index: 1, duration: 6)
+        store.close(id)
+        XCTAssertTrue(store.confirmSent(id, segment: good.id, transcript: "Only the start"))
+        var legacy = try XCTUnwrap(store.recording(id))
+        legacy.apply({ $0.state = .sent; $0.transcript = "  " }, to: silent.id)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode([legacy]).write(to: root.appendingPathComponent("manifest.json"))
+        let again = makeStore()
+        again.recoverAfterLaunch()
+        let after = try XCTUnwrap(again.recording(id))
+        XCTAssertEqual(after.unheardCount, 1)
+        XCTAssertNil(again.prepareToFile(id))
+        XCTAssertEqual(after.deletableFilenames, [good.filename])
+        XCTAssertTrue(exists(again.audioURL(recordingId: id, segment: silent)))
+    }
+
+    func testUnexpectedFileBlocksAutomaticRetirementEvenAfterANoteReceipt() throws {
+        let store = makeStore()
+        let pairing = try newPairing()
+        let id = beginMeeting(store, pairing)
+        let clip = try store.adopt(fileAt: stagedClip(store), into: id, index: 0, duration: 9)
+        store.close(id)
+        XCTAssertTrue(store.confirmSent(id, segment: clip.id, transcript: "Done"))
+        XCTAssertNotNil(store.prepareToFile(id))
+        let unknown = writeClip(at: store.directory(for: id).appendingPathComponent("other-audio.wav"))
+        store.markNoteSaved(id, noteId: "note")
+        XCTAssertTrue(exists(unknown))
+        let held = try XCTUnwrap(store.recording(id))
+        XCTAssertTrue(held.heldLocally(for: pairing))
+        XCTAssertNil(held.nextToSend)
+        XCTAssertFalse(held.isReadyToFile)
+    }
 
     // ── WAV fixtures ─────────────────────────────────────────────────────────
 

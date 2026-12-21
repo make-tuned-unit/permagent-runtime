@@ -19,7 +19,7 @@
 //! Auth is handled by the bearer-token middleware (protected group).
 //!
 //! Endpoints:
-//!   GET  /api/governance/spend    — per-session + per-project spend + running total + budget (?limit=)
+//!   GET  /api/governance/spend    — per-session + per-project spend + running total + budget (?limit=&history=true)
 //!   GET  /api/governance/budget   — the current optional budget ceilings
 //!   POST /api/governance/budget   — set the budget ceilings { session?, task? }
 
@@ -29,7 +29,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Sqlite};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -63,33 +63,161 @@ pub async fn read_project_names(pool: &Pool<Sqlite>) -> BTreeMap<String, String>
 struct SpendQuery {
     #[serde(default = "default_spend_limit")]
     limit: usize,
+    #[serde(default)]
+    history: bool,
 }
 
 fn default_spend_limit() -> usize {
     100
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SpendResponse {
+    Snapshot(SpendSnapshot),
+    WithHistory {
+        #[serde(flatten)]
+        snapshot: SpendSnapshot,
+        history: Option<SpendHistory>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpendHistory {
+    /// Exclusive end of 24 contiguous one-hour intervals, oldest first.
+    through_unix_seconds: i64,
+    hours: Vec<SpendHour>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpendHour {
+    calls: i64,
+    estimated_calls: i64,
+    tokens: i64,
+    cost_usd: Option<f64>,
+}
+
+const MAX_HISTORY_CALLS: i64 = 50_000;
+
+// All production ledger writers use UTC RFC3339. The bounds stop at whole
+// seconds so indexed text comparisons cover both Z and +00:00 with or without
+// fractions. Drop the fraction only *after* filtering; SQLite otherwise rounds
+// 59.999999 into the next hour. Input tokens already include cache reads/writes.
+//
+// Only settled calls are represented. An estimated, chargeable zero may mean
+// there was no known price. Never graph it as a free call. Unmetered workers
+// and pending reservations have no ledger event and are outside this series.
+const HISTORY_SQL: &str = "
+    WITH recent AS (
+        SELECT ts, input_tokens, output_tokens, cost_usd, is_estimated, is_chargeable
+          FROM cost_ledger
+         WHERE ts >= ? AND ts < ?
+         LIMIT ?
+    )
+    SELECT (unixepoch(substr(ts, 1, 19)) - ?) / 3600 AS slot,
+           COUNT(*) AS calls, SUM(is_estimated) AS estimates,
+           SUM(input_tokens + output_tokens) AS tokens,
+           TOTAL(cost_usd) AS usd,
+           MAX(is_estimated = 1 AND is_chargeable = 1 AND cost_usd = 0) AS unknown_price,
+           MIN(CASE WHEN julianday(ts) IS NOT NULL
+                     AND (substr(ts,-1) = 'Z' OR substr(ts,-6) = '+00:00')
+                     AND typeof(cost_usd) IN ('real','integer') AND cost_usd >= 0
+                     AND typeof(input_tokens) = 'integer' AND input_tokens >= 0
+                     AND typeof(output_tokens) = 'integer' AND output_tokens >= 0
+                     AND is_estimated IN (0,1) AND is_chargeable IN (0,1)
+                    THEN 1 ELSE 0 END) AS valid
+      FROM recent GROUP BY slot";
+
+#[derive(sqlx::FromRow)]
+struct LedgerHour {
+    slot: Option<i64>,
+    calls: i64,
+    estimates: i64,
+    tokens: i64,
+    usd: f64,
+    unknown_price: bool,
+    valid: bool,
+}
+
+/// Optional and independent of the session top-N. A missing ledger, damaged
+/// reading or over-limit interval cannot turn into a plausible partial chart.
+async fn read_spend_history(
+    pool: &Pool<Sqlite>,
+    through: chrono::DateTime<chrono::Utc>,
+) -> Option<SpendHistory> {
+    let start = through.checked_sub_signed(chrono::Duration::hours(24))?;
+    let rows = sqlx::query_as::<_, LedgerHour>(HISTORY_SQL)
+        .bind(start.format("%Y-%m-%dT%H:%M:%S").to_string())
+        .bind(through.format("%Y-%m-%dT%H:%M:%S").to_string())
+        .bind(MAX_HISTORY_CALLS + 1)
+        .bind(start.timestamp())
+        .fetch_all(pool)
+        .await
+        .ok()?;
+    let mut hours = vec![
+        SpendHour {
+            calls: 0,
+            estimated_calls: 0,
+            tokens: 0,
+            cost_usd: Some(0.0)
+        };
+        24
+    ];
+    let mut calls = 0;
+    let mut tokens = 0_i64;
+    let mut usd = 0.0;
+    for row in rows {
+        calls += row.calls;
+        tokens = tokens.checked_add(row.tokens)?;
+        usd += row.usd;
+        if !row.valid
+            || calls > MAX_HISTORY_CALLS
+            || tokens > 9_007_199_254_740_991
+            || !usd.is_finite()
+        {
+            return None;
+        }
+        *hours.get_mut(usize::try_from(row.slot?).ok()?)? = SpendHour {
+            calls: row.calls,
+            estimated_calls: row.estimates,
+            tokens: row.tokens,
+            cost_usd: (!row.unknown_price).then_some(row.usd),
+        };
+    }
+    Some(SpendHistory {
+        through_unix_seconds: through.timestamp(),
+        hours,
+    })
+}
+
 async fn get_spend(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SpendQuery>,
-) -> Result<Json<SpendSnapshot>, (StatusCode, String)> {
+) -> Result<Json<SpendResponse>, (StatusCode, String)> {
     let limit = params.limit.clamp(1, 1000);
     let pool = state
         .session_manager()
         .pool_clone()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let rows = read_spend_rows(&pool)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let project_names = read_project_names(&pool).await;
+    let (rows_res, project_names, history) =
+        tokio::join!(read_spend_rows(&pool), read_project_names(&pool), async {
+            if params.history {
+                Some(read_spend_history(&pool, chrono::Utc::now()).await)
+            } else {
+                None
+            }
+        });
+    let rows = rows_res.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let cfg = budget::load_budget_config();
-    Ok(Json(build_spend_snapshot(
-        rows,
-        &project_names,
-        &cfg,
-        limit,
-    )))
+    let snapshot = build_spend_snapshot(rows, &project_names, &cfg, limit);
+    Ok(Json(if let Some(history) = history {
+        SpendResponse::WithHistory { snapshot, history }
+    } else {
+        SpendResponse::Snapshot(snapshot)
+    }))
 }
 
 // ── Budget ───────────────────────────────────────────────────────────────
@@ -201,6 +329,115 @@ mod tests {
             tokens,
             updated_at: "2026-07-22T00:00:00Z".to_string(),
         }
+    }
+
+    fn history_end() -> chrono::DateTime<chrono::Utc> {
+        "2026-12-20T09:04:56Z".parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn spend_history_uses_ledger_boundaries_and_never_double_counts_cache_tokens() {
+        let pool = mem_pool().await;
+        let empty = read_spend_history(&pool, history_end()).await.unwrap();
+        assert_eq!(empty.hours.len(), 24);
+        assert!(empty
+            .hours
+            .iter()
+            .all(|h| h.calls == 0 && h.tokens == 0 && h.cost_usd == Some(0.0)));
+
+        // No session rows. The chart follows call timestamps and survives
+        // session edits, archiving, deletion, and truncation of the top list.
+        sqlx::query(
+            "INSERT INTO cost_ledger
+             (call_id, session_id, ts, input_tokens, output_tokens, cache_read_tokens,
+              cache_write_tokens, cost_usd, is_estimated, is_chargeable)
+             VALUES
+             ('old', 's', '2026-12-19T09:04:55.999999+00:00', 8,2,0,0,50,0,1),
+             ('first', 's', '2026-12-19T09:04:56+00:00', 10,3,5,2,0.125,0,1),
+             ('estimate', 's', '2026-12-19T10:04:55.999999999Z', 7,1,1,1,0.25,1,1),
+             ('unpriced', 's', '2026-12-19T10:04:56Z', 3,4,0,0,0,1,1),
+             ('paid', 's', '2026-12-19T10:30:00Z', 1,1,0,0,1,0,1),
+             ('local', 's', '2026-12-20T09:04:55.999999+00:00', 3,1,0,0,0,1,0),
+             ('later', 's', '2026-12-20T09:04:56.000001+00:00', 1,1,0,0,50,0,1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let reading = read_spend_history(&pool, history_end()).await.unwrap();
+        assert_eq!(reading.through_unix_seconds, history_end().timestamp());
+        let first = &reading.hours[0];
+        assert_eq!(
+            (first.calls, first.estimated_calls, first.tokens),
+            (2, 1, 21)
+        );
+        assert_eq!(first.cost_usd, Some(0.375));
+        assert_eq!(reading.hours[1].cost_usd, None);
+        assert_eq!(reading.hours[1].tokens, 9);
+        assert_eq!(reading.hours[23].cost_usd, Some(0.0));
+        assert_eq!(reading.hours[23].tokens, 4);
+        assert_eq!(reading.hours.iter().map(|h| h.calls).sum::<i64>(), 5);
+        let wire = serde_json::to_value(reading).unwrap();
+        assert_eq!(wire["throughUnixSeconds"], history_end().timestamp());
+        assert_eq!(
+            wire["hours"][0],
+            serde_json::json!({
+                "costUsd": 0.375, "tokens": 21, "calls": 2, "estimatedCalls": 1
+            })
+        );
+        assert!(wire["hours"][1]["costUsd"].is_null());
+    }
+
+    #[tokio::test]
+    async fn spend_history_omits_damaged_or_truncated_readings_and_preserves_snapshot() {
+        let pool = mem_pool().await;
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id,session_id,ts,cost_usd)
+                     VALUES ('a','s','2026-12-19T10:00:00Z',-1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(read_spend_history(&pool, history_end()).await.is_none());
+        sqlx::query("UPDATE cost_ledger SET cost_usd=1, ts='2026-12-19T10:00:XXZ'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(read_spend_history(&pool, history_end()).await.is_none());
+        sqlx::query("DELETE FROM cost_ledger")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?)
+                     INSERT INTO cost_ledger (call_id, session_id, ts)
+                     SELECT x,'s','2026-12-19T10:30:00Z' FROM n",
+        )
+        .bind(MAX_HISTORY_CALLS + 1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(read_spend_history(&pool, history_end()).await.is_none());
+        sqlx::query("DROP TABLE cost_ledger")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let history = read_spend_history(&pool, history_end()).await;
+        assert!(history.is_none());
+        let snapshot = build_spend_snapshot(
+            vec![row("a", "project", 0.25, 2)],
+            &BTreeMap::new(),
+            &BudgetConfig::default(),
+            1,
+        );
+        let original = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(
+            serde_json::to_value(SpendResponse::Snapshot(snapshot.clone())).unwrap(),
+            original
+        );
+        let extended =
+            serde_json::to_value(SpendResponse::WithHistory { snapshot, history }).unwrap();
+        assert_eq!(extended.get("history"), Some(&serde_json::Value::Null));
+        assert_eq!(extended["runningTotalUsd"], 0.25);
     }
 
     #[test]

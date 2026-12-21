@@ -2549,26 +2549,24 @@ pub async fn active_worker_load(
 pub async fn recent_worker_dispatches_24h(
     pool: &Pool<Sqlite>,
 ) -> Result<std::collections::HashMap<String, usize>, String> {
-    let rows = sqlx::query_as::<_, (String,)>(
-        "SELECT metadata_json FROM cards
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        "SELECT json_extract(metadata_json, '$.worker_key') AS wk, COUNT(*)
+         FROM cards
          WHERE card_type = 'goal'
            AND archived_at IS NULL
-           AND updated_at >= datetime('now', '-24 hours')",
+           AND updated_at >= datetime('now', '-24 hours')
+           AND CASE WHEN json_valid(metadata_json)
+                    THEN json_type(metadata_json, '$.worker_key') END = 'text'
+         GROUP BY wk",
     )
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (meta_str,) in rows {
-        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_str) else {
-            continue;
-        };
-        if let Some(worker) = meta.get("worker_key").and_then(|v| v.as_str()) {
-            *counts.entry(worker.to_string()).or_insert(0) += 1;
-        }
-    }
-    Ok(counts)
+    Ok(rows
+        .into_iter()
+        .filter_map(|(worker, count)| usize::try_from(count).ok().map(|n| (worker, n)))
+        .collect())
 }
 
 #[cfg(test)]

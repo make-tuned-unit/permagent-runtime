@@ -358,8 +358,15 @@ async fn recover_goal(
         },
     )
     .await?;
+    if f.source
+        .as_deref()
+        .is_some_and(|s| s.starts_with("local-sarif:"))
+    {
+        // Repair only. This path never has an owner-selected worker.
+        return Ok(());
+    }
     if let Ok(Some(card)) = permagent::cards::get_card(pool, &card.id).await {
-        permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+        permagent::agents::platform_extensions::orchestrator::dispatch_single_ready_goal(
             pool,
             &project.id,
             &card,
@@ -535,7 +542,7 @@ async fn create_goal(
         .flatten()
     {
         // Same arbiter as every other trigger: pause, spend and column gates apply.
-        permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+        permagent::agents::platform_extensions::orchestrator::dispatch_single_ready_goal(
             pool,
             &project.id,
             &card,
@@ -780,7 +787,7 @@ async fn waiting(
     st: &mut sa::SecurityFixState,
 ) {
     // Keep nudging the one dispatch arbiter; it applies pause and spend rules.
-    permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+    permagent::agents::platform_extensions::orchestrator::dispatch_single_ready_goal(
         pool,
         &card.project_id,
         card,
@@ -1056,7 +1063,12 @@ async fn review(
             st.retries += 1;
             set_stage(pool, &card.id, st, sa::Stage::Retrying).await;
             if let Ok(Some(c)) = permagent::cards::get_card(pool, &card.id).await {
-                permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(pool, &card.project_id, &c).await;
+                permagent::agents::platform_extensions::orchestrator::dispatch_single_ready_goal(
+                    pool,
+                    &card.project_id,
+                    &c,
+                )
+                .await;
             }
         }
         _ => {
@@ -1074,12 +1086,68 @@ async fn mint_ship_card(
     diff: Option<DiffStats>,
     worker: &str,
 ) {
-    if permagent::decisions::find_open_decision_for_goal(pool, &card.id, "approve_review")
-        .await
-        .ok()
-        .flatten()
-        .is_some()
+    let expected_detail = sa::ship_detail(st, report, diff, worker);
+    let expected_payload = json!({
+        "completion_check": report
+            .gates
+            .iter()
+            .map(|g| format!("{}: {}", g.name, g.detail))
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
+    let open = match permagent::decisions::list_open_decisions_for_goal(
+        pool,
+        &card.id,
+        "approve_review",
+    )
+    .await
     {
+        Ok(rows) => rows,
+        Err(e) => {
+            stop(
+                pool,
+                card,
+                st,
+                format!(
+                    "The fix passed its checks but existing review decisions could not be checked: {e}"
+                ),
+            )
+            .await;
+            return;
+        }
+    };
+    let mut kept_exact = false;
+    for existing in open {
+        let exact_match = !kept_exact
+            && existing.tier >= 2
+            && existing.headline == sa::SHIP_HEADLINE
+            && existing.project_id.as_deref() == Some(card.project_id.as_str())
+            && existing.detail == expected_detail
+            && existing.payload == expected_payload;
+        if exact_match {
+            kept_exact = true;
+            continue;
+        }
+        if let Err(e) = permagent::decisions::supersede_decision(
+            pool,
+            &existing.id,
+            "replaced stale or non-Ship review decision with Tier-2 security Ship card",
+        )
+        .await
+        {
+            stop(
+                pool,
+                card,
+                st,
+                format!(
+                    "The fix passed its checks but a non-Ship review decision could not be replaced: {e}"
+                ),
+            )
+            .await;
+            return;
+        }
+    }
+    if kept_exact {
         set_stage(pool, &card.id, st, sa::Stage::Ready).await;
         return;
     }
@@ -1090,8 +1158,8 @@ async fn mint_ship_card(
             goal_id: Some(card.id.clone()),
             project_id: Some(card.project_id.clone()),
             headline: Some(sa::SHIP_HEADLINE.to_string()),
-            detail: Some(sa::ship_detail(st, report, diff, worker)),
-            payload: json!({ "completion_check": report.gates.iter().map(|g| format!("{}: {}", g.name, g.detail)).collect::<Vec<_>>().join("; ") }),
+            detail: Some(expected_detail),
+            payload: expected_payload,
             // Not a seeded class: resolves fail-closed to tier 2, the owner alone.
             action_class: Some(sa::SHIP_ACTION_CLASS.to_string()),
             ..Default::default()
@@ -1723,6 +1791,66 @@ mod tests {
         // A second pass does not mint a second card.
         advance(&pool, &stub, &id).await;
         assert_eq!(ship_cards(&pool, &id).await, 1);
+    }
+
+    #[tokio::test]
+    async fn mint_ship_card_replaces_multiple_non_ship_and_spoofed_decisions() {
+        let pool = pool().await;
+        let p = project(&pool, "ShipReplace", Value::Null).await;
+        let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")])
+            .await
+            .created
+            .remove(0);
+        into_review(&pool, &id, "h1", true).await;
+
+        // Seed multiple stale/non-Ship open `approve_review` decisions: two
+        // Tier-1 decisions and a Tier-2 Ship-headline decision with stale detail.
+        for (headline, detail, action_class) in [
+            ("Approve review?", "tier-1 first", None),
+            ("Approve review?", "tier-1 second", None),
+            (
+                sa::SHIP_HEADLINE,
+                "stale or spoofed ship detail",
+                Some(sa::SHIP_ACTION_CLASS.to_string()),
+            ),
+        ] {
+            permagent::decisions::create_decision(
+                &pool,
+                permagent::decisions::NewDecision {
+                    kind: "approve_review".to_string(),
+                    goal_id: Some(id.clone()),
+                    project_id: Some(p.id.clone()),
+                    headline: Some(headline.to_string()),
+                    detail: Some(detail.to_string()),
+                    payload: json!({}),
+                    action_class,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(ship_cards(&pool, &id).await, 3);
+
+        let stub = Stub::good();
+        advance(&pool, &stub, &id).await;
+        let open = permagent::decisions::list_open_decisions_for_goal(&pool, &id, "approve_review")
+            .await
+            .unwrap();
+        assert_eq!(
+            open.len(),
+            1,
+            "all stale/non-Ship open decisions must be superseded"
+        );
+        assert_eq!(open[0].tier, 2);
+        assert_eq!(open[0].headline, sa::SHIP_HEADLINE);
+        assert!(
+            open[0]
+                .detail
+                .contains("Security fix ready — tests pass, independent review approved. Ship?"),
+            "detail must be the freshly generated daemon Ship detail: {}",
+            open[0].detail
+        );
     }
 
     #[tokio::test]

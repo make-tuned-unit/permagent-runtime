@@ -128,10 +128,16 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
   const job = roomSnapshot.splitJob;
   const activeJob = ['offered', 'waiting-peer', 'running'].includes(job.phase);
   type Availability = Awaited<ReturnType<MeshRoomController['getSplitAvailability']>>;
-  const [checked, setChecked] = useState<{ job: typeof job; result: Availability }>();
-  const splitAvailability: Availability = checked?.job === job ? checked.result
+  // Do not hold the answer in the availability cache after this job is cleared.
+  const checkKey = useMemo(() => ({}), [room, job]);
+  const [checked, setChecked] = useState<{ key: typeof checkKey; result: Availability }>();
+  const splitAvailability: Availability = checked?.key === checkKey ? checked.result
     : { available: false, reason: 'Checking the pinned local runner…' };
-  const stageRole = activeJob ? job.role : splitAvailability.available ? splitAvailability.role : null;
+  const complete = job.phase === 'complete' && job.peerAgentId === roomSnapshot.peerAgent
+    && job.resultExpiresAt !== undefined && job.resultExpiresAt > Date.now()
+    && splitAvailability.available && splitAvailability.role === job.role;
+  const stageRole = activeJob ? job.role
+    : splitAvailability.available && (job.phase !== 'complete' || complete) ? splitAvailability.role : null;
   const stages = stageRole && <SplitStageMap key={job.jobId ?? 'ready'} room={room} snapshot={roomSnapshot} role={stageRole} />;
   const [splitActionError, setSplitActionError] = useState('');
   const [starting, setStarting] = useState(false);
@@ -172,7 +178,9 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
     }
     void room.getSplitAvailability().then(result => {
       if (!active) return;
-      const expires = result.expiresAt;
+      const expires = job.phase === 'complete'
+        ? Math.min(job.resultExpiresAt ?? 0, result.expiresAt ?? Infinity)
+        : result.expiresAt;
       if (result.available && expires !== undefined) {
         // Group presence can outlive compute permission. The controller
         // independently rechecks the durable roster before every admission.
@@ -180,16 +188,16 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
           if (!active) return;
           const left = expires - Date.now();
           if (left > 0) timer = setTimeout(expire, Math.min(left, 2_147_483_647));
-          else setChecked({ job, result: { available: false, reason: 'Compute permission expired. Reconnect to verify both devices.' } });
+          else setChecked({ key: checkKey, result: { available: false, reason: 'Compute permission expired. Reconnect to verify both devices.' } });
         };
-        setChecked({ job, result });
+        setChecked({ key: checkKey, result });
         expire();
-      } else setChecked({ job, result });
+      } else setChecked({ key: checkKey, result });
     }).catch(() => {
-      if (active) setChecked({ job, result: { available: false, reason: 'Couldn’t verify the local stage.' } });
+      if (active) setChecked({ key: checkKey, result: { available: false, reason: 'Couldn’t verify the local stage.' } });
     });
     return () => { active = false; clearTimeout(timer); };
-  }, [room, snapshot.active, snapshot.roomId, snapshot.peerAgentId, roomSnapshot.trust, roomSnapshot.peerPresent, job, activeJob]);
+  }, [room, snapshot.active, snapshot.roomId, snapshot.peerAgentId, roomSnapshot.trust, roomSnapshot.peerPresent, job, activeJob, checkKey]);
 
   const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -236,7 +244,7 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
         {status}
       </p>
       <small>Messages stay in this session. Each message can use up to 2,000 bytes.</small>
-      <AgentHandoff key={snapshot.roomId} room={room} share={share} />
+      <AgentHandoff key={`handoff-${snapshot.roomId}`} room={room} share={share} resultId={complete ? job.jobId : null} />
       <section aria-label="Two-device split inference" className="verified-room-split-inference">
         {roomSnapshot.splitJob.phase === 'offered' && roomSnapshot.splitJob.jobId && <div>
           <h4>Shared model · SmolLM2 135M</h4>
@@ -263,8 +271,8 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
             <Button type="button" colors={colors} size="small" flashSuccess={false}
               onClick={() => room.cancelSplitJob()}>Cancel split job</Button>
           </div>}
-          {roomSnapshot.splitJob.phase === 'complete' && <div>
-            <p role="status">{roomSnapshot.splitJob.message}</p>
+          {complete && <div>
+            {(!job.receipt || stageRole !== job.role) && <p role="status">{job.message}</p>}
             {roomSnapshot.splitJob.role === 'rank0' && !roomSnapshot.splitJob.answer && <p>The model stopped without returning text. Try a more specific prompt.</p>}
             {roomSnapshot.splitJob.timing && <RunDetails timing={roomSnapshot.splitJob.timing} />}
             {roomSnapshot.splitJob.answer && <div aria-label="Model response" style={{ margin: '1rem 0', fontSize: '1.05em', lineHeight: 1.5 }}>
@@ -303,7 +311,7 @@ export function VerifiedRoomText({ room, onTurn }: { room: MeshRoomController; o
           </details>
         </details>}
       </section>
-      <LinkLatency key={snapshot.roomId} room={room} />
+      <LinkLatency key={`latency-${snapshot.roomId}`} room={room} />
     </section>
   );
 }

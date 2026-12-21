@@ -68,6 +68,8 @@ const enterClass = (first: boolean) => (first ? 'pa-enter' : undefined);
 export interface HomeSpend { totalUsd: number; sessions: number }
 
 export interface HomeAgentTopViewProps {
+  request?: ReactNode;
+  operations?: ReactNode;
   data: DashboardData;
   insights: DashboardInsights | null;
   watcherInsightFailed?: boolean;
@@ -171,7 +173,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
     && insights.fleetKpis.activeGoalCount === 0;
 
   return (
-    <section aria-label="Today" data-testid="home-agent-top" style={{ marginBottom: space.xxl }}>
+    <section aria-label="Today" data-testid="home-agent-top" style={{ marginBottom: space.xl }}>
       <div className="pa-home-lead" data-paired={Boolean(lead)}>
       <div data-testid="home-greeting" className={`pa-home-mast ${enterClass(first) ?? ''}`} style={{
         ...enterStyle(first, 0), color: colors.text,
@@ -183,16 +185,18 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
         </h2>
         {counts && (
           <p data-testid="home-counts" style={{
-            margin: `${space.md}px 0 0`, fontFamily: font.body, fontSize: textSize.body,
+            fontFamily: font.body, fontSize: textSize.body,
             lineHeight: 1.45, color: colors.textMuted, ...tabularNums,
           }}>{props.stale ? 'Last known · ' : ''}{counts}</p>
         )}
-        {!brandNew && <div style={{ marginTop: space.xxl }}>
+        {!brandNew && <div className="pa-home-chat">
           <Button colors={colors} variant="ghost" size="regular" flashSuccess={false} onClick={onChat}>
             {`Chat with ${agentName}`}
           </Button>
         </div>}
       </div>
+
+      {props.request && <div className="pa-home-request">{props.request}</div>}
 
       {showHero && lead && (
         <div className={enterClass(first)} style={enterStyle(first, 1)}>
@@ -212,9 +216,10 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
         </div>
       )}
 
+      {props.operations}
       </div>
 
-      {(insights?.watcherInsight || watcherInsightFailed) && (
+      {(watcherLatest || watcherInvalid || watcherInsightFailed) && (
         <details className="pa-home-fold" style={{ color: colors.textMuted }} open={watcherInsightFailed || watcherInvalid || undefined}>
           <summary>{watcherIsToday ? 'Project insight today' : 'Watcher updates'}</summary>
         <section
@@ -353,7 +358,7 @@ export function useHeroEvidence(brief: DecisionBrief | null): { evidence: HeroEv
 }
 
 /** The wired block: owns the reads the view needs beyond `/api/dashboard`. */
-export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data: DashboardData; failing?: boolean; lastOkAt?: number | null }) {
+export function HomeAgentTop({ data, failing = false, lastOkAt = null, request, operations }: { data: DashboardData; failing?: boolean; lastOkAt?: number | null; request?: ReactNode; operations?: ReactNode }) {
   const { data: rawInsights, refreshError: insightsFailed, watcherUnavailable } = useDashboardInsights();
   const watcherFailed = insightsFailed || watcherUnavailable;
   const insights = usableInsights(rawInsights);
@@ -407,6 +412,8 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
   return (
     <>
     <HomeAgentTopView
+      request={request}
+      operations={operations}
       data={data}
       insights={insights}
       watcherInsightFailed={watcherFailed}

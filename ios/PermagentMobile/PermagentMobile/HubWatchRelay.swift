@@ -1,10 +1,7 @@
 // WatchConnectivity relay — the iPhone is the watch's hop to the hub.
 //
-// watchOS cannot run Tailscale, so the watch never talks to the daemon
-// itself. Every chat turn and every dictated note lands here, uses the
-// same pairing token and the same chat session as the phone (so the Mac,
-// the phone, and the watch are one conversation), and the result is
-// pushed back over WatchConnectivity.
+// Direct Watch voice uses its own narrow credential. The fallback relay
+// keeps each queued recording bound to the iPhone's original pairing.
 
 import Foundation
 import UIKit
@@ -16,11 +13,17 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
     static let shared = HubWatchRelay()
     private var processingFiles: Set<URL> = []
     private var draining = false
+    private var started = false
 
     private var followCurrentChat: AnyCancellable?
 
     func start() {
+        guard !started else {
+            Task { await drainPendingFiles() }
+            return
+        }
         guard WCSession.isSupported() else { return }
+        started = true
         let session = WCSession.default
         session.delegate = self
         session.activate()
@@ -34,11 +37,12 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         Task { await drainPendingFiles() }
     }
 
-    func pushStatus() {
+    func pushStatus(durable: Bool = false) {
         WatchVoiceProvisioner.shared.refreshIfNeeded()
         Task {
             let name = AgentIdentity.shared.displayName
-            let paired = await APIClient.shared.isPaired
+            let pairing = await APIClient.shared.meetingPairing()
+            let paired = pairing != nil
             let payload = WatchResponse(
                 id: UUID().uuidString,
                 ok: true,
@@ -50,9 +54,10 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                 thinking: nil,
                 done: true,
                 projects: nil,
-                error: paired ? nil : "Open Permagent on iPhone and pair with your hub."
+                error: paired ? nil : "Open Permagent on iPhone and pair with your hub.",
+                device: pairing?.deviceId
             )
-            send(payload)
+            send(payload, durable: durable)
         }
     }
 
@@ -104,7 +109,8 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         }
         #endif
         do {
-            let dest = try Self.stage(file: file.fileURL, requestId: requestId, kind: kind)
+            let dest = try Self.stage(file: file.fileURL, requestId: requestId, kind: kind,
+                                      device: file.metadata?["device"] as? String)
             Task { @MainActor in
                 await processStagedFile(at: dest, requestId: requestId, kind: kind)
             }
@@ -135,26 +141,33 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         guard let req = try? JSONDecoder().decode(WatchRequest.self, from: data) else {
             return WatchResponse.fail("", op: "error", "Malformed watch request.")
         }
-        switch req.op {
-        case .ping:
-            let paired = await APIClient.shared.isPaired
+        let current = await APIClient.shared.meetingPairing()
+        if req.op == .ping {
+            let paired = current != nil
             return WatchResponse(
                 id: req.id, ok: true, op: req.op.rawValue,
                 text: nil, agentName: AgentIdentity.shared.displayName,
                 paired: paired, reachable: true, thinking: nil, done: true,
                 projects: nil,
-                error: paired ? nil : "Open Permagent on iPhone and pair with your hub."
+                error: paired ? nil : "Open Permagent on iPhone and pair with your hub.", device: current?.deviceId
             )
+        }
+        guard let pairing = current, req.device == pairing.deviceId else {
+            pushStatus(durable: true)
+            return WatchResponse.fail(req.id, op: req.op.rawValue, "Pairing changed. Check your iPhone.")
+        }
+        switch req.op {
+        case .ping: return .ack(req.id, op: req.op.rawValue)
         case .chat:
             guard let text = req.text?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !text.isEmpty else {
                 return WatchResponse.fail(req.id, op: req.op.rawValue, "Nothing to send.")
             }
-            Task { await streamChat(id: req.id, text: text) }
+            Task { await streamChat(id: req.id, text: text, pairing: pairing) }
             return WatchResponse.ack(req.id, op: req.op.rawValue)
         case .listProjects:
             do {
-                let projects = try await APIClient.shared.projects().map {
+                let projects = try await APIClient.shared.meetingProjects(pairing).map {
                     WatchProject(id: $0.id, name: $0.name, slug: $0.slug)
                 }
                 return WatchResponse(
@@ -170,7 +183,7 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                 return WatchResponse.fail(req.id, op: req.op.rawValue, "Say a project name.")
             }
             do {
-                let projects = try await APIClient.shared.projects().map {
+                let projects = try await APIClient.shared.meetingProjects(pairing).map {
                     WatchProject(id: $0.id, name: $0.name, slug: $0.slug)
                 }
                 switch ProjectMatcher.match(spoken: spoken, among: projects) {
@@ -201,8 +214,8 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                 return WatchResponse.fail(req.id, op: req.op.rawValue, "Missing note or project.")
             }
             do {
-                _ = try await APIClient.shared.createNote(projectId: projectId, title: nil, body: body)
-                let name = (try? await APIClient.shared.projects())?
+                try await APIClient.shared.saveWatchNote(body, project: projectId, request: req.id, pairing: pairing)
+                let name = (try? await APIClient.shared.meetingProjects(pairing))?
                     .first(where: { $0.id == projectId })?.name ?? "the project"
                 return WatchResponse(
                     id: req.id, ok: true, op: req.op.rawValue,
@@ -219,8 +232,8 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
     /// after the connection dropped) — i.e. nothing is lost if the caller
     /// throws its input away.
     @discardableResult
-    private func streamChat(id: String, text: String, announceTranscript: Bool = false) async -> Bool {
-        if announceTranscript {
+    private func streamChat(id: String, text: String, pairing: MeetingPairing, recording: URL? = nil) async -> Bool {
+        if recording != nil {
             // The user's own line, as soon as it exists (live + durable).
             var line = WatchResponse.ack(id, op: "chatTranscript")
             line.text = text
@@ -233,13 +246,34 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         }
         CurrentChatMonitor.shared.setBusy("watch", true)
         defer { CurrentChatMonitor.shared.setBusy("watch", false) }
+        do {
+            let draft = try MobileWorkDraft.watchRequest(text, id: id)
+            if let recording, try !WatchClip.reserveRoute(for: recording, home: draft != nil) {
+                throw MobileWorkDraft.SubmissionError.interrupted
+            }
+            if let draft {
+                _ = try await APIClient.shared.stageWork(draft, in: nil, expected: pairing)
+                var done = WatchResponse.ack(id, op: "chatDelta")
+                done.text = "Request received. Check Home on your Mac for the review."
+                done.done = true
+                send(done)
+                return true
+            }
+        } catch {
+            let reason = (error as? MobileWorkDraft.SubmissionError) ?? .unavailable
+            send(.fail(id, op: "chatDelta", reason.rawValue))
+            if reason != .unavailable, let recording {
+                return RecordingStore.shared.keepStranded(clipAt: recording) != nil
+            }
+            return false
+        }
         var acc = AssistantAccumulator()
         do {
             // Watch chat joins the suite-wide current chat (shared with the
             // phone chat and voice views, the desktop and the Orb).
             let sid = try await MobileSession.currentChatSessionId()
             var lastSent = Date.distantPast
-            for try await delta in APIClient.shared.replyStream(text, sessionId: sid) {
+            for try await delta in APIClient.shared.replyStream(text, sessionId: sid, expected: pairing) {
                 acc.apply(delta)
                 if let approval = delta.awaitingApproval {
                     // Something the owner must answer is never held back.
@@ -293,23 +327,30 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
     /// Returns true when the recording no longer needs to be kept: the hub
     /// transcribed it (and, for chat, took the turn), or the file is gone.
     private func transcribeFile(at url: URL, requestId: String, kind: String) async -> Bool {
+        guard let pairing = await APIClient.shared.meetingPairing(),
+              WatchClip(file: url)?.matches(pairing.deviceId) == true else {
+            let kept = RecordingStore.shared.keepStranded(clipAt: url) != nil
+            send(.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
+                       "Pairing unconfirmed. Recording held on iPhone."))
+            return kept
+        }
         let data = await Task.detached(priority: .userInitiated) {
             try? Data(contentsOf: url)
         }.value
         guard let data else {
             send(WatchResponse.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
-                                    "The recording never arrived."))
-            return true
+                                    "Couldn't read the recording. Unlock your iPhone."))
+            return false
         }
         do {
-            let text = try await APIClient.shared.transcribe(wav: data)
+            let text = try await APIClient.shared.transcribe(wav: data, expected: pairing)
             if kind == "chat" {
                 let clipped = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !clipped.isEmpty else {
                     send(WatchResponse.fail(requestId, op: "chatDelta", "I didn't catch that."))
                     return true
                 }
-                return await streamChat(id: requestId, text: clipped, announceTranscript: true)
+                return await streamChat(id: requestId, text: clipped, pairing: pairing, recording: url)
             }
             // 2026-11-06 (QA Area 6 S2 repair): the WAV is deleted once this
             // returns true, so only claim delivery when the transcript is
@@ -334,10 +375,12 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         }
     }
 
-    /// `durable` payloads (the final reply, failures, status) also go by
-    /// transferUserInfo, which survives an unreachable or backgrounded watch;
-    /// the watch drops the duplicate. Progress deltas are live-only: a queued
-    /// stale delta arriving after the reply is worse than a missed one.
+    /// `durable` payloads (the final reply, transcripts, failures, pairing
+    /// updates) are ALWAYS queued with transferUserInfo before this returns
+    /// (callers delete the audio and end their background lease right after),
+    /// plus a live message when the watch is reachable; the watch drops the
+    /// duplicate. Progress deltas are live-only: a queued stale delta arriving
+    /// after the reply is worse than a missed one.
     private func send(_ payload: WatchResponse, durable: Bool = true) {
         let data = Self.encode(payload)
         let session = WCSession.default
@@ -372,6 +415,7 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             if delivered {
                 try? FileManager.default.removeItem(at: url)
                 try? FileManager.default.removeItem(at: Self.retryMarker(for: url))
+                try? FileManager.default.removeItem(at: WatchClip.routeMarker(for: url))
             } else {
                 Self.markForRetry(url)
             }
@@ -398,7 +442,7 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         try? line.write(to: marker, atomically: true, encoding: .utf8)
     }
 
-    private func drainPendingFiles() async {
+    func drainPendingFiles() async {
         guard !draining else { return }
         draining = true
         defer { draining = false }
@@ -409,10 +453,8 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             options: [.skipsHiddenFiles]
         ) else { return }
         for file in files where file.pathExtension == "wav" {
-            let stem = file.deletingPathExtension().lastPathComponent
-            let parts = stem.split(separator: "~", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { continue }
-            await processStagedFile(at: file, requestId: parts[0], kind: parts[1])
+            guard let clip = WatchClip(file: file) else { continue }
+            await processStagedFile(at: file, requestId: clip.id, kind: clip.kind)
         }
     }
 
@@ -449,7 +491,7 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("inject-\(UUID().uuidString).wav")
         do {
             try audio.write(to: tmp)
-            let dest = try stage(file: tmp, requestId: requestId, kind: kind)
+            let dest = try stage(file: tmp, requestId: requestId, kind: kind, device: header["device"] as? String)
             try? FileManager.default.removeItem(at: tmp)
             Task { @MainActor in
                 await shared.processStagedFile(at: dest, requestId: requestId, kind: kind)
@@ -463,14 +505,19 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
 
     nonisolated private static func stage(file source: URL,
                                           requestId: String,
-                                          kind: String) throws -> URL {
-        let safeId = requestId.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
-        let safeKind = kind == "chat" ? "chat" : "note"
-        let inbox = inboxDirectory()
-        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
-        let dest = inbox.appendingPathComponent("\(safeId)~\(safeKind).wav")
-        try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.copyItem(at: source, to: dest)
+                                          kind: String, device: String?) throws -> URL {
+        let clip = WatchClip(id: requestId, kind: kind, device: device.flatMap(UUID.init(uuidString:)))
+        var inbox = inboxDirectory()
+        let files = FileManager.default
+        try files.createDirectory(at: inbox, withIntermediateDirectories: true,
+                                  attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? inbox.setResourceValues(values)
+        let dest = inbox.appendingPathComponent(clip.filename)
+        if !files.fileExists(atPath: dest.path) {
+            try files.copyItem(at: source, to: dest)
+        }
         return dest
     }
 
@@ -485,7 +532,7 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
 
 @MainActor
 private final class PhoneBackgroundLease {
-    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    nonisolated(unsafe) private var identifier: UIBackgroundTaskIdentifier = .invalid
 
     init(name: String) {
         identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
@@ -500,8 +547,9 @@ private final class PhoneBackgroundLease {
     }
 
     deinit {
-        if identifier != .invalid {
-            UIApplication.shared.endBackgroundTask(identifier)
+        let id = identifier
+        if id != .invalid {
+            Task { @MainActor in UIApplication.shared.endBackgroundTask(id) }
         }
     }
 }

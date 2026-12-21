@@ -14,8 +14,8 @@ import { useDecisions } from './useDecisions';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 (globalThis as Record<string, unknown>).WebSocket = class { onmessage = null; onclose = null; onerror = null; close() {} };
 
-beforeEach(() => { vi.useFakeTimers(); mocks.list.mockResolvedValue({ decisions: [], total_pending: 0, handled_count: 0, goals_in_flight: 0, goals_needing_attention: 0, attention_goals: [], oldest_pending_at: null }); });
-afterEach(() => { vi.useRealTimers(); });
+beforeEach(() => { vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0.5); mocks.list.mockResolvedValue({ decisions: [], total_pending: 0, handled_count: 0, goals_in_flight: 0, goals_needing_attention: 0, attention_goals: [], oldest_pending_at: null }); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it('retries after a failed connect, once per 3 s, and stops when unmounted', async () => {
   const unhandled = vi.fn();

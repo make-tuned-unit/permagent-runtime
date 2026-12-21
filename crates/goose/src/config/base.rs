@@ -1279,9 +1279,30 @@ impl Config {
     }
 
     fn load_defaults(&self) -> Option<Mapping> {
+        use std::sync::{Mutex, OnceLock};
+        use std::time::SystemTime;
+        type DefaultsStamp = (Option<SystemTime>, u64);
+        type DefaultsCache = HashMap<PathBuf, (DefaultsStamp, Option<Mapping>)>;
+        static CACHE: OnceLock<Mutex<DefaultsCache>> = OnceLock::new();
+
         let path = self.defaults_path.as_ref()?;
-        let content = std::fs::read_to_string(path).ok()?;
-        parse_yaml_content(&content).ok()
+        let meta = std::fs::metadata(path).ok()?;
+        let stamp = (meta.modified().ok(), meta.len());
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_stamp, cached_mapping)) = guard.get(path) {
+                if *cached_stamp == stamp {
+                    return cached_mapping.clone();
+                }
+            }
+        }
+        let parsed = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|content| parse_yaml_content(&content).ok());
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(path.clone(), (stamp, parsed.clone()));
+        }
+        parsed
     }
 
     fn merge_missing_defaults(&self, values: &mut Mapping) {

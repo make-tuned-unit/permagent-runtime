@@ -180,9 +180,15 @@ pub fn fingerprint(f: &FindingInput) -> String {
     }
 }
 
+/// Eight hex characters derived from a finding fingerprint; names the branch
+/// and keys the ledger.
+pub fn short_id_from_fingerprint(fingerprint: &str) -> String {
+    format!("{:08x}", fnv64(fingerprint) >> 32)
+}
+
 /// Eight hex characters; names the branch and keys the ledger.
 pub fn short_id(f: &FindingInput) -> String {
-    format!("{:08x}", fnv64(&fingerprint(f)) >> 32)
+    short_id_from_fingerprint(&fingerprint(f))
 }
 
 pub fn branch_alias(short: &str) -> String {
@@ -357,6 +363,20 @@ pub fn is_security_goal(meta: &Value) -> bool {
             .is_some_and(|t| t.iter().any(|v| v.as_str() == Some(GOAL_TAG)))
 }
 
+/// Older imported cards may predate native execution bindings. Their
+/// protected source (also preserved in the fingerprint) still makes them
+/// ineligible for automatic selection of a general-purpose worker.
+pub fn is_passive_advisory(meta: &Value) -> bool {
+    let Some(fix) = meta.get(META_KEY) else {
+        return false;
+    };
+    ["source", "fingerprint"].into_iter().any(|key| {
+        fix.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|v| v.starts_with("local-sarif:"))
+    })
+}
+
 pub fn state_of(meta: &Value) -> Option<SecurityFixState> {
     meta.get(META_KEY)
         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -369,20 +389,24 @@ pub fn gates_cleared_for(meta: &Value, head_commit: Option<&str>) -> bool {
         return false;
     };
     let Some(g) = state.gates else { return false };
-    let passive_recheck_pending = state
+    let is_passive = state
         .source
         .as_deref()
-        .is_some_and(|s| s.starts_with("local-sarif:"))
-        && g.gates
-            .iter()
-            .any(|gate| gate.name == "re-check" && gate.status == GateStatus::Missing)
-        && g.gates
-            .iter()
-            .all(|gate| gate.name == "re-check" || gate.status == GateStatus::Pass);
+        .is_some_and(|s| s.starts_with("local-sarif:"));
+    let recheck_entries = g
+        .gates
+        .iter()
+        .filter(|gate| gate.name == "re-check")
+        .count();
+    let gates_ok = recheck_entries <= 1
+        && g.gates.iter().all(|gate| {
+            gate.status == GateStatus::Pass
+                || (is_passive && gate.name == "re-check" && gate.status == GateStatus::Missing)
+        });
     g.passed
         && !g.head_commit.is_empty()
         && head_commit.is_some_and(|h| h == g.head_commit)
-        && (g.gates.iter().all(|gate| gate.status == GateStatus::Pass) || passive_recheck_pending)
+        && gates_ok
 }
 
 /// Write `security_fix` (a protected key) with a single targeted update.
@@ -416,6 +440,13 @@ pub fn free_slots(
     per_project
         .saturating_sub(running_project)
         .min(global.saturating_sub(running_global))
+}
+
+pub(crate) fn global_cap() -> usize {
+    std::env::var(GLOBAL_CAP_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_GLOBAL)
 }
 
 fn queue_key(c: &crate::cards::Card) -> (u8, String) {
@@ -464,10 +495,7 @@ pub async fn apply_caps(
         Ok(Some(p)) => Settings::from_project_meta(&p.metadata_json).max_in_flight,
         _ => DEFAULT_PER_PROJECT,
     };
-    let global = std::env::var(GLOBAL_CAP_ENV)
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(DEFAULT_GLOBAL);
+    let global = global_cap();
     sec.truncate(free_slots(
         per_project,
         global,
@@ -970,11 +998,15 @@ pub fn ship_detail(
     for g in &report.gates {
         s.push_str(&format!("- {}: {}\n", g.name, g.detail));
     }
-    if state
+    let passive_recheck_unconfirmed = state
         .source
         .as_deref()
         .is_some_and(|s| s.starts_with("local-sarif:"))
-    {
+        && !report
+            .gates
+            .iter()
+            .any(|g| g.name == "re-check" && g.status == GateStatus::Pass);
+    if passive_recheck_unconfirmed {
         s.push_str("\nThe imported advisory has not been rechecked by a scanner. The local test and independent review passed, but the advisory remains unconfirmed; approving is an explicit owner decision to proceed. Approve starts the usual independent owner review before any landing. Decline archives it and it will not be offered again.");
     } else {
         s.push_str("\nApprove merges it into the project's main line through the usual landing path. Decline archives it and it will not be offered again.");
@@ -1329,6 +1361,15 @@ mod tests {
         st.source = None;
         assert!(!gates_cleared_for(&meta(&st), Some("h1")));
         st.source = Some("local-sarif:osv-scanner".into());
+        // A duplicate failing re-check entry must never be masked by an earlier
+        // Missing re-check entry.
+        let mut dup = st.clone();
+        dup.gates.as_mut().unwrap().gates.push(GateResult {
+            name: "re-check".into(),
+            status: GateStatus::Fail,
+            detail: "still reported".into(),
+        });
+        assert!(!gates_cleared_for(&meta(&dup), Some("h1")));
         st.gates.as_mut().unwrap().gates[3].status = GateStatus::Missing;
         assert!(!gates_cleared_for(&meta(&st), Some("h1")));
     }

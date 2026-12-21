@@ -69,7 +69,19 @@ export interface MeshSplitProgress {
   remainingMs: number;
 }
 
+/** Session-only evidence observed by this stage. No job handles, keys, prompt or token IDs. */
+interface MeshSplitReceipt {
+  requesterAgentId: string;
+  contributorAgentId: string;
+  promptPositions: number;
+  tokenExchanges: number;
+  activationBytes: number;
+}
+
 export interface MeshSplitJobSnapshot {
+  /** Display deadline for this pair's local result. Never sent to the peer. */
+  resultExpiresAt?: number;
+  receipt?: MeshSplitReceipt;
   outputLimit?: number;
   timing?: SplitTiming;
   phase: MeshSplitJobPhase;
@@ -179,11 +191,22 @@ export interface VerifiedRoomBinding {
   assurance: 'group-admin-approved device presence; local owner/issuer keys pinned; hardware not attested';
 }
 
+const CONSENT_CHECK_MS = 3_000;
+
+// The watch carries no prompt, answer, timing, executor or execution buffers.
+interface CompletedSplit {
+  jobId: string;
+  bindingKey: string;
+  expiresAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 interface ActiveMeshSplitJob {
   job: MeshSplitJob;
   role: MeshSplitRole;
   executor: MeshSplitExecutor;
   bindingKey: string;
+  agents: Pick<MeshSplitReceipt, 'requesterAgentId' | 'contributorAgentId'>;
   controller: AbortController;
   prompt?: string;
   transport: MeshSplitTransport;
@@ -373,6 +396,7 @@ export class MeshRoomController {
   private turnConfiguration: RTCConfiguration | null = null;
   private splitExecutor: MeshSplitExecutor | null = null;
   private activeSplitJob: ActiveMeshSplitJob | null = null;
+  private completedSplit: CompletedSplit | null = null;
   private usedSplitJobIds = new Set<string>();
 
   constructor(
@@ -382,7 +406,20 @@ export class MeshRoomController {
 
   getSnapshot = (): MeshRoomSnapshot => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  private publish(next: MeshRoomSnapshot) { this.snapshot = next; this.listeners.forEach(listener => listener()); }
+  private publish(next: MeshRoomSnapshot) {
+    // A completed result belongs only to the verified pair that produced it.
+    const clearResult = next.splitJob.phase === 'complete' && (
+      next.trust !== 'verified' || !next.peerPresent || next.roomId !== this.snapshot.roomId
+      || next.peerAgent !== next.splitJob.peerAgentId
+    );
+    if (this.completedSplit && (clearResult || next.splitJob.phase !== 'complete'
+      || next.splitJob.jobId !== this.completedSplit.jobId)) {
+      clearTimeout(this.completedSplit.timer);
+      this.completedSplit = null;
+    }
+    this.snapshot = clearResult ? { ...next, splitJob: IDLE_SPLIT } : next;
+    this.listeners.forEach(listener => listener());
+  }
 
   /** Keep TURN credentials in this controller's memory for one room only. */
   configureTurnRelay(input: MeshTurnInput | null): void {
@@ -496,7 +533,10 @@ export class MeshRoomController {
         audience: VERIFIED_AUDIENCE, groupId: identity.groupId, roomId: binding.roomId,
         sessionId: binding.sessionId, localDtlsFingerprint: binding.localDtlsFingerprint,
         remoteDtlsFingerprint: binding.remoteDtlsFingerprint, now,
-      })) return null;
+      })) {
+      if (this.completedSplit) this.clearSplitResult(this.completedSplit);
+      return null;
+    }
     return {
       ...binding,
       expiresAt: Math.min(binding.expiresAt, identity.invitation.expiresAt,
@@ -609,7 +649,7 @@ export class MeshRoomController {
 
     // A quiet offer, stalled peer or blocked runner can go a long time
     // between frames. Recheck durable opt-in even with the panel closed.
-    const interval = 3_000;
+    const interval = CONSENT_CHECK_MS;
     const check = async () => {
       if (this.activeSplitJob !== active) return;
       if (this.now() - active.lastAuthorizedAt >= interval) {
@@ -624,6 +664,44 @@ export class MeshRoomController {
       if (this.activeSplitJob === active) active.consentTimer = setTimeout(check, interval);
     };
     active.consentTimer = setTimeout(check, interval);
+  }
+
+  private clearSplitResult(result: CompletedSplit) {
+    if (this.completedSplit !== result) return;
+    this.publish({ ...this.snapshot, splitJob: { ...IDLE_SPLIT, phase: 'idle', message: 'Compute consent changed or expired.' } });
+  }
+
+  private scheduleResultCheck(result: CompletedSplit) {
+    clearTimeout(result.timer);
+    result.timer = setTimeout(() => {
+      if (this.completedSplit === result) void this.recheckSplitResult(result.jobId);
+    }, Math.max(0, Math.min(CONSENT_CHECK_MS, result.expiresAt - this.now())));
+  }
+
+  /** Recheck only the local durable roster. No runner probe or remote traffic.
+   * A suspended window may miss a timer, so check again before sharing. */
+  async recheckSplitResult(jobId: string): Promise<boolean> {
+    const result = this.completedSplit;
+    if (!result || result.jobId !== jobId) return false;
+    const binding = this.getVerifiedComputeBinding();
+    if (!binding || stableBindingKey(binding) !== result.bindingKey
+      || binding.expiresAt !== result.expiresAt || result.expiresAt <= this.now()) {
+      this.clearSplitResult(result);
+      return false;
+    }
+    // An unresponsive local store must not keep the answer visible indefinitely.
+    // Superseding a check cannot extend the signed deadline.
+    clearTimeout(result.timer);
+    const timer = setTimeout(() => this.clearSplitResult(result), Math.min(CONSENT_CHECK_MS, result.expiresAt - this.now()));
+    result.timer = timer;
+    try { await this.assertLocalComputeAuthorization(binding); }
+    catch {
+      this.clearSplitResult(result);
+      return false;
+    }
+    if (this.completedSplit !== result || result.timer !== timer) return false;
+    this.scheduleResultCheck(result);
+    return true;
   }
 
   /** Explicitly accept the current remote rank-0 offer. */
@@ -741,6 +819,7 @@ export class MeshRoomController {
   refreshVerifiedState(): void {
     const wasVerified = this.snapshot.trust === 'verified';
     const binding = this.getVerifiedPeerBinding();
+    if (binding && this.completedSplit) void this.recheckSplitResult(this.completedSplit.jobId);
     if (wasVerified && !binding) {
       const channel = this.channel;
       const roomId = this.snapshot.roomId;
@@ -1226,6 +1305,10 @@ export class MeshRoomController {
   ): ActiveMeshSplitJob {
     const active: ActiveMeshSplitJob = {
       job, role, executor, bindingKey: stableBindingKey(binding), controller: new AbortController(),
+      agents: {
+        requesterAgentId: role === 'rank0' ? binding.local.agentId : binding.peer.agentId,
+        contributorAgentId: role === 'rank1' ? binding.local.agentId : binding.peer.agentId,
+      },
       ...(prompt !== undefined ? { prompt } : {}),
       transport: undefined as unknown as MeshSplitTransport,
       nextSendSequence: 0, nextReceiveSequence: 0, nextActivationPosition: 0,
@@ -1314,6 +1397,7 @@ export class MeshRoomController {
     if (!identity?.currentComputeAuthorizationProvider) {
       throw new Error('This app cannot recheck the current local compute consent. Reconnect after configuring a trusted local runner.');
     }
+    const result = this.completedSplit;
     let stored: LocalMeshComputeAuthorization | null;
     try { stored = await identity.currentComputeAuthorizationProvider(); }
     catch { stored = null; }
@@ -1330,6 +1414,8 @@ export class MeshRoomController {
       && Number.isFinite(stored.localComputeConsentExpiresAt)
       && (stored.localComputeConsentExpiresAt as number) > this.now();
     if (!valid) {
+      // Availability and a new offer can also discover a revoked local opt-in.
+      if (result) this.clearSplitResult(result);
       if (active && this.activeSplitJob === active) this.cancelSplitJob('rejected', 'Current local membership or compute opt-in changed in another tab; split work stopped. Reconnect after both devices are authorized.');
       throw new Error('Current local membership or compute opt-in is no longer valid. Reconnect after both devices are authorized.');
     }
@@ -1441,7 +1527,7 @@ export class MeshRoomController {
       await this.assertLocalComputeAuthorization(this.getVerifiedComputeBinding()!, active);
       this.assertSplitCurrent(active);
       this.sendSplitTerminal(active, 'complete');
-      this.finishSplitJob(active, 'complete', 'Split inference completed on the two pinned stages.', result.answer, active.timing?.finish(result.generatedTokens));
+      this.finishSplitJob(active, 'complete', 'This Mac received the token replies and finished its stage.', result.answer, active.timing?.finish(result.generatedTokens));
     } catch (error) {
       if (this.activeSplitJob === active) {
         this.sendSplitTerminal(active, 'failed');
@@ -1486,9 +1572,26 @@ export class MeshRoomController {
     const phase: MeshSplitJobPhase = reason === 'complete' ? 'complete'
       : reason === 'cancelled' ? 'cancelled'
         : reason === 'rejected' ? 'cancelled' : 'error';
+    if (reason === 'complete') {
+      const binding = this.getVerifiedComputeBinding();
+      if (!binding || stableBindingKey(binding) !== active.bindingKey
+        || this.snapshot.splitJob.jobId !== active.job.jobId || this.splitExecutor !== active.executor) {
+        if (this.snapshot.splitJob.jobId === active.job.jobId) this.publish({ ...this.snapshot, splitJob: IDLE_SPLIT });
+        return;
+      }
+      this.completedSplit = { jobId: active.job.jobId, bindingKey: active.bindingKey, expiresAt: binding.expiresAt };
+      this.scheduleResultCheck(this.completedSplit);
+    }
     this.publish({ ...this.snapshot, splitJob: {
       phase, jobId: active.job.jobId, role: active.role, peerAgentId: this.snapshot.peerAgent, outputLimit: active.job.maxOutputTokens,
       answer: answer ?? null, message, ...(timing ? { timing } : {}),
+      ...(reason === 'complete' ? { resultExpiresAt: this.completedSplit?.expiresAt, receipt: {
+        ...active.agents,
+        promptPositions: active.promptPositions,
+        tokenExchanges: active.nextTokenCount,
+        // Each validated BF16 frame carries exactly this many bytes per position.
+        activationBytes: active.nextActivationPosition * MESH_SPLIT_MODEL.activationBytesPerPosition,
+      } } : {}),
     } });
   }
 

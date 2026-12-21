@@ -950,6 +950,7 @@ export interface MeetingAttendee {
 export interface MeetingCard {
   id: string;
   draft?: string | null;
+  preparation?: { evidence: string; steps: string[] } | null;
   title: string;
   columnName?: string | null;
   status?: 'open' | 'done' | string;
@@ -1756,7 +1757,14 @@ export interface IncidentView {
   resolved_at: string | null;
 }
 
+/** One call-ledger reading, including estimated or unpriced calls. */
+export interface SpendHistory {
+  throughUnixSeconds: number;
+  hours: { calls: number; estimatedCalls: number; costUsd: number | null; tokens: number }[];
+}
+
 export interface SpendSnapshot {
+  history?: SpendHistory | null;
   runningTotalUsd: number;
   totalTokens: number;
   sessionCount: number;

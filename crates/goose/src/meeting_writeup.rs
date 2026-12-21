@@ -317,6 +317,14 @@ pub const EXTRACTION_SYSTEM: &str =
      agreed facts. Omit drafts with unknown details, secrets, commands, links or claims \
      that work is done. Never draft for another person. Prioritize complete notes and \
      commitments over drafts. Do not send anything or change task status.\n\n\
+     For an unambiguous owner-0 commitment that needs planning or research, prepare \
+     useful review material in this same reply. Optional todo field: \
+     \"preparation\":{\"evidence\":\"<verbatim commitment>\",\"steps\":[\"<specific checkpoint or question>\"]}. \
+     Use one exact 12–200 character excerpt also included in that todo's context. Give \
+     1–3 short, distinct checklist items or questions, at most 160 characters each. \
+     Use plain text based on the meeting alone. No links, commands, secrets or claims \
+     of completed work. Omit if the speaker or evidence is uncertain. Keep all tasks \
+     and notes even when there is no room for preparation.\n\n\
      `people` has an entry for a numbered attendee (1 and up, never 0) only under the \
      attribution rule above, and is [] when none qualify or no attendees were listed. \
      `notes_markdown` is a few short bullets with the points that concern that person: what \
@@ -798,6 +806,13 @@ pub struct WriteupFollowUp {
     pub due: Option<String>,
 }
 
+/// Review text only. Neither evidence nor checklist items authorize actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerPreparation {
+    pub evidence: String,
+    pub steps: Vec<String>,
+}
+
 /// A to-do proposed from the meeting. `owner` is an attendee index (0 = the owner),
 /// already range-checked against the list supplied; `None` when unclear or out of range.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -807,6 +822,8 @@ pub struct WriteupTodo {
     /// Optional unsent wording, separate from transcript evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation: Option<OwnerPreparation>,
     pub owner: Option<usize>,
     pub due: Option<String>,
 }
@@ -861,9 +878,13 @@ fn owner_draft(todo: &serde_json::Value, owner: Option<usize>, context: &str) ->
     if owner != Some(0) || context.is_empty() {
         return None;
     }
-    let draft = todo.get("draft")?.as_str()?.trim();
+    review_line(todo.get("draft")?, 240)
+}
+
+fn review_line(value: &serde_json::Value, limit: usize) -> Option<String> {
+    let draft = value.as_str()?.trim();
     if draft.is_empty()
-        || draft.chars().count() > 240
+        || draft.chars().count() > limit
         || draft.contains(['<', '>', '`'])
         || draft.contains("://")
         || draft.chars().any(|c| {
@@ -875,7 +896,68 @@ fn owner_draft(todo: &serde_json::Value, owner: Option<usize>, context: &str) ->
     Some(draft.to_owned())
 }
 
+fn owner_preparation(
+    todo: &serde_json::Value,
+    owner: Option<usize>,
+    context: &str,
+) -> Option<OwnerPreparation> {
+    if owner != Some(0) {
+        return None;
+    }
+    let prep = todo.get("preparation")?.as_object()?;
+    let evidence = review_line(prep.get("evidence")?, 200)?;
+    let rows = prep.get("steps")?.as_array()?;
+    if evidence.chars().count() < 12
+        || !context.contains(&evidence)
+        || !(1..=3).contains(&rows.len())
+    {
+        return None;
+    }
+    let mut steps = Vec::with_capacity(rows.len());
+    for row in rows {
+        let line = review_line(row, 160)?;
+        if steps.contains(&line) {
+            return None;
+        }
+        steps.push(line);
+    }
+    Some(OwnerPreparation { evidence, steps })
+}
+
 impl ParsedWriteup {
+    /// An excerpt copied into model output is not evidence until it matches
+    /// the original words. A far-side quote cannot support an owner checklist.
+    /// A single room microphone has no speaker ID. Even a verified excerpt is
+    /// never a signal to execute the proposal.
+    pub(crate) fn ground_preparations(&mut self, user_notes: Option<&str>, transcript: &str) {
+        for todo in &mut self.todos {
+            let Some(prep) = &todo.preparation else {
+                continue;
+            };
+            let quote = prep.evidence.as_str();
+            let mut others = false;
+            let mut found = user_notes.is_some_and(|notes| notes.contains(quote));
+            for line in transcript.lines() {
+                let line = line.trim_start();
+                if line.starts_with("**Others:**") || line.starts_with("Others:") {
+                    others = true;
+                } else if line.starts_with("**You:**") || line.starts_with("You:") {
+                    others = false;
+                }
+                if line.contains(quote) {
+                    if others {
+                        found = false;
+                        break;
+                    }
+                    found = true;
+                }
+            }
+            if !found {
+                todo.preparation = None;
+            }
+        }
+    }
+
     /// Build from an already-valid extraction value (see [`valid_extraction`]).
     /// `attendee_count` is the number of listed attendees (the owner, 0, is extra).
     pub fn from_value(value: &serde_json::Value, attendee_count: usize) -> Self {
@@ -900,6 +982,7 @@ impl ParsedWriteup {
                         Some(WriteupTodo {
                             title,
                             draft: owner_draft(todo, owner, &context),
+                            preparation: owner_preparation(todo, owner, &context),
                             context,
                             owner,
                             due: due_date(todo.get("due")),
@@ -2155,6 +2238,64 @@ mod tests {
     }
 
     #[test]
+    fn owner_preparation_requires_a_verbatim_source_and_bounded_plain_steps() {
+        let quote = "I will compare the plans";
+        let make = |owner: Option<usize>, evidence: &str, steps: serde_json::Value| {
+            let text = reply(serde_json::json!({
+                "summary_markdown": "Pilot",
+                "todos": [{"title": "Compare", "context": format!("Owner: {quote}"),
+                    "owner": owner, "preparation": { "evidence": evidence, "steps": steps }}]
+            }));
+            parse_writeup_response(&text, 1).unwrap()
+        };
+        let steps = serde_json::json!(["Compare fees", "Check renewal dates"]);
+        let valid = make(Some(0), quote, steps.clone());
+        let mut parsed = valid.clone();
+        parsed.ground_preparations(
+            None,
+            "**Others:** Let's meet\n**You:** I will compare the plans",
+        );
+        assert!(parsed.todos[0].preparation.is_some());
+        assert_eq!(
+            parse_writeup_response(&serde_json::to_string(&parsed).unwrap(), 1),
+            Some(parsed)
+        );
+        let mut typed = valid.clone();
+        typed.ground_preparations(Some(quote), "");
+        assert!(typed.todos[0].preparation.is_some());
+        for source in [
+            "I will compare plans",
+            "**Others:** I will compare the plans",
+            "Others: Okay\nI will compare the plans\nYou: fine",
+        ] {
+            let mut unchecked = valid.clone();
+            unchecked.ground_preparations(None, source);
+            assert!(unchecked.todos[0].preparation.is_none());
+            assert_eq!(unchecked.todos[0].title, "Compare");
+        }
+        for invalid in [
+            make(None, quote, steps.clone()),
+            make(Some(1), quote, steps.clone()),
+            make(Some(0), "plans", steps.clone()),
+            make(Some(0), "A different task", steps),
+            make(Some(0), quote, serde_json::json!([])),
+            make(Some(0), quote, serde_json::json!(["a", "b", "c", "d"])),
+            make(Some(0), quote, serde_json::json!(["repeat", "repeat"])),
+            make(Some(0), quote, serde_json::json!(["<script>"])),
+            make(Some(0), quote, serde_json::json!(["bad\nline"])),
+            make(
+                Some(0),
+                quote,
+                serde_json::json!(["https://example.invalid"]),
+            ),
+            make(Some(0), quote, serde_json::json!(["日".repeat(161)])),
+        ] {
+            assert!(invalid.todos[0].preparation.is_none());
+            assert_eq!(invalid.summary_markdown, "Pilot");
+        }
+    }
+
+    #[test]
     fn old_shape_reply_parses_with_empty_new_fields() {
         let text = reply(serde_json::json!({
             "summary_markdown": "## Pricing\n- agreed",
@@ -2168,6 +2309,7 @@ mod tests {
                 title: "Send quote".to_string(),
                 context: "Dana: \"I'll send it\"".to_string(),
                 draft: None,
+                preparation: None,
                 owner: None,
                 due: None,
             }]

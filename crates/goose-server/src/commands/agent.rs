@@ -223,6 +223,9 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
             axum::http::header::AUTHORIZATION,
             axum::http::header::CONTENT_TYPE,
             axum::http::HeaderName::from_static("last-event-id"),
+            // Preview version marker only. The authenticated owner and live
+            // scope are checked independently on the decision route.
+            axum::http::HeaderName::from_static("x-permagent-reviewed-decision"),
         ]);
 
     // 2026-11-06 (QA Area 6 S1): mint the local bridge credential BEFORE the

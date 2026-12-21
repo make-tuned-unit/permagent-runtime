@@ -366,6 +366,18 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
     sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_meetings_sort_ts \
+         ON meetings(COALESCE(started_at, created_at) DESC, id DESC)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_meetings_project_note \
+         ON meetings(project_id, note_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
         "CREATE TABLE IF NOT EXISTS meeting_attendees (
             id                    TEXT PRIMARY KEY,
             meeting_id            TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
@@ -1170,6 +1182,7 @@ pub async fn backfill_meetings_from_triage(pool: &Pool<Sqlite>) -> Result<usize,
          FROM meeting_triage t \
          JOIN project_notes n ON n.id = t.note_id AND n.project_id = t.project_id \
          WHERE NOT EXISTS (SELECT 1 FROM meetings m WHERE m.id = t.recording_id) \
+           AND NOT EXISTS (SELECT 1 FROM meeting_tombstones d WHERE d.recording_id = t.recording_id) \
            AND t.id = ( \
              SELECT t2.id FROM meeting_triage t2 WHERE t2.recording_id = t.recording_id \
              ORDER BY t2.created_at ASC, t2.id ASC LIMIT 1) \
@@ -1213,6 +1226,11 @@ async fn upsert_meeting_conn(
     let project_id = project_id.trim();
     if project_id.is_empty() {
         return Err("project id must not be empty".to_string());
+    }
+    // Replays can refresh metadata in a separate transaction after the
+    // note was repaired. A delete that won that interval must stay final.
+    if recording_deleted_conn(conn, recording_id).await? {
+        return Err("this meeting was deleted".to_string());
     }
     let note_id = clean(note_id);
     let incoming_title = meta
@@ -2319,6 +2337,7 @@ pub async fn ensure_meeting_for_recording(
          FROM meeting_triage t \
          JOIN project_notes n ON n.id = t.note_id AND n.project_id = t.project_id \
          WHERE t.recording_id = ? AND (? IS NULL OR t.project_id = ?) \
+           AND NOT EXISTS (SELECT 1 FROM meeting_tombstones d WHERE d.recording_id = t.recording_id) \
          ORDER BY t.created_at ASC, t.id ASC LIMIT 1",
     )
     .bind(MAX_TITLE_CHARS as i64)
@@ -2362,6 +2381,19 @@ fn row_to_tombstone(r: &sqlx::sqlite::SqliteRow) -> Tombstone {
         project_slug: r.get("project_slug"),
         stores_done: r.get::<i64, _>("stores_done") != 0,
     }
+}
+
+/// A writer must check on its own connection, under its write lock. A
+/// tombstone applies to the recording ID even if another project kept a note.
+pub(crate) async fn recording_deleted_conn(
+    conn: &mut SqliteConnection,
+    recording_id: &str,
+) -> Result<bool, String> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM meeting_tombstones WHERE recording_id = ?)")
+        .bind(recording_id.trim())
+        .fetch_one(conn)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The tombstone of a recording id, if it was deleted.
@@ -2517,7 +2549,9 @@ pub struct LibraryExtras {
     pub attendees: Vec<LibraryAttendee>,
 }
 
-/// [`LibraryExtras`] for a page of meeting ids, in two queries.
+/// [`LibraryExtras`] for a page of meeting ids, in three batched queries
+/// (replacing two correlated 4-table subqueries per meeting row with one
+/// grouped aggregation).
 pub async fn library_extras(
     pool: &Pool<Sqlite>,
     ids: &[String],
@@ -2528,24 +2562,10 @@ pub async fn library_extras(
     }
     let marks = vec!["?"; ids.len()].join(", ");
     let terminal = crate::cards::terminal_column_sql("bc");
-    let open_cards = format!(
-        "SELECT COUNT(DISTINCT c.id) FROM meeting_triage_items i \
-         JOIN meeting_triage t ON t.id = i.triage_id \
-         JOIN cards c ON c.id = i.card_id \
-         LEFT JOIN board_columns bc ON bc.id = c.column_id \
-         WHERE t.recording_id = m.id AND t.project_id = m.project_id \
-           AND c.archived_at IS NULL \
-           AND json_extract(c.metadata_json, '$.superseded') IS NULL \
-           AND NOT {terminal}"
-    );
     let sql = format!(
         "SELECT m.id AS id, COALESCE(p.name, m.project_id) AS project_name, \
            (SELECT t.status FROM meeting_triage t \
              WHERE t.recording_id = m.id AND t.project_id = m.project_id) AS run_status, \
-           ({open_cards}) AS open_todos, \
-           ({open_cards} \
-              AND COALESCE(json_extract(c.metadata_json, '$.owner_attendee'), 0) = 0) \
-             AS own_todos, \
            (SELECT COUNT(*) FROM person_meetings pm \
              WHERE pm.meeting_id = m.id AND pm.follow_up_done = 0 \
                AND (TRIM(pm.follow_up_note) != '' OR COALESCE(pm.follow_up_at, '') != '')) \
@@ -2564,12 +2584,43 @@ pub async fn library_extras(
             LibraryExtras {
                 project_name: r.get("project_name"),
                 run_status: r.get("run_status"),
-                open_todo_count: r.get("open_todos"),
-                open_own_todo_count: r.get("own_todos"),
+                open_todo_count: 0,
+                open_own_todo_count: 0,
                 open_follow_up_count: r.get("open_follow_ups"),
                 attendees: Vec::new(),
             },
         );
+    }
+    let todo_sql = format!(
+        "SELECT m.id AS id, \
+                COUNT(DISTINCT c.id) AS open_todos, \
+                COUNT(DISTINCT CASE \
+                    WHEN COALESCE(json_extract(c.metadata_json, '$.owner_attendee'), 0) = 0 \
+                    THEN c.id END) AS own_todos \
+         FROM meetings m \
+         JOIN meeting_triage t ON t.recording_id = m.id AND t.project_id = m.project_id \
+         JOIN meeting_triage_items i ON i.triage_id = t.id \
+         JOIN cards c ON c.id = i.card_id \
+         LEFT JOIN board_columns bc ON bc.id = c.column_id \
+         WHERE m.id IN ({marks}) \
+           AND c.archived_at IS NULL \
+           AND json_extract(c.metadata_json, '$.superseded') IS NULL \
+           AND NOT {terminal} \
+         GROUP BY m.id"
+    );
+    let mut todo_query = sqlx::query(sqlx::AssertSqlSafe(todo_sql));
+    for id in ids {
+        todo_query = todo_query.bind(id.clone());
+    }
+    let todo_rows = todo_query
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    for r in &todo_rows {
+        if let Some(extras) = out.get_mut(&r.get::<String, _>("id")) {
+            extras.open_todo_count = r.get("open_todos");
+            extras.open_own_todo_count = r.get("own_todos");
+        }
     }
     let sql = format!(
         "SELECT a.meeting_id AS meeting_id, a.entity_uuid AS entity_uuid, \
@@ -2602,6 +2653,8 @@ pub struct MeetingCard {
     /// Optional first draft for review. Never a sent message or a completed task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preparation: Option<crate::meeting_writeup::OwnerPreparation>,
     pub title: String,
     pub column_name: Option<String>,
     /// `open` or `done`: the card sits in a terminal column (bound to `complete` or
@@ -2623,9 +2676,11 @@ pub async fn meeting_cards(
     meeting: &Meeting,
 ) -> Result<Vec<MeetingCard>, String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let drafts = crate::meeting_triage::review_drafts(&mut tx, meeting).await?;
+    let mut suggestions = crate::meeting_triage::review_drafts(&mut tx, meeting).await?;
     let rows = sqlx::query(
         "SELECT c.id AS id, c.title AS title, bc.name AS column_name, group_concat(i.item_key) AS item_keys, \
+                (c.card_type = 'standard' AND c.assigned_to IS NULL AND bc.id IS NOT NULL \
+                 AND bc.project_id = c.project_id) AS unassigned, \
                 bc.state_binding AS state_binding, \
                 c.metadata_json AS metadata_json, (c.archived_at IS NOT NULL) AS archived \
          FROM meeting_triage_items i \
@@ -2661,29 +2716,32 @@ pub async fn meeting_cards(
             let archived = r.get::<i64, _>("archived") != 0;
             let superseded = metadata["superseded"].as_bool().unwrap_or(false);
             let title: String = r.get("title");
-            let draft = if !archived
-                && !superseded
-                && !done
-                && metadata["owner_attendee"].as_u64() == Some(0)
-            {
-                // A regenerate may move an existing card to another item
-                // index. Use its actual links to the current write-up.
-                let keys: String = r.get("item_keys");
-                let mut matches = keys
-                    .split(',')
-                    .filter_map(|key| drafts.get(key))
-                    .filter(|(original, _)| original == &title);
-                match (matches.next(), matches.next()) {
-                    (Some((_, draft)), None) => Some(draft.clone()),
-                    _ => None,
-                }
-            } else {
-                None
-            };
+            let id: String = r.get("id");
+            let suggestion = suggestions.remove(&id).filter(|item| {
+                !archived
+                    && !superseded
+                    && !done
+                    && r.get::<i64, _>("unassigned") != 0
+                    && metadata["owner_attendee"].as_u64() == Some(0)
+                    && metadata["owner_entity_uuid"].is_null()
+                    && metadata["owner_label"].as_str() == Some("You")
+                    && metadata["source"].as_str() == Some("meeting_triage")
+                    && metadata["source_recording_id"].as_str() == Some(meeting.id.as_str())
+                    && metadata["source_note_id"].as_str() == meeting.note_id.as_deref()
+                    && metadata["source_triage_id"].as_str() == Some(item.triage_id.as_str())
+                    && item.title == title
+                    && r.get::<&str, _>("item_keys")
+                        .split(',')
+                        .any(|key| key == item.key)
+            });
+            let (draft, preparation) = suggestion
+                .map(|item| (item.draft, item.preparation))
+                .unwrap_or_default();
             MeetingCard {
-                id: r.get("id"),
+                id,
                 title,
                 draft,
+                preparation,
                 status: if done { "done" } else { "open" }.to_string(),
                 column_name,
                 owner_label: text("owner_label"),
@@ -3982,6 +4040,67 @@ mod tests {
             m.project_id, PERSONAL_PROJECT_ID,
             "callers compare project_id"
         );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_global_id_cannot_return_via_metadata_replay_lazy_read_or_backfill() {
+        let pool = fresh().await;
+        let recording = "shared-deleted";
+        let first = save(&pool, recording, None).await;
+        let other = crate::projects::create_project(
+            &pool,
+            crate::projects::CreateProject {
+                name: "Separate notes".to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+        let other_note = crate::meeting_triage::save_meeting_note(
+            &pool,
+            None,
+            &other,
+            recording,
+            true,
+            None,
+            "Another project's note",
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE meeting_triage SET status='skipped' WHERE id=?")
+            .bind(&first.triage.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        crate::meeting_triage::delete_meeting(&pool, recording)
+            .await
+            .unwrap();
+
+        // A note retry completed its catalogue repair just before the delete.
+        // Its separate metadata transaction cannot recreate the recording.
+        let replay = upsert_meeting_on_save(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            recording,
+            Some(&first.note.id),
+            first.note.title.as_deref(),
+            None,
+        )
+        .await;
+        assert!(replay.unwrap_err().contains("deleted"));
+        assert!(ensure_meeting_for_recording(&pool, recording, Some(&other))
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(backfill_meetings_from_triage(&pool).await.unwrap(), 0);
+        assert!(get_meeting(&pool, recording).await.unwrap().is_none());
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_notes WHERE id=?")
+            .bind(&other_note.note.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 1, "the second project's note is independent");
     }
 
     // ── Owner corrections survive a replayed save (R1-B3) ─────────────────

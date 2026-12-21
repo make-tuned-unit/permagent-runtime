@@ -28,7 +28,8 @@ export function recentReplies(room: MeshRoomController): Reply[] {
   const chatMessages = selectDisplayChat(state);
   const { splitJob, roomId } = room.getSnapshot();
   const replies: Reply[] = [];
-  if (splitJob.phase === 'complete' && splitJob.role === 'rank0' && splitJob.jobId && splitJob.answer?.trim()) {
+  if (splitJob.phase === 'complete' && splitJob.role === 'rank0' && splitJob.jobId && splitJob.answer?.trim()
+    && splitJob.resultExpiresAt !== undefined && Number.isFinite(splitJob.resultExpiresAt) && splitJob.resultExpiresAt > Date.now()) {
     replies.push({ source: 'Shared model', session: roomId, id: splitJob.jobId, text: splitJob.answer.trim() });
   }
   // A turn adopted from another window can stream without a local message ID.

@@ -20,6 +20,7 @@ import { MissingCard } from './MissingCard';
 import { Echo } from './Echo';
 import { HomeUsage } from './HomeUsage';
 import { VoiceBriefs } from './VoiceBriefs';
+import { FollowHenryButton } from './HenryFollow';
 import { HomeAgentTop } from './HomeAgentTop';
 import { CodingSubscriptions } from './CodingSubscriptions';
 import { LearnNext } from './LearnNext';
@@ -41,6 +42,7 @@ import { useDashboardLayoutPreviewEvent, clearDashboardLayoutPreview } from './d
 import './homeOverview.css';
 import { Tooltip } from '../common/Tooltip';
 import { IconButton } from '../common/IconButton';
+import { useToolOnScreen } from '../../lib/useToolOnScreen';
 import {
   CardPresentationProvider, ExpandCardButton, FocusBar, supportsFocusMorph, useHomeFocus,
   type CardPresentation,
@@ -73,6 +75,7 @@ const COMPACT_TILE_SPAN = 3;
 
 export function Dashboard() {
   const { colors, reduceMotion } = useTheme();
+  const homeOnScreen = useToolOnScreen('dashboard');
   const { data, loading, error, lastOkAt, failing, retry, refresh } = useDashboard();
   const currentModel = useCommandCenter(s => s.currentModel);
   const chatRoute = useCommandCenter(s => s.chatResolvedRoute);
@@ -302,7 +305,7 @@ export function Dashboard() {
     const dRows = Math.round((e.clientY - startY) / rowPx);
     const newW = Math.max(1, Math.min(12, origW + dCols));
     const newH = Math.max(1, origH + dRows);
-    setResizePreview({ w: newW, h: newH });
+    setResizePreview(prev => (prev?.w === newW && prev?.h === newH ? prev : { w: newW, h: newH }));
   }, [resizeId]);
 
   const handleResizeUp = useCallback(() => {
@@ -381,6 +384,35 @@ export function Dashboard() {
   const canRemove = visibleCards.length > 1;
   const currentTypes = layout.cards.map(c => c.type);
 
+  // Keep a single instance of usage alive while the report expands. The
+  // container query can then place it beside the report without re-fetching.
+  const operations = !showCards && (
+    <div className="pa-home-operations">
+      {(activeGoals.length > 0 || goalsStale) && (
+        <section className="pa-home-queue" aria-label="Project goals">
+          <h2 style={{ color: colors.textMuted, fontFamily: font.body, fontSize: textSize.small, margin: 0 }}>
+            {goalsStale ? 'Couldn’t refresh goals' : 'Project goals'}{activeGoals.length > 0 && ` · ${activeGoals.length}`}
+          </h2>
+          {activeGoals.slice(0, 3).map(goal => (
+            <Button key={goal.id} colors={colors} variant="bare" flashSuccess={false}
+              onClick={() => openGoal(goal.project_id, goal.id)}>
+              <span data-goal="">
+                <span style={{ color: goal.hold_note ? colors.warning : colors.accentText, fontSize: textSize.caption }}>
+                  {goalsStale ? 'Last seen' : goal.hold_note ? 'On hold' : goal.state === 'ready' ? 'Queued' : 'In progress'}
+                </span>
+                <span>{goal.title}{goal.hold_note && <span style={{ color: colors.textMuted }}> · {goal.hold_note}</span>}</span>
+                <span aria-hidden="true">↗</span>
+              </span>
+            </Button>
+          ))}
+          {activeGoals.length > 3 && <Button colors={colors} variant="ghost" flashSuccess={false}
+            onClick={() => setAllCards(true)}>View all {activeGoals.length} goals</Button>}
+        </section>
+      )}
+      <HomeUsage />
+    </div>
+  );
+
   return (
     <GlassView
       ref={rootRef}
@@ -395,12 +427,8 @@ export function Dashboard() {
           match every other view. */}
       <ViewHeader
         title="Home"
-        // The agent's status, beside the name of the view it belongs to. It
-        // used to live in the rail: a second line under the Home row when the
-        // sidebar was open, and a loose green dot beside the icon when it was
-        // closed — which marked a row without saying anything. Here it has
-        // room for the name and the word, not just the colour.
-        afterTitle={<HeaderAgentStatus data={data} error={error} />}
+        compactTitle
+        afterTitle={failing ? <HeaderAgentStatus data={data} error={error} /> : undefined}
         // A failed poll keeps the last good payload, which is right — and
         // silent, which is not. Once the figures below stop being refreshed the
         // header says how old they are and offers the way back. Said in the
@@ -418,7 +446,7 @@ export function Dashboard() {
             staleAfterMs={0}
             dot
           />
-        ) : undefined}
+        ) : <HeaderAgentStatus data={data} error={error} />}
         actions={<>
         {failing && (
           // No success tick: the caption above is the confirmation — it goes
@@ -434,6 +462,7 @@ export function Dashboard() {
           </Button>
         )}
         <SaveIndicator state={saveState} />
+        {!focusMode && !isEditMode && <FollowHenryButton />}
         {dailyOverview && !isEditMode && !firstAction && (
           <Button colors={colors} size="regular" variant={allCards ? 'ghostOn' : 'ghost'}
             aria-expanded={allCards} aria-controls="home-cards" flashSuccess={false}
@@ -502,10 +531,7 @@ export function Dashboard() {
         </div>
       )}
 
-      {/* 28/32/40 measured close to `huge` (24) but past its ceiling — the
-          space scale caps at panel-scale padding, and this is exactly that:
-          round to the ceiling rather than add a step for one caller. */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.huge}px ${pageInset.x}px` }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.xxl}px ${pageInset.x}px` }}>
       <div className="pa-home-content">
 
       {/* The banner slot (C8): ONE of these is on screen at a time, never both.
@@ -536,31 +562,11 @@ export function Dashboard() {
           Waiting for you, Calendar, To-dos, goals, conversations — stay
           fully customizable. Hidden while a card is expanded and on the
           first-run screen above. */}
-      {!focusMode && !isEditMode && <VoiceBriefs />}
-      {!firstAction && !focusMode && <HomeAgentTop data={data} failing={failing} lastOkAt={lastOkAt} />}
-      {!firstAction && !showCards && (activeGoals.length > 0 || goalsStale) && (
-        <section className="pa-home-queue" aria-label="Project goals">
-          <h2 style={{ color: colors.textMuted, fontFamily: font.body, fontSize: textSize.small, margin: 0 }}>
-            {goalsStale ? 'Couldn’t refresh goals' : 'Project goals'}{activeGoals.length > 0 && ` · ${activeGoals.length}`}
-          </h2>
-          {activeGoals.slice(0, 3).map(goal => (
-            <Button key={goal.id} colors={colors} variant="bare" flashSuccess={false}
-              onClick={() => openGoal(goal.project_id, goal.id)}>
-              <span data-goal="">
-                <span style={{ color: goal.hold_note ? colors.warning : colors.accentText, fontSize: textSize.caption }}>
-                  {goalsStale ? 'Last seen' : goal.hold_note ? 'On hold' : goal.state === 'ready' ? 'Queued' : 'In progress'}
-                </span>
-                <span>{goal.title}{goal.hold_note && <span style={{ color: colors.textMuted }}> · {goal.hold_note}</span>}</span>
-                <span aria-hidden="true">↗</span>
-              </span>
-            </Button>
-          ))}
-          {activeGoals.length > 3 && <Button colors={colors} variant="ghost" flashSuccess={false}
-            onClick={() => setAllCards(true)}>View all {activeGoals.length} goals</Button>}
-        </section>
-      )}
-      {!showCards && <HomeUsage />}
-      {!firstAction && !focusMode && showCards && <CodingSubscriptions />}
+      {firstAction && !focusMode && !isEditMode && <VoiceBriefs />}
+      {!firstAction && !focusMode && <HomeAgentTop data={data} failing={failing} lastOkAt={lastOkAt}
+        request={isEditMode ? null : <VoiceBriefs />} operations={operations} />}
+      {focusMode && operations}
+      {!firstAction && !focusMode && showCards && <CodingSubscriptions pollEnabled={homeOnScreen} />}
 
       {/* CSS Grid — reflows natively with the container, no JS width measurement */}
       <div
@@ -850,6 +856,7 @@ function RemoveButton({ disabled, onClick }: { disabled: boolean; onClick: () =>
         colors={colors}
         size="regular"
         type="button"
+        aria-disabled={disabled || undefined}
         onClick={e => { e.stopPropagation(); if (!disabled) onClick(); }}
         label="Remove this card"
         style={{
@@ -879,6 +886,8 @@ function ResizeHandle({ onPointerDown }: { onPointerDown: (e: React.PointerEvent
   return (
     <Tooltip content="Drag to resize — wider for a row, taller for a column">
       <span
+        role="button"
+        aria-label="Resize card"
         tabIndex={0}
         className="pa-hover-group"
         onPointerDown={onPointerDown}

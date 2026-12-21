@@ -138,6 +138,10 @@ pub struct BrowserNavigationResult {
     pub navigation_generation: Option<u64>,
     #[serde(default)]
     pub error: Option<String>,
+    // An optional UI observation. A legacy client or malformed timing must
+    // not invalidate the ACK, or get echoed through the public navigation API.
+    #[serde(default, skip_serializing)]
+    timing: Option<serde_json::Value>,
 }
 
 pub type BrowserNavigationBridge = PendingBridge<BrowserNavigationResult>;
@@ -310,6 +314,114 @@ async fn fulfill_content(
 mod navigation_result_tests {
     use super::*;
 
+    #[test]
+    fn only_an_internally_marked_remote_audit_requests_a_focus_check() {
+        let ordinary: NavigateRequest = serde_json::from_value(serde_json::json!({
+            "url": " https://example.test/ ", "remote_audit": true
+        }))
+        .unwrap();
+        let mut expected = serde_json::json!({
+            "url": "https://example.test/", "request_id": "one", "deadline_unix_ms": 8000
+        });
+        assert_eq!(ordinary.event_payload("one", 8000), expected);
+        let audit = NavigateRequest {
+            remote_audit: true,
+            ..ordinary
+        };
+        expected["remote_audit"] = true.into();
+        assert_eq!(audit.event_payload("one", 8000), expected);
+    }
+
+    fn finished_navigation() -> BrowserNavigationResult {
+        serde_json::from_value(serde_json::json!({
+            "ok": true, "navigation_started": true, "navigation_generation": 4,
+            "requested_url": "https://example.test/", "webview_id": "active",
+            "url": "https://example.test/home"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn one_same_origin_navigation_can_include_app_phases_or_only_daemon_elapsed_time() {
+        let requested = "https://example.test/";
+        let target = reqwest::Url::parse(requested).unwrap();
+        let mut receipt = finished_navigation();
+        let elapsed_only = ProjectLoadTiming {
+            elapsed_ms: 100,
+            phases: None,
+        };
+        let observe = |ack: &BrowserNavigationResult| {
+            project_load_timing(requested, &target, ack, 100).unwrap()
+        };
+        assert_eq!(observe(&receipt), elapsed_only);
+        let valid = serde_json::json!({
+            "navigation_generation": 4, "open_to_commit_ms": 30, "commit_to_finish_ms": 55
+        });
+        receipt.timing = Some(valid.clone());
+        assert_eq!(
+            observe(&receipt).phases,
+            Some(ProjectLoadPhases {
+                open_to_commit_ms: 30,
+                commit_to_finish_ms: 55
+            })
+        );
+        assert!(serde_json::to_value(&receipt)
+            .unwrap()
+            .get("timing")
+            .is_none());
+        for (key, bad) in [
+            ("navigation_generation", serde_json::json!(3)),
+            ("open_to_commit_ms", serde_json::json!(-1)),
+            ("commit_to_finish_ms", serde_json::json!(0.5)),
+            ("commit_to_finish_ms", serde_json::json!(71)),
+            ("commit_to_finish_ms", serde_json::json!(u64::MAX)),
+        ] {
+            let mut timing = valid.clone();
+            timing[key] = bad;
+            receipt.timing = Some(timing);
+            assert_eq!(observe(&receipt), elapsed_only);
+        }
+        receipt.timing = Some(serde_json::json!({
+            "navigation_generation": 4, "open_to_commit_ms": 8_000, "commit_to_finish_ms": 1
+        }));
+        assert_eq!(load_phases(&receipt, 9_000), None);
+    }
+
+    #[test]
+    fn a_failed_stale_or_cross_origin_navigation_has_no_project_load_measurement() {
+        let requested = "https://example.test/";
+        let target = reqwest::Url::parse(requested).unwrap();
+        let rejected = |receipt: BrowserNavigationResult| {
+            assert!(project_load_timing(requested, &target, &receipt, 100).is_none());
+        };
+        for url in [
+            "http://example.test/",
+            "https://example.test:444/",
+            "https://other.test/",
+        ] {
+            rejected(BrowserNavigationResult {
+                url: Some(url.into()),
+                ..finished_navigation()
+            });
+        }
+        rejected(BrowserNavigationResult {
+            ok: false,
+            ..finished_navigation()
+        });
+        rejected(BrowserNavigationResult {
+            navigation_generation: Some(0),
+            ..finished_navigation()
+        });
+        rejected(BrowserNavigationResult {
+            requested_url: None,
+            ..finished_navigation()
+        });
+        rejected(BrowserNavigationResult {
+            error: Some("interrupted".into()),
+            ..finished_navigation()
+        });
+    }
+
     #[tokio::test]
     async fn late_navigation_ack_is_rejected_after_request_is_dropped() {
         let bridge: Arc<BrowserNavigationBridge> = Arc::new(BrowserNavigationBridge::new());
@@ -326,6 +438,7 @@ mod navigation_result_tests {
                 url: Some("https://example.test/".into()),
                 navigation_generation: Some(1),
                 error: None,
+                timing: None,
             }
         ));
     }
@@ -345,6 +458,7 @@ mod navigation_result_tests {
                 url: Some("https://example.test/".into()),
                 navigation_generation: Some(1),
                 error: None,
+                timing: None,
             }
         ));
         assert!(bridge.fulfill(
@@ -357,6 +471,7 @@ mod navigation_result_tests {
                 url: Some("https://example.test/".into()),
                 navigation_generation: Some(1),
                 error: None,
+                timing: None,
             }
         ));
         assert_eq!(rx.await.unwrap().webview_id.as_deref(), Some("view-1"));
@@ -373,6 +488,7 @@ mod navigation_result_tests {
             url: Some("https://tires.example.test/home".into()),
             navigation_generation: Some(2),
             error: None,
+            timing: None,
         };
         assert!(navigation_ack_matches(
             &result,
@@ -540,6 +656,7 @@ mod navigation_result_tests {
                 url: Some("https://example.test/".into()),
                 navigation_generation: Some(1),
                 error: None,
+                timing: None,
             }
         ));
     }
@@ -555,6 +672,7 @@ mod navigation_result_tests {
             url: Some("https://old.test/".into()),
             navigation_generation: Some(1),
             error: None,
+            timing: None,
         })
         .unwrap();
         assert_eq!(
@@ -566,9 +684,26 @@ mod navigation_result_tests {
     }
 }
 
+const NAVIGATION_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
 #[derive(serde::Deserialize)]
 struct NavigateRequest {
     url: String,
+    // Only the authenticated, phone-approved audit path supplies this.
+    #[serde(skip)]
+    remote_audit: bool,
+}
+
+impl NavigateRequest {
+    fn event_payload(&self, request_id: &str, deadline_unix_ms: u64) -> serde_json::Value {
+        let mut event = serde_json::json!({
+            "url": self.url.trim(), "request_id": request_id, "deadline_unix_ms": deadline_unix_ms
+        });
+        if self.remote_audit {
+            event["remote_audit"] = true.into();
+        }
+        event
+    }
 }
 
 /// POST /api/browser/navigate — the agent asks the in-app browser to open a
@@ -601,7 +736,6 @@ async fn navigate(
         );
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    const NAVIGATION_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
     let deadline = tokio::time::Instant::now() + NAVIGATION_ACK_TIMEOUT;
     let deadline_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -613,7 +747,7 @@ async fn navigate(
     tracing::info!(target: "permagentd::browser", %url, request_id, "agent navigate request");
     permagent::events::emit(permagent::events::PermagentEvent::new(
         permagent::events::PermagentEventType::BrowserNavigateRequested,
-        serde_json::json!({ "url": url, "request_id": request_id, "deadline_unix_ms": deadline_unix_ms }),
+        req.event_payload(&request_id, deadline_unix_ms),
     ));
     wait_for_navigation_ack(
         rx,
@@ -624,19 +758,77 @@ async fn navigate(
     .map(Json)
 }
 
-/// One observed end-to-end app navigation, including tab creation and UI latency.
-/// The bridge rejects a missing, stale or mismatched navigation generation.
-pub(crate) async fn observe_project_load(state: &Arc<AppState>, url: &str) -> Option<u128> {
+/// One approved load. The daemon's elapsed time includes tab setup, selection
+/// and the ACK round trip. Optional app observations cover only part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectLoadTiming {
+    pub elapsed_ms: u128,
+    pub phases: Option<ProjectLoadPhases>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectLoadPhases {
+    pub open_to_commit_ms: u64,
+    pub commit_to_finish_ms: u64,
+}
+
+fn load_phases(receipt: &BrowserNavigationResult, elapsed_ms: u128) -> Option<ProjectLoadPhases> {
+    let timing = receipt.timing.as_ref()?;
+    if timing["navigation_generation"].as_u64()? != receipt.navigation_generation? {
+        return None;
+    }
+    let open_to_commit_ms = timing["open_to_commit_ms"].as_u64()?;
+    let commit_to_finish_ms = timing["commit_to_finish_ms"].as_u64()?;
+    // The app measures both intervals with its own monotonic clock. Compare
+    // durations only, never timestamps from different processes.
+    let total = u128::from(open_to_commit_ms) + u128::from(commit_to_finish_ms);
+    (total <= elapsed_ms && total <= NAVIGATION_ACK_TIMEOUT.as_millis()).then_some(
+        ProjectLoadPhases {
+            open_to_commit_ms,
+            commit_to_finish_ms,
+        },
+    )
+}
+
+fn project_load_timing(
+    requested: &str,
+    target: &reqwest::Url,
+    receipt: &BrowserNavigationResult,
+    elapsed_ms: u128,
+) -> Option<ProjectLoadTiming> {
+    if !navigation_ack_matches(receipt, requested) || receipt.error.is_some() {
+        return None;
+    }
+    let actual = reqwest::Url::parse(receipt.url.as_deref()?).ok()?;
+    if target.origin() != actual.origin() {
+        return None;
+    }
+    Some(ProjectLoadTiming {
+        elapsed_ms,
+        phases: load_phases(receipt, elapsed_ms),
+    })
+}
+
+pub(crate) async fn observe_project_load(
+    state: &Arc<AppState>,
+    url: &str,
+    remote_audit: bool,
+) -> Option<ProjectLoadTiming> {
     let target = reqwest::Url::parse(url).ok()?;
+    if target.scheme() != "https" || !target.username().is_empty() || target.password().is_some() {
+        return None;
+    }
     let start = tokio::time::Instant::now();
     let Json(receipt) = navigate(
         State(Arc::clone(state)),
-        Json(NavigateRequest { url: url.into() }),
+        Json(NavigateRequest {
+            url: url.into(),
+            remote_audit,
+        }),
     )
     .await
     .ok()?;
-    let actual = reqwest::Url::parse(receipt.url.as_deref()?).ok()?;
-    (target.origin() == actual.origin()).then(|| start.elapsed().as_millis())
+    project_load_timing(url, &target, &receipt, start.elapsed().as_millis())
 }
 
 /// The browser UI completes the matching navigation request after selecting

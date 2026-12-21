@@ -1431,7 +1431,8 @@ async fn first_party_step_options(
     Path(project_id): Path<String>,
     Query(q): Query<StepOptionsQuery>,
 ) -> Result<Json<StepOptions>, StatusCode> {
-    let (pool, _project) = project_and_pool(&state, &project_id).await?;
+    let (pool, project) = project_and_pool(&state, &project_id).await?;
+    let resolved_id = project.id.as_str();
     let days = q.days.unwrap_or(30).clamp(1, 365);
     let since = format!("-{days} days");
     let including_bots = q.include_bots.unwrap_or(false);
@@ -1476,7 +1477,7 @@ async fn first_party_step_options(
                AND created_at >= datetime('now', ?2){bot_filter}
              GROUP BY name ORDER BY count(*) DESC LIMIT 200"
         ),
-        &project_id,
+        resolved_id,
         &since,
     )
     .await;
@@ -1488,7 +1489,7 @@ async fn first_party_step_options(
                AND created_at >= datetime('now', ?2){bot_filter}
              GROUP BY path ORDER BY count(*) DESC LIMIT 200"
         ),
-        &project_id,
+        resolved_id,
         &since,
     )
     .await;
@@ -1513,7 +1514,8 @@ async fn first_party_funnel(
     Path(project_id): Path<String>,
     Query(q): Query<FunnelQuery>,
 ) -> Result<Json<funnel::Funnel>, StatusCode> {
-    let (pool, _project) = project_and_pool(&state, &project_id).await?;
+    let (pool, project) = project_and_pool(&state, &project_id).await?;
+    let resolved_id = project.id.as_str();
 
     let steps: Vec<funnel::Step> = q.steps.split(',').filter_map(funnel::Step::parse).collect();
     if steps.is_empty() || steps.len() > 8 {
@@ -1548,7 +1550,7 @@ async fn first_party_funnel(
             i64,
         ),
     >(sql)
-    .bind(&project_id)
+    .bind(resolved_id)
     .bind(&since)
     .fetch_all(&pool)
     .await
@@ -1557,7 +1559,7 @@ async fn first_party_funnel(
     // First-touch source/medium per session — same map as Traffic sources —
     // so funnels can slice by traffic source for every drained project.
     let traffic =
-        attribution::rollup_traffic_sources(&pool, &project_id, &since, include_bots).await;
+        attribution::rollup_traffic_sources(&pool, resolved_id, &since, include_bots).await;
     let allowed = attribution::sessions_matching(
         &traffic.by_session,
         q.source.as_deref(),

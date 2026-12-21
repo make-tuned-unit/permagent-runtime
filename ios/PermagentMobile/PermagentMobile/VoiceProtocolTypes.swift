@@ -13,7 +13,7 @@ struct VoiceHelloInput: Codable, Equatable {
 }
 
 struct VoiceHelloMessage: Codable, Equatable {
-    let type = "hello"
+    var type = "hello"
     let protocol_version: Int
     let client: String?
     let app_version: String?
@@ -64,7 +64,7 @@ func voiceEndReasonForEnrollmentAction(_ action: VoiceEnrollmentControlAction) -
 }
 
 struct VoiceStartMessage: Codable, Equatable {
-    let type = "start"
+    var type = "start"
     let sample_rate: Int
     let turn_id: String?
     let trigger: VoiceTurnTrigger?
@@ -72,7 +72,7 @@ struct VoiceStartMessage: Codable, Equatable {
 }
 
 struct VoiceStopMessage: Codable, Equatable {
-    let type = "stop"
+    var type = "stop"
     let turn_id: String?
     let audio_revision: Int?
     let trigger: VoiceTurnTrigger?
@@ -156,30 +156,30 @@ enum VoiceTurnOutcomeReason: String, Codable, Equatable {
 }
 
 struct VoiceTurnOutcomeMessage: Codable, Equatable {
-    let type = "turn_outcome"
+    var type = "turn_outcome"
     let outcome: VoiceTurnOutcome
     let reason: VoiceTurnOutcomeReason
 }
 
 struct VoiceFeedbackStartMessage: Codable, Equatable {
-    let type = "feedback_start"
+    var type = "feedback_start"
     let turn_id: String?
 }
 
 struct VoiceFeedbackEndMessage: Codable, Equatable {
-    let type = "feedback_end"
+    var type = "feedback_end"
     let turn_id: String?
     let sample_rate: Int?
     let cancelled: Bool?
 }
 
 struct VoiceFeedbackCancelMessage: Codable, Equatable {
-    let type = "feedback_cancel"
+    var type = "feedback_cancel"
     let turn_id: String?
 }
 
 struct VoiceIdleMessage: Codable, Equatable {
-    let type = "idle"
+    var type = "idle"
 }
 
 enum VoiceServerWireMessage: Codable, Equatable {

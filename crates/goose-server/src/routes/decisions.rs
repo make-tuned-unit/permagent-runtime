@@ -63,6 +63,7 @@ struct InboxItemView {
 /// Whether an owner Approve of `decision` would start an independent review:
 /// the same test the answer route applies. A failed lookup reads as `false`
 /// (the plain wording); the answer route decides for real either way.
+#[cfg(test)]
 async fn approve_starts_review(pool: &Pool<Sqlite>, decision: &decisions::Decision) -> bool {
     if decision.kind != "approve_review" || decision.status != "open" {
         return false;
@@ -180,8 +181,9 @@ fn scheduler_answer_error(error: permagent::scheduler::SchedulerError) -> (Statu
 
 async fn list_decisions_handler(
     State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
     Query(query): Query<InboxQuery>,
-) -> Result<Json<InboxResponse>, (StatusCode, String)> {
+) -> Result<impl axum::response::IntoResponse, (StatusCode, String)> {
     let pool = pool_of(&state).await?;
     // D29 TTL sweep: a spoken verdict older than 30 minutes stops being
     // offerable. The read path already refuses to surface one, so this is the
@@ -208,10 +210,36 @@ async fn list_decisions_handler(
         }
         Err(e) => tracing::warn!("Decision rerank failed (non-fatal): {}", e),
     }
+    // Hydrate only this owner's live preview. The persisted row is safe
+    // for shared history, automation and the agent's own inbox tools.
+    let total = items.len();
+    let mut visible = Vec::with_capacity(total);
+    for mut item in items {
+        match crate::routes::voice::owner_preview(&state, &principal, &mut item.decision).await {
+            Ok(true) => item.presentation = decisions::present_decision(&item.decision),
+            Ok(false) => {}
+            Err(StatusCode::CONFLICT) => {
+                let _ = decisions::supersede_decision(
+                    &pool,
+                    &item.decision.id,
+                    "Phone preview expired.",
+                )
+                .await;
+                continue;
+            }
+            Err(_) => continue,
+        }
+        visible.push(item);
+    }
+    let mut items = visible;
+    let mut summary = decisions::inbox_summary(&pool).await.map_err(internal)?;
+    if items.len() != total {
+        summary.total_pending = items.len() as i64;
+        summary.oldest_pending_at = items.iter().map(|i| i.decision.created_at.clone()).min();
+    }
     if !query.wants_all() {
         items.truncate(DEFAULT_INBOX_LIMIT);
     }
-    let summary = decisions::inbox_summary(&pool).await.map_err(internal)?;
     let attention_goals = decisions::list_attention_goals(&pool)
         .await
         .map_err(internal)?;
@@ -231,21 +259,37 @@ async fn list_decisions_handler(
             ),
         }
     }
+    let review_goal_ids: Vec<String> = items
+        .iter()
+        .filter(|item| item.decision.kind == "approve_review")
+        .filter_map(|item| item.decision.goal_id.clone())
+        .collect();
+    let native_goals = permagent::native_owner_review::native_goal_ids(&pool, &review_goal_ids)
+        .await
+        .unwrap_or_default();
     let mut views = Vec::with_capacity(items.len());
     for item in items {
-        let approve_starts_review = approve_starts_review(&pool, &item.decision).await;
+        let approve_starts_review = item.decision.kind == "approve_review"
+            && item
+                .decision
+                .goal_id
+                .as_deref()
+                .is_some_and(|goal_id| native_goals.contains(goal_id));
         views.push(InboxItemView {
             item,
             approve_starts_review,
         });
     }
     let items = views;
-    Ok(Json(InboxResponse {
-        items,
-        summary,
-        attention_goals,
-        owner_reviews,
-    }))
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(InboxResponse {
+            items,
+            summary,
+            attention_goals,
+            owner_reviews,
+        }),
+    ))
 }
 
 /// The latest independent review job of a decision, as clients show it.
@@ -345,87 +389,113 @@ async fn answer_decision_handler(
     headers: axum::http::HeaderMap,
     Json(req): Json<AnswerRequest>,
 ) -> Result<(StatusCode, Json<AnswerResponse>), (StatusCode, String)> {
-    // A paired app must have presented this specific preview. Older clients
-    // only showed a headline. Leave the decision open on those clients.
-    // The header signals client support, never authority to answer.
-    if matches!(&principal, AuthPrincipal::Device(_))
-        && req.answer == "approve"
-        && headers
-            .get("x-permagent-reviewed-decision")
-            .and_then(|v| v.to_str().ok())
-            != Some(decision_id.as_str())
+    // The identifier marks a client that presented the full scope, never
+    // authorization. Bind the active proposal before committing an answer.
+    let pool = pool_of(&state).await?;
+    let mut owner_action = false;
+    if let Some(mut pending) = decisions::get_decision(&pool, &decision_id)
+        .await
+        .map_err(internal)?
     {
-        let pool = pool_of(&state).await?;
-        if let Some(pending) = decisions::get_decision(&pool, &decision_id)
-            .await
-            .map_err(internal)?
-        {
-            if pending.kind == "risk_gate"
-                && pending.status == "open"
-                && matches!(
-                    pending.payload["action_class"].as_str(),
-                    Some("voice_project_audit" | "voice_guard_fixes")
-                )
+        match crate::routes::voice::owner_preview(&state, &principal, &mut pending).await {
+            Ok(true)
+                if req.answer == "approve"
+                    && headers
+                        .get("x-permagent-reviewed-decision")
+                        .and_then(|v| v.to_str().ok())
+                        != Some(decision_id.as_str()) =>
             {
                 return Err((
                     StatusCode::PRECONDITION_REQUIRED,
                     "Review the full request on your Mac or in an updated phone app.".into(),
                 ));
             }
+            Err(StatusCode::CONFLICT) => {
+                let _ =
+                    decisions::supersede_decision(&pool, &decision_id, "Phone preview expired.")
+                        .await;
+                return Err((
+                    StatusCode::CONFLICT,
+                    "Request expired. Ask for a new preview.".into(),
+                ));
+            }
+            Err(status) => {
+                return Err((
+                    status,
+                    "Review this request on the originating phone or Mac.".into(),
+                ))
+            }
+            Ok(admitted) => owner_action = admitted,
         }
     }
-    let answer = DecisionAnswer {
-        answer: req.answer,
-        note: req.note,
-        choice_id: req.choice_id,
-        input_text: req.input_text,
-    };
-
-    // Paired devices act as the user, preserving the existing tier gate. Record
-    // the admitting credential separately so the append-only audit can name a
-    // revoked/compromised device after the fact.
-    let audit_principal = match &principal {
-        AuthPrincipal::Master => "master",
-        AuthPrincipal::Device(id) => id,
-    };
-    let mut outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
-    // Only an authenticated app tap may release a staged mobile action.
-    // The ordinary decision spine has just committed the person's answer.
-    // Never interpret a proposal from the model as an executable payload.
-    let d = &outcome.decision;
-    if d.kind == "risk_gate"
-        && d.status == "answered"
-        && d.acted_by.as_deref() == Some(decisions::ACTOR_JESSE)
-        && outcome.effect_error.is_none()
-        && outcome.refused != Some(true)
-    {
-        let result = match d.payload["action_class"].as_str() {
-            Some("voice_project_audit") => {
-                Some(crate::routes::voice::resolve_audit(&state, d).await)
-            }
-            Some("voice_guard_fixes") => Some(crate::routes::voice::resolve_fixes(&state, d).await),
-            _ => None,
+    // Once a reviewed phone action is admitted, the hub owns the answer and
+    // the effect together. A lost HTTP response cannot abandon a committed tap.
+    let answer_and_resolve = async move {
+        let answer = DecisionAnswer {
+            answer: req.answer,
+            note: req.note,
+            choice_id: req.choice_id,
+            input_text: req.input_text,
         };
-        match result {
-            Some(Ok(receipt)) => outcome.effect = Some(receipt),
-            Some(Err(message)) => {
-                let pool = pool_of(&state).await?;
-                record_effect_failure(&pool, d, &message).await;
-                outcome.effect_error = Some(message);
+
+        // Paired devices act as the user, preserving the existing tier gate. Record
+        // the admitting credential separately so the append-only audit can name a
+        // revoked/compromised device after the fact.
+        let audit_principal = match &principal {
+            AuthPrincipal::Master => "master",
+            AuthPrincipal::Device(id) => id,
+        };
+        let mut outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
+        // Only an authenticated app tap may release a staged mobile action.
+        // The ordinary decision spine has just committed the person's answer.
+        // Never interpret a proposal from the model as an executable payload.
+        let d = &outcome.decision;
+        if d.kind == "risk_gate"
+            && d.status == "answered"
+            && d.acted_by.as_deref() == Some(decisions::ACTOR_JESSE)
+            && outcome.effect_error.is_none()
+            && outcome.refused != Some(true)
+        {
+            let result = match d.payload["action_class"].as_str() {
+                Some("voice_project_audit" | "voice_project_work") => {
+                    Some(crate::routes::voice::resolve_audit(&state, d, &principal).await)
+                }
+                Some("voice_guard_fixes") => {
+                    Some(crate::routes::voice::resolve_fixes(&state, d).await)
+                }
+                _ => None,
+            };
+            match result {
+                Some(Ok(receipt)) => outcome.effect = Some(receipt),
+                Some(Err(message)) => {
+                    let pool = pool_of(&state).await?;
+                    record_effect_failure(&pool, d, &message).await;
+                    outcome.effect_error = Some(message);
+                }
+                None => {}
             }
-            None => {}
         }
-    }
-    // Option A: a started (or already running) independent review is
-    // accepted work, not an answer; the decision is still open.
-    let status = if outcome.refused == Some(true) {
-        StatusCode::UNPROCESSABLE_ENTITY
-    } else if outcome.review.is_some() {
-        StatusCode::ACCEPTED
-    } else {
-        StatusCode::OK
+        // Option A: a started (or already running) independent review is
+        // accepted work, not an answer; the decision is still open.
+        let status = if outcome.refused == Some(true) {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else if outcome.review.is_some() {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::OK
+        };
+        Ok((status, Json(outcome)))
     };
-    Ok((status, Json(outcome)))
+    if owner_action {
+        tokio::spawn(answer_and_resolve).await.map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The approved work was interrupted. Check its status before retrying.".to_string(),
+            )
+        })?
+    } else {
+        answer_and_resolve.await
+    }
 }
 
 /// Throw away a staged (spoken, uncommitted) verdict — D29's discard.

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Native subscriptions to the daemon event bus. Each connection starts with
 /// an authoritative refresh, so a lost socket can recover across replay gaps.
@@ -55,6 +56,28 @@ enum HubEvents {
                     // 500 ms wait for an optional resume cursor.
                     try await socket.send(.string("{}"))
                     await receive(.connected)
+                    // Periodic WebSocket keepalive ping detects dead half-open
+                    // cellular/Tailscale sockets promptly instead of hanging.
+                    let awaitingPong = OSAllocatedUnfairLock(initialState: false)
+                    let pingTask = Task {
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(30))
+                            guard !Task.isCancelled else { return }
+                            // No pong since the last ping: the socket is dead.
+                            if awaitingPong.withLock({ let was = $0; $0 = true; return was }) {
+                                socket.cancel(with: .goingAway, reason: nil)
+                                return
+                            }
+                            socket.sendPing { error in
+                                if error != nil {
+                                    socket.cancel(with: .goingAway, reason: nil)
+                                } else {
+                                    awaitingPong.withLock { $0 = false }
+                                }
+                            }
+                        }
+                    }
+                    defer { pingTask.cancel() }
                     while !Task.isCancelled {
                         let message = try await socket.receive()
                         retrySeconds = 1
@@ -71,7 +94,8 @@ enum HubEvents {
             socket.cancel(with: .goingAway, reason: nil)
             guard !Task.isCancelled else { return }
             await receive(.disconnected)
-            do { try await Task.sleep(for: .seconds(retrySeconds)) }
+            let jitter = Double.random(in: 0...0.5)
+            do { try await Task.sleep(for: .seconds(Double(retrySeconds) + jitter)) }
             catch { return }
             retrySeconds = min(retrySeconds * 2, 30)
         }

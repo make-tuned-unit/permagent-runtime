@@ -4535,6 +4535,54 @@ pub async fn apply_decision_inbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_decisions_goal ON decisions(goal_id)")
         .execute(&mut *tx)
         .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_decisions_staged
+         ON decisions(id) WHERE staged_answer_json IS NOT NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_decisions_resolved
+         ON decisions(status, resolved_at DESC) WHERE status != 'open'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cards_goal_updated
+         ON cards(updated_at DESC) WHERE card_type = 'goal' AND archived_at IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cards_active_goals
+         ON cards(column_id, updated_at DESC) WHERE card_type = 'goal' AND archived_at IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let session_cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('sessions')")
+            .fetch_all(&mut *tx)
+            .await?;
+    if session_cols.iter().any(|c| c == "accumulated_cost_usd")
+        && session_cols.iter().any(|c| c == "accumulated_total_tokens")
+    {
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_spend
+             ON sessions(accumulated_cost_usd DESC, id)
+             WHERE accumulated_cost_usd > 0 OR accumulated_total_tokens > 0",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    if session_cols.iter().any(|c| c == "session_type") && session_cols.iter().any(|c| c == "name")
+    {
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_hidden_name
+             ON sessions(name) WHERE session_type = 'hidden'",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
 
     // ── DECISION AUDIT (append-only, hash chain) ──
     sqlx::query(

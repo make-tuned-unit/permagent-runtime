@@ -151,7 +151,7 @@ export const HomeHeroView = memo(function HomeHeroView(p: HomeHeroViewProps) {
     }
   })();
   return (
-    <Slab as="section" aria-label="Agent briefing" data-testid="home-briefing" padding={space.huge}
+    <Slab as="section" aria-label="Agent briefing" data-testid="home-briefing" padding={space.xxl}
       style={{ position: 'relative' }}>
       <div ref={ref as (el: HTMLDivElement | null) => void} data-testid="home-hero-surface" style={{ position: 'static' }}>
         {/* The signal layer is positioned against the slab itself. */}

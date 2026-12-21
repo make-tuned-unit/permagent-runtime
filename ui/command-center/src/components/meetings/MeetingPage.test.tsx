@@ -413,6 +413,23 @@ describe('to-dos and follow-ups', () => {
     expect(m.container.textContent).not.toMatch(/Stale|Closed draft/);
   });
 
+  it('shows inert suggestions and the original excerpt only on current owner items', async () => {
+    const active = { id: 't1', title: 'Prepare a trial plan', status: 'open', ownerLabel: 'You',
+      preparation: { evidence: 'I will send a trial plan tomorrow.', steps: ['Check the trial dates', 'Draft <a href="more">terms</a>'] } };
+    const old = { ...active, preparation: { evidence: 'Private old text', steps: ['Stale suggestion'] }, draft: 'Stale draft' };
+    await render(base({ cards: [
+      active, { ...old, id: 't2', superseded: true }, { ...old, id: 't3', status: 'done' },
+      { ...old, id: 't4', ownerLabel: 'Dana', ownerEntityUuid: 'other' },
+      { ...old, id: 't5', ownerEntityUuid: 'wrong' }, { ...old, id: 't6', archived: true },
+    ] }));
+    const suggestions = byText(m.container, 'summary', /Review 2 suggested steps/)?.parentElement;
+    expect(suggestions?.querySelectorAll('li')).toHaveLength(2);
+    expect(suggestions?.querySelector('blockquote')?.textContent).toContain(active.preparation.evidence);
+    expect(suggestions?.textContent).toContain(active.preparation.steps[1]);
+    expect(suggestions?.querySelector('a,button,img,input')).toBeNull();
+    expect(m.container.textContent).not.toMatch(/Stale|Private old text/);
+  });
+
   it('marks a superseded to-do as not in the latest notes', async () => {
     await render(base({ cards: [{ id: 'c9', title: 'Reworded', status: 'open', superseded: true, ownerLabel: null, ownerEntityUuid: null }] }));
     expect(m.container.textContent).toContain('Not in the latest notes');

@@ -17,7 +17,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -25,13 +25,11 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(214, 220, 228); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -51,7 +49,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -59,7 +57,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
         <section
           aria-label="Today"
           data-testid="home-agent-top"
-          style="margin-bottom: 16px;"
+          style="margin-bottom: 12px;"
         >
           <div
             class="pa-home-lead"
@@ -77,7 +75,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                 Good afternoon
               </h2>
               <div
-                style="margin-top: 16px;"
+                class="pa-home-chat"
               >
                 <button
                   class="pa-btn pa-btn--ghost"
@@ -91,6 +89,16 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                   </span>
                 </button>
               </div>
+            </div>
+            <div
+              class="pa-home-request"
+            />
+            <div
+              class="pa-home-operations"
+            >
+              <div
+                style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
+              />
             </div>
           </div>
           <details
@@ -128,9 +136,6 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             </section>
           </details>
         </section>
-        <div
-          style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
-        />
         <div
           class="pa-home-overview"
           data-testid="home-grid"
@@ -353,7 +358,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -361,13 +366,11 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(214, 220, 228); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -387,7 +390,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -395,7 +398,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
         <section
           aria-label="Today"
           data-testid="home-agent-top"
-          style="margin-bottom: 16px;"
+          style="margin-bottom: 12px;"
         >
           <div
             class="pa-home-lead"
@@ -413,7 +416,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                 Good afternoon
               </h2>
               <div
-                style="margin-top: 16px;"
+                class="pa-home-chat"
               >
                 <button
                   class="pa-btn pa-btn--ghost"
@@ -427,6 +430,16 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                   </span>
                 </button>
               </div>
+            </div>
+            <div
+              class="pa-home-request"
+            />
+            <div
+              class="pa-home-operations"
+            >
+              <div
+                style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
+              />
             </div>
           </div>
           <details
@@ -464,9 +477,6 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             </section>
           </details>
         </section>
-        <div
-          style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
-        />
         <div
           class="pa-home-overview"
           data-testid="home-grid"
@@ -689,7 +699,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -697,13 +707,11 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(75, 85, 99); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -723,7 +731,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -731,7 +739,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
         <section
           aria-label="Today"
           data-testid="home-agent-top"
-          style="margin-bottom: 16px;"
+          style="margin-bottom: 12px;"
         >
           <div
             class="pa-home-lead"
@@ -749,7 +757,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
                 Good afternoon
               </h2>
               <div
-                style="margin-top: 16px;"
+                class="pa-home-chat"
               >
                 <button
                   class="pa-btn pa-btn--ghost"
@@ -763,6 +771,16 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
                   </span>
                 </button>
               </div>
+            </div>
+            <div
+              class="pa-home-request"
+            />
+            <div
+              class="pa-home-operations"
+            >
+              <div
+                style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
+              />
             </div>
           </div>
           <details
@@ -800,9 +818,6 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             </section>
           </details>
         </section>
-        <div
-          style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
-        />
         <div
           class="pa-home-overview"
           data-testid="home-grid"
@@ -1025,7 +1040,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -1033,13 +1048,11 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(75, 85, 99); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -1059,7 +1072,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -1067,7 +1080,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
         <section
           aria-label="Today"
           data-testid="home-agent-top"
-          style="margin-bottom: 16px;"
+          style="margin-bottom: 12px;"
         >
           <div
             class="pa-home-lead"
@@ -1085,7 +1098,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
                 Good afternoon
               </h2>
               <div
-                style="margin-top: 16px;"
+                class="pa-home-chat"
               >
                 <button
                   class="pa-btn pa-btn--ghost"
@@ -1099,6 +1112,16 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
                   </span>
                 </button>
               </div>
+            </div>
+            <div
+              class="pa-home-request"
+            />
+            <div
+              class="pa-home-operations"
+            >
+              <div
+                style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
+              />
             </div>
           </div>
           <details
@@ -1136,9 +1159,6 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             </section>
           </details>
         </section>
-        <div
-          style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
-        />
         <div
           class="pa-home-overview"
           data-testid="home-grid"
@@ -1361,7 +1381,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -1369,13 +1389,11 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(214, 220, 228); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -1395,7 +1413,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -1403,7 +1421,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
         <section
           aria-label="Today"
           data-testid="home-agent-top"
-          style="margin-bottom: 16px;"
+          style="margin-bottom: 12px;"
         >
           <div
             class="pa-home-lead"
@@ -1421,7 +1439,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                 Good afternoon
               </h2>
               <div
-                style="margin-top: 16px;"
+                class="pa-home-chat"
               >
                 <button
                   class="pa-btn pa-btn--ghost"
@@ -1435,6 +1453,16 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                   </span>
                 </button>
               </div>
+            </div>
+            <div
+              class="pa-home-request"
+            />
+            <div
+              class="pa-home-operations"
+            >
+              <div
+                style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
+              />
             </div>
           </div>
           <details
@@ -1472,9 +1500,6 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             </section>
           </details>
         </section>
-        <div
-          style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
-        />
         <div
           class="pa-home-overview"
           data-testid="home-grid"
@@ -1697,7 +1722,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -1705,13 +1730,11 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(214, 220, 228); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -1731,7 +1754,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -1739,7 +1762,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
         <section
           aria-label="Today"
           data-testid="home-agent-top"
-          style="margin-bottom: 16px;"
+          style="margin-bottom: 12px;"
         >
           <div
             class="pa-home-lead"
@@ -1757,7 +1780,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                 Good afternoon
               </h2>
               <div
-                style="margin-top: 16px;"
+                class="pa-home-chat"
               >
                 <button
                   class="pa-btn pa-btn--ghost"
@@ -1771,6 +1794,16 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                   </span>
                 </button>
               </div>
+            </div>
+            <div
+              class="pa-home-request"
+            />
+            <div
+              class="pa-home-operations"
+            >
+              <div
+                style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
+              />
             </div>
           </div>
           <details
@@ -1808,9 +1841,6 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             </section>
           </details>
         </section>
-        <div
-          style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
-        />
         <div
           class="pa-home-overview"
           data-testid="home-grid"
@@ -2033,7 +2063,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -2041,13 +2071,11 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(75, 85, 99); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -2067,7 +2095,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -2075,7 +2103,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
         <section
           aria-label="Today"
           data-testid="home-agent-top"
-          style="margin-bottom: 16px;"
+          style="margin-bottom: 12px;"
         >
           <div
             class="pa-home-lead"
@@ -2093,7 +2121,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
                 Good afternoon
               </h2>
               <div
-                style="margin-top: 16px;"
+                class="pa-home-chat"
               >
                 <button
                   class="pa-btn pa-btn--ghost"
@@ -2107,6 +2135,16 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
                   </span>
                 </button>
               </div>
+            </div>
+            <div
+              class="pa-home-request"
+            />
+            <div
+              class="pa-home-operations"
+            >
+              <div
+                style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
+              />
             </div>
           </div>
           <details
@@ -2144,9 +2182,6 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             </section>
           </details>
         </section>
-        <div
-          style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
-        />
         <div
           class="pa-home-overview"
           data-testid="home-grid"
@@ -2369,7 +2404,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -2377,13 +2412,11 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(75, 85, 99); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -2403,7 +2436,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -2411,7 +2444,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
         <section
           aria-label="Today"
           data-testid="home-agent-top"
-          style="margin-bottom: 16px;"
+          style="margin-bottom: 12px;"
         >
           <div
             class="pa-home-lead"
@@ -2429,7 +2462,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
                 Good afternoon
               </h2>
               <div
-                style="margin-top: 16px;"
+                class="pa-home-chat"
               >
                 <button
                   class="pa-btn pa-btn--ghost"
@@ -2443,6 +2476,16 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
                   </span>
                 </button>
               </div>
+            </div>
+            <div
+              class="pa-home-request"
+            />
+            <div
+              class="pa-home-operations"
+            >
+              <div
+                style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
+              />
             </div>
           </div>
           <details
@@ -2480,9 +2523,6 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             </section>
           </details>
         </section>
-        <div
-          style="display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;"
-        />
         <div
           class="pa-home-overview"
           data-testid="home-grid"
@@ -2705,7 +2745,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -2713,13 +2753,11 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(214, 220, 228); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -2851,7 +2889,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -2978,7 +3016,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -2986,13 +3024,11 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(214, 220, 228); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -3124,7 +3160,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -3251,7 +3287,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -3259,13 +3295,11 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(75, 85, 99); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -3397,7 +3431,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -3524,7 +3558,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -3532,13 +3566,11 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(75, 85, 99); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -3670,7 +3702,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -3797,7 +3829,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -3805,13 +3837,11 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(214, 220, 228); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -3943,7 +3973,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -4070,7 +4100,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -4078,13 +4108,11 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(214, 220, 228); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -4216,7 +4244,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -4343,7 +4371,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -4351,13 +4379,11 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(75, 85, 99); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -4489,7 +4515,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
@@ -4616,7 +4642,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
     >
       <div
         data-testid="view-title-block"
-        style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
+        style="min-width: 0; flex: 1 1 128px; min-height: calc(26px + 2px + 14px);"
       >
         <h1
           data-testid="view-title"
@@ -4624,13 +4650,11 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
         >
           Home
         </h1>
+        <div
+          data-testid="view-subtitle"
+          style="font-size: 11px; line-height: 14px; font-weight: 500; color: rgb(75, 85, 99); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        />
       </div>
-      <div
-        style="flex-shrink: 0;"
-      />
-      <div
-        style="flex: 1 1 0%;"
-      />
       <div
         style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap;"
       >
@@ -4762,7 +4786,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
       </div>
     </div>
     <div
-      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 24px;"
+      style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 24px;"
     >
       <div
         class="pa-home-content"
