@@ -10953,4 +10953,249 @@ mod native_landing_transaction_tests {
             "requeue must clear stale native_completion_verification projection"
         );
     }
+
+    // --- Owner-approved project-code goals through the real claim and the
+    // --- real owner-review preflight (not only the scope function). ---
+
+    struct OwnerCodeFixture {
+        _dirs: (tempfile::TempDir, tempfile::TempDir),
+        pool: sqlx::Pool<sqlx::Sqlite>,
+        goal_id: String,
+        root: std::path::PathBuf,
+        head: String,
+    }
+
+    /// A temporary Git repo, the project pointed at it, a Tier-2 approval and a
+    /// goal made by the real creation function. Nothing is claimed yet.
+    async fn owner_code_fixture() -> OwnerCodeFixture {
+        let session_dir = tempfile::tempdir().unwrap();
+        let repo_dir = tempfile::tempdir().unwrap();
+        let manager = crate::session::SessionManager::new(session_dir.path().to_path_buf());
+        let pool = manager.pool_clone().await.unwrap();
+        let root = repo_dir.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.com",
+                ])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let project = crate::projects::PERSONAL_PROJECT_ID;
+        sqlx::query("UPDATE projects SET root_path=? WHERE id=?")
+            .bind(root.to_str().unwrap())
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO decisions (id,kind,project_id,tier,status,answer,acted_by,resolved_at,headline,detail,payload_json,created_at)
+             VALUES ('approval-1','risk_gate',?,2,'answered','approve',?,datetime('now'),'h','d',?,datetime('now'))",
+        )
+        .bind(project)
+        .bind(crate::decisions::ACTOR_JESSE)
+        .bind(serde_json::json!({"action_class": "voice_project_work"}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let card = crate::goal_transition::insert_owner_project_code_goal(
+            &pool,
+            project,
+            crate::goal_transition::NewRoadmapGoal {
+                title: "Speed up lookup".into(),
+                description: Some("Make the lookup faster.".into()),
+                acceptance_criteria: vec!["Tests pass.".into()],
+                tags: vec![],
+                depends_on: vec![],
+            },
+            crate::decisions::ACTOR_JESSE,
+            crate::goal_transition::OwnerProjectCodeContract {
+                validated_root: &root,
+                base_revision: &head,
+                approval_channel: "voice_project_work",
+                approval_decision_id: Some("approval-1"),
+            },
+        )
+        .await
+        .unwrap();
+        OwnerCodeFixture {
+            _dirs: (session_dir, repo_dir),
+            pool,
+            goal_id: card.id,
+            root,
+            head,
+        }
+    }
+
+    fn owner_code_claim_input(fx: &OwnerCodeFixture) -> crate::goal_attempts::ClaimInput {
+        crate::goal_attempts::ClaimInput {
+            claim_id: "claim-1".into(),
+            lifecycle_id: "life-1".into(),
+            worker_key: "worker-1".into(),
+            execution_root: Some(fx.root.display().to_string()),
+            input_head: Some(fx.head.clone()),
+        }
+    }
+
+    /// Claims the goal in a transaction. `Ok` commits; an error rolls back and
+    /// is returned as text.
+    async fn owner_code_claim(fx: &OwnerCodeFixture) -> Result<(), String> {
+        let mut tx = fx.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let claimed = crate::goal_attempts::claim_tx(
+            &mut tx,
+            &fx.goal_id,
+            crate::projects::PERSONAL_PROJECT_ID,
+            &owner_code_claim_input(fx),
+        )
+        .await;
+        match claimed {
+            Ok(()) => {
+                tx.commit().await.unwrap();
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Makes the card look verified, opens an `approve_review` decision and runs
+    /// the owner-review preflight with a lineage whose contract is read back
+    /// from the stored binding.
+    async fn owner_code_preflight(fx: &OwnerCodeFixture) -> Result<(), String> {
+        let project = crate::projects::PERSONAL_PROJECT_ID;
+        sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.dispatch_evidence.verdict.status','pass') WHERE id=?")
+            .bind(&fx.goal_id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let decision = crate::decisions::create_decision(
+            &fx.pool,
+            crate::decisions::NewDecision {
+                kind: "approve_review".into(),
+                goal_id: Some(fx.goal_id.clone()),
+                project_id: Some(project.into()),
+                headline: Some("Review".into()),
+                detail: Some("Owner code review".into()),
+                payload: serde_json::json!({ "completion_check": "owner project code" }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(decision.kind, "approve_review");
+        let contract_json: String =
+            sqlx::query_scalar("SELECT contract_json FROM goal_execution_bindings WHERE goal_id=?")
+                .bind(&fx.goal_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        let lineage = crate::goal_candidates::CandidateLineage {
+            candidate: crate::goal_candidates::NativeCandidate {
+                attempt_id: "attempt-1".into(),
+                goal_id: fx.goal_id.clone(),
+                worker_session_id: "worker-session".into(),
+                worktree: fx.root.clone(),
+                input_head: fx.head.clone(),
+                trunk_head: fx.head.clone(),
+                head: fx.head.clone(),
+                parent_attempt_id: None,
+                substantive: true,
+            },
+            editing_attempts: vec![],
+            task_id: fx.goal_id.clone(),
+            contract_json,
+            project_id: project.into(),
+            canonical_root: fx.root.clone(),
+        };
+        verify_native_owner_review_preflight(&fx.pool, &decision.id, &lineage).await
+    }
+
+    #[tokio::test]
+    async fn untouched_owner_code_goal_passes_claim_and_owner_review_preflight() {
+        let fx = owner_code_fixture().await;
+        owner_code_claim(&fx).await.unwrap();
+        owner_code_preflight(&fx).await.unwrap();
+    }
+
+    /// Applies exactly one change to a fresh goal, then requires the claim and
+    /// the preflight to refuse it with the owner project-code messages.
+    async fn assert_owner_code_refused(change: &'static str, claim_says: &str, landing_says: &str) {
+        let fx = owner_code_fixture().await;
+        sqlx::query(change)
+            .bind(&fx.goal_id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let claim_err = owner_code_claim(&fx).await.unwrap_err().to_lowercase();
+        assert!(claim_err.contains("owner project-code"), "{claim_err}");
+        assert!(claim_err.contains(claim_says), "{claim_err}");
+        let landing_err = owner_code_preflight(&fx).await.unwrap_err().to_lowercase();
+        assert!(landing_err.contains("owner project-code"), "{landing_err}");
+        assert!(landing_err.contains(landing_says), "{landing_err}");
+    }
+
+    const OWNER_CODE_CHANGED: &str = "owner project-code goal changed after creation";
+
+    #[tokio::test]
+    async fn owner_code_goal_refuses_an_injected_original_task_contract_object() {
+        assert_owner_code_refused(
+            "UPDATE cards SET metadata_json=json_set(metadata_json,'$.original_task_contract',json('{\"text\":\"something else\"}')) WHERE id=?",
+            OWNER_CODE_CHANGED,
+            OWNER_CODE_CHANGED,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn owner_code_goal_refuses_an_edited_title() {
+        assert_owner_code_refused(
+            "UPDATE cards SET title='Another assignment' WHERE id=?",
+            OWNER_CODE_CHANGED,
+            OWNER_CODE_CHANGED,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn owner_code_goal_refuses_a_changed_initial_git_head() {
+        assert_owner_code_refused(
+            "UPDATE goal_execution_bindings SET initial_git_head='0000000000000000000000000000000000000000' WHERE goal_id=?",
+            OWNER_CODE_CHANGED,
+            OWNER_CODE_CHANGED,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn owner_code_goal_refuses_an_inactive_project() {
+        let inactive = "project is no longer active for this owner project-code contract";
+        // The project row is keyed by the goal's project, not the goal id.
+        assert_owner_code_refused(
+            "UPDATE projects SET status='paused' WHERE id=(SELECT project_id FROM cards WHERE id=?)",
+            inactive,
+            inactive,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn owner_code_goal_refuses_a_coordinator_session_on_the_binding() {
+        assert_owner_code_refused(
+            "UPDATE goal_execution_bindings SET coordinator_session_id='coordinator-1' WHERE goal_id=?",
+            "unexpected coordinator session",
+            "binding or contract digest no longer matches",
+        )
+        .await;
+    }
 }
