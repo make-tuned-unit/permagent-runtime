@@ -1,4 +1,4 @@
-use crate::middleware::auth::AuthPrincipal;
+use crate::middleware::auth::{is_mac_app, AuthPrincipal};
 use crate::routes::errors::ErrorResponse;
 use crate::routes::reply::{get_token_state, track_tool_telemetry, MessageEvent};
 use crate::session_event_bus::{RequestGuard, SessionEventBus, SESSION_CLOSING};
@@ -407,12 +407,50 @@ pub async fn session_reply_with_principal(
     principal: Option<Extension<AuthPrincipal>>,
     request: Json<SessionReplyRequest>,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
-    match principal {
-        Some(Extension(principal)) => {
-            session_reply_inner(state.0, session_id.0, request.0, Some(principal), false).await
-        }
-        None => session_reply(state, session_id, request).await,
+    refuse_history_override(principal.as_ref().map(|p| &p.0), &request)?;
+    // No principal over HTTP is not the Mac: the device's limits apply.
+    let from_device = !is_mac_app(principal.as_ref().map(|p| &p.0));
+    let principal = principal.map(|p| p.0);
+    session_reply_inner(
+        state.0,
+        session_id.0,
+        request.0,
+        principal,
+        false,
+        from_device,
+    )
+    .await
+}
+
+/// The chats a paired device may speak in: an ordinary one (private media
+/// included), never a worker's or an agent's.
+fn device_may_reply(session: &permagent::session::Session) -> bool {
+    use permagent::session::session_manager as marks;
+    let data = &session.extension_data;
+    crate::routes::voice_home::is_plain_chat(session)
+        && data
+            .get_extension_state(
+                marks::GOAL_ID_EXTENSION_NAME,
+                marks::GOAL_ID_EXTENSION_VERSION,
+            )
+            .is_none()
+        // `User`, and its parent link is cleared if the parent is deleted.
+        && !marks::is_start_agent_child(data)
+}
+
+/// Only the Mac's app may replace the history a turn runs on: a paired device
+/// sends a message. Checked in the HTTP handlers, so in-process callers of
+/// [`session_reply`] are unaffected.
+fn refuse_history_override(
+    principal: Option<&AuthPrincipal>,
+    request: &SessionReplyRequest,
+) -> Result<(), ErrorResponse> {
+    if request.override_conversation.is_some() && !is_mac_app(principal) {
+        return Err(ErrorResponse::forbidden(
+            "A paired device cannot replace a chat's history.",
+        ));
     }
+    Ok(())
 }
 
 // The dedicated endpoint prevents an older hub from silently handling an
@@ -423,7 +461,10 @@ async fn private_session_reply(
     principal: Option<Extension<AuthPrincipal>>,
     Json(request): Json<SessionReplyRequest>,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
-    session_reply_inner(state, session_id, request, principal.map(|p| p.0), true).await
+    refuse_history_override(principal.as_ref().map(|p| &p.0), &request)?;
+    let from_device = !is_mac_app(principal.as_ref().map(|p| &p.0));
+    let principal = principal.map(|p| p.0);
+    session_reply_inner(state, session_id, request, principal, true, from_device).await
 }
 
 // Direct in-process callers have no paired-device identity.
@@ -443,12 +484,13 @@ async fn private_session_reply(
         (status = 500, description = "Internal server error"),
     )
 )]
+#[allow(dead_code)] // for in-process callers of the library; HTTP goes through the wrapper
 pub async fn session_reply(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     Json(request): Json<SessionReplyRequest>,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
-    session_reply_inner(state, session_id, request, None, false).await
+    session_reply_inner(state, session_id, request, None, false, false).await
 }
 
 async fn session_reply_inner(
@@ -457,6 +499,7 @@ async fn session_reply_inner(
     request: SessionReplyRequest,
     principal: Option<AuthPrincipal>,
     private_only: bool,
+    from_device: bool,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
     let request_id = request.request_id.clone();
 
@@ -473,6 +516,12 @@ async fn session_reply_inner(
         .get_session(&session_id, false)
         .await
         .map_err(|_| ErrorResponse::not_found(format!("Session {} not found", session_id)))?;
+
+    if from_device && !device_may_reply(&session_data) {
+        return Err(ErrorResponse::forbidden(
+            "From a paired device you can only send in an ordinary chat.",
+        ));
+    }
 
     // An owner hand-off's session only carries its goal's contract.
     if let Some(reason) =
@@ -812,7 +861,8 @@ async fn session_reply_inner(
     let override_conversation = request
         .override_conversation
         .map(super::reply::sanitize_client_history);
-    let app_context = request.app_context;
+    // It goes into the system prompt: the Mac's to send, not a device's.
+    let app_context = request.app_context.filter(|_| !from_device);
 
     let task_state = state.clone();
     let task_session_id = session_id.clone();
@@ -1399,15 +1449,20 @@ pub fn event_routes(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Shared with the Face ID check, which buffers a signed body before these
+/// layers run.
+pub(crate) const REPLY_BODY_LIMIT: usize = 50 * 1024 * 1024;
+pub(crate) const PRIVATE_REPLY_BODY_LIMIT: usize = 128 * 1024;
+
 pub fn control_routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
             "/sessions/{id}/reply",
-            post(session_reply_with_principal).layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
+            post(session_reply_with_principal).layer(DefaultBodyLimit::max(REPLY_BODY_LIMIT)),
         )
         .route(
             "/sessions/{id}/private-media/reply",
-            post(private_session_reply).layer(DefaultBodyLimit::max(128 * 1024)),
+            post(private_session_reply).layer(DefaultBodyLimit::max(PRIVATE_REPLY_BODY_LIMIT)),
         )
         .route("/sessions/{id}/cancel", post(session_cancel))
         .with_state(state)

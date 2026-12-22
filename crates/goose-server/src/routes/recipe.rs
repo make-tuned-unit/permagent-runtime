@@ -459,7 +459,7 @@ async fn save_recipe(
     let request: SaveRecipeRequest = deserialize_save_recipe_request(raw_json)?;
     let has_security_warnings = request.recipe.check_for_security_warnings();
     if has_security_warnings {
-        return Err(ErrorResponse {
+        return Err(ErrorResponse { code: None,
             message: "This recipe contains hidden characters that could be malicious. Please remove them before trying to save.".to_string(),
             status: StatusCode::BAD_REQUEST,
         });
@@ -485,6 +485,7 @@ async fn save_recipe(
             }))
         }
         Err(e) => Err(ErrorResponse {
+            code: None,
             message: e.to_string(),
             status: StatusCode::INTERNAL_SERVER_ERROR,
         }),
@@ -493,6 +494,7 @@ async fn save_recipe(
 
 fn json_rejection_to_error_response(rejection: JsonRejection) -> ErrorResponse {
     ErrorResponse {
+        code: None,
         message: format_json_rejection_message(&rejection),
         status: StatusCode::BAD_REQUEST,
     }
@@ -501,6 +503,7 @@ fn json_rejection_to_error_response(rejection: JsonRejection) -> ErrorResponse {
 fn ensure_recipe_valid(recipe: &Recipe) -> Result<(), ErrorResponse> {
     if let Err(err) = validate_recipe(recipe) {
         return Err(ErrorResponse {
+            code: None,
             message: err.message,
             status: err.status,
         });
@@ -525,6 +528,7 @@ fn deserialize_save_recipe_request(value: Value) -> Result<SaveRecipeRequest, Er
             )
         };
         ErrorResponse {
+            code: None,
             message,
             status: StatusCode::BAD_REQUEST,
         }
@@ -547,6 +551,7 @@ async fn parse_recipe(
 ) -> Result<Json<ParseRecipeResponse>, ErrorResponse> {
     let recipe = validate_recipe_template_from_content(&request.content, None).map_err(|e| {
         ErrorResponse {
+            code: None,
             message: format!("Invalid recipe format: {}", e),
             status: StatusCode::BAD_REQUEST,
         }
@@ -569,6 +574,7 @@ async fn recipe_to_yaml(
     Json(request): Json<RecipeToYamlRequest>,
 ) -> Result<Json<RecipeToYamlResponse>, ErrorResponse> {
     let yaml = request.recipe.to_yaml().map_err(|e| ErrorResponse {
+        code: None,
         message: format!("Failed to convert recipe to YAML: {}", e),
         status: StatusCode::BAD_REQUEST,
     })?;

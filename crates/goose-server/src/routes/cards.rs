@@ -26,10 +26,11 @@
 //!   POST   /api/projects/:project_id/roadmap/goals/:card_id/remove        — Splice a goal out (rewire dependents, cancel it)
 //!   POST   /api/projects/:project_id/cards/:card_id/auto-approve          — Per-goal auto-approve opt-in (#252)
 
+use crate::middleware::auth::{is_mac_app, AuthPrincipal};
 use crate::state::AppState;
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{header, StatusCode},
     response::IntoResponse,
     routing::{get, patch, post},
@@ -316,11 +317,32 @@ async fn get_card_handler(
     Ok(Json(CardResponse::from(card)))
 }
 
+/// A paired device files a to-do: a standard card, by the user, saying where it
+/// came from. Other types, authors and metadata keys drive agents and checks.
+fn device_may_create(req: &CreateCardRequest) -> bool {
+    matches!(req.card_type.as_deref(), None | Some("standard"))
+        && matches!(req.created_by.as_deref(), None | Some("user"))
+        && match &req.metadata_json {
+            None => true,
+            Some(serde_json::Value::Object(map)) => map
+                .keys()
+                .all(|key| matches!(key.as_str(), "source" | "note_id")),
+            Some(_) => false,
+        }
+}
+
 async fn create_card_handler(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
+    principal: Option<Extension<AuthPrincipal>>,
     Json(req): Json<CreateCardRequest>,
 ) -> Result<(StatusCode, Json<CardResponse>), (StatusCode, String)> {
+    if !is_mac_app(principal.as_ref().map(|p| &p.0)) && !device_may_create(&req) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "A paired device can only add a plain to-do.".to_string(),
+        ));
+    }
     let pool = state
         .session_manager()
         .pool_clone()
@@ -330,6 +352,19 @@ async fn create_card_handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    if let Some(column_id) = req.column_id.as_deref() {
+        if !is_mac_app(principal.as_ref().map(|p| &p.0)) {
+            let columns = cards::list_columns(&pool, &project.id)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            if !columns.iter().any(|column| column.id == column_id) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "That column is not on this project's board.".to_string(),
+                ));
+            }
+        }
+    }
     let card_type = req.card_type.clone().unwrap_or_else(|| "standard".into());
     let mut metadata_json = req.metadata_json;
     if card_type == "social_post" {
@@ -1261,6 +1296,32 @@ mod due_tests {
             .unwrap();
         assert!(bytes.starts_with(b"\x89PNG"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// These routers carry no auth layer, so no principal reaches the handler.
+    /// That must count as "not the Mac", never as the master.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn without_a_principal_a_goal_card_is_refused() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let response = routes(state)
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/projects/{}/cards",
+                        permagent::projects::PERSONAL_PROJECT_ID
+                    ))
+                    .method("POST")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "title": "x", "cardType": "goal" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     /// Exercises the real wire contract: a to-do created over HTTP, dated over

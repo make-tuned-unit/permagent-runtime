@@ -1,11 +1,14 @@
+use crate::middleware::approval::{face_id_required, owner_approved, OwnerPresence};
+use crate::middleware::auth::{is_mac_app, AuthPrincipal};
 use crate::routes::errors::ErrorResponse;
 use crate::routes::recipe_utils::{apply_recipe_to_agent, build_recipe_with_parameter_values};
 use crate::state::AppState;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Extension, State};
 use axum::routing::post;
 use axum::{
     extract::Path,
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, put},
     Json, Router,
 };
@@ -28,6 +31,42 @@ pub struct SessionWithActivity {
     session: Session,
     /// Request ids of this session's in-flight turns (empty when idle). Read
     /// from the session's existing event bus; none is created for it.
+    active_request_ids: Vec<String>,
+}
+
+/// A session as a paired device receives it, built from these fields only: the
+/// others carry extension settings (`extension_data`, `recipe`).
+#[derive(Serialize)]
+struct DeviceSession {
+    id: String,
+    name: String,
+    user_set_name: bool,
+    session_type: SessionType,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    message_count: usize,
+    conversation: Option<permagent::conversation::Conversation>,
+}
+
+impl From<Session> for DeviceSession {
+    fn from(session: Session) -> Self {
+        Self {
+            id: session.id,
+            name: session.name,
+            user_set_name: session.user_set_name,
+            session_type: session.session_type,
+            created_at: session.created_at,
+            updated_at: session.updated_at,
+            message_count: session.message_count,
+            conversation: session.conversation,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DeviceSessionWithActivity {
+    #[serde(flatten)]
+    session: DeviceSession,
     active_request_ids: Vec<String>,
 }
 
@@ -218,8 +257,9 @@ async fn list_sessions(
 )]
 async fn get_session(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     Path(session_id): Path<String>,
-) -> Result<impl axum::response::IntoResponse, StatusCode> {
+) -> Result<Response, StatusCode> {
     let mut session = state
         .session_manager()
         .get_session(&session_id, true)
@@ -249,13 +289,20 @@ async fn get_session(
             axum::http::HeaderValue::from_static("1"),
         );
     }
-    Ok((
-        headers,
+    let body = if is_mac_app(principal.as_ref().map(|p| &p.0)) {
         Json(SessionWithActivity {
             session,
             active_request_ids,
-        }),
-    ))
+        })
+        .into_response()
+    } else {
+        Json(DeviceSessionWithActivity {
+            session: session.into(),
+            active_request_ids,
+        })
+        .into_response()
+    };
+    Ok((headers, body).into_response())
 }
 
 /// Which requests are running in this session right now, without reading the
@@ -441,6 +488,7 @@ async fn update_session_user_recipe_values(
         .apply()
         .await
         .map_err(|err| ErrorResponse {
+            code: None,
             message: err.to_string(),
             status: StatusCode::INTERNAL_SERVER_ERROR,
         })?;
@@ -450,10 +498,12 @@ async fn update_session_user_recipe_values(
         .get_session(&session_id, false)
         .await
         .map_err(|err| ErrorResponse {
+            code: None,
             message: err.to_string(),
             status: StatusCode::INTERNAL_SERVER_ERROR,
         })?;
     let recipe = session.recipe.ok_or_else(|| ErrorResponse {
+        code: None,
         message: "Recipe not found".to_string(),
         status: StatusCode::NOT_FOUND,
     })?;
@@ -465,6 +515,7 @@ async fn update_session_user_recipe_values(
                 .get_agent_for_route(session_id.clone())
                 .await
                 .map_err(|status| ErrorResponse {
+                    code: None,
                     message: format!("Failed to get agent: {}", status),
                     status,
                 })?;
@@ -476,10 +527,12 @@ async fn update_session_user_recipe_values(
             Ok(Json(UpdateSessionUserRecipeValuesResponse { recipe }))
         }
         Ok(None) => Err(ErrorResponse {
+            code: None,
             message: "Missing required parameters".to_string(),
             status: StatusCode::BAD_REQUEST,
         }),
         Err(e) => Err(ErrorResponse {
+            code: None,
             message: e.to_string(),
             status: StatusCode::INTERNAL_SERVER_ERROR,
         }),
@@ -506,8 +559,13 @@ async fn update_session_user_recipe_values(
 )]
 async fn delete_session(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
+    presence: Option<Extension<OwnerPresence>>,
     Path(session_id): Path<String>,
-) -> Result<StatusCode, ErrorResponse> {
+) -> Result<Response, ErrorResponse> {
+    if !owner_approved(principal.as_ref().map(|p| &p.0), presence.as_ref()) {
+        return Ok(face_id_required());
+    }
     // Refuse before stopping anything: a live goal's worker keeps running.
     let refusal = state
         .session_manager()
@@ -537,7 +595,7 @@ async fn delete_session(
         permagent::events::emit(permagent::events::session_changed(id, "deleted"));
     }
 
-    Ok(StatusCode::OK)
+    Ok(StatusCode::OK.into_response())
 }
 
 /// Stop the session's turns first and wait for their tasks to end, so none
@@ -696,6 +754,7 @@ async fn fork_session(
 ) -> Result<Json<ForkResponse>, ErrorResponse> {
     if request.truncate && request.timestamp.is_none() {
         return Err(ErrorResponse {
+            code: None,
             message: "truncate=true requires a timestamp".to_string(),
             status: StatusCode::BAD_REQUEST,
         });
@@ -712,6 +771,7 @@ async fn fork_session(
                 #[cfg(feature = "telemetry")]
                 permagent::posthog::emit_error("session_get_failed", &e.to_string());
                 ErrorResponse {
+                    code: None,
                     message: if e.to_string().contains("not found") {
                         format!("Session {} not found", session_id)
                     } else {
@@ -733,6 +793,7 @@ async fn fork_session(
                 #[cfg(feature = "telemetry")]
                 permagent::posthog::emit_error("session_copy_failed", &e.to_string());
                 ErrorResponse {
+                    code: None,
                     message: format!("Failed to copy session: {}", e),
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                 }
@@ -752,6 +813,7 @@ async fn fork_session(
                 #[cfg(feature = "telemetry")]
                 permagent::posthog::emit_error("session_truncate_failed", &e.to_string());
                 ErrorResponse {
+                    code: None,
                     message: format!("Failed to truncate conversation: {}", e),
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                 }
@@ -813,7 +875,7 @@ async fn get_session_extensions(
     Ok(Json(SessionExtensionsResponse { extensions }))
 }
 
-fn session_response(session: Session, private: bool) -> impl axum::response::IntoResponse {
+fn session_response(session: Session, private: bool, mac: bool) -> Response {
     let mut headers = axum::http::HeaderMap::new();
     if private {
         headers.insert(
@@ -821,15 +883,26 @@ fn session_response(session: Session, private: bool) -> impl axum::response::Int
             axum::http::HeaderValue::from_static("1"),
         );
     }
-    (headers, Json(session))
+    if mac {
+        (headers, Json(session)).into_response()
+    } else {
+        (headers, Json(DeviceSession::from(session))).into_response()
+    }
 }
 
 /// POST /api/sessions — Create a new empty session.
 async fn create_session(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     Json(payload): Json<Option<CreateSessionRequest>>,
 ) -> Result<impl axum::response::IntoResponse, StatusCode> {
     let payload = payload.unwrap_or_default();
+    // A paired device does not choose where a chat works: the app sends /tmp.
+    let chosen_dir = payload.working_dir.as_deref().unwrap_or_default();
+    let mac = is_mac_app(principal.as_ref().map(|p| &p.0));
+    if !mac && !(chosen_dir.trim().is_empty() || chosen_dir == "/tmp") {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let working_dir = payload
         .working_dir
         .clone()
@@ -846,7 +919,7 @@ async fn create_session(
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         permagent::events::emit(permagent::events::session_changed(&session.id, "created"));
-        return Ok(session_response(session, true));
+        return Ok(session_response(session, true, mac));
     }
     let session = state
         .session_manager()
@@ -902,7 +975,7 @@ async fn create_session(
     // desktop's sessions list without a manual refresh.
     permagent::events::emit(permagent::events::session_changed(&session.id, "created"));
 
-    Ok(session_response(session, false))
+    Ok(session_response(session, false, mac))
 }
 
 #[derive(Deserialize, ToSchema, Default)]
@@ -1110,8 +1183,10 @@ mod activity_route_tests {
     use tower::ServiceExt;
 
     async fn get_json(state: &Arc<AppState>, uri: String) -> serde_json::Value {
+        // The Mac's answer: without a principal the route gives a device's.
+        let request = Request::builder().uri(uri).extension(AuthPrincipal::Master);
         let response = routes(state.clone())
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -1236,6 +1311,8 @@ mod delete_route_tests {
         Request::builder()
             .method("DELETE")
             .uri(format!("/api/sessions/{session_id}"))
+            // The bare router authenticates nobody; this is the Mac app.
+            .extension(AuthPrincipal::Master)
             .body(Body::empty())
             .unwrap()
     }

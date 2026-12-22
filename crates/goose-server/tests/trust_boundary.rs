@@ -184,13 +184,14 @@ async fn the_token_gates_the_control_plane_and_the_audit_records_the_use() {
         .oneshot(post_json(
             "/config/read",
             Some(&device_token),
-            r#"{"key":"trust_boundary_probe"}"#,
+            // A device reads worker switches, not arbitrary keys.
+            r#"{"key":"initiative_enabled","is_secret":false}"#,
         ))
         .await
         .unwrap();
-    assert_ne!(
+    assert_eq!(
         response.status(),
-        StatusCode::UNAUTHORIZED,
+        StatusCode::OK,
         "a paired device must keep working"
     );
     let rows = rows_for(&pool, "/config/read").await;

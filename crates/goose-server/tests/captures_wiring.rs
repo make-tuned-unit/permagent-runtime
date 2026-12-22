@@ -330,8 +330,17 @@ async fn captures_over_http() {
         StatusCode::CREATED
     );
 
+    // A paired phone files captures and never lists them: the inbox is the
+    // Mac's (the 2026-12-22 device route list).
+    assert_eq!(
+        send(req("GET", "/api/captures", Some(&device_token), None))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
     // ── List: newest first, first-party and third-party kept apart, filters work ──
-    let resp = send(req("GET", "/api/captures", Some(&device_token), None)).await;
+    let resp = send(req("GET", "/api/captures", Some(&master), None)).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let list = body_json(resp).await;
     assert_eq!(
@@ -345,39 +354,23 @@ async fn captures_over_http() {
         2_000,
         "newest received first"
     );
-    let research = body_json(
-        send(req(
-            "GET",
-            "/api/captures?intent=idea",
-            Some(&device_token),
-            None,
-        ))
-        .await,
-    )
-    .await;
+    let research =
+        body_json(send(req("GET", "/api/captures?intent=idea", Some(&master), None)).await).await;
     assert_eq!(research["total"], 1);
     assert_eq!(research["items"][0]["user_note"], "from the mac");
     let search = body_json(
         send(req(
             "GET",
             "/api/captures?q=research%20this",
-            Some(&device_token),
+            Some(&master),
             None,
         ))
         .await,
     )
     .await;
     assert_eq!(search["total"], 1);
-    let limited = body_json(
-        send(req(
-            "GET",
-            "/api/captures?limit=2",
-            Some(&device_token),
-            None,
-        ))
-        .await,
-    )
-    .await;
+    let limited =
+        body_json(send(req("GET", "/api/captures?limit=2", Some(&master), None)).await).await;
     assert_eq!(limited["items"].as_array().unwrap().len(), 2);
     assert_eq!(limited["total"], 4);
 

@@ -27,6 +27,8 @@ use std::sync::Arc;
 /// 25 MB — a generous ceiling for a dictated clip (minutes of 16-bit WAV),
 /// well under anything that would stall local transcription.
 const MAX_AUDIO_SIZE: usize = 25 * 1024 * 1024;
+/// The request around the audio. The Face ID check buffers up to this too.
+pub(crate) const BODY_LIMIT: usize = MAX_AUDIO_SIZE * 2;
 
 /// The model bundled in the shipped app (see scripts/copy-whisper-model.sh).
 /// "base" is the size/quality sweet spot for dictation.
@@ -43,7 +45,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
             "/api/dictation/transcribe",
-            post(transcribe_handler).layer(DefaultBodyLimit::max(MAX_AUDIO_SIZE * 2)),
+            post(transcribe_handler).layer(DefaultBodyLimit::max(BODY_LIMIT)),
         )
         .route("/api/dictation/provision", post(provision_handler))
         .route("/api/dictation/status", get(status_handler))

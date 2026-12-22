@@ -24,20 +24,27 @@
 //!   device credential via either transport, but never scoped stream tokens.
 //!   The access log never emits query strings (see `access_log.rs`), so a
 //!   query-borne token does not leak into daemon logs.
+//! - A paired device is admitted only to the routes in
+//!   `device_allowlist::DEVICE_ROUTES`; all three middlewares apply that list
+//!   straight after authentication and audit what they refuse.
+//! - Straight after that list, all three check a device's Face ID proof
+//!   (`approval::check_proof`). A bad one is refused, never ignored.
 
 use std::sync::Arc;
 
 use axum::{
-    extract::{Query, Request, State},
+    extract::{MatchedPath, Query, Request, State},
     http::{HeaderMap, StatusCode},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 
 use permagent::security::auth_audit::{self, AuthEventRecord, AuthOutcome, CredentialKind};
 
 use crate::device_registry::DeviceRegistry;
+use crate::middleware::approval::{approval_refused, check_proof};
+use crate::middleware::device_allowlist::{device_route_allowed, DEVICE_REFUSAL};
 use crate::state::AppState;
 
 /// Which credential admitted a request.
@@ -47,6 +54,12 @@ pub enum AuthPrincipal {
     Master,
     /// A per-device pairing token; carries the device id for last-seen.
     Device(String),
+}
+
+/// Whether the caller is the Mac's own app (or CLI). No principal is NOT the
+/// master: a guarded change must never be granted by a missing layer.
+pub fn is_mac_app(principal: Option<&AuthPrincipal>) -> bool {
+    matches!(principal, Some(AuthPrincipal::Master))
 }
 
 /// Query shape for token-in-URL clients (EventSource / WebSocket).
@@ -226,6 +239,13 @@ async fn audit(
     path: &str,
     status: Option<u16>,
 ) {
+    // A field rule refuses a device inside the handler: that is a refusal too,
+    // and a search for denied rows must find it.
+    let outcome = if matches!(credential, CredentialKind::Device) && status == Some(403) {
+        AuthOutcome::Denied
+    } else {
+        outcome
+    };
     let class = auth_audit::classify(method, path);
     if outcome == AuthOutcome::Admitted && !class.is_audited_on_success() {
         return;
@@ -258,10 +278,42 @@ async fn audit_denied(provided: Option<&str>, method: &str, path: &str, status: 
     .await;
 }
 
+/// Whether this is a paired device asking for a route that is not its own.
+fn outside_device_list(principal: &AuthPrincipal, request: &Request) -> bool {
+    let matched = request.extensions().get::<MatchedPath>();
+    matches!(principal, AuthPrincipal::Device(_))
+        && !device_route_allowed(request.method(), matched.map(MatchedPath::as_str))
+}
+
+/// Refuse it, and write the row that makes a probe with a stolen token visible.
+async fn refuse_device(
+    principal: &AuthPrincipal,
+    method: &str,
+    path: &str,
+    refusal: Response,
+) -> Response {
+    let (label, credential) = principal_labels(principal);
+    audit(
+        AuthOutcome::Denied,
+        Some(label),
+        credential,
+        method,
+        path,
+        Some(refusal.status().as_u16()),
+    )
+    .await;
+    refusal
+}
+
+/// The route list's refusal: plain text, as the phone already shows it.
+fn list_refusal() -> Response {
+    (StatusCode::FORBIDDEN, DEVICE_REFUSAL).into_response()
+}
+
 /// Standard bearer-header middleware for the protected router.
 pub async fn require_bearer_token(
     State(state): State<Arc<AppState>>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
     let method = request.method().as_str().to_owned();
@@ -276,6 +328,13 @@ pub async fn require_bearer_token(
             audit_denied(provided.as_deref(), &method, &path, status).await;
             return Err(status);
         }
+    };
+
+    if outside_device_list(&principal, &request) {
+        return Ok(refuse_device(&principal, &method, &path, list_refusal()).await);
+    }
+    let Ok(mut request) = check_proof(&state, &principal, request).await else {
+        return Ok(refuse_device(&principal, &method, &path, approval_refused()).await);
     };
 
     let (label, credential) = principal_labels(&principal);
@@ -300,7 +359,7 @@ pub async fn require_bearer_token(
 pub async fn require_token_header_or_query(
     State(state): State<Arc<AppState>>,
     Query(query): Query<TokenQuery>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
     let method = request.method().as_str().to_owned();
@@ -309,16 +368,29 @@ pub async fn require_token_header_or_query(
     let provided = header.or(query.token.as_deref());
     // Unchanged decision, evaluated exactly once; the scoped-token fallback
     // still only applies after the established validator has returned 401.
-    let (label, credential) =
-        match authenticate_stream_token(&state, provided, query.token.as_deref()) {
-            Ok(StreamPrincipal::Long(ref principal)) => principal_labels(principal),
-            Ok(StreamPrincipal::Scoped) => ("stream".to_string(), CredentialKind::Stream),
-            Err(status) => {
-                let owned = provided.map(str::to_owned);
-                audit_denied(owned.as_deref(), &method, &path, status).await;
-                return Err(status);
+    let admitted = match authenticate_stream_token(&state, provided, query.token.as_deref()) {
+        Ok(admitted) => admitted,
+        Err(status) => {
+            let owned = provided.map(str::to_owned);
+            audit_denied(owned.as_deref(), &method, &path, status).await;
+            return Err(status);
+        }
+    };
+    let (label, credential) = match admitted {
+        StreamPrincipal::Long(principal) => {
+            if outside_device_list(&principal, &request) {
+                return Ok(refuse_device(&principal, &method, &path, list_refusal()).await);
             }
-        };
+            request = match check_proof(&state, &principal, request).await {
+                Ok(request) => request,
+                Err(()) => {
+                    return Ok(refuse_device(&principal, &method, &path, approval_refused()).await)
+                }
+            };
+            principal_labels(&principal)
+        }
+        StreamPrincipal::Scoped => ("stream".to_string(), CredentialKind::Stream),
+    };
     // Admitted. These are the stream rails, whose routes classify as reads, so
     // the class policy normally drops the row; keep the call so a future
     // audited-class route mounted here is recorded without further wiring.
@@ -356,7 +428,15 @@ pub async fn require_daemon_token_header_or_query(
             return Err(status);
         }
     };
+    if outside_device_list(&principal, &request) {
+        return Ok(refuse_device(&principal, &method, &path, list_refusal()).await);
+    }
+    let Ok(mut request) = check_proof(&state, &principal, request).await else {
+        return Ok(refuse_device(&principal, &method, &path, approval_refused()).await);
+    };
     let (label, credential) = principal_labels(&principal);
+    // Chat replies need to know who is calling.
+    request.extensions_mut().insert(principal);
     let response = next.run(request).await;
     audit(
         AuthOutcome::Admitted,
@@ -424,6 +504,13 @@ mod tests {
             validate_token_value(Some("secret"), Some("")),
             Err(StatusCode::UNAUTHORIZED)
         );
+    }
+
+    #[test]
+    fn only_the_master_principal_is_the_mac_app() {
+        assert!(is_mac_app(Some(&AuthPrincipal::Master)));
+        assert!(!is_mac_app(Some(&AuthPrincipal::Device("d".into()))));
+        assert!(!is_mac_app(None), "a missing principal is not the master");
     }
 
     // ── #628: master-OR-device validation core ──

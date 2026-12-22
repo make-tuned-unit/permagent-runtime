@@ -3887,9 +3887,12 @@ mod tests {
         let fx = fixture().await;
         let full = crate::routes::configure(fx.state.clone());
         let (device_token, _) = fx.state.device_registry.pair("r4 test phone").unwrap();
+        let master = fx.state.daemon_token.clone().unwrap();
         let uri = "/api/meetings/settings";
-        let (_, before) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
-        let wanted = !before["localOnly"].as_bool().unwrap_or(false);
+        let (status, before) = call_with(&full, "GET", uri, None, Some(&master)).await;
+        assert_eq!(status, StatusCode::OK, "{before}");
+        let wanted = !before["localOnly"].as_bool().unwrap();
+        // The device route list refuses it before the handler's own owner check.
         let (status, body) = call_with(
             &full,
             "PUT",
@@ -3899,8 +3902,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(body["error"].is_string());
-        let (_, after) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
+        let (_, after) = call_with(&full, "GET", uri, None, Some(&master)).await;
         assert_eq!(
             after["localOnly"], before["localOnly"],
             "nothing was changed"

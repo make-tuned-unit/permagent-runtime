@@ -206,6 +206,7 @@ function pendingClaimCode(): string | null {
     const code = frag.get('claim');
     if (!code) return null;
     frag.delete('claim');
+    frag.delete('k'); // the phone's enrolment secret: a browser enrols no key
     const rest = frag.toString();
     history.replaceState(null, '', window.location.pathname + window.location.search + (rest ? `#${rest}` : ''));
     return code;
@@ -2095,10 +2096,10 @@ export const api = {
   listDevices: () => apiFetch<DeviceInfo[]>('/api/devices'),
 
   /** Mint a one-time claim code for a device named `name`. The pairing URL is
-   *  `http://<hub>:3001/ui/#claim=<claim_code>`; the code is single-use and
-   *  expires at `expires_at`. */
+   *  `http://<hub>:3001/ui/#claim=<claim_code>&k=<enrolment_secret>`; the code
+   *  is single-use and expires at `expires_at`. */
   pairDevice: (name: string) =>
-    apiFetch<{ claim_code: string; expires_at: string }>('/api/devices/pair', {
+    apiFetch<{ claim_code: string; expires_at: string; enrolment_secret?: string }>('/api/devices/pair', {
       method: 'POST',
       body: JSON.stringify({ name }),
     }),

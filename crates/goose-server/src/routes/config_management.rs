@@ -1,13 +1,17 @@
+use crate::middleware::approval::{face_id_required, owner_approved, OwnerPresence};
+use crate::middleware::auth::{is_mac_app, AuthPrincipal};
 use crate::routes::errors::ErrorResponse;
 use crate::routes::utils::check_provider_configured;
 use crate::state::AppState;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::put;
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     routing::{delete, get, post},
     Json, Router,
 };
+use permagent::agents::self_knowledge::worker_gate_keys;
 use permagent::config::declarative_providers::LoadedProvider;
 use permagent::config::paths::Paths;
 use permagent::config::ExtensionEntry;
@@ -805,8 +809,21 @@ pub struct SlashCommandsResponse {
     )
 )]
 pub async fn upsert_config(
+    principal: Option<Extension<AuthPrincipal>>,
+    presence: Option<Extension<OwnerPresence>>,
     Json(query): Json<UpsertConfigQuery>,
-) -> Result<Json<Value>, ErrorResponse> {
+) -> Result<Response, ErrorResponse> {
+    if !is_mac_app(principal.as_ref().map(|p| &p.0)) && !device_may_upsert(&query) {
+        return Err(ErrorResponse::forbidden(
+            "From a paired device only an agent's on/off switch can be changed.",
+        ));
+    }
+    // Turning a worker off never needs Face ID.
+    if query.value == Value::Bool(true)
+        && !owner_approved(principal.as_ref().map(|p| &p.0), presence.as_ref())
+    {
+        return Ok(face_id_required());
+    }
     let config = Config::global();
     config.set(&query.key, &query.value, query.is_secret)?;
 
@@ -824,7 +841,72 @@ pub async fn upsert_config(
         tokio::spawn(crate::automation::onboarding_seed::seed_onboarding_memories());
     }
 
-    Ok(Json(Value::String(format!("Upserted key {}", query.key))))
+    Ok(Json(Value::String(format!("Upserted key {}", query.key))).into_response())
+}
+
+// ── What a paired device may change or read ─────────────────────────────────
+// The route list admits the phone to these; the value rules are here.
+
+const DEVICE_CONFIG_KEYS: &[&str] = &[
+    "chat_provider",
+    "chat_model",
+    "voice_provider",
+    "voice_model",
+    "GOOSE_PROVIDER",
+    "GOOSE_MODEL",
+];
+
+/// What the phone's model picker reads, built from the allowed fields. The rest
+/// of the settings file holds extension headers, environment values and gateway
+/// pairing codes.
+fn device_config(values: &HashMap<String, Value>) -> ConfigResponse {
+    ConfigResponse {
+        config: DEVICE_CONFIG_KEYS
+            .iter()
+            .filter_map(|key| {
+                values
+                    .get(*key)
+                    .filter(|v| v.is_string())
+                    .map(|v| (*key, v))
+            })
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect(),
+        effective_goose_mode: String::new(),
+        resolved_routes: resolved_model_routes(),
+        harness_workers: Vec::new(),
+    }
+}
+
+fn device_may_upsert(query: &UpsertConfigQuery) -> bool {
+    !query.is_secret && query.value.is_boolean() && worker_gate_keys().any(|key| key == query.key)
+}
+
+/// The worker switches: all the phone reads this way.
+fn device_may_read(query: &ConfigKeyQuery) -> bool {
+    !query.is_secret && worker_gate_keys().any(|key| key == query.key)
+}
+
+/// The chat and voice roles, pointed at a provider the owner already set up, or
+/// switched back off.
+async fn device_may_route(role: &str, provider: &str, model: &str) -> bool {
+    if !matches!(role, "chat" | "voice") {
+        return false;
+    }
+    if is_route_off(provider) {
+        return model.is_empty() || is_route_off(model);
+    }
+    get_providers()
+        .await
+        .into_iter()
+        .any(|(metadata, provider_type)| {
+            metadata.name == provider && check_provider_configured(&metadata, provider_type)
+        })
+}
+
+fn is_route_off(value: &str) -> bool {
+    ["session", "off", "none"]
+        .iter()
+        .any(|off| value.eq_ignore_ascii_case(off))
 }
 
 fn model_route_keys(role: &str) -> Option<(&'static str, &'static str)> {
@@ -848,9 +930,7 @@ fn validate_model_route(
     let (provider_key, model_key) =
         model_route_keys(&role).ok_or_else(|| format!("Unknown model role '{}'", role))?;
 
-    let disabled = ["session", "off", "none"];
-    let is_disabled = disabled.contains(&provider.to_ascii_lowercase().as_str())
-        || disabled.contains(&model.to_ascii_lowercase().as_str());
+    let is_disabled = is_route_off(&provider) || is_route_off(&model);
     if !is_disabled && (provider.is_empty() || model.is_empty()) {
         return Err("Provider and model must be selected together".to_string());
     }
@@ -868,10 +948,22 @@ fn validate_model_route(
     )
 )]
 pub async fn set_model_route(
+    principal: Option<Extension<AuthPrincipal>>,
+    presence: Option<Extension<OwnerPresence>>,
     Json(request): Json<SetModelRouteRequest>,
-) -> Result<Json<Value>, ErrorResponse> {
+) -> Result<Response, ErrorResponse> {
     let (provider_key, model_key, provider, model, role) =
         validate_model_route(request).map_err(ErrorResponse::bad_request)?;
+    if !is_mac_app(principal.as_ref().map(|p| &p.0))
+        && !device_may_route(&role, &provider, &model).await
+    {
+        return Err(ErrorResponse::forbidden(
+            "From a paired device only the chat or voice model can be changed, to a provider already set up on your Mac.",
+        ));
+    }
+    if !owner_approved(principal.as_ref().map(|p| &p.0), presence.as_ref()) {
+        return Ok(face_id_required());
+    }
 
     Config::global()
         .set_params([(provider_key, provider), (model_key, model)])
@@ -880,7 +972,8 @@ pub async fn set_model_route(
 
     Ok(Json(Value::String(format!(
         "Updated {role} provider/model route"
-    ))))
+    )))
+    .into_response())
 }
 
 #[utoipa::path(
@@ -943,8 +1036,14 @@ fn is_valid_provider_name(provider_name: &str) -> bool {
     )
 )]
 pub async fn read_config(
+    principal: Option<Extension<AuthPrincipal>>,
     Json(query): Json<ConfigKeyQuery>,
 ) -> Result<Json<ConfigValueResponse>, ErrorResponse> {
+    if !is_mac_app(principal.as_ref().map(|p| &p.0)) && !device_may_read(&query) {
+        return Err(ErrorResponse::forbidden(
+            "That setting can only be read in the Permagent app on your Mac.",
+        ));
+    }
     let config = Config::global();
 
     let response_value = match config.get(&query.key, query.is_secret) {
@@ -1175,11 +1274,16 @@ pub async fn read_session_chat_route(
         (status = 200, description = "All configuration values retrieved successfully", body = ConfigResponse)
     )
 )]
-pub async fn read_all_config() -> Result<Json<ConfigResponse>, ErrorResponse> {
+pub async fn read_all_config(
+    principal: Option<Extension<AuthPrincipal>>,
+) -> Result<Json<ConfigResponse>, ErrorResponse> {
     let config = Config::global();
     let values = config
         .all_values()
         .map_err(|e| ErrorResponse::unprocessable(e.to_string()))?;
+    if !is_mac_app(principal.as_ref().map(|p| &p.0)) {
+        return Ok(Json(device_config(&values)));
+    }
     // Resolved through get_param (env var → YAML → default), unlike the
     // env-blind `values` map above.
     let effective_goose_mode = config.get_goose_mode().unwrap_or_default().to_string();
@@ -2509,6 +2613,7 @@ pub async fn trust_workspace(
 ) -> Result<Json<WorkspaceTrustMutationResponse>, ErrorResponse> {
     let canonical =
         permagent::config::trust_workspace(&query.path).map_err(|err| ErrorResponse {
+            code: None,
             message: err.to_string(),
             status: StatusCode::BAD_REQUEST,
         })?;
@@ -2532,6 +2637,7 @@ pub async fn untrust_workspace(
 ) -> Result<Json<WorkspaceTrustMutationResponse>, ErrorResponse> {
     let canonical =
         permagent::config::untrust_workspace(&query.path).map_err(|err| ErrorResponse {
+            code: None,
             message: err.to_string(),
             status: StatusCode::BAD_REQUEST,
         })?;

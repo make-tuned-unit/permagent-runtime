@@ -2056,7 +2056,7 @@ export function DevicesPanel() {
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [devicesFailed, setDevicesFailed] = useState(false);
   const [pairName, setPairName] = useState('');
-  const [claim, setClaim] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [claim, setClaim] = useState<{ code: string; secret?: string; expiresAt: string } | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -2105,7 +2105,10 @@ export function DevicesPanel() {
   // not at the phone itself. null = no tailnet address known yet.
   const remoteBase = resolvePairingBase({ serveUrl: access?.serve_url, typedHost, fallbackBase: hubFallbackBase });
   const usingFallbackBase = !remoteBase;
-  const pairingUrl = claim && remoteBase ? `${remoteBase}/ui/#claim=${claim.code}` : null;
+  // `k` lets a phone prove its Face ID key: it reads it here and never sends it.
+  const pairingUrl = claim && remoteBase
+    ? `${remoteBase}/ui/#claim=${claim.code}${claim.secret ? `&k=${claim.secret}` : ''}`
+    : null;
   const isHub = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   const [detail, setDetail] = useState(0); // progressive disclosure depth
   const [hubUp, setHubUp] = useState<boolean | null>(null);
@@ -2381,7 +2384,7 @@ export function DevicesPanel() {
                 const name = pairName.trim();
                 if (!name) { setPairError('Give the device a name first.'); return false; }
                 return api.pairDevice(name)
-                  .then(r => { setClaim({ code: r.claim_code, expiresAt: r.expires_at }); setPairError(null); return true; })
+                  .then(r => { setClaim({ code: r.claim_code, secret: r.enrolment_secret, expiresAt: r.expires_at }); setPairError(null); return true; })
                   .catch(e => { setClaim(null); setPairError(e instanceof Error ? e.message : 'Pairing failed'); return false; });
               }}
             >Create pairing link</Button>

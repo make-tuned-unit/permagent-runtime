@@ -262,6 +262,16 @@ pub fn worker_gate(descriptor_id: &str) -> Option<WorkerGate> {
     }
 }
 
+/// The config keys of every worker switch. DERIVED from [`worker_gate`]: the
+/// daemon lets a paired phone flip exactly these, so a second hand-written list
+/// could drift into letting it write something else.
+pub fn worker_gate_keys() -> impl Iterator<Item = &'static str> {
+    WORKER_DESCRIPTORS
+        .iter()
+        .filter_map(|d| worker_gate(d.id))
+        .map(|gate| gate.key)
+}
+
 /// Whether a worker descriptor should be rendered into the `permagent_self`
 /// brief. Almost all are always visible; a flag-gated, experimental worker is
 /// hidden until its flag is on, so the capability the agent can DESCRIBE is

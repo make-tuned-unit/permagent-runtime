@@ -67,6 +67,16 @@ afterEach(() => {
 });
 
 describe('Devices pairing base', () => {
+  it('puts the enrolment secret after the claim code, in the fragment', async () => {
+    vi.mocked(api.pairDevice).mockResolvedValue({
+      claim_code: 'abc123', enrolment_secret: 's3cr-t_', expires_at: new Date().toISOString(),
+    } as never);
+    mockHub({ enabled: true, serve_url: 'http://mac.tail1.ts.net' }, 'mac.tail1.ts.net');
+    await render();
+    await createLink();
+    expect(container.querySelector('code')?.textContent).toBe('http://mac.tail1.ts.net/ui/#claim=abc123&k=s3cr-t_');
+  });
+
   it('shows a ts.net link when the Serve URL is present', async () => {
     mockHub({ enabled: true, serve_url: 'http://mac.tail1.ts.net' }, 'mac.tail1.ts.net');
     await render();

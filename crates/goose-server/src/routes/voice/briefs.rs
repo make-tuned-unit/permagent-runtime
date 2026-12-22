@@ -2088,8 +2088,8 @@ mod tests {
         crate::test_support::test_root();
         let state = AppState::new(true).await.unwrap();
         let registry = &state.device_registry;
-        let (token, paired) = registry.pair("Typed voice fixture").unwrap();
-        let (other, other_device) = registry.pair("Second device fixture").unwrap();
+        let (token, paired) = phone::pair(registry, "Typed voice fixture");
+        let (other, other_device) = phone::pair(registry, "Second device fixture");
         let owner = state.daemon_token.as_deref().unwrap();
         let app = crate::routes::configure(Arc::clone(&state));
         let pool = state.session_manager().pool_clone().await.unwrap();
@@ -2329,6 +2329,8 @@ mod tests {
         assert!(!complete_capture(false, Some(UserTap), &cancelled));
     }
 
+    use crate::test_support::phone;
+
     async fn call(app: &axum::Router, token: &str, uri: &str, expected: StatusCode) -> Value {
         reviewed_call(app, token, uri, expected, None).await
     }
@@ -2364,13 +2366,20 @@ mod tests {
         } else {
             request
         };
-        let request = request
-            .body(if uri.ends_with("/answer") {
-                Body::from(r#"{"answer":"approve"}"#)
-            } else {
-                Body::empty()
-            })
-            .unwrap();
+        let answer = uri.ends_with("/answer");
+        let body: &[u8] = if answer {
+            br#"{"answer":"approve"}"#
+        } else {
+            b""
+        };
+        // A phone approves with Face ID; the master needs no proof.
+        let mut request = request;
+        if answer {
+            for (name, value) in phone::sign(app, token, "POST", uri, body).await {
+                request = request.header(name, value);
+            }
+        }
+        let request = request.body(Body::from(body)).unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected, "{uri}");
         if expected != StatusCode::OK {
@@ -2392,7 +2401,7 @@ mod tests {
         let state = AppState::new(true).await.unwrap();
         let owner = state.daemon_token.as_deref().unwrap();
         let registry = &state.device_registry;
-        let (phone_token, paired) = registry.pair("Voice brief fixture").unwrap();
+        let (phone_token, paired) = phone::pair(registry, "Voice brief fixture");
         let now = chrono::Utc::now();
         let (watch_token, _) = registry
             .mint_voice_credential(

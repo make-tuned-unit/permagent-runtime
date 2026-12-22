@@ -12,11 +12,13 @@
 //! row, since paired devices act as the user. Henry answers Tier-1 in-process
 //! as 'henry-policy'; timers use 'system'. Tier-2 with any other actor → 403.
 
+use crate::middleware::approval::{face_id_required, owner_approved, OwnerPresence};
 use crate::middleware::auth::AuthPrincipal;
 use crate::state::AppState;
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
@@ -385,10 +387,16 @@ async fn start_owner_review(
 async fn answer_decision_handler(
     State(state): State<Arc<AppState>>,
     Extension(principal): Extension<AuthPrincipal>,
+    presence: Option<Extension<OwnerPresence>>,
     Path(decision_id): Path<String>,
     headers: axum::http::HeaderMap,
     Json(req): Json<AnswerRequest>,
-) -> Result<(StatusCode, Json<AnswerResponse>), (StatusCode, String)> {
+) -> Result<Response, (StatusCode, String)> {
+    // Saying no never needs Face ID. Checked first: what follows can change
+    // the pending decision.
+    if req.answer != "reject" && !owner_approved(Some(&principal), presence.as_ref()) {
+        return Ok(face_id_required());
+    }
     // The identifier marks a client that presented the full scope, never
     // authorization. Bind the active proposal before committing an answer.
     let pool = pool_of(&state).await?;
@@ -486,7 +494,7 @@ async fn answer_decision_handler(
         };
         Ok((status, Json(outcome)))
     };
-    if owner_action {
+    let outcome: Result<_, (StatusCode, String)> = if owner_action {
         tokio::spawn(answer_and_resolve).await.map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -495,7 +503,8 @@ async fn answer_decision_handler(
         })?
     } else {
         answer_and_resolve.await
-    }
+    };
+    outcome.map(IntoResponse::into_response)
 }
 
 /// Throw away a staged (spoken, uncommitted) verdict — D29's discard.

@@ -6,14 +6,23 @@ use permagent::decisions::{self, NewDecision};
 use permagent::sqlx::Row;
 use tower::ServiceExt;
 
-fn answer_request(id: &str, token: &str) -> Request<Body> {
-    Request::builder()
-        .uri(format!("/api/decisions/{id}/answer"))
+use permagent_daemon as daemon;
+#[path = "support/phone.rs"]
+mod phone;
+
+/// A phone's answer carries its Face ID proof; the master's carries none.
+async fn answer_request(app: &axum::Router, id: &str, token: &str) -> Request<Body> {
+    let uri = format!("/api/decisions/{id}/answer");
+    let body = r#"{"answer":"approve"}"#;
+    let mut request = Request::builder()
+        .uri(&uri)
         .method("POST")
         .header("authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"answer":"approve"}"#))
-        .unwrap()
+        .header("content-type", "application/json");
+    for (name, value) in phone::sign(app, token, "POST", &uri, body.as_bytes()).await {
+        request = request.header(name, value);
+    }
+    request.body(Body::from(body)).unwrap()
 }
 
 async fn tier_two_decision(
@@ -56,14 +65,14 @@ async fn master_and_device_answers_record_the_admitting_principal() {
 
     let state = permagent_daemon::state::AppState::new(true).await.unwrap();
     let master_token = state.daemon_token.clone().unwrap();
-    let (device_token, device) = state.device_registry.pair("Audit test device").unwrap();
+    let (device_token, device) = phone::pair(&state.device_registry, "Audit test device");
     let pool = state.session_manager().pool_clone().await.unwrap();
     let app = permagent_daemon::routes::configure(state);
 
     let master_decision = tier_two_decision(&pool, "master").await;
     let response = app
         .clone()
-        .oneshot(answer_request(&master_decision.id, &master_token))
+        .oneshot(answer_request(&app, &master_decision.id, &master_token).await)
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -73,10 +82,8 @@ async fn master_and_device_answers_record_the_admitting_principal() {
     );
 
     let device_decision = tier_two_decision(&pool, "device").await;
-    let response = app
-        .oneshot(answer_request(&device_decision.id, &device_token))
-        .await
-        .unwrap();
+    let request = answer_request(&app, &device_decision.id, &device_token).await;
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(
         response.status(),
         StatusCode::OK,

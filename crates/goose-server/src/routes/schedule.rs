@@ -5,11 +5,14 @@ use tokio::fs;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Extension, Json, Router,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::middleware::approval::{face_id_required, owner_approved, OwnerPresence};
+use crate::middleware::auth::AuthPrincipal;
 use crate::routes::errors::ErrorResponse;
 use crate::routes::recipe_utils::validate_recipe;
 use crate::state::AppState;
@@ -228,6 +231,7 @@ async fn create_schedule(
     }
     if let Err(err) = validate_recipe(&req.recipe) {
         return Err(ErrorResponse {
+            code: None,
             message: err.message,
             status: err.status,
         });
@@ -241,6 +245,7 @@ async fn create_schedule(
         .any(|job| job.id == id)
     {
         return Err(ErrorResponse {
+            code: None,
             message: format!("Job ID already exists: {id}"),
             status: StatusCode::CONFLICT,
         });
@@ -293,6 +298,7 @@ async fn create_schedule(
                 ErrorResponse::bad_request(format!("Recipe load error: {}", msg))
             }
             permagent::scheduler::SchedulerError::JobIdExists(msg) => ErrorResponse {
+                code: None,
                 message: format!("Job ID already exists: {}", msg),
                 status: StatusCode::CONFLICT,
             },
@@ -426,8 +432,13 @@ async fn delete_schedule(
 #[axum::debug_handler]
 async fn run_now_handler(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
+    presence: Option<Extension<OwnerPresence>>,
     Path(id): Path<String>,
-) -> Result<Json<RunNowResponse>, ErrorResponse> {
+) -> Result<Response, ErrorResponse> {
+    if !owner_approved(principal.as_ref().map(|p| &p.0), presence.as_ref()) {
+        return Ok(face_id_required());
+    }
     let scheduler = state.scheduler();
 
     let (recipe_display_name, recipe_version_opt) = if let Some(job) = scheduler
@@ -493,7 +504,7 @@ async fn run_now_handler(
         ErrorResponse::internal(format!("Schedule run task failed to complete: {e}"))
     })?;
     match result {
-        Ok(session_id) => Ok(Json(RunNowResponse { session_id })),
+        Ok(session_id) => Ok(Json(RunNowResponse { session_id }).into_response()),
         Err(e) => match e {
             permagent::scheduler::SchedulerError::JobNotFound(msg) => Err(
                 ErrorResponse::not_found(format!("Schedule not found: {}", msg)),
@@ -504,7 +515,8 @@ async fn run_now_handler(
                     // Return a special session_id to indicate cancellation
                     Ok(Json(RunNowResponse {
                         session_id: "CANCELLED".to_string(),
-                    }))
+                    })
+                    .into_response())
                 } else {
                     Err(ErrorResponse::internal(format!(
                         "Error running schedule: {}",
@@ -676,9 +688,17 @@ async fn pause_schedule(
 #[axum::debug_handler]
 async fn unpause_schedule(
     State(state): State<Arc<AppState>>,
-    Extension(principal): Extension<crate::middleware::auth::AuthPrincipal>,
+    principal: Option<Extension<AuthPrincipal>>,
+    presence: Option<Extension<OwnerPresence>>,
     Path(id): Path<String>,
-) -> Result<StatusCode, ErrorResponse> {
+) -> Result<Response, ErrorResponse> {
+    if !owner_approved(principal.as_ref().map(|p| &p.0), presence.as_ref()) {
+        return Ok(face_id_required());
+    }
+    // Only the Mac app passes that without a principal, so it has one.
+    let Some(Extension(principal)) = principal else {
+        return Ok(face_id_required());
+    };
     let scheduler = state.scheduler();
 
     let job = scheduler
@@ -735,6 +755,7 @@ async fn unpause_schedule(
                 permagent::decisions::AnswerError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
             };
             ErrorResponse {
+                code: None,
                 status,
                 message: error.to_string(),
             }
@@ -742,7 +763,7 @@ async fn unpause_schedule(
         _ => ErrorResponse::internal(format!("Error unpausing schedule: {}", e)),
     })?;
     // `schedule_changed(unpaused)` comes from `Scheduler::unpause_schedule`.
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[utoipa::path(

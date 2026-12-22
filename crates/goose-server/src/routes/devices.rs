@@ -3,8 +3,10 @@
 //! Protected (bearer — master or device token):
 //! - `GET  /api/devices`              — list devices (NEVER token material)
 //! - `POST /api/devices/pair`         — MASTER ONLY: mint a one-time claim code
-//!   for a named device; the pairing URL carries `#claim=<code>` instead of a
-//!   raw token
+//!   for a named device and an enrolment secret; the pairing URL carries
+//!   `#claim=<code>&k=<secret>` instead of a raw token
+//! - `POST /api/devices/me/approval-challenge` — a paired phone with an
+//!   approval key gets a one-time nonce to sign (Face ID)
 //! - `PATCH /api/devices/{id}`        — rename (master, or the device itself)
 //! - `POST /api/devices/{id}/revoke`  — revoke (master, or the device itself);
 //!   persisted immediately
@@ -28,21 +30,25 @@
 //!   bearer-protected; safety comes from the code being 128-bit random,
 //!   single-use, and short-lived (10 min), plus the origin guard that fronts
 //!   every route. The response is the ONE place a device token value ever
-//!   appears; it is never echoed by any list endpoint.
+//!   appears; it is never echoed by any list endpoint. It is also the only way
+//!   to enrol a phone's approval key.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::{
     body::Bytes,
     extract::{Extension, Path, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, patch, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::device_registry::DeviceView;
+use crate::device_registry::{DeviceView, APPROVAL_NONCE_TTL};
 use crate::middleware::auth::AuthPrincipal;
+use crate::routes::errors::ErrorResponse;
 use crate::state::AppState;
 
 /// May `principal` manage device `target_id` (rename/revoke)? The master may
@@ -68,6 +74,15 @@ struct PairResponse {
     claim_code: String,
     /// RFC 3339 expiry of the code.
     expires_at: String,
+    /// Rides the pairing URL as `&k=`: the phone proves its approval key with
+    /// it and never sends it.
+    enrolment_secret: String,
+}
+
+#[derive(Serialize)]
+struct ChallengeResponse {
+    nonce: String,
+    expires_at: String,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +93,10 @@ struct RenameRequest {
 #[derive(Deserialize)]
 struct ClaimRequest {
     code: String,
+    #[serde(default)]
+    approval_key: Option<String>,
+    #[serde(default)]
+    approval_key_proof: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -91,6 +110,8 @@ struct ClaimResponse {
     /// phone stores it with the pairing so it can tell "the same Mac" from "a
     /// different Mac" even when an address or a device id changes.
     hub_id: String,
+    /// Whether this Mac now holds the phone's approval key.
+    approval_key_enrolled: bool,
 }
 
 #[derive(Serialize)]
@@ -218,11 +239,39 @@ async fn create_pairing(
     if name.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let (claim_code, expires_at) = state.device_registry.create_claim(name);
+    let claim = state.device_registry.create_claim(name);
     Ok(Json(PairResponse {
-        claim_code,
-        expires_at: expires_at.to_rfc3339(),
+        claim_code: claim.code,
+        expires_at: claim.expires_at.to_rfc3339(),
+        enrolment_secret: claim.secret,
     }))
+}
+
+/// A refusal is 403, never 404 or 405: the phone reads those as a Mac too old
+/// to check approvals and would send the request unsigned.
+async fn approval_challenge(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+) -> Response {
+    let nonce = match &principal {
+        AuthPrincipal::Device(id) => state
+            .device_registry
+            .issue_approval_nonce(id, Instant::now()),
+        AuthPrincipal::Master => None,
+    };
+    let Some(nonce) = nonce else {
+        return ErrorResponse::coded(
+            StatusCode::FORBIDDEN,
+            "approval_key_missing",
+            "Only a phone paired for Face ID can approve. Pair it again from your Mac.",
+        )
+        .into_response();
+    };
+    Json(ChallengeResponse {
+        nonce,
+        expires_at: (chrono::Utc::now() + APPROVAL_NONCE_TTL).to_rfc3339(),
+    })
+    .into_response()
 }
 
 async fn rename_device(
@@ -264,15 +313,20 @@ async fn claim(
 ) -> Result<Json<ClaimResponse>, StatusCode> {
     // Unknown and expired codes answer identically (404): no oracle for
     // whether a guessed code once existed.
+    let approval = body
+        .approval_key
+        .as_deref()
+        .zip(body.approval_key_proof.as_deref());
     state
         .device_registry
-        .claim(&body.code)
+        .claim(&body.code, approval)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map(|(token, device)| {
+        .map(|(token, device, approval_key_enrolled)| {
             Json(ClaimResponse {
                 token,
                 device,
                 hub_id: permagent::instance_id::get_instance_id().to_string(),
+                approval_key_enrolled,
             })
         })
         .ok_or(StatusCode::NOT_FOUND)
@@ -294,6 +348,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route(
             "/api/devices/me/push-token",
             post(super::media_push::register).delete(super::media_push::unregister),
+        )
+        .route(
+            "/api/devices/me/approval-challenge",
+            post(approval_challenge),
         )
         .route(
             "/api/devices/me/latest-conversation-alert",
@@ -411,9 +469,10 @@ mod tests {
         app.clone().oneshot(req).await.unwrap().status()
     }
 
-    /// F2 (QA 2026-11-06 Area 6): a device token keeps ordinary access but can
-    /// neither mint devices nor touch another device; the master can; a device
-    /// may revoke itself.
+    /// F2 (QA 2026-11-06 Area 6): a device token keeps the access the phone app
+    /// uses but can neither mint devices nor touch another device; the master
+    /// can; a device may revoke itself. Since the 2026-12-22 device route list it
+    /// can neither list nor rename devices, itself included: the app does neither.
     #[tokio::test(flavor = "multi_thread")]
     #[serial]
     async fn device_tokens_cannot_pair_or_revoke_other_devices() {
@@ -427,10 +486,14 @@ mod tests {
         let pair_body = Some(r#"{"name":"F2 planted"}"#);
         let rename_body = Some(r#"{"name":"renamed"}"#);
 
-        // Ordinary read access still works for a device.
+        // The phone's own reads still work; the device list is the Mac's.
+        assert_eq!(
+            call(&app, "GET", "/api/hub/identity", &token_a, None).await,
+            StatusCode::OK
+        );
         assert_eq!(
             call(&app, "GET", "/api/devices", &token_a, None).await,
-            StatusCode::OK
+            StatusCode::FORBIDDEN
         );
 
         // A device cannot mint, rename or revoke others (or probe unknown ids).
@@ -472,7 +535,7 @@ mod tests {
         );
         assert!(state.device_registry.get(&c.id).unwrap().revoked);
 
-        // A device may rename and revoke itself; afterwards its token is dead.
+        // A device may revoke itself, not rename; afterwards its token is dead.
         assert_eq!(
             call(
                 &app,
@@ -482,7 +545,7 @@ mod tests {
                 rename_body
             )
             .await,
-            StatusCode::OK
+            StatusCode::FORBIDDEN
         );
         assert_eq!(
             call(&app, "POST", &revoke_b, &token_b, None).await,
@@ -566,7 +629,7 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            call(&app, "GET", "/api/devices", &new_token, None).await,
+            call(&app, "GET", "/api/hub/identity", &new_token, None).await,
             StatusCode::OK
         );
 

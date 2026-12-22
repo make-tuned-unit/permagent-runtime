@@ -22,6 +22,9 @@
 //! Last-seen: updated in memory on every authenticated device request, but
 //! persisted at most once per `LAST_SEEN_PERSIST_INTERVAL` per device so the
 //! auth hot path never turns into a write-per-request.
+//!
+//! Approval keys: a phone may enrol a P-256 public key while it claims, proving
+//! it read the secret off the Mac's screen. Nothing else sets or replaces one.
 
 mod media_alerts;
 use media_alerts::MediaAlerts;
@@ -33,8 +36,11 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use p256::ecdsa::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::middleware::approval::{base64url, enrolment_proof_ok, parse_approval_key};
 
 /// How long a minted claim code stays exchangeable.
 pub const CLAIM_CODE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -58,6 +64,23 @@ pub enum DeviceScope {
 
 /// Lifetime of a minted watch credential.
 pub const VOICE_CREDENTIAL_TTL_DAYS: i64 = 30;
+
+/// Longest an approval challenge stays usable.
+pub const APPROVAL_NONCE_TTL: Duration = Duration::from_secs(120);
+
+/// Open challenges one device may hold; the oldest is dropped.
+const APPROVAL_NONCE_MAX: usize = 8;
+
+/// A phone's enrolled approval public key, as it sent it. `Debug` hides it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct ApprovalKey(String);
+
+impl std::fmt::Debug for ApprovalKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApprovalKey(hidden)")
+    }
+}
 
 /// A persisted device record. `token_hash` is the SHA-256 (hex) of the bearer
 /// token — the raw token is never stored anywhere.
@@ -85,6 +108,8 @@ pub struct DeviceRecord {
     pub parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "MediaAlerts::is_empty")]
     media_alerts: MediaAlerts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_key: Option<ApprovalKey>,
 }
 
 /// The wire-safe projection of a device: everything EXCEPT the token hash.
@@ -137,6 +162,16 @@ struct PendingClaim {
     code: String,
     name: String,
     expires_at: Instant,
+    /// Shown on the Mac with the code and never sent back.
+    secret: [u8; 32],
+}
+
+/// What the Mac shows to start a pairing. No `Debug`: it holds the secret.
+pub struct NewClaim {
+    pub code: String,
+    /// 32 random bytes, base64url.
+    pub secret: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
 pub struct DeviceRegistry {
@@ -150,6 +185,8 @@ pub struct DeviceRegistry {
     /// A corrupt or unreadable existing registry must not be silently replaced
     /// with an empty one by the next pairing/revocation request.
     load_error: Option<String>,
+    /// Open approval challenges per device, oldest first. In memory only.
+    nonces: Mutex<HashMap<String, Vec<(String, Instant)>>>,
 }
 
 #[allow(dead_code)]
@@ -206,6 +243,7 @@ impl DeviceRegistry {
             pending: Mutex::new(Vec::new()),
             last_persist: Mutex::new(HashMap::new()),
             load_error,
+            nonces: Mutex::new(HashMap::new()),
         }
     }
 
@@ -253,7 +291,8 @@ impl DeviceRegistry {
     /// Mint a one-time claim code for a device named `name`. The code (not a
     /// token) rides the pairing URL; it expires after [`CLAIM_CODE_TTL`] and
     /// is consumed on first exchange.
-    pub fn create_claim(&self, name: &str) -> (String, chrono::DateTime<chrono::Utc>) {
+    pub fn create_claim(&self, name: &str) -> NewClaim {
+        let secret: [u8; 32] = rand::random();
         let code = random_hex::<16>(); // 128-bit
         let now = Instant::now();
         let mut pending = self.pending.lock().unwrap();
@@ -262,15 +301,27 @@ impl DeviceRegistry {
             code: code.clone(),
             name: name.to_string(),
             expires_at: now + CLAIM_CODE_TTL,
+            secret,
         });
-        (code, chrono::Utc::now() + CLAIM_CODE_TTL)
+        NewClaim {
+            code,
+            secret: base64url(&secret),
+            expires_at: chrono::Utc::now() + CLAIM_CODE_TTL,
+        }
     }
 
     /// Exchange a claim code for a fresh device token. Single-use: the code is
     /// removed whether or not it turned out to be expired. Returns the ONE
     /// place the raw token ever exists.
-    pub fn claim(&self, code: &str) -> Result<Option<(String, DeviceView)>, RegistryMutationError> {
-        let name = {
+    ///
+    /// `approval` is `(approval_key, approval_key_proof)`. A wrong one still
+    /// pairs, without a key; the last value says whether the key was stored.
+    pub fn claim(
+        &self,
+        code: &str,
+        approval: Option<(&str, &str)>,
+    ) -> Result<Option<(String, DeviceView, bool)>, RegistryMutationError> {
+        let (name, secret) = {
             let mut pending = self.pending.lock().unwrap();
             // Constant-time scan: compare against every pending code without
             // early exit, then act on the found index.
@@ -287,15 +338,30 @@ impl DeviceRegistry {
             if entry.expires_at <= Instant::now() {
                 return Ok(None);
             }
-            entry.name
+            (entry.name, entry.secret)
         };
-        self.pair(&name).map(Some)
+        let key = approval.and_then(|(key, proof)| {
+            (enrolment_proof_ok(&secret, code, key, proof) && parse_approval_key(key).is_some())
+                .then(|| ApprovalKey(key.to_string()))
+        });
+        let enrolled = key.is_some();
+        self.add_device(&name, key)
+            .map(|(token, view)| Some((token, view, enrolled)))
     }
 
-    /// Register a new device and mint its token directly (the claim path calls
-    /// this; tests may too). Returns `(raw_token, view)` — the raw token is
-    /// shown once and never stored.
+    /// Register a new device and mint its token directly, without an approval
+    /// key (tests). Returns `(raw_token, view)` — the raw token is shown once
+    /// and never stored.
+    #[allow(dead_code)] // the binary pairs through `claim`; the library's tests use this
     pub fn pair(&self, name: &str) -> Result<(String, DeviceView), RegistryMutationError> {
+        self.add_device(name, None)
+    }
+
+    fn add_device(
+        &self,
+        name: &str,
+        approval_key: Option<ApprovalKey>,
+    ) -> Result<(String, DeviceView), RegistryMutationError> {
         let token = random_hex::<32>(); // same 256-bit strength as the daemon token
         let record = DeviceRecord {
             id: uuid::Uuid::new_v4().to_string(),
@@ -309,6 +375,7 @@ impl DeviceRegistry {
             conversation_id: None,
             parent_id: None,
             media_alerts: MediaAlerts::default(),
+            approval_key,
         };
         let view = DeviceView::from(&record);
         let mut devices = self.devices.lock().unwrap();
@@ -447,6 +514,7 @@ impl DeviceRegistry {
                 .map(str::to_string),
             parent_id: Some(parent_id.to_string()),
             media_alerts: MediaAlerts::default(),
+            approval_key: None,
         };
         let view = DeviceView::from(&record);
         candidate.push(record);
@@ -539,6 +607,42 @@ impl DeviceRegistry {
         }
     }
 
+    /// The approval key of a live full-scope device, if it enrolled one.
+    pub(crate) fn approval_key(&self, id: &str) -> Option<VerifyingKey> {
+        let devices = self.devices.lock().unwrap();
+        devices
+            .iter()
+            .find(|d| d.id == id && !d.revoked && d.scope == DeviceScope::Full)
+            .and_then(|d| d.approval_key.as_ref())
+            .and_then(|key| parse_approval_key(&key.0))
+    }
+
+    /// A one-time challenge for a device that can approve; `None` for any other.
+    pub fn issue_approval_nonce(&self, id: &str, now: Instant) -> Option<String> {
+        self.approval_key(id)?;
+        let bytes: [u8; 32] = rand::random();
+        let nonce = base64url(&bytes);
+        let mut nonces = self.nonces.lock().unwrap();
+        let open = nonces.entry(id.to_string()).or_default();
+        if open.len() >= APPROVAL_NONCE_MAX {
+            open.remove(0);
+        }
+        open.push((nonce.clone(), now + APPROVAL_NONCE_TTL));
+        Some(nonce)
+    }
+
+    /// Spend `nonce`: true once, for the device it was issued to, while fresh.
+    pub fn consume_approval_nonce(&self, id: &str, nonce: &str, now: Instant) -> bool {
+        let mut nonces = self.nonces.lock().unwrap();
+        let Some(open) = nonces.get_mut(id) else {
+            return false;
+        };
+        let Some(index) = open.iter().position(|(n, _)| n == nonce) else {
+            return false;
+        };
+        open.remove(index).1 > now
+    }
+
     /// Record an authenticated request from device `id`. In-memory always;
     /// persisted at most once per [`LAST_SEEN_PERSIST_INTERVAL`] per device so
     /// the auth hot path stays cheap.
@@ -574,6 +678,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("device_tokens.json");
         (dir, DeviceRegistry::load(path))
+    }
+
+    #[test]
+    fn an_approval_key_never_shows_in_debug_output() {
+        let record = ApprovalKey("BPublicKeyText".to_string());
+        assert_eq!(format!("{record:?}"), "ApprovalKey(hidden)");
+        let stored = serde_json::to_string(&record).unwrap();
+        assert_eq!(stored, "\"BPublicKeyText\"");
     }
 
     #[test]
@@ -709,12 +821,16 @@ mod tests {
     #[test]
     fn claim_code_is_single_use() {
         let (_dir, reg) = temp_registry();
-        let (code, _expires) = reg.create_claim("Tablet");
-        let (token, view) = reg.claim(&code).unwrap().expect("first claim succeeds");
+        let code = reg.create_claim("Tablet").code;
+        let (token, view, enrolled) = reg
+            .claim(&code, None)
+            .unwrap()
+            .expect("first claim succeeds");
+        assert!(!enrolled);
         assert_eq!(view.name, "Tablet");
         assert_eq!(reg.verify(&token), Some(view.id));
         assert!(
-            reg.claim(&code).unwrap().is_none(),
+            reg.claim(&code, None).unwrap().is_none(),
             "second claim must fail"
         );
     }
@@ -723,7 +839,7 @@ mod tests {
     fn unknown_claim_code_is_rejected() {
         let (_dir, reg) = temp_registry();
         reg.create_claim("Real");
-        assert!(reg.claim("0000000000000000").unwrap().is_none());
+        assert!(reg.claim("0000000000000000", None).unwrap().is_none());
     }
 
     #[test]

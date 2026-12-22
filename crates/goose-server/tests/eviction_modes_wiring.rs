@@ -165,7 +165,11 @@ async fn eviction_ordering_and_effective_mode_wiring() {
 
     // ── Wire 3: effective_goose_mode resolves env over YAML ──
     std::env::set_var("GOOSE_MODE", "approve");
-    let resp = read_all_config().await.unwrap();
+    let resp = read_all_config(Some(axum::extract::Extension(
+        permagent_daemon::middleware::auth::AuthPrincipal::Master,
+    )))
+    .await
+    .unwrap();
     assert_eq!(
         resp.0.effective_goose_mode, "approve",
         "effective mode must honor the env var"
@@ -181,7 +185,11 @@ async fn eviction_ordering_and_effective_mode_wiring() {
     );
 
     std::env::remove_var("GOOSE_MODE");
-    let resp = read_all_config().await.unwrap();
+    let resp = read_all_config(Some(axum::extract::Extension(
+        permagent_daemon::middleware::auth::AuthPrincipal::Master,
+    )))
+    .await
+    .unwrap();
     assert_eq!(
         resp.0.effective_goose_mode, "auto",
         "with no env override and no YAML value, effective mode is the default"
