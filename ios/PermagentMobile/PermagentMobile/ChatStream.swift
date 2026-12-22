@@ -12,6 +12,7 @@
 //   * transcript restoration — stored multi-segment messages rehydrate with
 //     the same paragraph breaks the live stream draws.
 
+import CryptoKit
 import Foundation
 
 // ── Decisions shared by phone Chat, Voice and Inbox ────────────────────────
@@ -454,6 +455,15 @@ struct MobileDecisionReceipt: Decodable {
     let refused: Bool?
     let reason: String?
 
+    /// An Approve the Mac refused: a 422 whose body says why. Nil for anything
+    /// else, which stays the error it was.
+    static func refusal(status: Int?, body: Data) -> MobileDecisionResult? {
+        guard status == 422, let receipt = try? JSONDecoder().decode(Self.self, from: body),
+              receipt.refused == true, let reason = receipt.reason else { return nil }
+        let shown = OwnerText.display(reason).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return shown.isEmpty ? nil : .failed(shown)
+    }
+
     func result(for id: String, choice: MobileDecisionChoice, status: Int?) -> MobileDecisionResult {
         if let effectError {
             let message = effectError.isEmpty ? "The hub reported a problem applying your answer." : effectError
@@ -478,16 +488,38 @@ struct MobileDecisionReceipt: Decodable {
 struct ChatBubble: Identifiable, Equatable {
     /// `prose` is the model's writing; `notice` is something the owner must
     /// see at once (an approval request, an error, "still working…").
-    enum Kind: Equatable { case prose, notice }
+    /// `undrawable` is a message with no words to draw, only its label.
+    enum Kind: Equatable { case prose, notice, undrawable }
+
+    /// Says what of a message is not drawn.
+    enum Label: String, Equatable {
+        case picture = "Picture"
+        case pictureNotShown = "Picture not shown here"
+        case cannotShow = "A message that can’t be shown here"
+    }
 
     var id = UUID()
     let role: String   // "user" | "assistant"
     var text: String
     var thinking: String = ""
     var kind: Kind = .prose
+    var label: Label?
+    /// A paired device sent something here that the model can still read and
+    /// the owner was not shown.
+    var unshown = false
     /// An unfinished reply: text shown after an outage, while the turn still
     /// runs on the hub. Drawn with a caption saying so.
     var released = false
+    /// What this turn's tools did not run, waiting for the owner. Cleaned for
+    /// display; an empty string is a change the Mac did not describe.
+    var blockedActions: [BlockedAction] = []
+
+    /// A message the owner wrote and can read: what a turn starts at.
+    var isOwnerMessage: Bool { role == "user" && kind != .undrawable }
+
+    static var undrawable: ChatBubble {
+        ChatBubble(role: "user", text: "", kind: .undrawable, label: .cannotShow, unshown: true)
+    }
 
     static func notice(_ text: String) -> ChatBubble {
         ChatBubble(role: "assistant", text: text, kind: .notice)
@@ -508,6 +540,291 @@ struct ReplyDelta: Equatable {
     var toolActivity: Bool = false
     /// The hub accepted the message (the POST answered 2xx). Carries no text.
     var accepted: Bool = false
+    /// Tools that did not run because the message carried no proof. No text.
+    var blockedActions: [BlockedAction] = []
+}
+
+/// One row of the approval card: a line, and the calls behind it.
+struct BlockedAction: Hashable, Sendable {
+    /// The Mac's string exactly as received: its hash goes back with each id.
+    let raw: String
+    /// Cleaned for display; empty is a change the Mac did not describe.
+    let text: String
+    /// Something invisible, reordering or piled up was taken out of the line.
+    var stripped = false
+    /// What can be approved by itself. Empty: only with the whole request.
+    var ids: [String] = []
+    /// How many calls a row without an id stands for.
+    var calls = 1
+
+    /// Marks drawn on one character. More would paint over the lines around it.
+    static let markLimit = 4
+
+    /// Cleans an untrusted line once, so what is drawn is what is sent back.
+    /// Nothing is shortened here.
+    init(_ raw: String?, id: String? = nil) {
+        self.raw = raw ?? ""
+        // A new line stays visible: a second command must not read as part
+        // of the first.
+        let cleaned = Self.clean(self.raw, newline: " ⏎ ")
+        text = cleaned.text.trimmingCharacters(in: .whitespaces)
+        stripped = cleaned.removed
+        // What was never shown cannot be approved by itself.
+        if let id, !id.isEmpty, !text.isEmpty { ids = [id] }
+    }
+
+    /// Takes out what is invisible, reorders or piles up. `keepEmoji` leaves
+    /// the two joiners ordinary emoji are spelled with.
+    static func clean(_ raw: String, newline: String, keepEmoji: Bool = false) -> (text: String, removed: Bool) {
+        func pictograph(_ s: Unicode.Scalar?) -> Bool {
+            guard let s else { return false }
+            return s.value > 0x7F && s.properties.isEmoji
+        }
+        let scalars = Array(raw.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        var removed = false
+        var marks = 0
+        for (i, scalar) in scalars.enumerated() {
+            let next = i + 1 < scalars.count ? scalars[i + 1] : nil
+            switch scalar {
+            case "\n" where i > 0 && scalars[i - 1] == "\r": continue
+            case "\n", "\r", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}":
+                out.append(contentsOf: newline.unicodeScalars)
+                marks = 0
+            case "\t":
+                out.append(" ")
+                marks = 0
+            case "\u{FE0F}" where keepEmoji && (pictograph(out.last) || next == "\u{20E3}"):
+                out.append(scalar)
+            case "\u{200D}" where keepEmoji && pictograph(next)
+                    && (pictograph(out.last) || out.last == "\u{FE0F}"):
+                out.append(scalar)
+            default:
+                switch scalar.properties.generalCategory {
+                // Format characters include the bidirectional overrides and
+                // zero-width marks.
+                case .control, .format, .privateUse, .unassigned: removed = true
+                case let category:
+                    if scalar.properties.isDefaultIgnorableCodePoint { removed = true; continue }
+                    let isMark = category == .nonspacingMark || category == .spacingMark
+                        || category == .enclosingMark
+                    marks = isMark ? marks + 1 : 0
+                    if marks > Self.markLimit { removed = true } else { out.append(scalar) }
+                }
+            }
+        }
+        return (String(out), removed)
+    }
+
+    // By bytes: `String ==` calls two spellings of one character equal, and
+    // then one call's hash would go out with the other's id.
+    static func == (a: BlockedAction, b: BlockedAction) -> Bool {
+        a.raw.utf8.elementsEqual(b.raw.utf8) && a.ids == b.ids && a.calls == b.calls
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(Array(raw.utf8))
+        hasher.combine(ids)
+        hasher.combine(calls)
+    }
+
+    /// Lowercase hex, over the string as received.
+    var sha256: String { SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined() }
+
+    var line: String { text.isEmpty ? BlockedActions.undescribed : text }
+
+    /// How the line is drawn: in the order it would run.
+    var display: String { BlockedActions.ordered(line) }
+
+    /// Shown, and read out, when one row stands for several calls.
+    var countLabel: String? {
+        let count = ids.isEmpty ? calls : ids.count
+        return count > 1 ? "\(count) times" : nil
+    }
+}
+
+/// One entry of `approved_actions`.
+struct ApprovedAction: Encodable, Hashable, Sendable {
+    let id: String
+    let sha256: String
+}
+
+/// The signed follow-up the card sends. Typed messages never have one.
+struct ReplyApproval: Equatable, Sendable {
+    let text: String
+    /// Nil is the owner's separate choice to allow the whole request.
+    let actions: [ApprovedAction]?
+    /// The chat the owner was looking at; only without `actions`.
+    var chatState: String? = nil
+
+    var actionIds: [String]? { actions?.map(\.id) }
+}
+
+/// What was on the card when the owner tapped, and how much of it was opened.
+struct CardConsent: Equatable, Sendable {
+    let shown: [BlockedAction]
+    var openedList: [BlockedAction]? = nil
+    var openedRows: [BlockedAction] = []
+}
+
+/// What the approval card is about to allow.
+enum BlockedActions {
+    static let undescribed = "A change it didn’t describe"
+    static let strippedNote = "(hidden characters removed)"
+    static let visibleLimit = 3
+    /// About six lines. A shorter row is always drawn in full.
+    static let foldLength = 240
+    static let sentLineLength = 200
+    private static let followUpLead = "Go ahead, I approved this with "
+
+    /// In order. Only the very same string is one row, holding every id behind
+    /// it; a call without an id never hides inside one that has one.
+    static func merged(_ actions: [BlockedAction]) -> [BlockedAction] {
+        var rows: [BlockedAction] = []
+        for action in actions {
+            if let i = rows.firstIndex(where: {
+                $0.raw.utf8.elementsEqual(action.raw.utf8) && $0.ids.isEmpty == action.ids.isEmpty
+            }) {
+                if rows[i].ids.isEmpty { rows[i].calls += action.calls }
+                for id in action.ids where !rows[i].ids.contains(id) { rows[i].ids.append(id) }
+            } else {
+                rows.append(action)
+            }
+        }
+        return rows
+    }
+
+    /// The stored and the heard copy of one turn: the same calls twice, so
+    /// nothing is added up.
+    static func union(_ stored: [BlockedAction], _ heard: [BlockedAction]) -> [BlockedAction] {
+        var rows = stored
+        for action in heard {
+            if let i = rows.firstIndex(where: {
+                $0.raw.utf8.elementsEqual(action.raw.utf8) && $0.ids.isEmpty == action.ids.isEmpty
+            }) {
+                rows[i].calls = max(rows[i].calls, action.calls)
+                for id in action.ids where !rows[i].ids.contains(id) { rows[i].ids.append(id) }
+            } else {
+                rows.append(action)
+            }
+        }
+        return rows
+    }
+
+    /// Where the latest turn starts: the last message the owner can read.
+    private static func turnStart(_ rows: [ChatBubble]) -> Int {
+        rows.lastIndex(where: \.isOwnerMessage) ?? 0
+    }
+
+    /// The latest turn only: everything from the last message anyone wrote.
+    static func latest(in rows: [ChatBubble]) -> [BlockedAction] {
+        merged(rows.dropFirst(turnStart(rows)).flatMap(\.blockedActions))
+    }
+
+    /// Anywhere in the chat: the model reads it all.
+    static func hasUnshown(_ rows: [ChatBubble]) -> Bool { rows.contains(where: \.unshown) }
+
+    /// A whole request covers everything in the chat, so the owner must have
+    /// been shown all of it, and the Mac must be able to check which chat.
+    static func offersWhole(chatState: String?, unshown: Bool) -> Bool {
+        chatState != nil && !unshown
+    }
+
+    /// A list the Mac has refused is stale as a whole: no card, rather than
+    /// one left offering only the broadest choice. A reloaded transcript still
+    /// names those ids.
+    static func unlessSpent(_ spent: Set<String>, _ actions: [BlockedAction]) -> [BlockedAction] {
+        actions.contains { $0.ids.contains(where: spent.contains) } ? [] : actions
+    }
+
+    static func ids(_ actions: [BlockedAction]) -> [String] {
+        var seen = Set<String>()
+        return actions.flatMap(\.ids).filter { seen.insert($0).inserted }
+    }
+
+    static func approvedActions(_ actions: [BlockedAction]) -> [ApprovedAction] {
+        var seen = Set<ApprovedAction>()
+        return actions.flatMap { row in row.ids.map { ApprovedAction(id: $0, sha256: row.sha256) } }
+            .filter { seen.insert($0).inserted }
+    }
+
+    /// Right-to-left names are isolated one run at a time, so two of them in a
+    /// command keep the order they run in.
+    static func ordered(_ line: String) -> String {
+        func rightToLeft(_ s: Unicode.Scalar) -> Bool {
+            switch s.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF: true
+            default: false
+            }
+        }
+        guard line.unicodeScalars.contains(where: rightToLeft) else { return line }
+        var out = String.UnicodeScalarView()
+        out.append("\u{200E}") // the line itself reads left to right
+        var inRun = false
+        for scalar in line.unicodeScalars {
+            if rightToLeft(scalar) != inRun {
+                inRun.toggle()
+                out.append(inRun ? "\u{2068}" : "\u{2069}")
+            }
+            out.append(scalar)
+        }
+        if inRun { out.append("\u{2069}") }
+        return String(out)
+    }
+
+    /// How many rows stay folded behind "and N more". Opening one list does
+    /// not open a different one.
+    static func hidden(_ actions: [BlockedAction], opened: [BlockedAction]?) -> Int {
+        opened == actions ? 0 : max(0, actions.count - visibleLimit)
+    }
+
+    static func folds(_ action: BlockedAction) -> Bool { action.text.count > foldLength }
+
+    /// Something the owner has not seen yet, so nothing can be allowed.
+    static func unseen(_ actions: [BlockedAction], openedList: [BlockedAction]?,
+                       openedRows: [BlockedAction]) -> Bool {
+        hidden(actions, opened: openedList) > 0
+            || actions.contains { folds($0) && !openedRows.contains($0) }
+    }
+
+    /// The follow-up for what was on screen. Nil, so nothing is sent, when some
+    /// of it was never opened, it is no longer what is waiting, or there is
+    /// nothing that may be approved. `shownState` is the chat on screen,
+    /// `latestState` the Mac's just now.
+    static func approval(whole: Bool, consent: CardConsent, current: [BlockedAction],
+                         running: Bool, method: String, shownState: String?, latestState: String?,
+                         unshown: Bool) -> ReplyApproval? {
+        let shown = consent.shown
+        guard !shown.isEmpty, shown == current, !running,
+              !unseen(shown, openedList: consent.openedList, openedRows: consent.openedRows)
+        else { return nil }
+        if whole {
+            guard offersWhole(chatState: latestState, unshown: unshown), shownState == latestState
+            else { return nil }
+            return ReplyApproval(text: "Go ahead with the whole request, I approved it with \(method).",
+                                 actions: nil, chatState: latestState)
+        }
+        let approved = approvedActions(shown)
+        guard !approved.isEmpty else { return nil }
+        // The ids approve; the lines only say what they were, so they may be cut.
+        let lines = shown.filter { !$0.ids.isEmpty }.map { row in
+            let line = row.line.count > sentLineLength
+                ? String(row.line.prefix(sentLineLength - 1)) + "…" : row.line
+            return row.countLabel.map { "\(line) (\($0))" } ?? line
+        }
+        return ReplyApproval(text: (["\(followUpLead)\(method):"] + lines).joined(separator: "\n"),
+                             actions: approved)
+    }
+}
+
+/// How the owner's own message is drawn: as plain text, so a link cannot hide
+/// its address, and saying when something invisible was taken out.
+enum OwnerText {
+    static func display(_ raw: String) -> (text: String, stripped: Bool) {
+        // A sentence, not a command: the system orders right-to-left words.
+        let cleaned = BlockedAction.clean(raw, newline: "\n", keepEmoji: true)
+        return (cleaned.text, cleaned.removed)
+    }
 }
 
 struct AwaitingApproval: Equatable { let toolName: String; let actionId: String? }
@@ -524,6 +841,7 @@ struct ReplyContent: Codable {
     let id: String?
     let toolName: String?
     let data: ReplyAction?
+    let toolResult: ReplyToolResult?
 
     init(
         type: String,
@@ -531,7 +849,8 @@ struct ReplyContent: Codable {
         thinking: String? = nil,
         id: String? = nil,
         toolName: String? = nil,
-        data: ReplyAction? = nil
+        data: ReplyAction? = nil,
+        toolResult: ReplyToolResult? = nil
     ) {
         self.type = type
         self.text = text
@@ -539,6 +858,61 @@ struct ReplyContent: Codable {
         self.id = id
         self.toolName = toolName
         self.data = data
+        self.toolResult = toolResult
+    }
+}
+
+/// The one thing the phone reads from a tool result:
+/// `toolResult.value.structuredContent.needs_owner_presence`. Lenient on
+/// purpose: an unexpected shape must never cost the frame its text.
+struct ReplyToolResult: Codable, Equatable {
+    let needsOwnerPresence: Bool
+    let action: String?
+    let actionId: String?
+
+    /// Nil unless the tool waits for the owner.
+    var blockedAction: BlockedAction? {
+        needsOwnerPresence ? BlockedAction(action, id: actionId) : nil
+    }
+
+    private struct Wire: Codable {
+        struct Value: Codable {
+            struct Structured: Codable {
+                let needs_owner_presence: Bool?
+                let action: String?
+                let action_id: String?
+
+                init(needs_owner_presence: Bool?, action: String?, action_id: String?) {
+                    self.needs_owner_presence = needs_owner_presence
+                    self.action = action
+                    self.action_id = action_id
+                }
+
+                private enum Keys: String, CodingKey { case needs_owner_presence, action, action_id }
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: Keys.self)
+                    needs_owner_presence = try? c.decodeIfPresent(Bool.self, forKey: .needs_owner_presence)
+                    // A bad field must not lose the fact that it waits.
+                    action = try? c.decodeIfPresent(String.self, forKey: .action)
+                    action_id = try? c.decodeIfPresent(String.self, forKey: .action_id)
+                }
+            }
+            let structuredContent: Structured?
+        }
+        let value: Value?
+    }
+
+    init(from decoder: Decoder) throws {
+        let structured = (try? Wire(from: decoder))?.value?.structuredContent
+        needsOwnerPresence = structured?.needs_owner_presence == true
+        action = structured?.action
+        actionId = structured?.action_id
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try Wire(value: .init(structuredContent: .init(
+            needs_owner_presence: needsOwnerPresence, action: action, action_id: actionId))).encode(to: encoder)
     }
 }
 
@@ -567,7 +941,34 @@ struct SessionReplyRequest: Encodable {
     /// Who wrote the text. The phone and Watch chat send what the owner typed or
     /// dictated, and say so: the hub treats a missing origin as composed text
     /// (never the owner's own instruction), so this must stay on the wire.
-    let origin: String = "typed"
+    let origin: String
+    /// Absent, never null or empty, unless the owner approved these calls.
+    let approved_actions: [ApprovedAction]?
+    /// The chat this signed message saw; absent with `approved_actions`, and
+    /// on anything unsigned.
+    let chat_state: String?
+
+    init(request_id: String, user_message: ReplyMessage, approval: ReplyApproval? = nil,
+         chatState: String? = nil) {
+        self.request_id = request_id
+        self.user_message = user_message
+        // The app wrote a card's words; only typed text is the owner's own.
+        origin = approval == nil ? "typed" : "composed"
+        approved_actions = approval?.actions
+        chat_state = approval.map { $0.actions == nil ? $0.chatState : nil } ?? chatState
+    }
+
+    /// The body as sent: these bytes are what gets signed.
+    static func body(requestId: String, text: String, created: Int,
+                     approval: ReplyApproval?, chatState: String? = nil) throws -> Data {
+        let message = ReplyMessage(
+            role: "user", created: created,
+            content: [ReplyContent(type: "text", text: approval?.text ?? text, thinking: nil)],
+            metadata: ReplyMeta(userVisible: true, agentVisible: true))
+        return try JSONEncoder().encode(
+            SessionReplyRequest(request_id: requestId, user_message: message, approval: approval,
+                                chatState: chatState))
+    }
 }
 
 /// Session-event frames span every turn of the session (and replay earlier
@@ -630,6 +1031,7 @@ struct ReplyStreamParser {
         switch event.type {
         case "Message":
             guard let m = event.message else { return .none }
+            let blocked = BlockedActions.merged(m.content.compactMap { $0.toolResult?.blockedAction })
             if m.role == "assistant" {
                 let t = m.content.compactMap(\.text).joined()
                 let th = m.content.compactMap(\.thinking).joined()
@@ -645,12 +1047,13 @@ struct ReplyStreamParser {
                     )
                 }
                 var out = Outcome.none
-                if !t.isEmpty || !th.isEmpty || approval != nil {
+                if !t.isEmpty || !th.isEmpty || approval != nil || !blocked.isEmpty {
                     out = .delta(ReplyDelta(
                         text: t,
                         thinking: th,
                         awaitingApproval: approval,
-                        segmentBreak: segmentBreakPending
+                        segmentBreak: segmentBreakPending,
+                        blockedActions: blocked
                     ))
                     segmentBreakPending = false
                 }
@@ -661,6 +1064,10 @@ struct ReplyStreamParser {
                m.content.contains(where: { $0.type == "toolResponse" }) {
                 segmentBreakPending = true
                 toolActivityCount += 1
+                if !blocked.isEmpty {
+                    return .delta(ReplyDelta(text: "", thinking: "", awaitingApproval: nil,
+                                             blockedActions: blocked))
+                }
             }
             return .none
         case "Finish":
@@ -733,18 +1140,27 @@ struct StoredContent: Decodable {
     let type: String
     let text: String?
     let thinking: String?
+    let toolResult: ReplyToolResult?
 
-    init(type: String, text: String? = nil, thinking: String? = nil) {
+    init(type: String, text: String? = nil, thinking: String? = nil, toolResult: ReplyToolResult? = nil) {
         self.type = type
         self.text = text
         self.thinking = thinking
+        self.toolResult = toolResult
     }
 }
 
 struct StoredMeta: Decodable {
     let userVisible: Bool?
+    let agentVisible: Bool?
+    /// Only the Mac sets it: a paired device sent this message.
+    let fromDevice: Bool?
 
-    init(userVisible: Bool? = nil) { self.userVisible = userVisible }
+    init(userVisible: Bool? = nil, agentVisible: Bool? = nil, fromDevice: Bool? = nil) {
+        self.userVisible = userVisible
+        self.agentVisible = agentVisible
+        self.fromDevice = fromDevice
+    }
 }
 
 struct StoredMessage: Decodable {
@@ -762,24 +1178,92 @@ struct StoredMessage: Decodable {
 }
 
 enum ChatTranscript {
+    /// One answer of `GET /api/sessions/{id}`: the rows, and whether a turn
+    /// runs (nil from a hub that does not say).
+    static func read(_ data: Data, chatState: String?) throws -> (rows: [ChatBubble], running: Bool?) {
+        struct Session: Decodable {
+            let conversation: [StoredMessage]?
+            let active_request_ids: [String]?
+        }
+        let session = try JSONDecoder().decode(Session.self, from: data)
+        return (bubbles(from: session.conversation ?? [], marked: chatState != nil),
+                session.active_request_ids.map { !$0.isEmpty })
+    }
+
     /// Stored conversation → chat bubbles. Tool traffic is dropped — a
     /// resumed thread reads the way it read when it was live. Distinct text
     /// blocks within one stored message are distinct segments (the model
     /// spoke, used a tool, spoke again) — joined with a paragraph break,
     /// never glued.
-    static func bubbles(from conversation: [StoredMessage]) -> [ChatBubble] {
-        conversation.compactMap { m in
-            guard m.role == "user" || m.role == "assistant" else { return nil }
-            if m.metadata?.userVisible == false { return nil }
+    ///
+    /// `marked`: the Mac sent a chat state, so it marks what a device sent and
+    /// a hidden message without the mark is its own note.
+    static func bubbles(from conversation: [StoredMessage], marked: Bool = false) -> [ChatBubble] {
+        var out: [ChatBubble] = []
+        // Gathered from the turn's tool results; lands on its last row.
+        var waiting: [BlockedAction] = []
+        // Where this turn holds a hidden message; marked if anything waits.
+        var hiddenAt: Int?
+        func closeTurn() {
+            if !waiting.isEmpty, !out.isEmpty {
+                if let hiddenAt { out.insert(.undrawable, at: hiddenAt) }
+                out[out.count - 1].blockedActions = BlockedActions.merged(waiting)
+            }
+            waiting = []
+            hiddenAt = nil
+        }
+        for m in conversation {
+            guard m.role == "user" || m.role == "assistant" else { continue }
+            waiting += m.content.compactMap { $0.toolResult?.blockedAction }
+            let plainUser = m.role == "user" && !m.content.contains { $0.type == "toolResponse" }
+            let fromDevice = m.metadata?.fromDevice == true
+            let readByModel = m.metadata?.agentVisible != false
+            if m.metadata?.userVisible == false {
+                if fromDevice {
+                    var row = ChatBubble.undrawable
+                    row.unshown = readByModel
+                    out.append(row)
+                } else if !marked, plainUser, hiddenAt == nil {
+                    // An older Mac: the model reads it even so.
+                    hiddenAt = out.count
+                }
+                continue
+            }
             let text = m.content.compactMap(\.text)
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
             let thinking = m.content.compactMap(\.thinking)
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
-            guard !text.isEmpty || !thinking.isEmpty else { return nil }
-            return ChatBubble(role: m.role, text: text, thinking: thinking)
+            let others = m.content.filter { $0.type != "text" }
+            var label: ChatBubble.Label?
+            var unshown = false
+            if fromDevice, !others.isEmpty {
+                label = others.allSatisfy { $0.type == "image" } ? .pictureNotShown : .cannotShow
+                unshown = readByModel
+            } else if others.contains(where: { $0.type == "image" }) {
+                label = .picture
+            }
+            guard !text.isEmpty || !thinking.isEmpty else {
+                // A message with nothing to draw (a picture, say) is still a new
+                // message: what waited before it no longer does.
+                if plainUser {
+                    waiting = []
+                    hiddenAt = nil
+                    let start = out.lastIndex(where: \.isOwnerMessage) ?? 0
+                    for i in out.indices.dropFirst(start) { out[i].blockedActions = [] }
+                }
+                if plainUser || label != nil {
+                    out.append(ChatBubble(role: m.role, text: "", kind: .undrawable,
+                                          label: label ?? .cannotShow, unshown: unshown))
+                }
+                continue
+            }
+            if m.role == "user" { closeTurn() }
+            out.append(ChatBubble(role: m.role, text: text, thinking: thinking, label: label, unshown: unshown))
         }
+        closeTurn()
+        return out
     }
 
     /// Rows that read the same as what is already on screen keep the identity
@@ -791,7 +1275,7 @@ enum ChatTranscript {
             let thinking: String
         }
         @inline(__always)
-        func eligible(_ b: ChatBubble) -> Bool { b.kind == .prose && !b.released }
+        func eligible(_ b: ChatBubble) -> Bool { b.kind != .notice && !b.released }
 
         var out = rows
         var used = [Bool](repeating: false, count: previous.count)
@@ -917,15 +1401,44 @@ enum ChatConnection {
     static let busyMessage =
         "Still working on your last message — wait for it to finish, or stop it from the desktop."
 
-    /// The user-facing reason a session-reply POST was refused, read from
-    /// the hub's `{"message": …}` error body; nil when it is not a 400 the
-    /// hub explained (the caller falls back to the status code).
+    static let approvalExpired = "That approval expired. Ask again."
+    static let chatMoved = "The chat moved on. Check it and try again."
+    static let needsPhone = "That needs Face ID. Open Permagent on your iPhone."
+    /// What the Watch says when only the phone can go on.
+    static let watchNeedsOK = "Needs your OK. Open Permagent on your iPhone."
+
+    /// A hub error can come after the message was stored; a refusal cannot.
+    static func mayHaveArrived(status: Int) -> Bool { (500...599).contains(status) }
+
+    static func watchDone(_ text: String, blocked: Bool) -> String {
+        if blocked { return text.isEmpty ? watchNeedsOK : text + "\n\n" + watchNeedsOK }
+        return text.isEmpty ? "Done — check your desktop." : text
+    }
+
+    static let unshownLive = "Not sent: a message here can’t be shown. End “Changes allowed”, or clear this chat."
+    static let unshownRefused = "Not sent: a message here can’t be shown. Clear this chat or start a new one."
+    static let chatOnMacOnly = "Continue this chat on your Mac."
+    static let pairedAgain = "This iPhone was paired again. Ask again."
+    static func needsProof(_ method: String) -> String { "Not sent: this needs \(method). Tap Send again to allow it." }
+
+    /// The user-facing reason a session-reply POST was refused: nothing ran.
+    /// A 409 is told apart by its `code`, never by the status alone. Nil when
+    /// the hub did not explain it (the caller falls back to the status code).
     static func replyRefusal(status: Int, body: Data) -> String? {
-        guard status == 400 else { return nil }
-        struct Body: Decodable { let message: String? }
-        guard let message = (try? JSONDecoder().decode(Body.self, from: body))?.message,
-              !message.isEmpty
-        else { return nil }
+        struct Body: Decodable {
+            var code: String?
+            var message: String?
+        }
+        let refusal = try? JSONDecoder().decode(Body.self, from: body)
+        switch status {
+        case 409 where refusal?.code == "approval_expired": return approvalExpired
+        case 409 where refusal?.code == "chat_moved": return chatMoved
+        case 403 where refusal?.code == "chat_on_mac_only": return chatOnMacOnly
+        case 428: return needsPhone
+        case 400, 409: break
+        default: return nil
+        }
+        guard let message = refusal?.message, !message.isEmpty else { return nil }
         if message.localizedCaseInsensitiveContains("already has an active request") {
             return busyMessage
         }
@@ -1069,8 +1582,15 @@ enum TurnEvent {
     case sessionResolved(String)
     /// A chat opened with its stored rows, and whether the hub is running a
     /// turn in it — applied together, in one step.
-    case opened(session: String, rows: [ChatBubble], hubRunning: Bool)
-    case sent(String)
+    case opened(session: String, rows: [ChatBubble], hubRunning: Bool, chatState: String? = nil)
+    /// `approval`: the card's own message, never handed back to the composer.
+    case sent(String, approval: Bool = false, privateMedia: Bool = false)
+    /// The phone now talks to another Mac: the unfinished turn is over.
+    case leftOldMac
+    /// Words whose send was still unfinished when the Mac changed.
+    case unsentOnOldMac(String)
+    /// The Mac refused these ids: nothing ran.
+    case approvalExpired([String])
     case delta(ReplyDelta)
     /// The owner answered a decision. `decisionId` is the tool request id the
     /// decision carries; only an exact match changes an approval notice.
@@ -1092,7 +1612,7 @@ enum TurnEvent {
     /// The session event stream's opening frame.
     case hubStatus(running: Bool)
     case watchFailed
-    case transcriptLoaded(token: Int, rows: [ChatBubble], hubRunning: Bool)
+    case transcriptLoaded(token: Int, rows: [ChatBubble], hubRunning: Bool, chatState: String? = nil)
     case transcriptFailed(token: Int)
     case refreshRequested
     case foreground
@@ -1151,6 +1671,20 @@ struct ChatTurnModel {
         /// chat had before it, to tell if it ever reached the hub.
         var ownerText = ""
         var ownerRowsBefore = 0
+        /// What this turn's tools did not run.
+        var blocked: [BlockedAction] = []
+        /// This turn's owner message is the card's approval.
+        var isApproval = false
+        var isPrivate = false
+        /// The Mac took this message.
+        var accepted = false
+        /// The chat's mark before the send: still true if it never left.
+        var stateBefore: String?
+
+        /// What goes back to the composer if the message never left.
+        var draftToRestore: [TurnEffect] {
+            ownerText.isEmpty || isApproval ? [] : [.restoreDraft(ownerText)]
+        }
     }
 
     private(set) var sessionId: String?
@@ -1158,6 +1692,9 @@ struct ChatTurnModel {
     /// Notices that outlive the turn (an error, a busy refusal) until the
     /// next send or session switch.
     private var trailing: [ChatBubble] = []
+    /// What never reached the previous Mac. It outlasts following the new
+    /// Mac's chat, until the next send or a chat is opened.
+    private var leftBehind: [ChatBubble] = []
     private var turn: Turn?
     private var busyNoticeId: UUID?
     private var foreground = true
@@ -1179,7 +1716,38 @@ struct ChatTurnModel {
     var storedEndsWithOwner: Bool { stored.last?.role == "user" }
     var isEnding: Bool { if let t = turn { return isEnding(t) } else { return false } }
     var isEmpty: Bool { stored.isEmpty && trailing.isEmpty }
+    /// No message at all; notices do not count.
+    var holdsNoMessage: Bool { stored.isEmpty && turn == nil }
     var phase: Phase? { turn?.phase }
+
+    /// What the latest turn left waiting for the owner; any new message
+    /// clears it. The card shows it while the reply runs, but cannot be used.
+    var blockedActions: [BlockedAction] {
+        let waiting = BlockedActions.unlessSpent(spentActionIds, turn?.blocked ?? BlockedActions.latest(in: stored))
+        if let cleared, cleared.actions == waiting, cleared.ownerRows == ownerRows { return [] }
+        return waiting
+    }
+
+    private var ownerRows: Int { stored.filter(\.isOwnerMessage).count }
+
+    /// The card a new pairing made useless: its calls belong to the old device.
+    private var cleared: (actions: [BlockedAction], ownerRows: Int)?
+
+    /// True when there was a card to clear.
+    mutating func pairedAgain() -> Bool {
+        let waiting = blockedActions
+        guard !waiting.isEmpty else { return false }
+        spentActionIds.formUnion(BlockedActions.ids(waiting))
+        cleared = (waiting, ownerRows)
+        return true
+    }
+
+    /// The Mac's mark of the stored chat these rows came from; nil from an
+    /// older Mac, and from a send until the chat is read again.
+    private(set) var chatState: String?
+
+    /// Ids the Mac has refused.
+    private(set) var spentActionIds: Set<String> = []
 
     func rows() -> [ChatBubble] {
         var out = stored
@@ -1187,7 +1755,7 @@ struct ChatTurnModel {
             out += t.approvals
             if let inc = t.incomplete { out.append(inc) }
         }
-        return out + trailing
+        return out + trailing + leftBehind
     }
 
     /// Seconds until a lost connection releases the tail; nil when no clock runs.
@@ -1213,8 +1781,10 @@ struct ChatTurnModel {
             if sessionId == nil { sessionId = id }
             return []
 
-        case .opened(let id, let rows, let hubRunning):
+        case .opened(let id, let rows, let hubRunning, let state):
             reset(to: id)
+            leftBehind = []
+            chatState = state
             var fx: [TurnEffect] = [.stopWatch]
             stored = rows
             if hubRunning {
@@ -1224,13 +1794,18 @@ struct ChatTurnModel {
             }
             return fx
 
-        case .sent(let text):
+        case .sent(let text, let approval, let privateMedia):
             fetchSeq += 1
             trailing = []
+            leftBehind = []
             busyNoticeId = nil
             var fresh = Turn(phase: .streaming)
             fresh.ownerText = text
-            fresh.ownerRowsBefore = stored.filter { $0.role == "user" }.count
+            fresh.isApproval = approval
+            fresh.isPrivate = privateMedia
+            fresh.ownerRowsBefore = ownerRows
+            fresh.stateBefore = chatState
+            chatState = nil
             stored.append(ChatBubble(role: "user", text: text))
             turn = fresh
             outageEpoch += 1
@@ -1240,6 +1815,24 @@ struct ChatTurnModel {
             trailing.append(.notice("Not sent: “\(text)”"))
             return []
 
+        case .unsentOnOldMac(let text):
+            noteUnsentOnOldMac(text, privateMedia: false)
+            return []
+
+        case .leftOldMac:
+            guard let t = turn else { return [] }
+            if !t.accepted, !t.ownerText.isEmpty, stored.last?.role == "user" { stored.removeLast() }
+            if let busy = busyNoticeId { trailing.removeAll { $0.id == busy }; busyNoticeId = nil }
+            turn = nil
+            chatState = nil
+            fetchSeq += 1
+            outageEpoch += 1
+            // Never into a composer: it would be sent to the other Mac's chat.
+            if !t.accepted, !t.isApproval, !t.ownerText.isEmpty {
+                noteUnsentOnOldMac(t.ownerText, privateMedia: t.isPrivate)
+            }
+            return [.stopWatch]
+
         case .delta(let d):
             guard var t = turn, t.phase == .streaming else { return [] }
             if d.toolActivity {
@@ -1247,6 +1840,8 @@ struct ChatTurnModel {
                 if !before.isEmpty { t.pendingNote = before }
             }
             t.acc.apply(d)
+            if d.accepted { t.accepted = true }
+            if !d.blockedActions.isEmpty { t.blocked = BlockedActions.merged(t.blocked + d.blockedActions) }
             if let approval = d.awaitingApproval {
                 let key = approval.actionId ?? ""
                 if key.isEmpty || !t.approvalIds.contains(key) {
@@ -1298,8 +1893,15 @@ struct ChatTurnModel {
             busyNoticeId = busy.id
             return []
 
+        case .approvalExpired(let ids):
+            spentActionIds.formUnion(ids)
+            return apply(.notSent(ChatConnection.approvalExpired))
+
         case .notSent(let message):
-            if turn?.phase == .streaming, stored.last?.role == "user" { stored.removeLast() }
+            if let t = turn, t.phase == .streaming {
+                chatState = t.stateBefore
+                if stored.last?.role == "user" { stored.removeLast() }
+            }
             turn = nil
             trailing = [.notice(message)]
             busyNoticeId = nil
@@ -1315,7 +1917,7 @@ struct ChatTurnModel {
                 turn = nil
                 trailing.append(.notice("⚠️ Lost the connection before the chat could be reached."))
                 outageEpoch += 1
-                return t.ownerText.isEmpty ? [] : [.restoreDraft(t.ownerText)]
+                return t.draftToRestore
             }
             markLost(&t, now)
             if t.phase == .streaming { t.phase = .watching }
@@ -1357,8 +1959,9 @@ struct ChatTurnModel {
             turn = t
             return [.retryWatch(after: Self.retryDelay)]
 
-        case .transcriptLoaded(let token, let rows, let hubRunning):
+        case .transcriptLoaded(let token, let rows, let hubRunning, let state):
             guard token == fetchSeq else { return [] }
+            if turn?.phase != .streaming { chatState = state }
             guard let t = turn else {
                 load(rows, hubRunning: hubRunning)
                 return hubRunning ? [.watch] : []
@@ -1375,24 +1978,29 @@ struct ChatTurnModel {
                 // (Whole rows only: "⚠️ " is two Characters.)
                 for notice in trailing where notice.text.hasPrefix("⚠️ ") {
                     let message = Self.squash(String(notice.text.dropFirst(2))).lowercased()
-                    let after = next.suffix(from: (next.lastIndex { $0.role == "user" } ?? -1) + 1)
+                    let after = next.suffix(from: (next.lastIndex(where: \.isOwnerMessage) ?? -1) + 1)
                     let stored = after.filter { $0.role == "assistant" }.map { Self.squash($0.text).lowercased() }
                     if !message.isEmpty, stored.contains(where: { $0 == message || $0 == "error:" + message }) {
                         trailing.removeAll { $0.id == notice.id }
                     }
                 }
                 var shown = next
-                let ownersNow = next.filter { $0.role == "user" }.count
+                let ownersNow = next.filter(\.isOwnerMessage).count
                 // The newest owner row being this message means the hub has it.
-                let landed = next.last { $0.role == "user" }
+                let landed = next.last(where: \.isOwnerMessage)
                     .map { Self.squash($0.text) == Self.squash(t.ownerText) } ?? false
                 if !t.ownerText.isEmpty, !landed, !hubRunning, ownersNow <= t.ownerRowsBefore {
                     // The message never reached the hub: take it back. A refusal
                     // or error already has its own notice.
                     trailing.append(.notice(failed ? "Not sent." : "Not sent: the connection dropped."))
-                    fx.append(.restoreDraft(t.ownerText))
+                    fx += t.draftToRestore
                 } else if !failed, shown.last?.role == "user" {
                     shown.append(.notice("Done — check your desktop."))
+                }
+                // Heard live but not in the stored copy: keep the card.
+                if !t.blocked.isEmpty, landed, !shown.isEmpty {
+                    shown[shown.count - 1].blockedActions =
+                        BlockedActions.union(shown[shown.count - 1].blockedActions, t.blocked)
                 }
                 stored = shown
                 turn = nil
@@ -1447,6 +2055,14 @@ struct ChatTurnModel {
 
     // Internals
 
+    private mutating func noteUnsentOnOldMac(_ text: String, privateMedia: Bool) {
+        // It may have arrived with its answer lost, so this does not say "not sent".
+        let notice = ChatBubble.notice("Your other Mac may not have received this: “\(text)”")
+        guard !(trailing + leftBehind).contains(where: { $0.text == notice.text }) else { return }
+        // A private chat's words stay with it: they go when the chat does.
+        if privateMedia { trailing.append(notice) } else { leftBehind.append(notice) }
+    }
+
     private func isEnding(_ t: Turn) -> Bool {
         if case .ending = t.phase { return true }
         return false
@@ -1457,7 +2073,9 @@ struct ChatTurnModel {
     }
 
     private mutating func reset(to id: String?) {
+        if id != sessionId { cleared = nil }
         sessionId = id
+        chatState = nil
         stored = []
         trailing = []
         turn = nil
@@ -1500,7 +2118,7 @@ struct ChatTurnModel {
             if !t.ownerText.isEmpty, stored.last?.role == "user" { stored.removeLast() }
             turn = nil
             outageEpoch += 1
-            return t.ownerText.isEmpty ? [] : [.restoreDraft(t.ownerText)]
+            return t.draftToRestore
         }
         t.phase = .ending(failed: failed)
         turn = t
@@ -1512,7 +2130,7 @@ struct ChatTurnModel {
     /// owner's message. Rows after it that were already on screen stay (the
     /// previous, finished answer when the new message is not stored yet).
     static func cut(_ rows: [ChatBubble], keeping previous: [ChatBubble]) -> [ChatBubble] {
-        let start = (rows.lastIndex { $0.role == "user" } ?? -1) + 1
+        let start = (rows.lastIndex(where: \.isOwnerMessage) ?? -1) + 1
         var out = Array(rows[..<start])
         var i = start
         while i < rows.count, i < previous.count,
@@ -1529,7 +2147,7 @@ struct ChatTurnModel {
     /// Whether the last turn's stored assistant rows already hold `text`
     /// (compared with whitespace removed, the rows joined with no separator).
     static func answerContains(_ rows: [ChatBubble], _ text: String, squashed: Bool = false) -> Bool {
-        let start = (rows.lastIndex { $0.role == "user" } ?? -1) + 1
+        let start = (rows.lastIndex(where: \.isOwnerMessage) ?? -1) + 1
         let needle = squashed ? text : squash(text)
         let after = rows[start...].filter { $0.role == "assistant" }.map { squash($0.text) }
         return after.contains { $0.contains(needle) } || after.joined().contains(needle)
@@ -1564,6 +2182,8 @@ struct StoredChat {
     let isPrivate: Bool
     /// The hub was running a turn in this chat when asked.
     let running: Bool
+    /// `X-Permagent-Chat-State` of the same read; nil from an older Mac.
+    var chatState: String? = nil
 }
 
 /// The hub calls the runner makes. The app passes the real `APIClient`; tests
@@ -1571,7 +2191,7 @@ struct StoredChat {
 struct ChatTurnServices: Sendable {
     /// `running` is the hub's own answer when the chat snapshot carries it
     /// (`active_request_ids`); nil on older hubs.
-    var readChat: @Sendable (String) async throws -> (rows: [ChatBubble], isPrivate: Bool, running: Bool?)
+    var readChat: @Sendable (String) async throws -> (rows: [ChatBubble], isPrivate: Bool, running: Bool?, chatState: String?)
     /// Whether the hub runs a turn in the chat (the caller caps this at 2 s).
     var isRunning: @Sendable (String) async -> Bool
     var events: @Sendable (String) -> AsyncThrowingStream<HubWatchEvent, Error>
@@ -1601,7 +2221,15 @@ final class ChatTurnRunner: ObservableObject {
     private(set) var watchStarts = 0
     private var hubReportsRunning = false
     private var checkingSend = false
+    /// The chat whose last typed message the Mac refused without Face ID.
+    private var refusedUnsigned: String?
     private var restoredDuringCheck = false
+    /// `WatchDraft.macChanges` when the running message was sent.
+    private var sentOn: Int?
+    /// The number of the last send, and the sends whose words were quoted: one
+    /// that ends late must not be quoted again under a newer message.
+    private(set) var lastSend = 0
+    private var quoted: Set<Int> = []
     private let services: ChatTurnServices
     private var watchTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -1614,6 +2242,13 @@ final class ChatTurnRunner: ObservableObject {
         // A new chat (possibly another hub): learn again whether this hub
         // reports the running state with its chats.
         if case .sessionSwitched = event { hubReportsRunning = false }
+        // Before anything else: nothing may give the old Mac's words back.
+        leaveOldMac()
+        switch event {
+        case .sent: sentOn = WatchDraft.macChanges; lastSend += 1
+        case .sessionSwitched, .opened: sentOn = nil
+        default: break
+        }
         let wasRunning = model.isRunning
         var effects: [TurnEffect] = []
         let run = { effects = self.model.apply(event, session: session) }
@@ -1623,6 +2258,26 @@ final class ChatTurnRunner: ObservableObject {
     }
 
     func refresh() { dispatch(.refreshRequested) }
+
+    /// Ends a turn whose message was sent to a Mac this phone has left.
+    func leaveOldMac() {
+        guard let sent = sentOn, sent != WatchDraft.macChanges else { return }
+        sentOn = nil
+        quoted.insert(lastSend)
+        dispatch(.leftOldMac, animated: true)
+    }
+
+    /// True when the Mac changed since `mac`, when Send was tapped: nothing more
+    /// of that send may reach the chat or a composer. `unsent` is quoted once.
+    func macLeft(since mac: Int, send: Int, unsent: String?, privateMedia: Bool) -> Bool {
+        guard mac != WatchDraft.macChanges else { return false }
+        leaveOldMac()
+        // A private chat's words go with it: unquoted by now, it is not open any more.
+        if quoted.insert(send).inserted, let unsent, !privateMedia {
+            dispatch(.unsentOnOldMac(unsent), animated: true)
+        }
+        return true
+    }
 
     func perform(_ effects: [TurnEffect]) {
         for effect in effects {
@@ -1743,7 +2398,7 @@ final class ChatTurnRunner: ObservableObject {
         if !running && probe && !hubReportsRunning {
             running = await Deadline.run(Self.probeTimeout) { await svc.isRunning(sid) } ?? false
         }
-        let outcome: Result<(rows: [ChatBubble], isPrivate: Bool, running: Bool?), Error>? = await Deadline.run(Self.fetchTimeout) {
+        let outcome: Result<(rows: [ChatBubble], isPrivate: Bool, running: Bool?, chatState: String?), Error>? = await Deadline.run(Self.fetchTimeout) {
             do { return .success(try await svc.readChat(sid)) } catch { return .failure(error) }
         }
         guard let outcome else { throw URLError(.timedOut) }
@@ -1752,7 +2407,8 @@ final class ChatTurnRunner: ObservableObject {
             hubReportsRunning = true
             running = snapshot
         }
-        return StoredChat(rows: loaded.rows, isPrivate: loaded.isPrivate, running: running)
+        return StoredChat(rows: loaded.rows, isPrivate: loaded.isPrivate, running: running,
+                          chatState: loaded.chatState)
     }
 
     private func fetchTranscript(_ sid: String, token: Int, running: Bool) async {
@@ -1761,7 +2417,8 @@ final class ChatTurnRunner: ObservableObject {
             let stored = try await readStored(sid, assumeRunning: running, probe: !model.isEnding)
             guard model.sessionId == sid else { return }
             onPrivacy(stored.isPrivate)
-            dispatch(.transcriptLoaded(token: token, rows: stored.rows, hubRunning: stored.running),
+            dispatch(.transcriptLoaded(token: token, rows: stored.rows, hubRunning: stored.running,
+                                       chatState: stored.chatState),
                      session: sid, animated: true)
         } catch {
             dispatch(.transcriptFailed(token: token), session: sid, animated: true)
@@ -1771,8 +2428,148 @@ final class ChatTurnRunner: ObservableObject {
     /// Apply a chat read by `readStored`: rows and hold in one synchronous step.
     func applyOpened(_ id: String, _ stored: StoredChat, animated: Bool = false) {
         onPrivacy(stored.isPrivate)
-        dispatch(.opened(session: id, rows: stored.rows, hubRunning: stored.running), animated: animated)
+        dispatch(.opened(session: id, rows: stored.rows, hubRunning: stored.running,
+                         chatState: stored.chatState), animated: animated)
         scheduleRecheck(id, ownerMessageLast: stored.rows.last?.role == "user")
+    }
+
+    // ── Signed sends ─────────────────────────────────────────────────────
+
+    enum CardOutcome<Ticket: Sendable>: Sendable {
+        /// Send this, signed through the check the tap produced.
+        case send(ReplyApproval, Ticket)
+        /// What was on screen is no longer what waits. It is shown now.
+        case moved
+        /// The owner is elsewhere, or a reply is running: nothing to say.
+        case abandoned
+    }
+
+    /// The owner tapped Allow. Face ID first, then the chat is read again, so
+    /// nothing can change while the prompt is up without it being noticed.
+    func approveFromCard<Ticket: Sendable>(
+        _ consent: CardConsent, whole: Bool, chat: String, method: String,
+        unlock: () async throws -> Ticket
+    ) async throws -> CardOutcome<Ticket> {
+        guard model.sessionId == chat, !model.isRunning else { return .abandoned }
+        let ticket = try await unlock()
+        guard model.sessionId == chat, model.blockedActions == consent.shown else { return .abandoned }
+        let latest = try await readStored(chat, assumeRunning: false, probe: true)
+        guard model.sessionId == chat, !model.isStreamingHere else { return .abandoned }
+        guard let approval = BlockedActions.approval(
+            whole: whole, consent: consent,
+            current: BlockedActions.unlessSpent(model.spentActionIds, BlockedActions.latest(in: latest.rows)),
+            running: latest.running || model.isRunning, method: method,
+            shownState: model.chatState, latestState: latest.chatState,
+            unshown: BlockedActions.hasUnshown(latest.rows))
+        else {
+            applyOpened(chat, latest, animated: true)
+            return .moved
+        }
+        return .send(approval, ticket)
+    }
+
+    enum TypedOutcome<Ticket: Sendable>: Sendable {
+        /// No check is live, or the Mac is too old to say what it holds.
+        case unsigned
+        /// It needs Face ID and this phone has no key: the Mac will say so.
+        case needsKey
+        /// A message here was not shown, so nothing is signed.
+        case unshown
+        case signed(Ticket, chatState: String)
+        /// Not sent; the chat is shown as it is now.
+        case moved
+        case abandoned
+    }
+
+    /// Typing prompts for Face ID in two cases only: `/clear`, and trying again
+    /// after the Mac refused this chat's message without it (a model that runs
+    /// its own tools). The refusal stands until a signed message gets through.
+    func needsProof(chat: String?, isClear: Bool) -> Bool {
+        (chat != nil && refusedUnsigned == chat) || isClear
+    }
+
+    /// The Mac took a message.
+    func noteAccepted(chat: String, signed: Bool) {
+        if signed, refusedUnsigned == chat { refusedUnsigned = nil }
+    }
+
+    /// True when a card was cleared, so the screen can say to ask again.
+    func pairedAgain() -> Bool { model.pairedAgain() }
+
+    /// This phone cannot sign, so asking again would only hold every message.
+    func forgetRefusal() { refusedUnsigned = nil }
+
+    enum Refusal: Equatable {
+        /// Nothing ran; read the chat again, then say it moved.
+        case moved
+        /// Nothing ran, and the screen already says so.
+        case said
+    }
+
+    /// The Mac turned a send down before anything ran. Nil for a refusal that
+    /// has no special handling.
+    func refused(_ message: String, chat: String, approval: Bool, cardIds: [String],
+                 method: String) -> Refusal? {
+        switch message {
+        case ChatConnection.approvalExpired:
+            dispatch(.approvalExpired(cardIds), session: chat)
+        case ChatConnection.chatMoved:
+            dispatch(.notSent("Not sent."), session: chat)
+            return .moved
+        case ChatConnection.needsPhone where !approval:
+            refusedUnsigned = chat
+            dispatch(.notSent(ChatConnection.needsProof(method)), session: chat)
+        case ChatConnection.busyMessage:
+            dispatch(.refused(ChatConnection.busyMessage), session: chat)
+        default:
+            return nil
+        }
+        return .said
+    }
+
+    /// Show the chat as it is after "it moved". A newer send or load wins.
+    func reload(_ chat: String) async {
+        let asked = model.fetchSeq
+        guard let latest = try? await readStored(chat, assumeRunning: false, probe: true),
+              model.sessionId == chat, model.fetchSeq == asked, !model.isStreamingHere else { return }
+        applyOpened(chat, latest, animated: true)
+    }
+
+    /// Before a typed message goes out signed: it carries the mark of the chat
+    /// the owner is looking at, read again now. `needsProof` may prompt.
+    func checkTypedSend<Ticket: Sendable>(
+        chat: String, text: String, needsProof: Bool,
+        live: () async -> Ticket?, unlock: () async throws -> Ticket?
+    ) async throws -> TypedOutcome<Ticket> {
+        var ticket = await live()
+        // `/clear` removes what cannot be shown, so it alone may go over it.
+        let wayOut = text.trimmingCharacters(in: .whitespacesAndNewlines) == "/clear"
+        // Said before Face ID is asked for: it could not be used.
+        if !wayOut, ticket != nil || needsProof, model.sessionId == chat, model.chatState != nil,
+           BlockedActions.hasUnshown(model.rows()) { return .unshown }
+        if ticket == nil, needsProof {
+            ticket = try await unlock()
+            if ticket == nil {
+                forgetRefusal()
+                return .needsKey
+            }
+        }
+        guard let ticket else { return .unsigned }
+        let latest = try await readStored(chat, assumeRunning: false, probe: true)
+        guard model.sessionId == chat, !model.isStreamingHere else { return .abandoned }
+        guard let state = latest.chatState else { return .unsigned }
+        if !wayOut, BlockedActions.hasUnshown(latest.rows) {
+            applyOpened(chat, latest, animated: true)
+            return .unshown
+        }
+        // A new chat has nothing on screen to compare.
+        let unchanged = state == model.chatState
+            || (model.chatState == nil && model.holdsNoMessage && latest.rows.isEmpty)
+        guard unchanged, !latest.running else {
+            applyOpened(chat, latest, animated: true)
+            return .moved
+        }
+        return .signed(ticket, chatState: state)
     }
 
     /// The hub runs a turn but the owner's message is not stored yet (the
@@ -1801,6 +2598,275 @@ final class ChatTurnRunner: ObservableObject {
             // Offline: target the chat anyway; a refresh fills it in later.
             if model.sessionId == nil, model.isEmpty { dispatch(.sessionSwitched(id)) }
             return nil
+        }
+    }
+}
+
+// ── Words from the Watch ─────────────────────────────────────────────────────
+
+extension Notification.Name {
+    static let watchWordsKept = Notification.Name("permagent.watchWordsKept")
+}
+
+/// What was said to the Watch and only the phone can send. Kept until it is
+/// sent or the owner deletes it from the composer.
+struct WatchDraft: Codable, Equatable {
+    struct Words: Codable, Equatable {
+        let id: String
+        var text: String
+        /// The only composer they go into. Nil: that chat is not known here.
+        var chat: String?
+        /// The chat they were in before the Mac said it was gone.
+        var was: String? = nil
+    }
+
+    /// Times this phone has moved to another Mac since launch.
+    @MainActor private(set) static var macChanges = 0
+
+    private static let key = "chat.watch-draft"
+
+    private(set) var held: [Words] = []
+    /// Requests the Mac wants Face ID for: never sent again.
+    private(set) var refused: [String] = []
+
+    /// Of those, the ones in a chat only the Mac may continue. Optional, so
+    /// what an earlier build stored still reads.
+    private var macOnly: [String]?
+
+    /// Words still to be taken out of the composers, with the chats they had.
+    private var left: [Words]?
+
+    mutating func keep(_ text: String, id: String, chat: String?, macOnly only: Bool = false) {
+        guard !refused.contains(id) else { return }
+        refused = Array((refused + [id]).suffix(100))
+        if only { macOnly = Array(((macOnly ?? []) + [id]).suffix(100)) }
+        held.append(Words(id: id, text: text, chat: chat))
+    }
+
+    /// What a repeat of a refused request is told: the same as the first time.
+    func answer(for id: String) -> String? {
+        guard refused.contains(id) else { return nil }
+        return macOnly?.contains(id) == true ? ChatConnection.chatOnMacOnly : ChatConnection.watchNeedsOK
+    }
+
+    /// The words that belong in this chat's composer.
+    func here(_ chat: String?) -> [Words] {
+        held.filter { chat != nil && $0.chat == chat }
+    }
+
+    /// The words to show beside another chat, to read or discard.
+    func elsewhere(than chat: String?) -> [Words] {
+        held.filter { $0.chat == nil || (chat != nil && $0.chat != chat) }
+    }
+
+    /// What a chat that is not theirs may show. Words that still have a chat
+    /// stay unread: that chat may be a private one.
+    enum Notice: Equatable, Identifiable {
+        case waiting(chat: String, ids: [String])
+        case words(id: String, text: String)
+
+        var id: String {
+            switch self {
+            case .waiting(let chat, _): "chat:" + chat
+            case .words(let id, _): id
+            }
+        }
+    }
+
+    func notices(on current: String?) -> [Notice] {
+        var out: [Notice] = []
+        for words in elsewhere(than: current) {
+            if let chat = words.chat {
+                if let at = out.firstIndex(where: { $0.id == "chat:" + chat }), case .waiting(_, let ids) = out[at] {
+                    out[at] = .waiting(chat: chat, ids: ids + [words.id])
+                } else {
+                    out.append(.waiting(chat: chat, ids: [words.id]))
+                }
+            } else {
+                out.append(.words(id: words.id, text: words.text))
+            }
+        }
+        return out
+    }
+
+    /// Only the Mac saying there is no such chat frees its words to be read.
+    /// A timeout or a Mac that is away says nothing about the chat.
+    mutating func openFailed(_ chat: String, status: Int?) {
+        guard status == 404 else { return }
+        for i in held.indices where held[i].chat == chat {
+            held[i].was = chat
+            held[i].chat = nil
+        }
+    }
+
+    /// A composer without these words, so discarding them leaves no copy.
+    static func removing(_ words: String, from composer: String) -> String {
+        let part = lines(words)
+        guard let at = start(of: part, in: lines(composer)) else { return composer }
+        var all = composer.split(separator: "\n", omittingEmptySubsequences: false)
+        all.removeSubrange(at..<(at + part.count))
+        return all.joined(separator: "\n")
+    }
+
+    mutating func discard(_ id: String) {
+        held.removeAll { $0.id == id }
+    }
+
+    /// After a change of Mac a copy left in a composer would be sent to the new
+    /// Mac's chat of that number. Each leaves only the composer of its own chat,
+    /// the longest first, so a shorter one cannot break a longer match.
+    mutating func clearComposers(showing current: String?, _ draft: inout String, _ others: inout [String: String]) {
+        for words in (left ?? []).sorted(by: { $0.text.count > $1.text.count }) {
+            guard let chat = words.chat else { continue }
+            if chat == current {
+                draft = Self.removing(words.text, from: draft)
+            } else if let other = others[chat] {
+                let rest = Self.removing(words.text, from: other)
+                others[chat] = rest.isEmpty ? nil : rest
+            }
+        }
+        left = nil
+    }
+
+    /// Another Mac numbers its chats the same way, so none of these are its.
+    mutating func orphan() {
+        for i in held.indices {
+            if let chat = held[i].chat ?? held[i].was {
+                left = (left ?? []) + [Words(id: held[i].id, text: held[i].text, chat: chat)]
+            }
+            held[i].chat = nil
+            held[i].was = nil
+        }
+    }
+
+    /// The phone moved to another Mac. The chat screen is told at once: the new
+    /// pairing is already in use, and the rest of pairing can take a while.
+    @MainActor static func leaveMac(_ defaults: UserDefaults = .standard) {
+        macChanges += 1
+        change(defaults) { $0.orphan() }
+        NotificationCenter.default.post(name: .watchWordsKept, object: nil)
+    }
+
+    // Words are matched as whole lines, so "yes" is not found in "yesterday".
+    private static func lines(_ text: String) -> [String] {
+        text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private static func start(of part: [String], in whole: [String]) -> Int? {
+        guard part.count <= whole.count else { return nil }
+        return (0...(whole.count - part.count)).first { Array(whole[$0..<($0 + part.count)]) == part }
+    }
+
+    static func holds(_ composer: String, _ words: String) -> Bool {
+        start(of: lines(words), in: lines(composer)) != nil
+    }
+
+    /// The owner changed the composer. Fixed words are kept as fixed; words
+    /// deleted or written over do not come back.
+    mutating func edited(from old: String, to new: String, chat: String?) {
+        let before = Self.lines(old), after = Self.lines(new)
+        let shorter = min(before.count, after.count)
+        var head = 0
+        while head < shorter, before[head] == after[head] { head += 1 }
+        var tail = 0
+        while tail < shorter - head, before[before.count - 1 - tail] == after[after.count - 1 - tail] { tail += 1 }
+        held = held.compactMap { words in
+            let part = Self.lines(words.text)
+            guard chat != nil, words.chat == chat, let at = Self.start(of: part, in: before) else { return words }
+            let end = at + part.count
+            if end <= head || at >= before.count - tail { return words }
+            let now: ArraySlice<String>
+            if before.count == after.count {
+                now = after[at..<end]
+            } else if head >= at, before.count - tail <= end, end - (before.count - after.count) >= at {
+                now = after[at..<(end - (before.count - after.count))]
+            } else {
+                // Joined to a neighbour: kept while the changed lines hold them.
+                let joined = after[head..<(after.count - tail)]
+                guard joined.joined(separator: "\n").contains(part.joined(separator: "\n")) else { return nil }
+                now = joined
+            }
+            let text = now.joined(separator: "\n")
+            return text.isEmpty ? nil : Words(id: words.id, text: text, chat: words.chat)
+        }
+    }
+
+    mutating func sent(_ message: String, chat: String?) {
+        held.removeAll { chat != nil && $0.chat == chat && Self.holds(message, $0.text) }
+    }
+
+    static func load(_ defaults: UserDefaults = .standard) -> WatchDraft {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(WatchDraft.self, from: $0) } ?? WatchDraft()
+    }
+
+    static func change(_ defaults: UserDefaults = .standard, _ apply: (inout WatchDraft) -> Void) {
+        var draft = load(defaults)
+        apply(&draft)
+        defaults.set(try? JSONEncoder().encode(draft), forKey: key)
+    }
+}
+
+/// Where the approval card rests in the chat. It goes by where things are now
+/// and what was last done, never by catching one step of a settling layout:
+/// SwiftUI reports sizes several times and may skip some.
+struct CardPlacement: Equatable {
+    enum Anchor: Equatable { case whole, firstLine }
+
+    /// Heights this close are the same one: two passes of a layout differ in
+    /// their last digits, and following that would never come to rest.
+    static let same = 0.5
+
+    private var actions: [BlockedAction] = []
+    private var anchor: Anchor?
+    private var card = 0.0
+    private var room = 0.0
+
+    /// What is above the card may have moved it with neither height changing (a
+    /// new row, a turn starting or ending), so it is placed by fit again.
+    mutating func contentMoved(actions: [BlockedAction], card: Double, room: Double) -> Anchor? {
+        anchor = nil
+        return next(actions: actions, card: card, room: room)
+    }
+
+    /// The move to make when only sizes may have changed, or nil to leave the chat where it is.
+    mutating func next(actions: [BlockedAction], card: Double, room: Double) -> Anchor? {
+        guard !actions.isEmpty else { self = CardPlacement(); return nil }
+        guard card > 0, room > 0 else { return nil }
+        let new = anchor == nil || actions != self.actions
+        let lessRoom = room < self.room - Self.same, taller = card > self.card + Self.same
+        let hides = lessRoom || taller
+        self.actions = actions
+        // A step too small to count is not remembered, so many of them add up.
+        if new || lessRoom || room > self.room { self.room = room }
+        if new || taller || card < self.card { self.card = card }
+        // Once it is too tall it stays so until it really fits.
+        let tooTall = card > (!new && anchor == .firstLine ? room : room + Self.same)
+        if tooTall {
+            // Once, at its first line; after that the owner is reading it.
+            guard new || anchor == .whole else { return nil }
+            anchor = .firstLine
+            return anchor
+        }
+        anchor = .whole
+        // More room hides nothing: a drag that puts the keyboard away is not fought.
+        return new || hides ? .whole : nil
+    }
+}
+
+/// Where words go when a message never left.
+enum ComposerDraft {
+    static func merged(_ text: String, into draft: String) -> String {
+        draft.isEmpty || draft == text ? text : text + "\n" + draft
+    }
+
+    /// Into the composer of the chat they were written in, never another's.
+    static func giveBack(_ text: String, to chat: String?, showing current: String?,
+                         draft: inout String, others: inout [String: String]) {
+        if let chat, chat != current {
+            others[chat] = merged(text, into: others[chat] ?? "")
+        } else {
+            draft = merged(text, into: draft)
         }
     }
 }

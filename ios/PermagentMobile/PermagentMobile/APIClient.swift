@@ -3,7 +3,15 @@
 
 import Foundation
 
-enum APIError: Error { case unauthorized, badStatus(Int), notPaired, dictationUnavailable, daemon(String) }
+enum APIError: Error {
+    case unauthorized, badStatus(Int), notPaired, dictationUnavailable, daemon(String)
+
+    /// A 5xx may follow a message the hub already stored.
+    var mayHaveArrived: Bool {
+        if case .badStatus(let code) = self { return ChatConnection.mayHaveArrived(status: code) }
+        return false
+    }
+}
 
 actor APIClient {
     static let shared = APIClient()
@@ -105,7 +113,7 @@ actor APIClient {
         let id: String
         if let session { id = session } else { id = try await MobileSession.fetchCurrentChatId() }
         guard !id.isEmpty, currentConfig() == config else { throw MobileWorkDraft.SubmissionError.unavailable }
-        let (_, isPrivate) = try await inspectChat(id, config: config)
+        let (_, isPrivate, _) = try await inspectChat(id, config: config)
         guard !isPrivate else { throw MobileWorkDraft.SubmissionError.privateChat }
         guard currentConfig() == config else { throw MobileWorkDraft.SubmissionError.unpaired }
         // The hub independently checks this is still the current ordinary
@@ -135,17 +143,84 @@ actor APIClient {
 
     func answerDecision(_ preview: OpenDecision, choice: MobileDecisionChoice) async throws -> MobileDecisionResult {
         guard let config = currentConfig() else { throw APIError.notPaired }
+        // Ask for Face ID before the freshness read, so nothing can change
+        // while the prompt is up.
+        let ticket = choice == .reject ? nil : try await unlockIfEnrolled()
         let fresh = try await openDecisions()
         guard currentConfig() == config,
               var req = try preview.request(for: choice, matching: fresh, baseURL: config.baseURL)
         else { return .failed("The decision changed or expired. Review the latest request.") }
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
         try Task.checkCancellation()
-        let (data, response) = try await URLSession.shared.data(for: req, delegate: PrivateEndpointRedirects.refuse)
+        // Signed only through the check this tap produced.
+        let (data, response) = try await perform(req, config: config, delegate: PrivateEndpointRedirects.refuse,
+                                                 mode: .whenRequired, ticket: ticket)
+        if let refused = MobileDecisionReceipt.refusal(status: (response as? HTTPURLResponse)?.statusCode,
+                                                       body: data) { return refused }
         try Self.check(response)
         guard currentConfig() == config else { throw APIError.notPaired }
         return try JSONDecoder().decode(MobileDecisionReceipt.self, from: data)
             .result(for: preview.id, choice: choice, status: (response as? HTTPURLResponse)?.statusCode)
+    }
+
+    // ── Face ID approvals ──────────────────────────────────────────────────
+
+    private func approvalIdentity(_ config: HubConfig) -> ApprovalIdentity? {
+        guard let key = config.approvalKey, let hubId = config.hubId, !hubId.isEmpty,
+              let deviceId = config.deviceId, !deviceId.isEmpty else { return nil }
+        return ApprovalIdentity(baseURL: config.baseURL, hubId: hubId, deviceId: deviceId, key: key)
+    }
+
+    private func approvalSender(_ config: HubConfig,
+                                delegate: (any URLSessionTaskDelegate)? = nil) -> ApprovalSender {
+        ApprovalSender(
+            holder: Approvals.holder,
+            identity: approvalIdentity(config),
+            pairing: config,
+            current: { await self.currentConfig() },
+            delegate: delegate,
+            transport: { try await URLSession.shared.data(for: $0, delegate: $1) })
+    }
+
+    /// The one signed path: decisions, `send` and chat replies. Nothing is
+    /// signed and nothing prompts unless the caller says the owner tapped it.
+    /// (`post`, `postData` and `response` bypass it; no route there needs Face ID.)
+    private func perform(_ request: URLRequest, config: HubConfig,
+                         delegate: (any URLSessionTaskDelegate)? = nil,
+                         mode: ApprovalSigningMode = .never,
+                         ticket: ApprovalTicket? = nil) async throws -> (Data, URLResponse) {
+        do {
+            return try await approvalSender(config, delegate: delegate).send(request, mode: mode, ticket: ticket)
+        } catch ApprovalError.needsPairing where !ApprovalCapability.current().available {
+            throw ApprovalError.noBiometrics
+        }
+    }
+
+    /// May prompt. Nil when this pairing has no key.
+    func unlockIfEnrolled(since tap: Int? = nil) async throws -> ApprovalTicket? {
+        guard let config = currentConfig(), let identity = approvalIdentity(config) else { return nil }
+        return try await Approvals.holder.unlock(key: identity.key, since: tap)
+    }
+
+    /// Never prompts: the check that is live now, if one is.
+    func liveApproval() async -> ApprovalTicket? {
+        guard let config = currentConfig(), let identity = approvalIdentity(config) else { return nil }
+        return await Approvals.holder.liveTicket(key: identity.key)
+    }
+
+    /// The owner tapped "Allow with Face ID". Throws why it could not be done.
+    func unlockForApproval() async throws -> ApprovalTicket {
+        guard let ticket = try await unlockIfEnrolled() else {
+            throw ApprovalCapability.current().available ? ApprovalError.needsPairing : ApprovalError.noBiometrics
+        }
+        return ticket
+    }
+
+    typealias ApprovalStatus = ApprovalKeyStatus
+
+    func approvalStatus() async -> ApprovalStatus {
+        await Approvals.holder.status(key: currentConfig().flatMap(approvalIdentity)?.key,
+                                      available: ApprovalCapability.current().available)
     }
 
     /// Fire-and-refresh command POST for endpoints that answer 204/No Content or
@@ -153,12 +228,12 @@ actor APIClient {
     /// request body and discards the response; the caller reloads to reflect the
     /// new state. Using `post(...)` here would throw — it tries to JSON-decode an
     /// empty 204 body.
-    func send(_ path: String, method: String = "POST") async throws {
+    func send(_ path: String, method: String = "POST", mode: ApprovalSigningMode = .never) async throws {
         guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await perform(req, config: config, mode: mode)
         guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
         if http.statusCode == 401 { throw APIError.unauthorized }
         guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
@@ -167,14 +242,15 @@ actor APIClient {
     /// `send` with a JSON body, for endpoints whose response body we don't
     /// need (set_provider answers a shape that varies by daemon version —
     /// only the status matters here).
-    func send<B: Encodable>(_ path: String, method: String = "POST", body: B) async throws {
+    func send<B: Encodable>(_ path: String, method: String = "POST", body: B,
+                            mode: ApprovalSigningMode = .never) async throws {
         guard let config = currentConfig() else { throw APIError.notPaired }
         var req = URLRequest(url: config.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(body)
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await perform(req, config: config, mode: mode)
         guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
         if http.statusCode == 401 { throw APIError.unauthorized }
         guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
@@ -263,7 +339,7 @@ actor APIClient {
         return id
     }
 
-    private func inspectChat(_ id: String, config: HubConfig) async throws -> (Data, Bool) {
+    private func inspectChat(_ id: String, config: HubConfig) async throws -> (Data, Bool, chatState: String?) {
         let (data, http) = try await response("/api/sessions/\(id)", method: "GET", body: Optional<Int>.none, config: config, inspectPrivacy: true)
         guard let current = currentConfig(), current.baseURL == config.baseURL,
               current.token == config.token else { throw APIError.notPaired }
@@ -271,21 +347,16 @@ actor APIClient {
         if PrivateMediaChat.confirmed(by: http) { UserDefaults.standard.set(true, forKey: key) }
         let isPrivate = UserDefaults.standard.bool(forKey: key)
         inspectedChatModes[key] = isPrivate
-        return (data, isPrivate)
+        return (data, isPrivate, http.value(forHTTPHeaderField: "X-Permagent-Chat-State"))
     }
 
     /// `running` comes from the hub's `active_request_ids` when the snapshot
     /// carries it (newer hubs); nil otherwise.
-    func readChat(_ id: String) async throws -> (bubbles: [ChatBubble], isPrivate: Bool, running: Bool?) {
-        struct Session: Decodable {
-            let conversation: [StoredMessage]?
-            let active_request_ids: [String]?
-        }
+    func readChat(_ id: String) async throws -> (bubbles: [ChatBubble], isPrivate: Bool, running: Bool?, chatState: String?) {
         guard let config = currentConfig() else { throw APIError.notPaired }
-        let (data, isPrivate) = try await inspectChat(id, config: config)
-        let session = try JSONDecoder().decode(Session.self, from: data)
-        return (ChatTranscript.bubbles(from: session.conversation ?? []), isPrivate,
-                session.active_request_ids.map { !$0.isEmpty })
+        let (data, isPrivate, chatState) = try await inspectChat(id, config: config)
+        let chat = try ChatTranscript.read(data, chatState: chatState)
+        return (chat.rows, isPrivate, chat.running, chatState)
     }
 
     private func privateReply(_ id: String, config: HubConfig, explicit: Bool) async throws -> Bool {
@@ -364,7 +435,7 @@ actor APIClient {
     /// render only frames tagged with this turn's request id. Dropping this
     /// stream cancels nothing on the hub; callers treat a loss as "stopped
     /// watching" and catch up from the transcript.
-    nonisolated func replyStream(_ text: String, sessionId: String, privateMedia: Bool = false, expected: MeetingPairing? = nil) -> AsyncThrowingStream<ReplyDelta, Error> {
+    nonisolated func replyStream(_ text: String, sessionId: String, privateMedia: Bool = false, expected: MeetingPairing? = nil, signing: ApprovalSigningMode = .never, ticket: ApprovalTicket? = nil, approval: ReplyApproval? = nil, chatState: String? = nil) -> AsyncThrowingStream<ReplyDelta, Error> {
         AsyncThrowingStream { continuation in
             let work = Task {
                 do {
@@ -396,16 +467,11 @@ actor APIClient {
                     req.httpMethod = "POST"
                     req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    let msg = ReplyMessage(
-                        role: "user",
-                        created: Int(Date().timeIntervalSince1970),
-                        content: [ReplyContent(type: "text", text: text, thinking: nil)],
-                        metadata: ReplyMeta(userVisible: true, agentVisible: true)
-                    )
-                    req.httpBody = try JSONEncoder().encode(
-                        SessionReplyRequest(request_id: requestId, user_message: msg)
-                    )
-                    let (body, resp) = try await URLSession.shared.data(for: req, delegate: isPrivate ? PrivateEndpointRedirects.refuse : nil)
+                    req.httpBody = try SessionReplyRequest.body(
+                        requestId: requestId, text: text,
+                        created: Int(Date().timeIntervalSince1970), approval: approval,
+                        chatState: chatState)
+                    let (body, resp) = try await self.perform(req, config: config, delegate: isPrivate ? PrivateEndpointRedirects.refuse : nil, mode: approval == nil ? signing : .always, ticket: ticket)
                     if let http = resp as? HTTPURLResponse,
                        let refusal = ChatConnection.replyRefusal(status: http.statusCode, body: body) {
                         throw APIError.daemon(refusal)
@@ -858,7 +924,8 @@ extension APIClient {
 
     func upsertConfig(_ key: String, value: Bool) async throws {
         struct Req: Encodable { let key: String; let value: Bool; let is_secret: Bool }
-        try await send("/config/upsert", body: Req(key: key, value: value, is_secret: false))
+        // Only the switches call this: a tap.
+        try await send("/config/upsert", body: Req(key: key, value: value, is_secret: false), mode: .whenRequired)
     }
 
     func integrations() async throws -> [IntegrationStatus] {

@@ -17,15 +17,19 @@ struct HubConfig: Codable, Equatable, Sendable {
     /// with the same Mac, different for every Mac. Nil until the hub returns it
     /// (an older hub never does).
     var hubId: String?
+    /// The approval key's opaque Secure Enclave form. Present only when the Mac
+    /// confirmed it stored the public half, so nil means "cannot approve".
+    var approvalKey: Data?
 
-    init(baseURL: URL, token: String, deviceId: String? = nil, hubId: String? = nil) {
+    init(baseURL: URL, token: String, deviceId: String? = nil, hubId: String? = nil, approvalKey: Data? = nil) {
         self.baseURL = baseURL
         self.token = token
         self.deviceId = deviceId
         self.hubId = hubId
+        self.approvalKey = approvalKey
     }
 
-    private enum CodingKeys: String, CodingKey { case baseURL, token, deviceId, hubId }
+    private enum CodingKeys: String, CodingKey { case baseURL, token, deviceId, hubId, approvalKey }
 
     /// Pairings saved by older builds hold only `baseURL` and `token`; they must
     /// still decode, and a malformed extra must never cost the owner the pairing.
@@ -35,6 +39,7 @@ struct HubConfig: Codable, Equatable, Sendable {
         token = try c.decode(String.self, forKey: .token)
         deviceId = (try? c.decodeIfPresent(String.self, forKey: .deviceId)) ?? nil
         hubId = (try? c.decodeIfPresent(String.self, forKey: .hubId)) ?? nil
+        approvalKey = (try? c.decodeIfPresent(Data.self, forKey: .approvalKey)) ?? nil
     }
 
     /// Who this pairing is, for "did the pairing change?": the hub's install id
@@ -90,6 +95,8 @@ enum HubPairingError: Error, Sendable {
     case unexpectedResponse(statusCode: Int?)
     /// The Keychain refused the new pairing. The claim code is already spent.
     case couldNotSave
+    /// The link names an approval secret that cannot be read. Nothing was sent.
+    case damagedLink
 }
 
 /// How a hub address is shown to the owner: the host only, no scheme, port,
@@ -131,6 +138,8 @@ struct PairingClaim: Equatable, Sendable {
     let deviceId: String?
     /// The hub's install id from the claim response; nil from an older hub.
     var hubId: String? = nil
+    /// The new approval key, only when the Mac said it stored it.
+    var approvalKey: Data? = nil
 }
 
 struct PairedHub: Equatable, Sendable {
@@ -139,13 +148,17 @@ struct PairedHub: Equatable, Sendable {
 }
 
 struct PairingFlow: Sendable {
-    /// `POST /pair/claim`.
-    var exchangeClaim: @Sendable (_ code: String, _ base: URL) async -> Result<PairingClaim, HubPairingError>
+    /// `POST /pair/claim`. `secret` is the link's `k`: it proves the approval
+    /// key and is never sent, logged or stored.
+    var exchangeClaim: @Sendable (_ code: String, _ base: URL, _ secret: Data?) async -> Result<PairingClaim, HubPairingError>
     /// A legacy `#token=` link carries no claim to exchange, so it is proven by
     /// asking the hub about itself with that token before it replaces anything.
     var verifyToken: @Sendable (_ config: HubConfig) async -> Result<Void, HubPairingError>
     /// Replace the stored pairing (Keychain + in-memory client); false if it could not be saved.
     var commit: @Sendable (_ config: HubConfig) async -> Bool
+    /// A Face ID check belongs to the pairing it was made for. The holder
+    /// itself, so no flow can be built without ending it.
+    var approvals: ApprovalHolder
     /// Rewrite the App Group `pairing.json` marker Capture reads, from the
     /// pairing that was just saved to the Keychain.
     var publishBinding: @Sendable (_ config: HubConfig) async -> Void
@@ -161,8 +174,34 @@ struct PairingFlow: Sendable {
     /// throw, so it can never break the new pairing.
     var revokeOldDevice: @Sendable (_ request: OldPairingRevocation.Request) async -> Void = { _ in }
 
+    /// The link as the pairing field shows it: without the enrolment secret.
+    static func shownLink(_ link: String) -> String {
+        guard let hash = link.firstIndex(of: "#") else { return link }
+        let kept = link[link.index(after: hash)...].split(separator: "&", omittingEmptySubsequences: false)
+            // Damaged or not, it is never left on screen.
+            .filter { !$0.hasPrefix("k=") }
+        return String(link[...hash]) + kept.joined(separator: "&")
+    }
+
+    /// What Connect pairs with: the whole link while the field still shows it.
+    static func linkToPair(field: String, whole: String?) -> String {
+        func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let whole, trimmed(shownLink(whole)) == trimmed(field) else { return field }
+        return whole
+    }
+
+    /// 32 bytes, base64url.
+    static func enrolmentSecret(_ text: String?) -> Data? {
+        guard let text, text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        let standard = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let padded = standard + String(repeating: "=", count: (4 - standard.count % 4) % 4)
+        guard let data = Data(base64Encoded: padded), data.count == 32 else { return nil }
+        return data
+    }
+
     func run(url: String) async -> Result<PairedHub, HubPairingError> {
-        guard let comps = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
+        guard let comps = URLComponents(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = comps.scheme,
               scheme == "http" || scheme == "https",
               let host = comps.host,
@@ -180,9 +219,14 @@ struct PairingFlow: Sendable {
         let previous = await previousPairing()
         var config: HubConfig
         if let code = fragmentValue("claim"), !code.isEmpty {
-            switch await exchangeClaim(code, base) {
+            let named = fragmentValue("k")
+            let secret = Self.enrolmentSecret(named)
+            // Said now, while the claim is unspent: never a silent pairing without a key.
+            if named != nil, secret == nil { return .failure(.damagedLink) }
+            switch await exchangeClaim(code, base, secret) {
             case .success(let claim):
-                config = HubConfig(baseURL: base, token: claim.token, deviceId: claim.deviceId, hubId: claim.hubId)
+                config = HubConfig(baseURL: base, token: claim.token, deviceId: claim.deviceId, hubId: claim.hubId,
+                                   approvalKey: claim.approvalKey)
             case .failure(let error): return .failure(error)
             }
         } else if let legacy = fragmentValue("token"), !legacy.isEmpty {
@@ -197,6 +241,7 @@ struct PairingFlow: Sendable {
         // Only now, with the new pairing proven, does the old one go.
         // If the save fails the flow stops BEFORE pairing.json is written, so the
         // marker never names a pairing the Keychain does not hold.
+        await approvals.invalidate()
         guard await commit(config) else { return .failure(.couldNotSave) }
         await publishBinding(config)
         // Same Mac, new pairing: the phone's OLD device entry is now dead weight on the

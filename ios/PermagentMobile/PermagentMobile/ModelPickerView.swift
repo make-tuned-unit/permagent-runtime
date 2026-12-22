@@ -82,6 +82,7 @@ struct ModelPickerView: View {
     @State private var errorText: String?
     @State private var loading = true
     @State private var switchCount = 0
+    @State private var approvalProblem: ApprovalError?
     @State private var expandedProvider: String?
     /// Per-provider shake counters, bumped when switching to one of its models fails.
     @State private var failedSwitches: [String: Int] = [:]
@@ -204,6 +205,7 @@ struct ModelPickerView: View {
         .background { AppBackdrop() }
         .safeAreaPadding(.top, 12)
         .navigationTitle(scope.title)
+        .approvalPrompt($approvalProblem)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task { await load() }
@@ -302,11 +304,13 @@ struct ModelPickerView: View {
             do {
                 struct RouteBody: Encodable { let role: String; let provider: String; let model: String }
                 let role = scope.routeKey
-                try await APIClient.shared.send("/config/model-route", method: "POST", body: RouteBody(role: role, provider: provider, model: model))
+                try await APIClient.shared.send("/config/model-route", method: "POST", body: RouteBody(role: role, provider: provider, model: model), mode: .whenRequired)
                 currentProvider = provider
                 currentModel = model
                 selection.update(scope: scope, provider: provider, model: model)
                 switchCount += 1
+            } catch let problem as ApprovalError {
+                if problem != .cancelled { approvalProblem = problem }
             } catch APIError.badStatus(let status) {
                 errorText = ModelSwitchFeedback.http(status)
             } catch APIError.unauthorized {
