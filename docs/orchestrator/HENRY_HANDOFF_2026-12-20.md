@@ -2,7 +2,9 @@
 
 This replaces the 20 December text. The file keeps its name because other notes point at it.
 
-**The candidate is committed locally and is not installed.** `/Applications/Permagent.app` (`2c730463a`) and `ai.permagent.daemon` are untouched and must stay running. Nothing was pushed, merged, packaged or installed. The next step needs the owner: a physical-device rehearsal, then approval to install.
+**Status when this was committed:** everything is committed locally, gated and reviewed. Nothing was pushed or merged. On the evening of 21 December the owner approved installing this build over `2c730463a` once it was packaged and Permagent was idle. That approval covers this build only. To see what is running now: `python3 -I $M/phase5-recovery.OnkASE/check-hub.py`.
+
+**A phone code goal will probably still not reach approval.** The scope fix below removes one blocker. Two older ones remain, B1 and B2 under "Next work", and no such goal has ever been run end to end. Settle both before the device rehearsal.
 
 ## Start here
 
@@ -30,6 +32,13 @@ Use the installed Canon CLI in this checkout, because the MCP server may point a
 **Takeover.** Each audit finding was confirmed in the code before it was changed. The fixes below were written by worker models, verified by diff, gated, and reviewed by Opus. Tree ids for every stage are in `$S/trees.txt`. This is the first commit.
 
 **Afternoon.** A second commit adds tests only: six tests in `native_landing_transaction_tests` (`decisions_effects.rs`) take an owner code goal through the real creation function, the real claim (`claim_tx`) and the real owner-review preflight. One test leaves the goal untouched and requires both steps to pass. Five make a single change each (an injected `original_task_contract`, an edited title, a changed `initial_git_head`, a paused project, a coordinator session on the binding) and require both steps to refuse with the owner project-code message. Before this, nothing ran either check on such a goal.
+
+**Evening.** A third commit locks the card keys that steer verification on owner code goals. `cards::update_card` and `merge_card_metadata` refuse to add, change, null or drop `completion_checks`, `completion_checks_source`, `verify_escalation`, `goal_type` and `independent_review` on a goal whose binding is an owner-approved project-code contract. The check runs inside the existing write transaction and uses the same lookup as the claim. Ordinary goals stay editable. Before this, a paired phone's token could switch off or replace the verification of a goal the owner had approved. The commit also closes three of the test gaps found in the second one.
+
+**Night.** Two more commits.
+
+- **Code goal scope.** Verification grades a goal against its `declared_paths`. Nothing in the app ever set that key, and without it the verdict stops at "uncertain" while Approve requires "pass". Creation now records the whole project (`["**"]`, `OWNER_CODE_DECLARED_PATHS` in `goal_attempts.rs`) in the contract and on the card. The claim and the landing require the two to match, and the freeze covers the key. Every place the owner approves such a goal states the scope: the iPhone sheet and Mac Decisions through `preview()`, and the Home card through a new `scope` field on the brief. `an_owner_approved_code_goal_reaches_the_pass_that_approve_requires` (`verification/mod.rs`) takes a goal from the real creation function through verification with a stubbed model and reviewer. Its control removes the scope, keeps the other three grades at pass, and ends at "uncertain". The test cannot see B1 or B2.
+- **Grow lifecycle test.** `growth_actions_wiring` failed in the freeze gate. Alone on the same binary it failed 4 of 7 runs, at two assertions, while other work had the load average between 30 and 90. One was a 100-poll limit that ran out while the review was still running. Which step was slow is not proven; load fits. The other was a response that mixed the finished review with the counts from before it (deferred item 16). The test now waits up to 60 seconds and reads once more. No product code changed.
 
 ### Fixed in the backend (12 files under `crates/`)
 
@@ -78,15 +87,43 @@ Use the installed Canon CLI in this checkout, because the MCP server may point a
 ## Decisions for the owner
 
 1. **Headless auto-land and owner code goals.** The owner-code branch of `verify_native_landing_integrity` (`decisions_effects.rs`, lines 2723 to 2762) checks the contract but does not require an owner review, unlike the security branch after it. The daemon never installs the auto-land policy, so this cannot happen in the app. It can happen in a headless CLI session started with `PERMAGENT_HEADLESS_AUTOLAND=1` against the live database. There the general auto-land rule applies (`auto_land_review_requirement_for_goal`, `orchestrator.rs` near line 24683): an independent review is required only when the change is non-trivial or its review complexity is moderate or higher, so a trivial change can land with no review and no owner action. The stricter rule, which always requires a review, keys on the `original_task_contract` metadata key, and owner code goals never carry it. Decide whether that opt-in setting should cover owner code goals at all. If not, the fix is to require `is_owner_review` in the owner-code branch, after confirming that every daemon call passes an owner review for these goals (otherwise it strands them).
-2. **Install.** Needs the device rehearsal below first.
-3. **Verification checks on ordinary goals can be set by any paired device.** `PATCH /api/projects/{p}/cards/{c}` accepts the master token or any per-device token and never checks which one called (`routes/cards.rs`, lines 371 to 422). On a goal it replaces the metadata wholesale, so a caller can set `completion_checks` to any shell command with `completion_checks_source` set to `user`, and verification then runs it without the command gate. The design documents these checks as user-overridable (`docs/architecture/GOAL_COMPLETION_AND_VERIFICATION.md`, near lines 161 and 175), and the interface never sends these keys. This predates the candidate and is unchanged by it. Decide whether a per-device token should be able to do this. Deferred item 1 below closes it for owner code goals only.
+2. **Install.** Approved on 21 December for that night's build, ahead of the device rehearsal. Later builds need their own yes.
+3. **How far to lock down a paired phone (open).** Ruled on 21 December: paired-device tokens must lose the ability to change verification settings, and "the iOS app needs to remain powerful but secure". Two questions from that evening are unanswered:
+   - Build a Face ID gate for powerful phone actions plus a default-deny allowlist for device tokens, starting with the allowlist?
+   - Is the paired-browser Command Center (`/ui/#claim=…`) in use? It holds the same full device token as the phone and calls far more routes, so an allowlist sized for the phone would break it.
+
+   See "What a paired phone can do today" below. Nothing has been built for this yet.
+
+4. **What may an owner code goal change? Ruled 21 December: any file in its project,** shown in the approval preview and locked on approval. The night commits implement it. The consequence: the path check can no longer flag a change outside the task, so that rests on the two independent reviews. Also tell the owner:
+   - "Any file" includes the tests, build scripts and CI that check the goal.
+   - Each approved goal can pay for two independent reviews, the hook's and then the native one.
+   - The first review can park finished work. There is no "review again" or "accept this work", so a lasting cause (such as only one model family being configured) pays for a worker and parks again on every retry.
+
+## Next work: B1 and B2, before the device rehearsal
+
+Both predate this candidate. The review is `$S/review/opus-review-code-goal-scope.md`.
+
+- **B1. A worker that commits its own work ends at "uncertain".** Confirmed by reading. The verifier needs `work_base_commit`, which a Git hook records at the worker's first commit. `resolve_internal_isolation` (`goal_engine.rs`) installs the hook files and drops their path, and the worker's shell builds its Git settings with `worker_git_env(None)` (`goal_worktree_git_env`, `developer/shell.rs`), so `core.hooksPath` is never set and the hook never fires. The brief tells the worker to commit. Only a goal whose first commit is the daemon's own checkpoint gets past this. Likely fix: `goal_worktree_git_env` passes the worktree's `permagent-base-hooks` directory when it exists. Write the failing test first, with a commit made through the worker's shell environment. It changes the Git environment of every internal worker, so it needs its own review.
+- **B2. The local grader will probably fail the "evidence" question.** Inferred. Nothing writes `claimed_evidence`, so the prompt always says "(none provided)", and all three recorded real runs failed that question, on `qwen2.5-coder:7b` (the default is `qwen2.5:7b`). Settle it with one real goal on a sample project.
+
+
+## What a paired phone can do today
+
+Found on 21 December by reading the code, not by trying it. All of it predates the candidate and applies to the installed app.
+
+- **Typed chat runs commands.** A chat turn from the phone runs the agent with the enabled extensions. The default one, `developer`, has shell and file editing. Tool approval is `GooseMode::Auto` by default and the live profile does not set it, so nothing asks for confirmation. The voice side-effect gate does not apply to typed chat. Someone holding the unlocked phone needs no token for this.
+- **A device token opens almost every route.** That includes `POST /config/extensions` (stores an extension definition, which can name a program to run), `POST /config/upsert` (any setting), the project `build_command`, the verification allowlist (`PUT .../verification-approval`), verification commands on ordinary goals, and the stored verdict in `dispatch_evidence`.
+- **The reply route cannot tell who is calling.** `require_daemon_token_header_or_query` (`middleware/auth.rs`) authenticates the token but does not insert `AuthPrincipal`, so any per-device rule on chat needs that fixed first.
+- **Today's protection** is revoking the phone from the Mac (`/api/devices/{id}/revoke`).
+
+`$S/review/device-allowlist-scout.md` lists every request the phone and Watch make, the fields that need their own rule, and where the check would go. `$S/review/device-token-verification-scout.md` lists the verification write paths.
 
 ## Deferred, most important first
 
 Backend (details in `$S/review/opus-review-rust-round1.md`):
 
-1. **Freeze `completion_checks`, `completion_checks_source` and `verify_escalation` on owner code cards.** They are not in `PROTECTED_GOAL_METADATA_KEYS` and not in the projection check, so the card `PATCH` route described in decision 3 can set them on an owner code goal too. The agent's `card_update` tool cannot set metadata. This is the next piece of work. `$S/review/verification-metadata-scout.md` maps every writer and reader and recommends refusing changes to the three keys inside the card-update transaction in `cards.rs` when the card has an owner-code binding. Every legitimate writer (the dispatch claim, `finalize_dispatch_claim`, the escalation state) uses raw SQL and does not pass through that check, so by the scout's reading no goal strands. That reading has not been run.
-2. **Other unfrozen metadata** (`tags`, `depends_on`, `goal_type`, `write_scope`, `dispatch_*`, worker tier). The reviewer walked each key and found stalls and cost effects only, because landing still needs the native owner review against the frozen contract.
+1. **Device tokens and verification settings.** Ruled, not built; waits for decision 3. The third commit closes the card keys on owner code goals only. Still open to a device token: the project `build_command`, `build_timeout_secs` and `independent_review`, the verification allowlist, the same card keys on ordinary goals, card `declared_paths` on ordinary goals, and `dispatch_evidence` with the stored verdict, which is the only verification evidence the owner-review landing check reads. The native review job and the owner's approval still apply to a forged verdict. Details: H2 and P1 in `$S/review/opus-review-freeze-verification-keys.md`, and the table of lower-severity keys in `-round2.md` beside it.
+2. **Other unfrozen metadata** (`tags`, `depends_on`, `write_scope`, `dispatch_*`, worker tier). The reviewer walked each key and found stalls and cost effects only, because landing still needs the native owner review against the frozen contract.
 3. **`band_for` fails open on a non-finite ceiling.** Unreachable today, since every production producer goes through `load_budget_config`. A future producer that bypasses the loader would read as under budget.
 4. **The phone approval flow holds `AUDIT_GATE` across up to two 10-second Git calls** (`briefs.rs`: `prepare`, `request_audit`, `resolve_code_anchor`). Resolve the anchor before taking the gate.
 5. **`insert_owner_project_code_goal` is `pub` and trusts its caller's actor and channel.** Its SQL does not bind the decision to this contract, so a decision id could be reused. The only caller requires the Master principal or a matched Tier-2 approval.
@@ -96,11 +133,16 @@ Backend (details in `$S/review/opus-review-rust-round1.md`):
 9. **Audit P2 items left open:** a lookup error swallowed by `unwrap_or_default` and an unchunked `IN` list in `routes/decisions.rs`; `idx_sessions_spend` is created on the second boot after an upgrade, not the first.
 10. **Tests that would not fail if the fix were reverted:** the internal-engine restriction, the `card_type` join, the `forget_approval` timeout branch, the worker cache clear, and the loader wiring for non-finite ceilings (the `parse_ceiling` test passes even if the loader stops calling it). The landing head check is now covered by the second commit.
 11. **Gaps in the new owner-code tests** (`$S/review/opus-review-owner-code-test.md`):
-    - The description check at landing (`decisions_effects.rs` near line 2755) has no test that fails if it is removed. One more case in the same style closes it.
-    - The fixture's `git` calls inherit `GIT_DIR` and `GIT_WORK_TREE` and do not disable hooks. Started from a Git hook, the fixture could commit into the outer repository. Neighbouring fixtures do the same.
-    - No test claims first, then tampers, then runs the preflight, which is the realistic order. The reviewer read the code and found the order makes no difference to which check fires.
+    - Closed by the third commit: the edited description, the edit made after a successful claim, and this fixture's inherited Git environment and hooks. Neighbouring fixtures still inherit both.
+    - The freeze has no test through the HTTP route, none with a real dispatch or escalation write in place, and none for the `authority` or `task_id` clauses of the binding lookup.
+    - `independent_review` is spelled separately in `goose` (the freeze) and `goose-server` (`REVIEW_GATE_KEY`, the reader). Renaming the reader's constant would silently miss the freeze.
     - Not covered at all: the dispatcher's pre-claim check, the worker and verifier, the checks in `native_owner_review::request` before the preflight, `land_native_review_binding` with `revalidate_review_binding`, and headless auto-land.
 12. **One flaky test, not caused by the candidate.** `run_end_salvage_sweep_skips_a_goal_whose_completion_is_in_flight` (`orchestrator.rs` near line 95185) failed once in a full run while the load average was above 70 from unrelated work: the sweep attempted the goal and did not land it. It passed 5 of 5 times alone on the same binary and passed in the full re-run. `$S/review/flaky-salvage-sweep-scout.md` traces the path. The cause is not established. Two exposures are confirmed by reading: its verify step runs a real `cargo test` of a fixture crate against the real `~/.cargo` under a 90-second limit, and it reads the process-wide headless policy slot without the `headless_dispatch_policy` serial key that the tests which install a policy take. Its four sibling tests share both. The commit's changes to `orchestrator.rs` are all outside this path.
+
+13. **A second flaky test, not caused by the candidate.** `reply_outcome_preserves_failure_at_cap_and_allows_real_recovery` failed once in `$S/gate-rust-5/` ("Tool read is not available on a voice turn") and passed 5 of 5 alone. Likely cause, read but not proven: test databases mint identical session ids, and the voice-origin registry (`voice_origin.rs`) is process-wide and keyed by that id.
+14. **Protected-key checks treat an explicit null as missing.** `auto_land_headless_goal` gates on the mere presence of `unverified_reviewer_approval`, so a null passes the protected-key check there. Only a headless session with the auto-land policy is exposed. Item 6 of the same review suggests comparing presence, as the new freeze does.
+15. **`goal_a2a::append_meta_array` can lose updates.** It rewrites the whole metadata row from an unlocked read. Move it to the compare-and-swap that `persist_card_meta` uses.
+16. **The Grow board can mix two moments.** `get_actions` (`routes/growth_actions.rs`) loads the project's stored counts first and asks whether a review is running afterwards. If a review finishes in between, one response shows the new review with the old counts. The next read is correct. Fix: check whether a review is running before loading the project.
 
 iPhone and Watch (details in `$S/review/opus-review-swift-ui-round1.md` and `-round2.md`):
 
@@ -115,6 +157,27 @@ Mac interface (audit items 10 and 11 in `$S/review/audit-frontend-swift.md`): a 
 Longer-running gaps from the 20 December handoff still stand: the local passive-report recheck has no independent verifier, `live_commit` is intentionally absent, and a pilot (phone-to-Mac latency, offline recovery, worker start, cost, regression rate) waits for the rollout.
 
 ## Test record
+
+**Night commits.** Gated tree `560ad6f9a5ee3f7b05f3bc684741227ab9c28aca`: the freeze, the Grow test and the scope change together. The last committed tree differs from it only by this file. Logs are in `$S/gate-rust-9/` and `$S/gate-ui-3/`. No iOS file changed, so the Swift results carry over from the first commit.
+
+- `cargo fmt --all -- --check`, `git diff --check` and workspace `cargo clippy --locked --all-targets -- -D warnings`: passed.
+- `cargo test --locked -p permagent --lib`: 9,469 passed, 0 failed, 21 ignored, in two processes that together ran all 9,490 listed tests.
+- `permagent-daemon --lib`: 1,750 passed, 0 failed, 8 ignored.
+- Daemon integration suites: 35 of 35 passed.
+- `growth_actions_wiring`, five more runs alone on the same binary: 5 of 5 passed, with the load average between 11 and 15. That is quieter than when it failed, so it does not show the test holds at a load of 90.
+- Mac interface: `tsc --noEmit` passed. Full `vitest run`: 7,822 passed, 0 failed, 4 skipped. `npm run build:desktop` passed.
+- `canon contract check`: all 38 behavioral contracts passed. `canon review --plan --json`: 0 removed routes, 0 skipped, 0 unread, 0 respelled.
+- Not tested: a real owner code goal from request to landing, and physical devices.
+
+**Third commit.** Gated tree `40cd17991bcf6858a2f70362525b7cd4291fca0e`, which is the second commit plus the three Rust files. The committed tree differs from it only by this file. No interface or iOS file changed, so those results carry over from the first commit. Logs are in `$S/gate-rust-7b/`, run with `gate-fast.py` in its low-memory layout.
+
+- `cargo fmt --all -- --check`, `git diff --check` and workspace `cargo clippy --locked --all-targets -- -D warnings`: passed.
+- `cargo test --locked -p permagent --lib`: 9,468 passed, 0 failed, 21 ignored, in two processes that together ran all 9,489 listed tests. Both flaky tests (deferred items 12 and 13) passed.
+- `permagent-daemon --lib`: 1,749 passed, 0 failed, 8 ignored.
+- Daemon integration suites: 34 of 35 passed. `growth_actions_wiring` failed, was reproduced alone, and is fixed by the next commit.
+- `canon contract check`: all 38 behavioral contracts passed. `canon review --plan --json`: 0 removed routes, 0 skipped, 0 unread, 0 respelled.
+- Failing-first evidence: `$S/w2b-freeze-red.log` (three keys), `$S/w2b-null-red.log` (explicit null) and `$S/w2b-goaltype-red.log` (`goal_type`). There was no separate failing run for `independent_review`. It goes through the same test loop, and the reviewer agreed the earlier runs carry over.
+- `$S/gate-rust-5/` is the full gate on the earlier three-key version, with one flaky failure (deferred item 13).
 
 **Second commit (tests only).** Gated tree `9ca3dcee941a9a61dde97b19679bf629e5eb7a63`, which is the first commit plus the six tests. The committed tree differs from it only by this file. No production line changed, so the daemon, integration, interface and Swift results below carry over from the first commit and were not re-run. Logs are in `$S/gate-rust-4/` and `$S/gate-rust-4b/`.
 
@@ -148,6 +211,8 @@ Longer-running gaps from the 20 December handoff still stand: the local passive-
   - Rust: APPROVE for a local dogfood build, with no blocker or high-severity defect. Its two medium items are decision 1 and deferred item 1 above.
   - Changed after the Rust review: two lint-only lines in `briefs.rs` (`$S/review/rust-post-review-lint.diff`), which preserve behaviour.
 - **Second commit (tests only):** one Opus review, read-only (`$S/review/opus-review-owner-code-test.md`). APPROVE, with no blocker or high-severity finding. It traced each of the five negative cases to the production line that refuses it, at the claim and at the preflight, and found each would fail if that line were removed. Its findings are deferred item 11. They were not applied to this commit, because the tree had already been gated.
+- **Third commit:** three rounds by Opus, all read-only (`$S/review/opus-review-freeze-verification-keys.md`, `-round2.md`, `-round3.md`). Round 1 found that `goal_type` defeated the freeze, round 2 found the same of `independent_review`, and round 3 returned APPROVE on the final diff. Round 2 also found decision 4.
+- **Night commits:** round 1 by Opus returned CHANGES_REQUIRED: the Home card did not show the scope, the new test had a check that could never count as proof, and this file claimed too much. It also found B1 and B2. Round 2 returned APPROVE on the final diff, with no new defect (`$S/review/opus-review-code-goal-scope.md` and `-round2.md`).
 - The reviews ran no builds or tests and did not cover files unchanged since the gated state.
 
 ## Before install: device rehearsal
@@ -168,6 +233,7 @@ Then build, sign and install locally after backing up and verifying rollback. Bo
 ## Tooling in `$S`
 
 - `gate-rust.sh <outdir> [steps]`: format, workspace clippy, both lib suites, 35 daemon integration suites and the Canon contract check under one hold of the build lock. Run it as `PMG_LOCKED=1 PMG_TARGET="$M/shared-debug-target" /usr/bin/lockf -k "$M/local-build.lock" bash "$S/gate-rust.sh" <outdir>`. Clippy stops at the first crate that fails, so get it clean first. The whole gate takes about 45 minutes on a quiet machine. The step `suite:<name>` runs one integration suite.
+- `gate-fast.py <outdir> [steps]`: the same Rust tests as `gate-rust.sh`, split so independent parts run side by side: the core suite as 4 processes beside clippy, then the daemon suite, then the integration suites built 8 at a time and run 4 at a time. It uses no more test threads than a plain run and checks that the shards add up to the binary's own test list. Run format, `git diff --check` and Canon separately. Same lock and environment as above.
 - `gate-ui.sh <outdir>` and `gate-swift.sh <outdir>`: the interface and Swift gates.
 - `run-test-bin.py <test binary> [args]`: runs a cargo-built test binary with an isolated data root, the keyring off, and the installed app's signed speech libraries first on the loader path. See "Why daemon binaries die with signal 9" below.
 - `detach.py <log> <command…>`: starts a long run detached from the session.

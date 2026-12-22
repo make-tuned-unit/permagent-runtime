@@ -280,6 +280,9 @@ struct Brief {
     fix_goal_ids: Vec<String>,
     goals: Vec<Value>,
     analytics: Option<Value>,
+    // What approving would let a code goal change. Home builds its own text
+    // from the plan, which cannot say whether the project has a code anchor.
+    scope: Option<&'static str>,
     #[serde(skip)]
     target: Option<Target>,
     #[serde(skip)]
@@ -316,6 +319,7 @@ impl Brief {
             fix_goal_ids: Vec::new(),
             goals: Vec::new(),
             analytics: None,
+            scope: None,
             target: None,
             stop: Arc::new(AtomicBool::new(false)),
             deadline: Instant::now() + TTL,
@@ -521,6 +525,15 @@ fn audit_text(plan: &Plan, url: Option<&str>) -> Result<(String, String), String
 
 const WORK: &str = "voice_project_work";
 
+/// Says what `goal_attempts::OWNER_CODE_DECLARED_PATHS` allows. Keep the two in step.
+const CODE_GOAL_SCOPE: &str =
+    "The goal may change any file in this project. That scope is locked when you approve.";
+
+/// The scope line, for exactly the requests that become native code goals.
+fn code_goal_scope(plan: &Plan, code_anchor: Option<&CodeAnchor>) -> Option<&'static str> {
+    (plan.goal.is_some() && code_anchor.is_some()).then_some(CODE_GOAL_SCOPE)
+}
+
 fn preview(
     plan: &Plan,
     url: Option<&str>,
@@ -554,6 +567,7 @@ fn preview(
             lines.push(format!(
                 "Save one goal (pinned to local Git revision {short} under an immutable native code contract) and request dispatch under this project’s worker, budget and review rules."
             ));
+            lines.extend(code_goal_scope(plan, code_anchor).map(String::from));
         } else {
             lines.push("Save one goal (board-only; no native Git code contract) and request dispatch under this project’s worker, budget and review rules.".into());
         }
@@ -1242,6 +1256,7 @@ pub(super) async fn list(
         None
     };
     for b in &mut briefs {
+        b.scope = code_goal_scope(&b.plan, target_code_anchor(b.target.as_ref()));
         project_receipts(pool.as_ref(), b).await;
     }
     Ok((
@@ -2457,6 +2472,57 @@ mod tests {
         .await;
         call(&app, owner, &approve, S::NOT_FOUND).await;
 
+        // A code goal sent to Home is approved on the card itself, so the card
+        // is given the scope. Research on the same project carries none.
+        let repo = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(repo.path()).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "t"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            let out = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        projects::create_project(
+            &pool,
+            projects::CreateProject {
+                name: "ScopeFixture".into(),
+                root_path: Some(root.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        for (request, scope) in [
+            (
+                "Henry, send to Home, project ScopeFixture, dispatch a goal speed up checkout",
+                json!(CODE_GOAL_SCOPE),
+            ),
+            (
+                "Henry, send to Home, project ScopeFixture, research competitor pricing",
+                Value::Null,
+            ),
+        ] {
+            assert_eq!(
+                stage(&state, &watch.origin, request, None, None, true).await,
+                Some(SENT)
+            );
+            let listed = call(&app, owner, path, S::OK).await;
+            let draft = &listed["briefs"][0];
+            assert_eq!(draft["status"], "pending", "{draft}");
+            assert_eq!(draft["scope"], scope, "{draft}");
+            let id = draft["id"].as_str().unwrap();
+            let dismiss = format!("{path}/{id}/dismiss?expected_status=pending");
+            call(&app, owner, &dismiss, S::NO_CONTENT).await;
+        }
+
         // The phone can ask for a read-only audit of its named project.
         // No site or report is configured, so this fixture cannot open a
         // browser, submit a fix or contact an external agent.
@@ -2559,6 +2625,12 @@ mod tests {
         let (_, _, code_preview) =
             preview(&code_plan, None, target_code_anchor(Some(&code_target))).unwrap();
         assert!(code_preview.contains(head.get(..8).unwrap()));
+        assert!(code_preview.contains(CODE_GOAL_SCOPE));
+        assert_eq!(
+            permagent::goal_attempts::OWNER_CODE_DECLARED_PATHS,
+            ["**"],
+            "the preview tells the owner the whole project is in scope"
+        );
         let queue = Inbox::default();
         let mut code_brief = Brief::new("phone", "code", code_plan);
         code_brief.project_id = Some(p.id.clone());
@@ -2586,6 +2658,7 @@ mod tests {
         )
         .unwrap();
         assert!(research_preview.contains("board-only"));
+        assert!(!research_preview.contains(CODE_GOAL_SCOPE));
         let queue2 = Inbox::default();
         let mut research_brief = Brief::new("phone", "research", research_plan);
         research_brief.project_id = Some(p.id.clone());

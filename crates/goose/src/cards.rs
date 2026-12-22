@@ -57,21 +57,23 @@ fn check_protected_metadata(
 /// Verification-steering keys that stay editable on ordinary goals but are
 /// frozen on an owner-approved project-code goal: the checks verification
 /// runs, who authored them (`"user"` skips the command gate), the escalation
-/// state that picks the model and feeds the worker brief, the goal type, and
-/// the switch for the independent review. A non-code `goal_type` makes
+/// state that picks the model and feeds the worker brief, the goal type, the
+/// switch for the verifier's independent review, and the paths the goal may
+/// change, which the owner approved with it. A non-code `goal_type` makes
 /// dispatch skip the project's default build check, switches the independent
 /// review to the prose rubric, skips the placeholder scan and can match the
 /// verifier's auto-approve list. `independent_review: false` turns that review
 /// off, ahead of the project and global settings.
 ///
-/// Not every input to verification: project settings, the stored verdict and
-/// `declared_paths` are not covered here.
-const OWNER_CODE_FROZEN_METADATA_KEYS: [&str; 5] = [
+/// Not every input to verification: project settings and the stored verdict
+/// are not covered here.
+const OWNER_CODE_FROZEN_METADATA_KEYS: [&str; 6] = [
     "completion_checks",
     "completion_checks_source",
     crate::cost_router::ESCALATION_METADATA_KEY,
     "goal_type",
     "independent_review",
+    "declared_paths",
 ];
 
 /// The first frozen key whose stored and proposed entries differ. Presence
@@ -3951,6 +3953,7 @@ mod tests {
         );
         meta.insert("goal_type".to_string(), serde_json::json!("research"));
         meta.insert("independent_review".to_string(), serde_json::json!(true));
+        meta.insert("declared_paths".to_string(), serde_json::json!(["src/**"]));
         let added = update_card(
             &pool,
             &goal.id,
@@ -3978,6 +3981,7 @@ mod tests {
         );
         meta.insert("goal_type".to_string(), serde_json::json!("prose"));
         meta.insert("independent_review".to_string(), serde_json::json!(false));
+        meta.insert("declared_paths".to_string(), serde_json::json!(["**"]));
         let changed = update_card(
             &pool,
             &goal.id,
@@ -3991,6 +3995,10 @@ mod tests {
         .unwrap();
         assert_eq!(changed.metadata_json["goal_type"], "prose");
         assert_eq!(changed.metadata_json["independent_review"], false);
+        assert_eq!(
+            changed.metadata_json["declared_paths"],
+            serde_json::json!(["**"])
+        );
         assert_eq!(changed.metadata_json["completion_checks_source"], "user");
         assert_eq!(changed.metadata_json["completion_checks"], check("true"));
         assert_eq!(

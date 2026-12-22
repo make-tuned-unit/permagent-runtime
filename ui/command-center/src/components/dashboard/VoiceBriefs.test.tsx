@@ -288,6 +288,25 @@ describe('mobile requests on Home', () => {
     expect(useCommandCenter.getState().openGoalDetail).toHaveBeenCalledWith('p', 'g');
   });
 
+  it('states what a code goal may change before approval, and never approves a changed scope', async () => {
+    const scope = 'The goal may change any file in this project.';
+    const code = { ...draft(), scope };
+    serve(code);
+    await show();
+    expect(host.textContent).toContain(scope);
+    const shown = [...host.querySelectorAll('div')].find(d => d.textContent === scope)!;
+    expect(shown.compareDocumentPosition(button('Approve request')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    serve({ ...code, scope: null });
+    await click('Approve request');
+    expect(writes()).toHaveLength(0);
+    expect(host.textContent).toContain('This request changed');
+    await tick(4100);
+    expect(host.textContent).not.toContain(scope);
+    serve({ ...code, scope: 7 });
+    await tick(4100);
+    expect(button('Approve request')).toBeUndefined();
+  });
+
   it('never approves a changed address or lets a stale dismiss stop running work', async () => {
     const original = audit();
     serve(original);

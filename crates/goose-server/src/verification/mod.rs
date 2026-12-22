@@ -5123,6 +5123,111 @@ mod tests {
         .unwrap()
     }
 
+    /// An owner-approved code goal carries its scope from creation, so its
+    /// verification can reach the pass that the owner's Approve requires. The
+    /// control removes the scope: the same work then stops at uncertain.
+    #[tokio::test]
+    async fn an_owner_approved_code_goal_reaches_the_pass_that_approve_requires() {
+        use permagent::goal_transition as gt;
+        for scoped in [true, false] {
+            let repo = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(repo.path()).unwrap();
+            let baseline = init_repo(&root);
+            let pool = test_pool().await;
+            let project = permagent::projects::create_project(
+                &pool,
+                permagent::projects::CreateProject {
+                    name: "Verify Test".to_string(),
+                    root_path: Some(root.to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let goal = gt::insert_owner_project_code_goal(
+                &pool,
+                &project.id,
+                gt::NewRoadmapGoal {
+                    title: "Toy goal".into(),
+                    description: Some("Make src/lib.rs have function b".into()),
+                    acceptance_criteria: vec!["src/lib.rs gains function b".into()],
+                    tags: vec![],
+                    depends_on: vec![],
+                },
+                permagent::decisions::ACTOR_JESSE,
+                gt::OwnerProjectCodeContract {
+                    validated_root: &root,
+                    base_revision: &baseline,
+                    approval_channel: "home_master",
+                    approval_decision_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            std::fs::write(
+                root.join("src/lib.rs"),
+                "pub fn a() {}\npub fn b() {}\npub fn c() {}\npub fn d() {}\npub fn e() {}\n",
+            )
+            .unwrap();
+            // What dispatch and completion record, written by raw SQL as they do.
+            sqlx::query(
+                "UPDATE cards SET metadata_json=json_set(metadata_json,
+                   '$.goal_state','review', '$.attempt_count',1, '$.baseline_commit',?,
+                   '$.worker_session_id','sess-none', '$.completion_checks',json(?)) WHERE id=?",
+            )
+            .bind(&baseline)
+            // A ledger of only `file_exists` is capped at uncertain, so one
+            // check has to run something.
+            .bind(
+                r#"[{"type":"command_exit_zero","cmd":"true","timeout_secs":30},
+                    {"type":"file_exists","path":"src/lib.rs"}]"#,
+            )
+            .bind(&goal.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            if !scoped {
+                sqlx::query(
+                    "UPDATE cards SET metadata_json=json_remove(metadata_json,'$.declared_paths') WHERE id=?",
+                )
+                .bind(&goal.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+
+            let (base_url, _h) = spawn_mock_ollama(MockMode::Respond(GOOD_PASS.to_string())).await;
+            let record = run_gated(
+                &pool,
+                &goal.id,
+                &base_url,
+                &CannedReviewer("VERDICT: APPROVE\nCHECKED: every new fn and its callers"),
+                None,
+                None,
+            )
+            .await;
+            // The exact value `start_owner_review` compares with "pass".
+            let approve_reads =
+                permagent::decisions_effects::approve_review_verification_status(&pool, &goal.id)
+                    .await
+                    .unwrap();
+            // Only the scope differs between the two arms.
+            assert_eq!(record.rubric.intent_match, Grade::Pass);
+            assert_eq!(record.rubric.evidence_attached, Grade::Pass);
+            assert_eq!(record.rubric.checks_support, Grade::Pass);
+            if scoped {
+                assert_eq!(record.status, VerdictStatus::Pass, "{}", record.rationale);
+                assert_eq!(record.rubric.path_discipline, Grade::Pass);
+                assert!(record.independent_review.is_some(), "the review still runs");
+                assert_eq!(approve_reads, "pass");
+            } else {
+                assert_eq!(record.status, VerdictStatus::Uncertain);
+                assert_eq!(record.rubric.path_discipline, Grade::Uncertain);
+                assert_eq!(approve_reads, "uncertain");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn checks_pass_but_the_reviewer_rejects_so_the_goal_does_not_complete() {
         let repo = tempfile::tempdir().unwrap();

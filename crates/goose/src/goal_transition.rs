@@ -3795,6 +3795,12 @@ async fn insert_roadmap_goal_with_origin(
         );
     }
     let card_author = if passive { "henry" } else { "user" };
+    if matches!(origin, Some(GoalCreationOrigin::OwnerProjectCode(_))) {
+        meta.insert(
+            "declared_paths".into(),
+            serde_json::json!(crate::goal_attempts::OWNER_CODE_DECLARED_PATHS),
+        );
+    }
     // Pre-check Git ancestry for owner project-code contracts outside the write lock
     // so slow repos do not stall unrelated SQLite writers; root identity is
     // re-verified inside `BEGIN IMMEDIATE`.
@@ -3951,6 +3957,7 @@ async fn insert_roadmap_goal_with_origin(
                 "title": title,
                 "text": description,
                 "acceptance_criteria": input.acceptance_criteria,
+                "declared_paths": crate::goal_attempts::OWNER_CODE_DECLARED_PATHS,
                 "approval_channel": contract.approval_channel,
                 "approval_decision_id": contract.approval_decision_id,
             });

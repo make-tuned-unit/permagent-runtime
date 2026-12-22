@@ -11213,6 +11213,28 @@ mod native_landing_transaction_tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn owner_code_goal_records_its_scope_and_refuses_a_changed_or_missing_one() {
+        let fx = owner_code_fixture().await;
+        let scope = serde_json::json!(crate::goal_attempts::OWNER_CODE_DECLARED_PATHS);
+        assert_eq!(stored_metadata(&fx).await["declared_paths"], scope);
+        let contract: String =
+            sqlx::query_scalar("SELECT contract_json FROM goal_execution_bindings WHERE goal_id=?")
+                .bind(&fx.goal_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        let contract: serde_json::Value = serde_json::from_str(&contract).unwrap();
+        assert_eq!(contract["declared_paths"], scope);
+
+        for edit in [
+            "UPDATE cards SET metadata_json=json_set(metadata_json,'$.declared_paths',json('[\"docs/**\"]')) WHERE id=?",
+            "UPDATE cards SET metadata_json=json_remove(metadata_json,'$.declared_paths') WHERE id=?",
+        ] {
+            assert_owner_code_refused(edit, OWNER_CODE_CHANGED, OWNER_CODE_CHANGED).await;
+        }
+    }
+
     /// The order in which a hand-edit happens in real life: the claim has
     /// already succeeded, then the goal is changed, then landing must refuse.
     #[tokio::test]
@@ -11269,20 +11291,23 @@ mod native_landing_transaction_tests {
         }
     }
 
-    /// Every frozen key. Dispatch never writes the last two, so they only appear
-    /// in the add and null tests.
-    const FROZEN_KEYS: [&str; 5] = [
+    /// Every frozen key. Dispatch never writes the last three, so they only
+    /// appear in the add and null tests. Creation writes `declared_paths`, so
+    /// for that key "adding" is changing the scope the owner approved.
+    const FROZEN_KEYS: [&str; 6] = [
         "completion_checks",
         "completion_checks_source",
         "verify_escalation",
         "goal_type",
         "independent_review",
+        "declared_paths",
     ];
 
     fn added_value(key: &str) -> serde_json::Value {
         match key {
             "goal_type" => serde_json::json!("research"),
             "independent_review" => serde_json::json!(false),
+            "declared_paths" => serde_json::json!(["docs/**"]),
             other => changed_value(other),
         }
     }

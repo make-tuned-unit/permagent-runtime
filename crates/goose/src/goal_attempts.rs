@@ -231,6 +231,12 @@ pub async fn passive_advisory_task(pool: &Pool<Sqlite>, goal: &str) -> Result<Op
     ).bind(goal).fetch_optional(pool).await?)
 }
 
+/// What an owner-approved project-code goal may change: any file in its
+/// project. Creation records it in the contract and as the card's
+/// `declared_paths`, which verification grades the diff against. Without it
+/// the verdict can never be better than uncertain, and Approve needs a pass.
+pub const OWNER_CODE_DECLARED_PATHS: [&str; 1] = ["**"];
+
 /// Only the owner-approved project-code creation boundary issues this standalone task.
 pub async fn owner_project_code_task(pool: &Pool<Sqlite>, goal: &str) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(OWNER_PROJECT_CODE_TASK_SQL)
@@ -267,8 +273,9 @@ pub async fn check_owner_project_code_card(
 /// Card-metadata half of the owner project-code projection check, shared by
 /// the claim-time and landing-time guards so they cannot drift apart.
 /// `acceptance_criteria` must be missing/null (empty) or an array equal to the
-/// contract's. `original_task_contract` may be absent; when present it must be
-/// an object whose `text` equals the contract's `text`. Any other shape fails.
+/// contract's. `declared_paths` must equal the contract's exactly.
+/// `original_task_contract` may be absent; when present it must be an object
+/// whose `text` equals the contract's `text`. Any other shape fails.
 pub(crate) fn owner_code_card_metadata_matches(
     contract: &serde_json::Value,
     meta: &serde_json::Value,
@@ -287,7 +294,7 @@ pub(crate) fn owner_code_card_metadata_matches(
     ) else {
         return false;
     };
-    if expected != actual {
+    if expected != actual || contract.get("declared_paths") != meta.get("declared_paths") {
         return false;
     }
     match meta.get("original_task_contract") {

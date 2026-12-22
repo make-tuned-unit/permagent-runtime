@@ -57,6 +57,8 @@ interface Brief {
   fix_goal_ids?: string[];
   goals?: Goal[];
   analytics: TrafficReport | null;
+  /** What a code goal may change once approved. Only the daemon knows. */
+  scope?: string | null;
 }
 
 function current(b: Brief) {
@@ -80,6 +82,7 @@ function validBrief(b: Brief) {
   if (typeof plan.create !== 'boolean' || typeof plan.analytics !== 'boolean') return false;
   const fields = [b.site_url, plan.project, plan.note, plan.research, plan.goal];
   if (fields.some(v => v !== null && typeof v !== 'string')) return false;
+  if (b.scope != null && (typeof b.scope !== 'string' || !b.scope.trim())) return false;
   if (plan.kind === 'project' && !plan.project?.trim()) return false;
   if (b.fix_decision_id != null && (!validId(b.fix_decision_id) || !b.project_id ||
     plan.kind !== 'guard' || !plan.project || b.status === 'pending')) return false;
@@ -115,11 +118,12 @@ function samePreview(before: Brief, after: Brief) {
   return before.status === after.status && before.id === after.id && before.project_id === after.project_id
     && before.site_url === after.site_url && before.approval_id === after.approval_id && before.fix_decision_id === after.fix_decision_id
     && before.goal_id === after.goal_id && JSON.stringify(before.fix_goal_ids) === JSON.stringify(after.fix_goal_ids)
+    && before.scope === after.scope
     && before.expires_at === after.expires_at && before.source === after.source
     && before.transcript === after.transcript && JSON.stringify(before.plan) === JSON.stringify(after.plan);
 }
 
-function Plan({ brief: { plan, site_url } }: { brief: Brief }) {
+function Plan({ brief: { plan, site_url, scope } }: { brief: Brief }) {
   const { colors } = useTheme();
   if (plan.kind === 'guard') return plan.project
     ? <div>Read local Guard reports and 30 days of traffic. {site_url
@@ -136,6 +140,7 @@ function Plan({ brief: { plan, site_url } }: { brief: Brief }) {
         Submit one goal under the project’s dispatch and review rules.
         {plan.research && <div>Research with sources · <bdi style={{ color: colors.text }}>{plan.research}</bdi></div>}
         {plan.goal && <div>Outcome · <bdi style={{ color: colors.text }}>{plan.goal}</bdi></div>}
+        {scope && <div style={{ color: colors.text }}>{scope}</div>}
       </li>}
     </ul>
   );
