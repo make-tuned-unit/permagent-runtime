@@ -61,10 +61,7 @@ async fn paired_discovery_selects_only_the_displayed_candidate() -> Result<()> {
     std::env::set_var("PERMAGENT_DISABLE_KEYRING", "1");
     std::env::set_var("PERMAGENT_HENRY_MEDIA_ENABLED", "1");
     let state = AppState::new(false).await?;
-    let (device, _) = state
-        .device_registry
-        .pair("fixture phone")
-        .expect("pair isolated device");
+    let (device, _) = private_chat::phone::pair(&state.device_registry, "fixture phone");
     let router =
         routes::configure(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -103,6 +100,7 @@ async fn paired_discovery_selects_only_the_displayed_candidate() -> Result<()> {
 
     let listed = send_turn(
         reply(),
+        &device,
         &state,
         session,
         "Can you look up what releases of Arrival from 2016 are out there? Ideally 4K.",
@@ -128,7 +126,15 @@ async fn paired_discovery_selects_only_the_displayed_candidate() -> Result<()> {
             && !listed.contains(&"1".repeat(64))
     );
 
-    let chosen = send_turn(reply(), &state, session, "Request option 2", history()).await?;
+    let chosen = send_turn(
+        reply(),
+        &device,
+        &state,
+        session,
+        "Request option 2",
+        history(),
+    )
+    .await?;
     let all = calls()?;
     eprintln!(
         "Selection reply\n{chosen}\nStub calls\n{}",

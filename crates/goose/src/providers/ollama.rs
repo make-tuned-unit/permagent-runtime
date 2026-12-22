@@ -1297,6 +1297,10 @@ impl ProviderDef for OllamaProvider {
 
 #[async_trait]
 impl Provider for OllamaProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }

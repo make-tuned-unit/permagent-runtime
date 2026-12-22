@@ -114,6 +114,7 @@ impl MessageOrigin {
 pub(crate) fn strip_wire_marker(mut message: Message) -> Message {
     message.metadata.user_turn_start = false;
     message.metadata.owner_typed = false;
+    message.metadata.from_device = false;
     message
 }
 
@@ -126,6 +127,7 @@ pub(crate) fn sanitize_client_history(history: Vec<Message>) -> Vec<Message> {
         .into_iter()
         .map(|mut m| {
             m.metadata.owner_typed = false;
+            m.metadata.from_device = false;
             m
         })
         .collect()
@@ -924,9 +926,12 @@ mod tests {
             Message::user().with_text("again").with_owner_typed(),
         ];
         assert!(history[0].metadata.owner_typed);
+        let mut history = history;
+        history[0].metadata.from_device = true;
         let clean = sanitize_client_history(history);
         assert_eq!(clean.len(), 3);
         assert!(clean.iter().all(|m| !m.metadata.owner_typed));
+        assert!(clean.iter().all(|m| !m.metadata.from_device));
         // The turn boundary is not provenance and stays.
         assert!(clean[0].metadata.user_turn_start && clean[2].metadata.user_turn_start);
         assert_eq!(clean[0].as_concat_text(), "send the draft to Sam");

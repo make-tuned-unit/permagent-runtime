@@ -34,10 +34,12 @@ pub fn enrol_proof(secret: &str, code: &str, key: &str) -> String {
     base64url(&mac.finalize().into_bytes())
 }
 
+#[allow(dead_code)]
 pub fn signature(key: &SigningKey, message: &[u8]) -> String {
     signature_text(&key.sign(message))
 }
 
+#[allow(dead_code)]
 pub fn signature_text(signature: &Signature) -> String {
     base64url(&signature.to_bytes())
 }
@@ -70,6 +72,7 @@ pub fn pair(registry: &DeviceRegistry, name: &str) -> (String, DeviceView) {
 
 /// The approval headers for this exact request, through the real challenge
 /// route. Empty for a token that is not a phone paired here.
+#[allow(dead_code)]
 pub async fn sign(
     app: &Router,
     token: &str,

@@ -24,6 +24,7 @@ pub mod dashboard_cards;
 pub mod decisions;
 pub mod desktop_control;
 pub mod dev_roots;
+pub mod device_turn;
 pub mod devices;
 pub mod dictation;
 pub mod errors;

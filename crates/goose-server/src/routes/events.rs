@@ -24,7 +24,10 @@ use permagent::events;
 use std::sync::Arc;
 use tracing::{debug, warn};
 
-use crate::middleware::auth::{bearer_token, validate_stream_token, TokenQuery};
+use crate::middleware::auth::{
+    audit_events_upgrade, authenticate_stream_token, bearer_token, AuthPrincipal, StreamPrincipal,
+    TokenQuery,
+};
 
 pub fn routes(state: Arc<crate::state::AppState>) -> Router {
     // The event bus itself is global; AppState is needed only to validate the
@@ -47,8 +50,20 @@ async fn ws_handler(
     ws: WebSocketUpgrade,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
     let provided = bearer_token(&headers).or(query.token.as_deref());
-    validate_stream_token(&state, provided, query.token.as_deref())?;
-    Ok(ws.on_upgrade(handle_socket))
+    let admitted = authenticate_stream_token(&state, provided, query.token.as_deref());
+    audit_events_upgrade(admitted.as_ref().map_err(|status| *status), provided).await;
+    let device = match admitted? {
+        StreamPrincipal::Long(AuthPrincipal::Device(id)) => Some(id),
+        _ => None,
+    };
+    Ok(ws.on_upgrade(move |socket| async move {
+        // Revocation is looked at first, so nothing published after it is sent.
+        tokio::select! {
+            biased;
+            () = state.device_registry.until_revoked(device.as_deref()) => {}
+            () = handle_socket(socket) => {}
+        }
+    }))
 }
 
 fn handle_client_control_message(text: &str) -> bool {

@@ -441,7 +441,9 @@ async fn compact_messages_inner(
 
     if let Some(user_msg) = preserved_user_message {
         if let Some(text) = extract_text(&user_msg) {
-            final_messages.push(Message::user().with_text(&text));
+            let mut copy = Message::user().with_text(&text);
+            copy.metadata.from_device = user_msg.metadata.from_device;
+            final_messages.push(copy);
         }
     }
 
@@ -1323,6 +1325,26 @@ mod tests {
         let ok = Conversation::new_unvalidated(create_tool_pair("c", "r", "shell", "all good"));
         let msgs: Vec<&Message> = ok.messages().iter().collect();
         assert!(tool_pair_failure(&msgs).is_none());
+    }
+
+    /// The copy compaction keeps of the last message is still a device's.
+    #[tokio::test]
+    async fn compaction_keeps_device_provenance() {
+        let provider = MockProvider::new(Message::assistant().with_text("<mock summary>"), 100_000);
+        let mut mine = Message::user().with_text("from the phone");
+        mine.metadata.from_device = true;
+        let conversation =
+            Conversation::new_unvalidated(vec![mine, Message::assistant().with_text("ok")]);
+        let (compacted, _usage) =
+            compact_messages(&provider, "test-session-id", &conversation, false)
+                .await
+                .unwrap();
+        let kept = compacted
+            .messages()
+            .iter()
+            .find(|m| m.is_agent_visible() && m.as_concat_text() == "from the phone")
+            .expect("the last message is kept");
+        assert!(kept.metadata.from_device);
     }
 
     #[tokio::test]

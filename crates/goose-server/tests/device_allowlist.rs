@@ -106,7 +106,8 @@ async fn say(app: &Router, uri: &str, token: Option<&str>) -> Answer {
             "user_message": message,
         });
         let answer = call(app, "POST", uri, token, Some(body)).await;
-        if answer.status != StatusCode::CONFLICT {
+        let busy = answer.status == StatusCode::BAD_REQUEST && answer.body.contains("\"busy\"");
+        if answer.status != StatusCode::CONFLICT && !busy {
             return answer;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

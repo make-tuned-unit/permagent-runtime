@@ -24,6 +24,8 @@ use tower::ServiceExt;
 
 #[path = "support/phone.rs"]
 mod phone;
+#[path = "support/wire.rs"]
+mod wire;
 
 #[test]
 fn the_shared_vector() {
@@ -92,6 +94,7 @@ fn the_shared_vector() {
 struct Answer {
     status: StatusCode,
     body: String,
+    wire: wire::Exchange,
 }
 
 impl Answer {
@@ -129,16 +132,33 @@ async fn send(
     if !body.is_empty() {
         request = request.header("content-type", "application/json");
     }
+    let mut sent: Vec<(String, String)> = Vec::new();
+    sent.extend(token.map(|t| ("authorization".to_string(), format!("Bearer {t}"))));
+    sent.extend(headers.iter().map(|(n, v)| (n.to_string(), v.clone())));
+    if !body.is_empty() {
+        sent.push(("content-type".to_string(), "application/json".to_string()));
+    }
     let response = app
         .clone()
         .oneshot(request.body(Body::from(body.to_vec())).unwrap())
         .await
         .unwrap();
     let status = response.status();
+    let response_headers = response.headers().clone();
     let bytes = to_bytes(response.into_body(), 8 << 20).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     Answer {
         status,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
+        wire: wire::Exchange {
+            method: method.to_string(),
+            path: uri.to_string(),
+            request_headers: sent,
+            request_body: body.to_vec(),
+            status: status.as_u16(),
+            response_headers,
+            response_body: text.clone(),
+        },
+        body: text,
     }
 }
 
@@ -281,6 +301,8 @@ async fn a_phone_proves_the_owner_and_only_then_acts() {
     let pool = state.session_manager().pool_clone().await.unwrap();
     let app = permagent_daemon::routes::configure(state.clone());
     let none = Vec::new();
+    wire::hide(&master, "<master token>");
+    wire::hide_folder(tmp.path());
 
     let old = send(&app, "POST", UPSERT, Some("old-token"), &none, TURN_ON).await;
     assert!(
@@ -314,6 +336,8 @@ async fn a_phone_proves_the_owner_and_only_then_acts() {
         permagent::instance_id::get_instance_id()
     );
     phone::adopt(&token, &device);
+    wire::hide(&token, "<device token>");
+    wire::label("pair-claim", &answer.wire);
     let d = Some(token.as_str());
     assert_eq!(claim(&app, good_claim).await.status, StatusCode::NOT_FOUND);
 
@@ -398,6 +422,7 @@ async fn a_phone_proves_the_owner_and_only_then_acts() {
     // No body and no Content-Type: `send` sets neither for an empty one.
     let challenge = send(&app, "POST", CHALLENGE, d, &none, b"").await;
     assert_eq!(challenge.status, StatusCode::OK, "{}", challenge.body);
+    wire::label("approval-challenge", &challenge.wire);
     let challenge = challenge.json();
     assert_eq!(challenge["nonce"].as_str().unwrap().len(), 43, "32 bytes");
     let expires = chrono::DateTime::parse_from_rfc3339(challenge["expires_at"].as_str().unwrap())
@@ -699,9 +724,9 @@ async fn a_phone_proves_the_owner_and_only_then_acts() {
     // Nothing changes on the refusal, and the proof does the real thing.
     let decision = open_decision(&pool).await;
     let uri = format!("/api/decisions/{decision}/answer");
-    assert!(send(&app, "POST", &uri, d, &none, approve)
-        .await
-        .needs_face_id());
+    let answer = send(&app, "POST", &uri, d, &none, approve).await;
+    assert!(answer.needs_face_id(), "{}", answer.body);
+    wire::label("face-id-required", &answer.wire);
     assert_eq!(decision_status(&pool, &decision).await, "open");
     let headers = phone::sign(&app, &token, "POST", &uri, approve).await;
     let answer = send(&app, "POST", &uri, d, &headers, approve).await;

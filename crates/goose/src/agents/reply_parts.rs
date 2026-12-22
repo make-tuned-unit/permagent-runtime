@@ -1672,6 +1672,11 @@ impl Agent {
         reserved_output_tokens: Option<usize>,
         outer_deadline: Option<std::time::Duration>,
     ) -> Result<MessageStream, ProviderError> {
+        // Here so that a failover or a model switch in the middle of a device's
+        // turn cannot move it to a model that runs its own tools.
+        if crate::security::owner_gate::is_unproved() && !provider.tool_calls_gated() {
+            return Err(crate::security::owner_gate::cannot_limit());
+        }
         let config = provider.get_model_config();
 
         let filtered_messages: Vec<Message> = crate::agents::observation_mask::model_view(messages);
@@ -3258,6 +3263,10 @@ pub(crate) async fn pinned_compaction_provider(
         }
     };
     match crate::providers::create(&role.provider, config, Vec::new()).await {
+        // Summaries are written beside the turn, where its limits do not hold.
+        Ok(provider) if !crate::security::owner_gate::may_leave_the_turn(provider.as_ref()) => {
+            fail(format!("{} runs its own tools", role.provider))
+        }
         Ok(provider) => Ok(Some(provider)),
         Err(e) => fail(format!(
             "could not create {}/{}: {e}",
@@ -4979,6 +4988,85 @@ mod tests {
         assert!(err.is_first_byte_provider_stall(), "{err}");
         assert!(!err.is_permanent(), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// Failover and mid-turn switches all pass through here.
+    #[tokio::test]
+    async fn a_limited_turn_refuses_a_model_that_runs_its_own_tools() {
+        let _env = hold_process_env();
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider {
+            model_config: ModelConfig::new("test-model").unwrap(),
+        });
+        let system_prompt = SystemPromptParts::all_stable(String::new());
+        let gate = crate::security::owner_gate::TurnGate::new("s", "d", Vec::new());
+        let result = crate::security::owner_gate::scope(
+            Some(gate),
+            Agent::stream_response_from_provider_bounded(
+                provider,
+                "session-id",
+                &system_prompt,
+                &[],
+                &[],
+                &[],
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert!(result
+            .err()
+            .is_some_and(|e| e.to_string().contains("runs its own tools")));
+    }
+
+    /// A paired phone or Watch that speaks is held to it too; the Mac is not.
+    #[tokio::test]
+    async fn a_spoken_device_turn_refuses_a_model_that_runs_its_own_tools() {
+        use crate::events::voice_origin::{scope_voice, VoiceOrigin, VoiceTurnContext};
+        let _env = hold_process_env();
+        let system_prompt = SystemPromptParts::all_stable(String::new());
+        let phone = VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone"));
+        let claims_to_be_the_mac = VoiceOrigin::resolve(Some("desktop_voice"), None);
+        let watch = VoiceOrigin::resolve(Some("watch_voice"), None).with_voice_only();
+        let mac = VoiceOrigin::resolve(Some("desktop_voice"), None).with_owner_credential();
+        for (origin, refused) in [
+            (phone, true),
+            (claims_to_be_the_mac, true),
+            (watch.clone(), true),
+            (watch.with_owner_credential(), true),
+            (mac, false),
+        ] {
+            let provider: Arc<dyn Provider> = Arc::new(MockProvider {
+                model_config: ModelConfig::new("test-model").unwrap(),
+            });
+            let slot = Arc::new(tokio::sync::Mutex::new(None));
+            let who = format!("{origin:?}");
+            let turn = VoiceTurnContext::for_agent("session-id", origin, &slot, None, Vec::new());
+            let turn = Arc::new(turn);
+            let side_task = scope_voice(Arc::clone(&turn), async {
+                crate::security::owner_gate::may_leave_the_turn(provider.as_ref())
+            });
+            assert_eq!(side_task.await, !refused, "{who}");
+            let result = scope_voice(
+                turn,
+                Agent::stream_response_from_provider_bounded(
+                    provider,
+                    "session-id",
+                    &system_prompt,
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                    None,
+                ),
+            )
+            .await;
+            let said = result.err().map(|e| e.to_string()).unwrap_or_default();
+            assert_eq!(
+                said.contains("runs its own tools"),
+                refused,
+                "{who}: {said}"
+            );
+        }
     }
 
     #[tokio::test]

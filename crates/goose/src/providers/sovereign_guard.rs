@@ -131,6 +131,10 @@ impl SovereignGuardProvider {
 
 #[async_trait]
 impl Provider for SovereignGuardProvider {
+    fn tool_calls_gated(&self) -> bool {
+        self.inner.tool_calls_gated()
+    }
+
     // Both streaming paths await the inner adapter directly in the caller's
     // task; neither spawns transport outside the native gate's scope.
     // Preserve the audited adapter's opt-in, including its fail-closed false.

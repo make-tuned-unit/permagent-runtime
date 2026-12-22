@@ -355,6 +355,7 @@ const ROUTE_COVERAGE: &[(&str, Result<&str, &str>)] = &[
     ("desktop_control", Ok("desktop")),
     ("dev_roots", Ok("configure")),
     ("devices", Ok("devices")),
+    ("device_turn", Err("what a paired phone's reply may carry")),
     ("dictation", Ok("voice")),
     ("dictation_status", Ok("meeting_dictation")),
     ("errors", Err("error type")),

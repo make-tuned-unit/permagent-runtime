@@ -1,5 +1,6 @@
 use crate::middleware::approval::{face_id_required, owner_approved, OwnerPresence};
 use crate::middleware::auth::{is_mac_app, AuthPrincipal};
+use crate::routes::device_turn::chat_state;
 use crate::routes::errors::ErrorResponse;
 use crate::routes::recipe_utils::{apply_recipe_to_agent, build_recipe_with_parameter_values};
 use crate::state::AppState;
@@ -68,6 +69,37 @@ struct DeviceSessionWithActivity {
     #[serde(flatten)]
     session: DeviceSession,
     active_request_ids: Vec<String>,
+}
+
+/// A chat as `GET /api/sessions/{id}` returns it, private media rows included,
+/// and whether it is private.
+pub(super) async fn read_chat(
+    state: &AppState,
+    session_id: &str,
+) -> Result<(Session, bool), StatusCode> {
+    let mut session = state
+        .session_manager()
+        .get_session(session_id, true)
+        .await
+        // A phone takes 404 to mean the chat is gone.
+        .map_err(|e| match e.is::<permagent::session::SessionNotFound>() {
+            true => StatusCode::NOT_FOUND,
+            false => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let private = permagent::session::media_transcript::is_private(&pool, &session.id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if private {
+        permagent::session::media_transcript::hydrate(&pool, &mut session)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    Ok((session, private))
 }
 
 /// The in-flight request ids of a session's bus, if it has one.
@@ -260,25 +292,7 @@ async fn get_session(
     principal: Option<Extension<AuthPrincipal>>,
     Path(session_id): Path<String>,
 ) -> Result<Response, StatusCode> {
-    let mut session = state
-        .session_manager()
-        .get_session(&session_id, true)
-        .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-
-    let pool = state
-        .session_manager()
-        .pool_clone()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let private = permagent::session::media_transcript::is_private(&pool, &session.id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if private {
-        permagent::session::media_transcript::hydrate(&pool, &mut session)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
+    let (session, private) = read_chat(&state, &session_id).await?;
 
     let bus = state.get_event_bus(&session.id).await;
     let active_request_ids = in_flight_request_ids(bus.as_deref()).await;
@@ -289,6 +303,18 @@ async fn get_session(
             axum::http::HeaderValue::from_static("1"),
         );
     }
+    // Of the same read as the messages below: a message planted between two
+    // reads would be covered by the state and never shown.
+    let seen = chat_state(
+        session
+            .conversation
+            .as_ref()
+            .map_or(&[][..], |c| c.messages()),
+    );
+    headers.insert(
+        "x-permagent-chat-state",
+        axum::http::HeaderValue::from_str(&seen).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
     let body = if is_mac_app(principal.as_ref().map(|p| &p.0)) {
         Json(SessionWithActivity {
             session,

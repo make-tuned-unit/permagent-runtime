@@ -53,6 +53,23 @@ fn apply_patterns(s: &str, patterns: &[Regex]) -> String {
     result
 }
 
+/// Replace only credentials, leaving paths and addresses readable: for text the
+/// owner must be able to check before approving it.
+pub fn redact_credentials(s: &str) -> String {
+    static CREDENTIALS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        vec![
+            Regex::new(r"(?:sk|pk)-[a-zA-Z0-9_-]{20,}").unwrap(),
+            Regex::new(r"(?i)bearer\s+[a-zA-Z0-9._~+/=-]+").unwrap(),
+            Regex::new(r#"(?i)(?:api[_-]?key|token|password|secret)\s*[:=]\s*["']?[^\s"',;}\\]+"#)
+                .unwrap(),
+            Regex::new(r"https?://[^/\s:]+:[^/\s@]+@").unwrap(),
+        ]
+    });
+    CREDENTIALS.iter().fold(s.to_string(), |text, pattern| {
+        pattern.replace_all(&text, "[hidden]").to_string()
+    })
+}
+
 /// Scrub content before it is shared with a configured model provider while
 /// retaining opaque project/memory IDs needed for structured actions.
 pub fn redact_for_provider(s: &str) -> String {

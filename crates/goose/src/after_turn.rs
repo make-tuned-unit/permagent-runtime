@@ -2303,7 +2303,8 @@ impl RoadmapDispatchGuard {
         }
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT payload_json FROM decisions
-             WHERE kind = 'choice' AND status = 'answered' AND answer_choice_id = 'approve-roadmap'",
+             WHERE kind = 'choice' AND status = 'answered' AND answer = 'choice'
+               AND answer_choice_id = 'approve-roadmap'",
         )
         .fetch_all(pool)
         .await
@@ -8239,6 +8240,31 @@ mod tests {
     /// `undispatched_goal_for` is a no-op here (no cards exist to check),
     /// so this call falls through to `AfterTurnAction::Allow` — this test's
     /// `match` panics on the `other => panic!` arm.
+    /// A paired phone may reject without Face ID; a choice id sent with the
+    /// rejection is not an approval.
+    #[tokio::test]
+    async fn a_rejected_roadmap_is_not_an_approved_one() {
+        let (pool, project_id) = singleton_pool_with_fresh_project().await;
+        let session_id = format!("rejected-{}", uuid::Uuid::now_v7());
+        insert_answered_roadmap_decision(&pool, &project_id, &session_id).await;
+        sqlx::query("UPDATE decisions SET answer = 'reject' WHERE project_id = ?")
+            .bind(&project_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let empty: Vec<Message> = vec![];
+        let action = RoadmapDispatchGuard::new()
+            .after_turn(&AfterTurnContext {
+                delegate_tool_available: true,
+                session_id: &session_id,
+                messages: &empty,
+                prior_holds: 0,
+            })
+            .await;
+        assert!(matches!(action, AfterTurnAction::Allow));
+    }
+
     #[tokio::test]
     async fn fx10_shape_decompose_without_create_holds_the_turn() {
         let (pool, project_id) = singleton_pool_with_fresh_project().await;

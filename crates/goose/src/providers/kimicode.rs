@@ -388,6 +388,10 @@ impl ProviderDef for KimiCodeProvider {
 
 #[async_trait]
 impl Provider for KimiCodeProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }

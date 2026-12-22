@@ -1322,6 +1322,11 @@ fn voice_origin_from_query(
         .token
         .as_deref()
         .is_some_and(|t| state.stream_tokens.minted_by_master(t));
+    let origin = if on_owner_credential(principal, scoped_by_master) {
+        origin.with_owner_credential()
+    } else {
+        origin
+    };
     if desktop_profile_admitted(
         query.client.as_deref(),
         principal,
@@ -1351,18 +1356,25 @@ fn desktop_profile_admitted(
     local_direct: bool,
     scoped_by_master: bool,
 ) -> bool {
-    use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
     let declared_desktop = declared
         .map(|d| d.trim().eq_ignore_ascii_case("desktop_voice"))
         .unwrap_or(false);
-    let owner_credential = match principal {
+    local_direct && declared_desktop && on_owner_credential(principal, scoped_by_master)
+}
+
+/// Whether a voice socket came in on the Mac's own credential.
+fn on_owner_credential(
+    principal: &crate::middleware::auth::StreamPrincipal,
+    scoped_by_master: bool,
+) -> bool {
+    use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
+    match principal {
         StreamPrincipal::Long(AuthPrincipal::Master) => true,
         // A stream token proves nothing about its holder (a paired device can
         // mint one), so only one minted with the master credential counts.
         StreamPrincipal::Scoped => scoped_by_master,
         StreamPrincipal::Long(AuthPrincipal::Device(_)) => false,
-    };
-    local_direct && declared_desktop && owner_credential
+    }
 }
 
 async fn voice_ws_handler(
@@ -6197,6 +6209,10 @@ async fn stream_reply_with_tts_inner(
     let _clip_guard = ClipboardInterceptGuard(sid.clone());
     permagent::events::voice_origin::begin(&sid, ctx.origin.clone());
     let _origin_guard = VoiceOriginGuard(sid.clone());
+    if !ctx.origin.owner_credential && permagent::events::voice_origin::chat_is_held(&sid) {
+        ctx.telemetry.log_outcome("voice_turn_busy");
+        return Err(anyhow::anyhow!("Still finishing the last answer"));
+    }
 
     let user_msg =
         ChatMessage::user().with_text(transcript_for_model(transcript, ctx.capture_was_cut));
@@ -7862,6 +7878,39 @@ mod tests {
         assert!(!ok(Some("desktop_voice"), &device, true, false));
         assert!(!ok(Some("desktop_voice"), &master, false, false));
         assert!(!ok(Some("desktop_voice"), &scoped, false, true));
+    }
+
+    /// What a voice turn may use rests on this, so it is read from the
+    /// credential: a phone that says it is the Mac is still a phone.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn only_the_macs_own_credential_marks_a_voice_turn_as_the_macs() {
+        use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let (by_master, by_device) = ("by-master".to_string(), "by-device".to_string());
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        for (token, master) in [(&by_master, true), (&by_device, false)] {
+            let tokens = &state.stream_tokens;
+            tokens.insert_minted(token.clone(), soon, master);
+        }
+        let marked = |client: Option<&str>, principal: &StreamPrincipal, token: Option<&str>| {
+            let query = VoiceQuery {
+                session_id: None,
+                token: token.map(str::to_string),
+                client: client.map(str::to_string),
+            };
+            voice_origin_from_query(&state, &query, principal, true).owner_credential
+        };
+        let master = StreamPrincipal::Long(AuthPrincipal::Master);
+        let device = StreamPrincipal::Long(AuthPrincipal::Device("d1".to_string()));
+        for client in [None, Some("desktop_voice"), Some("ios_voice")] {
+            assert!(marked(client, &master, None), "{client:?}");
+            assert!(marked(client, &StreamPrincipal::Scoped, Some(&by_master)));
+            assert!(!marked(client, &device, None), "{client:?}");
+            assert!(!marked(client, &StreamPrincipal::Scoped, Some(&by_device)));
+            assert!(!marked(client, &StreamPrincipal::Scoped, None));
+        }
     }
 
     async fn voice_session_fixture() -> (
@@ -11133,6 +11182,15 @@ mod wiring_tests {
             count_squashed(concat!(
                 "let Some(_held) = enter_voice_turn(&sid)",
                 ".await else { ctx.telemetry.log_outcome(\"voice_turn_busy\"); return Err(anyhow::anyhow!(\"Still finishing the last answer\")); };"
+            )),
+            1
+        );
+        // A paired device's turn registers itself, then looks for a hold.
+        assert_eq!(
+            count_squashed(concat!(
+                "let _origin_guard = VoiceOriginGuard(sid.clone()); if !ctx.origin.owner_credential ",
+                "&& permagent::events::voice_origin::chat_is_held(&sid) { ctx.telemetry",
+                ".log_outcome(\"voice_turn_busy\"); return Err(anyhow::anyhow!(\"Still finishing the last answer\")); }"
             )),
             1
         );

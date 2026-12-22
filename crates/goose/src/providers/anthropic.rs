@@ -409,6 +409,10 @@ impl ProviderDef for AnthropicProvider {
 
 #[async_trait]
 impl Provider for AnthropicProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     // Request/retry operations are direct awaits; no spawned request transport.
     fn supports_native_pretransport_gate(&self) -> bool {
         true
@@ -755,6 +759,7 @@ mod voice_request_tests {
                 device_name: None,
                 voice_only: false,
                 desktop_abilities: false,
+                owner_credential: true,
             },
         );
         let (_, voice_stream) = p
@@ -805,6 +810,7 @@ mod voice_request_tests {
                 device_name: None,
                 voice_only: false,
                 desktop_abilities: false,
+                owner_credential: true,
             },
         );
         let host = Some("gateway-remember.example");

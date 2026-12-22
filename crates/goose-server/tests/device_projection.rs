@@ -210,6 +210,28 @@ async fn a_device_is_given_and_may_write_only_what_the_phone_needs() {
     }
 
     let project = permagent::projects::PERSONAL_PROJECT_ID;
+    // A remote URL with a token in it, and a command in the metadata.
+    permagent::projects::update_project(
+        &manager.pool_clone().await.unwrap(),
+        project,
+        permagent::projects::UpdateProject {
+            repo_url: Some(Some(format!("https://u:{}@example.test/r", MARKERS[0]))),
+            metadata_json: Some(json!({"build_command": MARKERS[1]})),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    for uri in [
+        "/api/projects".to_string(),
+        format!("/api/projects/{project}"),
+    ] {
+        let (_, body) = send(&app, "GET", &uri, m, None).await;
+        assert!(
+            body.contains(MARKERS[0]) && body.contains(MARKERS[1]),
+            "master lost the marker in {uri}: {body}"
+        );
+    }
     let mut leaked = Vec::new();
     let mut answered = Vec::new();
     for (method, template) in DEVICE_ROUTES.iter().filter(|(m, _)| *m == "GET") {
@@ -383,7 +405,7 @@ async fn a_device_is_given_and_may_write_only_what_the_phone_needs() {
         for route in ["reply", "private-media/reply"] {
             let uri = format!("/sessions/{id}/{route}");
             let (status, body) = send(&app, "POST", &uri, d, Some(reply("hi", None))).await;
-            if status != StatusCode::FORBIDDEN {
+            if status != StatusCode::FORBIDDEN || !body.contains("chat_on_mac_only") {
                 accepted.push(format!("{kind} {route}: {status} {body}"));
             }
         }

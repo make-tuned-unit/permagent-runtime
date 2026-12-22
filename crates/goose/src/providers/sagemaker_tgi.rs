@@ -301,6 +301,10 @@ impl ProviderDef for SageMakerTgiProvider {
 
 #[async_trait]
 impl Provider for SageMakerTgiProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }

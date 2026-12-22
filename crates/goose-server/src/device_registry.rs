@@ -187,6 +187,9 @@ pub struct DeviceRegistry {
     load_error: Option<String>,
     /// Open approval challenges per device, oldest first. In memory only.
     nonces: Mutex<HashMap<String, Vec<(String, Instant)>>>,
+    /// Bumped on each revocation, so an open stream looks again. A watch
+    /// cannot lag the way a broadcast can.
+    revocations: tokio::sync::watch::Sender<u64>,
 }
 
 #[allow(dead_code)]
@@ -244,6 +247,7 @@ impl DeviceRegistry {
             last_persist: Mutex::new(HashMap::new()),
             load_error,
             nonces: Mutex::new(HashMap::new()),
+            revocations: tokio::sync::watch::Sender::new(0),
         }
     }
 
@@ -445,7 +449,39 @@ impl DeviceRegistry {
         }
         self.persist(&candidate)?;
         *devices = candidate;
+        self.revocations.send_modify(|count| *count += 1);
         Ok(Some(view))
+    }
+
+    /// Returns once device `id` may no longer read; never for `None`, the Mac.
+    pub async fn until_revoked(&self, id: Option<&str>) {
+        let Some(id) = id else {
+            return std::future::pending().await;
+        };
+        // Subscribed before the first look: a revocation in between is seen.
+        let mut changes = self.revocations.subscribe();
+        while self
+            .devices
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| d.id == id && !d.revoked)
+        {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Whether `provided` is the token of a device that was revoked, so that
+    /// its refusal can say so.
+    pub fn was_revoked(&self, provided: &str) -> bool {
+        let hash = hash_token(provided);
+        self.devices.lock().unwrap().iter().fold(false, |found, d| {
+            let eq: bool =
+                subtle::ConstantTimeEq::ct_eq(d.token_hash.as_bytes(), hash.as_bytes()).into();
+            found | (eq && d.revoked)
+        })
     }
 
     /// Check `provided` against every non-revoked device token. Constant-time:

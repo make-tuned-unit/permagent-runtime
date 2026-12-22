@@ -1121,6 +1121,8 @@ fn reply_looks_cut_off(text: &str) -> bool {
     in_string || depth > 0
 }
 
+pub(crate) const OWN_TOOLS_ERROR: &str =
+    "the session model runs its own tools, so it cannot write up a meeting; choose another session model";
 const REPLY_CUT_OFF_ERROR: &str = "the model's reply was cut off before the notes were complete";
 
 /// The largest window a local Ollama write-up is sized for (tokens). Bigger windows cost
@@ -1456,6 +1458,11 @@ async fn complete_accounted_writeup_with_system(
     prompt: &str,
 ) -> Result<String, String> {
     let session = verified_triage_session(&manager, session, expected_budget_task_id).await?;
+    // A transcript is other people's words, and a paired phone can post one
+    // without Face ID. A model that runs its own tools could act on it.
+    if !provider.tool_calls_gated() {
+        return Err(OWN_TOOLS_ERROR.to_string());
+    }
     let user = Message::user().with_text(prompt);
     let (response, _usage) = AccountedFastCompletion::complete_fast_accounted_with_purpose(
         manager,

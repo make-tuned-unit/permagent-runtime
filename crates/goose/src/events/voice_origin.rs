@@ -83,6 +83,10 @@ pub struct VoiceOrigin {
     /// switch that widens the voice tool profile to [`DESKTOP_VOICE_TOOLS`].
     /// Set by the voice route after authentication, never by `resolve`.
     pub desktop_abilities: bool,
+    /// True when the socket came in on the Mac's own credential, whatever
+    /// client it declared. A paired phone or Watch never does. Set by the voice
+    /// route after authentication, never by `resolve`.
+    pub owner_credential: bool,
 }
 
 impl VoiceOrigin {
@@ -106,7 +110,14 @@ impl VoiceOrigin {
                 .map(str::to_string),
             voice_only: false,
             desktop_abilities: false,
+            owner_credential: false,
         }
+    }
+
+    /// Mark this origin as the Mac's own credential's.
+    pub fn with_owner_credential(mut self) -> Self {
+        self.owner_credential = !self.voice_only;
+        self
     }
 
     /// Grant the desktop voice profile. Honoured only for a desktop client
@@ -119,6 +130,7 @@ impl VoiceOrigin {
     /// Mark this origin as a `voice_only` scoped credential's turn.
     pub fn with_voice_only(mut self) -> Self {
         self.voice_only = true;
+        self.owner_credential = false;
         self
     }
 
@@ -253,6 +265,11 @@ pub fn current_voice_context(session_id: Option<&str>) -> Option<Arc<VoiceTurnCo
         .flatten()
 }
 
+/// Whether the current task answers a paired phone or Watch that is speaking.
+pub fn in_device_turn() -> bool {
+    current_voice_context(None).is_some_and(|turn| !turn.origin.owner_credential)
+}
+
 /// Resolve the current turn's model for exactly this agent and session.
 /// Clone the handle before inspection so no provider lock spans an LLM call.
 pub(crate) async fn voice_provider_override(
@@ -298,6 +315,47 @@ pub fn has_active_session_binding(session_id: &str) -> bool {
 static REGISTRY: LazyLock<Mutex<HashMap<String, (VoiceOrigin, u32)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Chats held by [`hold_chat`], with the number of holds on each.
+static HELD: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// While this lives, a paired phone or Watch cannot speak into the chat.
+#[must_use]
+#[derive(Debug)]
+pub struct ChatHold(String);
+
+impl Drop for ChatHold {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = held.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Hold a chat from the check of what its owner saw until the model has read
+/// it, so nothing is spoken into it in between. `None` when a voice turn is in
+/// it now. This registers and then looks; a voice turn does the same, so one of
+/// the two always sees the other.
+pub fn hold_chat(session_id: &str) -> Option<ChatHold> {
+    *HELD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(session_id.to_string())
+        .or_default() += 1;
+    let hold = ChatHold(session_id.to_string());
+    (!has_active_session_binding(session_id)).then_some(hold)
+}
+
+/// Whether [`hold_chat`] holds this chat. Asked after [`begin`].
+pub fn chat_is_held(session_id: &str) -> bool {
+    HELD.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(session_id)
+}
+
 /// Bind `origin` to this session until [`end`].
 ///
 /// Two sockets (desktop and phone) can be bound to one session. The ability set
@@ -312,6 +370,7 @@ pub fn begin(session_id: &str, origin: VoiceOrigin) {
             let mut m = origin;
             m.desktop_abilities = m.desktop_abilities && existing.desktop_abilities;
             m.voice_only = m.voice_only || existing.voice_only;
+            m.owner_credential = m.owner_credential && existing.owner_credential;
             *existing = m;
             *count += 1;
             false
@@ -1948,6 +2007,29 @@ mod tests {
             block.contains("Never stop mid-answer"),
             "phone prompt must forbid a mid-reply continue question: {block}"
         );
+    }
+
+    #[test]
+    fn a_held_chat_and_a_voice_turn_exclude_each_other() {
+        let sid = "origin-held-chat";
+        let first = hold_chat(sid).expect("nobody is speaking");
+        let second = hold_chat(sid).expect("a second hold");
+        assert!(chat_is_held(sid));
+        assert!(!chat_is_held("origin-another-chat"));
+        drop(first);
+        assert!(chat_is_held(sid), "one hold is left");
+        // The voice turn registers, then looks, and is refused.
+        begin(sid, VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone")));
+        assert!(chat_is_held(sid));
+        end(sid);
+        drop(second);
+        assert!(!chat_is_held(sid));
+
+        begin(sid, VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone")));
+        assert!(hold_chat(sid).is_none(), "someone is speaking");
+        assert!(!chat_is_held(sid), "a refused hold leaves nothing behind");
+        end(sid);
+        assert!(hold_chat(sid).is_some());
     }
 
     #[test]

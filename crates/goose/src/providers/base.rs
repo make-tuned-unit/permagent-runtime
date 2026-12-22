@@ -1259,6 +1259,14 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether every tool call this provider's model makes comes back to
+    /// `Agent::dispatch_tool_call`. A provider that runs tools inside its own
+    /// process cannot be limited for a device turn, so only those that say so
+    /// here may serve one (`security::owner_gate`).
+    fn tool_calls_gated(&self) -> bool {
+        false
+    }
+
     /// Whether the provider manages its own conversation context (e.g. CLI
     /// wrappers like Claude Code or Gemini CLI). When true, goose-side
     /// context management such as tool-pair summarization is skipped because

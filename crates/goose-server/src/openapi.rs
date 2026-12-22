@@ -523,6 +523,7 @@ derive_utoipa!(IconTheme as IconThemeSchema);
         super::routes::action_required::ConfirmToolActionRequest,
         super::routes::reply::ChatRequest,
         super::routes::session_events::SessionReplyRequest,
+        super::routes::device_turn::ApprovedAction,
         super::routes::session_events::SessionReplyResponse,
         super::routes::session_events::CancelRequest,
         super::routes::session_events::CancelResponse,

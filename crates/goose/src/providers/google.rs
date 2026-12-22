@@ -147,6 +147,10 @@ impl ProviderDef for GoogleProvider {
 
 #[async_trait]
 impl Provider for GoogleProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }

@@ -974,6 +974,10 @@ impl ProviderDef for ChatGptCodexProvider {
 
 #[async_trait]
 impl Provider for ChatGptCodexProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }

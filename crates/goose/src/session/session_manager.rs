@@ -1241,6 +1241,12 @@ tokio::task_local! {
     pub(crate) static TEST_SESSION_MANAGER: Arc<SessionManager>;
 }
 
+/// `get_session`'s error when there is no such session, as opposed to a store
+/// that could not be read.
+#[derive(Debug, thiserror::Error)]
+#[error("Session not found")]
+pub struct SessionNotFound;
+
 pub struct SessionManager {
     storage: Arc<SessionStorage>,
 }
@@ -4189,7 +4195,7 @@ impl SessionStorage {
             .bind(id)
             .fetch_optional(pool)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Session not found"))?;
+            .ok_or(SessionNotFound)?;
 
         if include_messages {
             let conv = self.get_conversation(&session.id).await?;
@@ -8894,6 +8900,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_copy_keeps_device_provenance() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                "Original".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let mut mine = Message::user().with_text("from the phone");
+        mine.metadata.from_device = true;
+        sm.add_message(&session.id, &mine).await.unwrap();
+        let copy = sm
+            .copy_session(&session.id, "Copy".to_string())
+            .await
+            .unwrap();
+        let copy = sm.get_session(&copy.id, true).await.unwrap();
+        assert!(
+            copy.conversation.unwrap().messages()[0]
+                .metadata
+                .from_device
+        );
+    }
+
+    #[tokio::test]
     async fn test_activity_since_still_works_without_the_updated_index() {
         let temp_dir = TempDir::new().unwrap();
         let sm = SessionManager::new(temp_dir.path().to_path_buf());
@@ -9126,6 +9160,7 @@ mod tests {
                     agent_visible: true,
                     user_turn_start: false,
                     owner_typed: false,
+                    from_device: false,
                 },
             },
         )

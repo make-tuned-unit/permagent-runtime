@@ -1,4 +1,6 @@
+use crate::middleware::approval::OwnerPresence;
 use crate::middleware::auth::{is_mac_app, AuthPrincipal};
+use crate::routes::device_turn::{self, ApprovedAction, Device};
 use crate::routes::errors::ErrorResponse;
 use crate::routes::reply::{get_token_state, track_tool_telemetry, MessageEvent};
 use crate::session_event_bus::{RequestGuard, SessionEventBus, SESSION_CLOSING};
@@ -12,20 +14,24 @@ use axum::{
 };
 use bytes::Bytes;
 use futures::{stream::StreamExt, Stream};
+use permagent::agents::execute_commands::command_needs_owner;
 use permagent::agents::{AgentEvent, SessionConfig};
 use permagent::conversation::message::{Message, TokenState};
 use permagent::conversation::Conversation;
+use permagent::events::voice_origin::{self, ChatHold};
+use permagent::security::owner_gate;
 use serde::{Deserialize, Serialize};
 use std::{
     convert::Infallible,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 
 // ── Request / Response types ────────────────────────────────────────────
 
@@ -50,6 +56,14 @@ pub struct SessionReplyRequest {
     /// the daemon must apply this exact route or reject the turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_chat_route: Option<ExpectedChatRoute>,
+    /// From a paired device with Face ID: the chat it saw
+    /// (`x-permagent-chat-state`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_state: Option<String>,
+    /// From a paired device with Face ID: the only unlisted calls this turn
+    /// may make.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_actions: Option<Vec<ApprovedAction>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
@@ -272,6 +286,7 @@ pub async fn session_events(
     Path(session_id): Path<String>,
     Query(query): Query<SessionEventsQuery>,
     headers: HeaderMap,
+    principal: Option<Extension<AuthPrincipal>>,
 ) -> Result<SseEventStream, axum::http::StatusCode> {
     // Validate the session exists before creating an event bus.
     state
@@ -314,8 +329,12 @@ pub async fn session_events(
     let (tx, rx) = mpsc::channel::<String>(256);
     let stream = ReceiverStream::new(rx);
     let task_bus = bus.clone();
+    let device = match principal {
+        Some(Extension(AuthPrincipal::Device(id))) => Some(id),
+        _ => None,
+    };
 
-    tokio::spawn(async move {
+    let forward = async move {
         let bus = task_bus;
 
         // Notify the client about in-flight requests BEFORE replay so it can
@@ -394,6 +413,15 @@ pub async fn session_events(
                 }
             }
         }
+    };
+
+    tokio::spawn(async move {
+        // Revocation is looked at first, so nothing published after it is sent.
+        tokio::select! {
+            biased;
+            () = state.device_registry.until_revoked(device.as_deref()) => {}
+            () = forward => {}
+        }
     });
 
     Ok(SseEventStream::new(stream))
@@ -405,21 +433,60 @@ pub async fn session_reply_with_principal(
     state: State<Arc<AppState>>,
     session_id: Path<String>,
     principal: Option<Extension<AuthPrincipal>>,
-    request: Json<SessionReplyRequest>,
+    presence: Option<Extension<OwnerPresence>>,
+    Json(request): Json<SessionReplyRequest>,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
-    refuse_history_override(principal.as_ref().map(|p| &p.0), &request)?;
-    // No principal over HTTP is not the Mac: the device's limits apply.
-    let from_device = !is_mac_app(principal.as_ref().map(|p| &p.0));
-    let principal = principal.map(|p| p.0);
-    session_reply_inner(
+    http_reply(
         state.0,
         session_id.0,
-        request.0,
-        principal,
+        request,
+        principal.map(|p| p.0),
+        presence.is_some(),
         false,
-        from_device,
     )
     .await
+}
+
+/// A reply that arrived over HTTP. No principal is not the Mac: the device's
+/// limits apply. A device's request is reduced to its plain message before
+/// anything reads it.
+async fn http_reply(
+    state: Arc<AppState>,
+    session_id: String,
+    mut request: SessionReplyRequest,
+    principal: Option<AuthPrincipal>,
+    proved: bool,
+    private_only: bool,
+) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
+    refuse_history_override(principal.as_ref(), &request)?;
+    let device = (!is_mac_app(principal.as_ref())).then(|| Device {
+        id: match &principal {
+            Some(AuthPrincipal::Device(id)) => id.clone(),
+            _ => String::new(),
+        },
+        proved,
+    });
+    if let Some(device) = &device {
+        let whole_turn = device.proved && request.approved_actions.is_none();
+        request = SessionReplyRequest {
+            request_id: request.request_id,
+            user_message: request.user_message,
+            // Without Face ID, and on a card's follow-up, the text is not
+            // taken as typed by the owner.
+            origin: if whole_turn {
+                request.origin
+            } else {
+                Default::default()
+            },
+            override_conversation: None,
+            app_context: None,
+            attachment_ids: Vec::new(),
+            expected_chat_route: None,
+            chat_state: request.chat_state,
+            approved_actions: request.approved_actions,
+        };
+    }
+    session_reply_inner(state, session_id, request, principal, private_only, device).await
 }
 
 /// The chats a paired device may speak in: an ordinary one (private media
@@ -459,12 +526,216 @@ async fn private_session_reply(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     principal: Option<Extension<AuthPrincipal>>,
+    presence: Option<Extension<OwnerPresence>>,
     Json(request): Json<SessionReplyRequest>,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
-    refuse_history_override(principal.as_ref().map(|p| &p.0), &request)?;
-    let from_device = !is_mac_app(principal.as_ref().map(|p| &p.0));
     let principal = principal.map(|p| p.0);
-    session_reply_inner(state, session_id, request, principal, true, from_device).await
+    http_reply(
+        state,
+        session_id,
+        request,
+        principal,
+        presence.is_some(),
+        true,
+    )
+    .await
+}
+
+/// Take the chat's one turn slot. The guard gives it back if the client hangs up
+/// before the reply starts.
+async fn take_turn(
+    bus: &Arc<SessionEventBus>,
+    request_id: &str,
+) -> Result<(CancellationToken, RequestGuard), ErrorResponse> {
+    let taken = bus.try_register_request(request_id.to_string()).await;
+    taken
+        .map(|cancel| {
+            let guard = RequestGuard::while_checking(bus.clone(), request_id.to_string());
+            (cancel, guard)
+        })
+        .map_err(|reason| {
+            if reason == SESSION_CLOSING {
+                ErrorResponse::conflict(reason)
+            } else {
+                device_turn::busy()
+            }
+        })
+}
+
+// Sync session provider/model with current global config so stale
+// sessions (created under a previous provider) pick up the user's
+// latest Settings choice.
+//
+// Ordering matters (re-enable-gate epic part B): this must run AFTER
+// `try_register_request`. It evicts the cached agent, and doing that
+// before the active-request check orphaned a live parked/running turn —
+// the turn kept running on the unreachable Arc while a later
+// Decision-Inbox answer reached a freshly recreated agent with no waiter.
+// A session with an active bus request now 400s above with the agent
+// intact, and the swap is deferred to its next idle turn.
+//
+// This sync is AMBIENT: it fires on a session's next turn whenever the
+// process-wide config no longer matches what the session recorded, and the
+// session's own user did nothing to cause it. It used to announce itself in
+// the transcript ("Model switched: this session now uses X (was Y).") — a
+// banner every reopened session printed after any Settings change, in every
+// other open tab, and once per surface whenever anything else wrote the
+// global provider/model. It reads as a fault the user did not cause.
+// An EXPLICIT switch is announced by the surface that performed it: the
+// desktop picker calls POST /agent/update_provider, and the harness `/model`
+// prints its own one-line confirmation (4ef36237). Neither goes through
+// here, so removing the notice costs no user-initiated feedback — it only
+// silences the ambient case, which was the whole of the spam.
+// An explicit Chat role is applied by `apply_chat_model` below. Replacing
+// its already prepared session with the ambient provider here loses the
+// session's context and request parameters on every ordinary text turn.
+async fn sync_ambient_route(
+    state: &Arc<AppState>,
+    session_id: &str,
+    session_data: &permagent::session::Session,
+) {
+    if permagent::config::role_model_from_config(permagent::config::ModelRole::Chat).source
+        != permagent::config::RoleModelSource::Configured
+    {
+        let config = permagent::config::Config::global();
+        let current_provider = config.get_goose_provider().ok();
+        let current_model = config.get_goose_model().ok();
+
+        let provider_stale = current_provider.is_some()
+            && current_provider.as_deref() != session_data.provider_name.as_deref();
+        let model_stale = current_model.is_some()
+            && current_model.as_deref()
+                != session_data
+                    .model_config
+                    .as_ref()
+                    .map(|m| m.model_name.as_str());
+
+        // Holding the bus request slot rules out a concurrent interactive
+        // turn, but not turns the bus can't see: an orchestrator-driven turn
+        // (registered cancel token on the AgentManager — evicting would cancel
+        // it) or a turn parked on a tool-confirmation waiter (e.g. driven via
+        // the gateway). Defer the whole sync in those cases — skipping only
+        // the eviction would persist the new provider in session metadata and
+        // make the session look non-stale on the next turn, so the live agent
+        // would never pick up the swap.
+        let busy_outside_bus = state.agent_manager.is_session_busy(session_id).await
+            || state
+                .agent_manager
+                .session_has_pending_confirmation(session_id)
+                .await
+            || permagent::events::voice_origin::has_active_session_binding(session_id);
+
+        if (provider_stale || model_stale) && busy_outside_bus {
+            tracing::info!(
+                session_id = %session_id,
+                "Deferring provider/model sync: session has a live turn outside the event bus"
+            );
+        } else if provider_stale || model_stale {
+            let mut update = state.session_manager().update(session_id);
+            if let Some(ref provider) = current_provider {
+                update = update.provider_name(provider.clone());
+            }
+            if let Some(ref model_name) = current_model {
+                if let Ok(mc) = permagent::model::ModelConfig::new(model_name) {
+                    update = update.model_config(mc);
+                }
+            }
+            if let Err(e) = update.apply().await {
+                tracing::warn!("Failed to sync session provider: {}", e);
+            } else {
+                tracing::info!(
+                    "Synced session {} provider {:?} -> {:?}",
+                    session_id,
+                    session_data.provider_name,
+                    current_provider
+                );
+                // Deliberately not announced in the transcript — see the note
+                // above the block. The tracing line is the record.
+                // Evict cached agent so it gets recreated with the new provider
+                let _ = state.agent_manager.remove_session(session_id).await;
+            }
+        }
+    }
+}
+
+/// Whether the chat's model runs tools where the turn's limits cannot reach.
+/// A model that cannot be read counts as one.
+async fn runs_own_tools(state: &Arc<AppState>, session_id: &str) -> bool {
+    let Ok(agent) = state.get_agent(session_id.to_string()).await else {
+        return true;
+    };
+    !agent
+        .provider()
+        .await
+        .is_ok_and(|provider| provider.tool_calls_gated())
+}
+
+fn model_needs_face_id() -> ErrorResponse {
+    device_turn::face_id_required(
+        "This model runs its own tools, so it needs Face ID for every message.",
+    )
+}
+
+/// What a device's turn runs under.
+type Admitted = (Option<Arc<owner_gate::TurnGate>>, Option<ChatHold>);
+
+/// The last checks on a device's reply, made while it holds the turn slot: the
+/// limits its turn runs under, and for a whole request the hold on the chat it
+/// was checked against.
+async fn admit_device_turn(
+    state: &Arc<AppState>,
+    session_id: &str,
+    session_data: &permagent::session::Session,
+    request: &SessionReplyRequest,
+    device: &Device,
+    private: bool,
+) -> Result<Admitted, ErrorResponse> {
+    let approvals = request.approved_actions.as_deref();
+    let limited = !device.proved || approvals.is_some();
+    // Private media is answered without the agent, its model or its tools.
+    if !private {
+        sync_ambient_route(state, session_id, session_data).await;
+    }
+    if limited && !private {
+        let agent = state
+            .get_agent(session_id.to_string())
+            .await
+            .map_err(|e| ErrorResponse::conflict(format!("Could not load the chat model: {e}")))?;
+        crate::chat_model::apply_chat_model(&agent, session_id).await;
+        if runs_own_tools(state, session_id).await {
+            return Err(match approvals {
+                Some(_) => device_turn::approval_expired(),
+                None => model_needs_face_id(),
+            });
+        }
+    }
+    let mut approved = Vec::new();
+    let mut hold = None;
+    if let Some(list) = approvals {
+        if private {
+            return Err(device_turn::approval_expired());
+        }
+        let list: Vec<(String, String)> = list
+            .iter()
+            .map(|a| (a.id.clone(), a.sha256.clone()))
+            .collect();
+        approved = owner_gate::redeem(session_id, &device.id, &list, Instant::now())
+            .ok_or_else(device_turn::approval_expired)?;
+    } else if device.proved {
+        // Until the model has read the chat: a copied token could otherwise
+        // speak a line into it that the owner never saw.
+        hold = Some(voice_origin::hold_chat(session_id).ok_or_else(device_turn::busy)?);
+        let (seen, _) = super::session::read_chat(state, session_id)
+            .await
+            .map_err(ErrorResponse::from)?;
+        let now =
+            device_turn::chat_state(seen.conversation.as_ref().map_or(&[][..], |c| c.messages()));
+        if request.chat_state.as_deref() != Some(now.as_str()) {
+            return Err(device_turn::chat_moved());
+        }
+    }
+    let gate = limited.then(|| owner_gate::TurnGate::new(session_id, &device.id, approved));
+    Ok((gate, hold))
 }
 
 // Direct in-process callers have no paired-device identity.
@@ -490,16 +761,16 @@ pub async fn session_reply(
     Path(session_id): Path<String>,
     Json(request): Json<SessionReplyRequest>,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
-    session_reply_inner(state, session_id, request, None, false, false).await
+    session_reply_inner(state, session_id, request, None, false, None).await
 }
 
 async fn session_reply_inner(
     state: Arc<AppState>,
     session_id: String,
-    request: SessionReplyRequest,
+    mut request: SessionReplyRequest,
     principal: Option<AuthPrincipal>,
     private_only: bool,
-    from_device: bool,
+    device: Option<Device>,
 ) -> Result<Json<SessionReplyResponse>, ErrorResponse> {
     let request_id = request.request_id.clone();
 
@@ -515,12 +786,17 @@ async fn session_reply_inner(
         .session_manager()
         .get_session(&session_id, false)
         .await
-        .map_err(|_| ErrorResponse::not_found(format!("Session {} not found", session_id)))?;
+        .map_err(|e| match e.is::<permagent::session::SessionNotFound>() {
+            true => ErrorResponse::not_found(format!("Session {} not found", session_id)),
+            false => ErrorResponse::internal("Could not read this chat."),
+        })?;
 
-    if from_device && !device_may_reply(&session_data) {
-        return Err(ErrorResponse::forbidden(
-            "From a paired device you can only send in an ordinary chat.",
-        ));
+    if device.is_some() {
+        if !device_may_reply(&session_data) {
+            return Err(device_turn::chat_on_mac_only());
+        }
+        // Only now the message rules: the two refusals come in this order.
+        request.user_message = device_turn::rebuild(&request.user_message)?;
     }
 
     // An owner hand-off's session only carries its goal's contract.
@@ -535,30 +811,92 @@ async fn session_reply_inner(
             "Start a private media conversation before sending.",
         ));
     }
+    // Everything that refuses a device runs before `classify`, which marks the
+    // chat private and starts answering.
+    let mut turn_slot = None;
+    let mut gate = None;
+    let mut hold = None;
+    if let Some(device) = &device {
+        let text = request.user_message.as_concat_text();
+        let private =
+            super::private_media::would_take(&state, &session_id, &request.user_message).await?;
+        if !device.proved {
+            if request.approved_actions.is_some() {
+                return Err(device_turn::face_id_required(
+                    "Approve this with Face ID on your phone.",
+                ));
+            }
+            if command_needs_owner(&text) {
+                return Err(device_turn::face_id_required(
+                    "Approve this command with Face ID on your phone, or run it on your Mac.",
+                ));
+            }
+            if private && super::private_media::needs_owner(&text) {
+                return Err(device_turn::face_id_required(
+                    "Approve this download with Face ID on your phone, or ask on your Mac.",
+                ));
+            }
+        }
+        let bus = state.get_or_create_event_bus(&session_id).await;
+        let (cancel, guard) = match take_turn(&bus, &request_id).await {
+            Ok(slot) => slot,
+            // 428 comes before busy. The running turn's model is read, never
+            // changed, while it has the slot.
+            Err(busy) => {
+                if !device.proved && !private && runs_own_tools(&state, &session_id).await {
+                    return Err(model_needs_face_id());
+                }
+                return Err(busy);
+            }
+        };
+        match admit_device_turn(
+            &state,
+            &session_id,
+            &session_data,
+            &request,
+            device,
+            private,
+        )
+        .await
+        {
+            Ok(admitted) => (gate, hold) = admitted,
+            Err(error) => {
+                guard.release().await;
+                return Err(error);
+            }
+        }
+        turn_slot = Some((cancel, guard));
+    }
+
     // This decision precedes model sync, recipe and activity telemetry, attachment
     // processing, memory recall, titles and all background projections.
-    if let Some(pool) = super::private_media::classify(
+    let classified = super::private_media::classify(
         &state,
         &session_id,
         &request.user_message,
         request.override_conversation.as_deref(),
     )
-    .await?
-    {
+    .await;
+    if classified.is_err() {
+        if let Some((_, guard)) = turn_slot.take() {
+            guard.release().await;
+        }
+    }
+    if let Some(pool) = classified? {
         let bus = state.get_or_create_event_bus(&session_id).await;
-        let cancel = bus
-            .try_register_request(request_id.clone())
-            .await
-            .map_err(|_| ErrorResponse::conflict("This session already has a pending turn."))?;
+        let (cancel, guard) = match turn_slot {
+            Some(slot) => slot,
+            None => take_turn(&bus, &request_id).await?,
+        };
         if let Err(error) =
             super::private_media::bind_device(&state, &pool, &session_id, principal.as_ref()).await
         {
-            bus.cleanup_request(&request_id).await;
+            guard.release().await;
             return Err(error);
         }
         let id = request_id.clone();
         tokio::spawn(async move {
-            let mut guard = RequestGuard::new(bus.clone(), id.clone());
+            let mut guard = guard.reply_started();
             let result = tokio::select! {
                 _ = cancel.cancelled() => None,
                 answer = super::private_media::respond(&pool,&session_id,&id,&request.user_message,!request.attachment_ids.is_empty()) => Some(answer),
@@ -660,108 +998,14 @@ async fn session_reply_inner(
 
     let bus = state.get_or_create_event_bus(&session_id).await;
 
-    let cancel_token = bus
-        .try_register_request(request_id.clone())
-        .await
-        .map_err(|reason| {
-            if reason == SESSION_CLOSING {
-                ErrorResponse::conflict(reason)
-            } else {
-                ErrorResponse::bad_request(
-                    "Session already has an active request. Cancel it first.",
-                )
-            }
-        })?;
+    // A device's turn already holds the slot and has synced its model.
+    let (cancel_token, slot_guard) = match turn_slot {
+        Some(slot) => slot,
+        None => take_turn(&bus, &request_id).await?,
+    };
 
-    // Sync session provider/model with current global config so stale
-    // sessions (created under a previous provider) pick up the user's
-    // latest Settings choice.
-    //
-    // Ordering matters (re-enable-gate epic part B): this must run AFTER
-    // `try_register_request`. It evicts the cached agent, and doing that
-    // before the active-request check orphaned a live parked/running turn —
-    // the turn kept running on the unreachable Arc while a later
-    // Decision-Inbox answer reached a freshly recreated agent with no waiter.
-    // A session with an active bus request now 400s above with the agent
-    // intact, and the swap is deferred to its next idle turn.
-    //
-    // This sync is AMBIENT: it fires on a session's next turn whenever the
-    // process-wide config no longer matches what the session recorded, and the
-    // session's own user did nothing to cause it. It used to announce itself in
-    // the transcript ("Model switched: this session now uses X (was Y).") — a
-    // banner every reopened session printed after any Settings change, in every
-    // other open tab, and once per surface whenever anything else wrote the
-    // global provider/model. It reads as a fault the user did not cause.
-    // An EXPLICIT switch is announced by the surface that performed it: the
-    // desktop picker calls POST /agent/update_provider, and the harness `/model`
-    // prints its own one-line confirmation (4ef36237). Neither goes through
-    // here, so removing the notice costs no user-initiated feedback — it only
-    // silences the ambient case, which was the whole of the spam.
-    // An explicit Chat role is applied by `apply_chat_model` below. Replacing
-    // its already prepared session with the ambient provider here loses the
-    // session's context and request parameters on every ordinary text turn.
-    if expected_chat_route.is_none()
-        && permagent::config::role_model_from_config(permagent::config::ModelRole::Chat).source
-            != permagent::config::RoleModelSource::Configured
-    {
-        let config = permagent::config::Config::global();
-        let current_provider = config.get_goose_provider().ok();
-        let current_model = config.get_goose_model().ok();
-
-        let provider_stale = current_provider.is_some()
-            && current_provider.as_deref() != session_data.provider_name.as_deref();
-        let model_stale = current_model.is_some()
-            && current_model.as_deref()
-                != session_data
-                    .model_config
-                    .as_ref()
-                    .map(|m| m.model_name.as_str());
-
-        // Holding the bus request slot rules out a concurrent interactive
-        // turn, but not turns the bus can't see: an orchestrator-driven turn
-        // (registered cancel token on the AgentManager — evicting would cancel
-        // it) or a turn parked on a tool-confirmation waiter (e.g. driven via
-        // the gateway). Defer the whole sync in those cases — skipping only
-        // the eviction would persist the new provider in session metadata and
-        // make the session look non-stale on the next turn, so the live agent
-        // would never pick up the swap.
-        let busy_outside_bus = state.agent_manager.is_session_busy(&session_id).await
-            || state
-                .agent_manager
-                .session_has_pending_confirmation(&session_id)
-                .await
-            || permagent::events::voice_origin::has_active_session_binding(&session_id);
-
-        if (provider_stale || model_stale) && busy_outside_bus {
-            tracing::info!(
-                session_id = %session_id,
-                "Deferring provider/model sync: session has a live turn outside the event bus"
-            );
-        } else if provider_stale || model_stale {
-            let mut update = state.session_manager().update(&session_id);
-            if let Some(ref provider) = current_provider {
-                update = update.provider_name(provider.clone());
-            }
-            if let Some(ref model_name) = current_model {
-                if let Ok(mc) = permagent::model::ModelConfig::new(model_name) {
-                    update = update.model_config(mc);
-                }
-            }
-            if let Err(e) = update.apply().await {
-                tracing::warn!("Failed to sync session provider: {}", e);
-            } else {
-                tracing::info!(
-                    "Synced session {} provider {:?} -> {:?}",
-                    session_id,
-                    session_data.provider_name,
-                    current_provider
-                );
-                // Deliberately not announced in the transcript — see the note
-                // above the block. The tracing line is the record.
-                // Evict cached agent so it gets recreated with the new provider
-                let _ = state.agent_manager.remove_session(&session_id).await;
-            }
-        }
+    if expected_chat_route.is_none() && device.is_none() {
+        sync_ambient_route(&state, &session_id, &session_data).await;
     }
 
     // Image turns bind their prepared pixels to the route the UI verified.
@@ -772,7 +1016,7 @@ async fn session_reply_inner(
         let agent = match state.get_agent(session_id.clone()).await {
             Ok(agent) => agent,
             Err(e) => {
-                bus.cleanup_request(&request_id).await;
+                slot_guard.release().await;
                 return Err(ErrorResponse::conflict(format!(
                     "Could not load the selected image model: {e}"
                 )));
@@ -781,7 +1025,7 @@ async fn session_reply_inner(
         if let Err(e) =
             crate::chat_model::apply_chat_model_expected(&agent, &session_id, route).await
         {
-            bus.cleanup_request(&request_id).await;
+            slot_guard.release().await;
             return Err(ErrorResponse::conflict(format!(
                 "Could not apply the selected image model: {e}"
             )));
@@ -798,7 +1042,7 @@ async fn session_reply_inner(
         let pool = match state.session_manager().pool_clone().await {
             Ok(pool) => pool,
             Err(e) => {
-                bus.cleanup_request(&request_id).await;
+                slot_guard.release().await;
                 return Err(ErrorResponse::internal(format!(
                     "Failed to open session store: {e}"
                 )));
@@ -814,14 +1058,14 @@ async fn session_reply_inner(
         {
             Ok(linked) => linked,
             Err(e) => {
-                bus.cleanup_request(&request_id).await;
+                slot_guard.release().await;
                 return Err(ErrorResponse::internal(format!(
                     "Failed to link attachments: {e}"
                 )));
             }
         };
         if !linked {
-            bus.cleanup_request(&request_id).await;
+            slot_guard.release().await;
             return Err(ErrorResponse::bad_request(format!(
                 "One or more attachments do not belong to session {}",
                 session_id
@@ -830,6 +1074,10 @@ async fn session_reply_inner(
     }
 
     let mut user_message = super::reply::strip_wire_marker(request.user_message);
+    // The Mac's own mark, so it goes on after what a client claimed is off.
+    if device.is_some() {
+        user_message.metadata.from_device = true;
+    }
     // Uploaded attachment messages may not carry their own id. Reuse the
     // request id as a stable target for the persisted message row.
     if user_message.id.is_none() {
@@ -861,8 +1109,7 @@ async fn session_reply_inner(
     let override_conversation = request
         .override_conversation
         .map(super::reply::sanitize_client_history);
-    // It goes into the system prompt: the Mac's to send, not a device's.
-    let app_context = request.app_context.filter(|_| !from_device);
+    let app_context = request.app_context;
 
     let task_state = state.clone();
     let task_session_id = session_id.clone();
@@ -871,9 +1118,10 @@ async fn session_reply_inner(
     let task_bus = bus.clone();
     let task_prepared_agent = prepared_agent;
 
-    drop(tokio::spawn(
+    drop(tokio::spawn(owner_gate::scope(
+        gate,
         permagent::events::voice_origin::scope_non_voice(async move {
-            let mut _guard = RequestGuard::new(task_bus.clone(), task_request_id.clone());
+            let mut _guard = slot_guard.reply_started();
 
             let publish = |rid: Option<String>, event: MessageEvent| {
                 let bus = task_bus.clone();
@@ -1106,7 +1354,7 @@ async fn session_reply_inner(
                 }
             }
 
-            let mut stream = match agent
+            let reply = agent
                 .reply_with_origin(
                     user_message.clone(),
                     session_config,
@@ -1114,8 +1362,10 @@ async fn session_reply_inner(
                     None,
                     human_origin,
                 )
-                .await
-            {
+                .await;
+            // The chat has been read: a device may speak into it again.
+            drop(hold);
+            let mut stream = match reply {
                 Ok(stream) => stream,
                 Err(e) => {
                     tracing::error!("Failed to start reply stream: {:?}", e);
@@ -1362,7 +1612,7 @@ async fn session_reply_inner(
             _guard.disarm();
             task_bus.cleanup_request(&task_request_id).await;
         }),
-    ));
+    )));
 
     Ok(Json(SessionReplyResponse { request_id }))
 }
@@ -1611,6 +1861,8 @@ mod tests {
                     provider: "missing-test-provider".to_string(),
                     model: "test-image-model".to_string(),
                 }),
+                chat_state: None,
+                approved_actions: None,
             }),
         )
         .await;
@@ -1660,6 +1912,8 @@ mod tests {
                 app_context: None,
                 attachment_ids: vec!["attachment-does-not-exist".to_string()],
                 expected_chat_route: None,
+                chat_state: None,
+                approved_actions: None,
             }),
         )
         .await;
@@ -1729,6 +1983,8 @@ mod tests {
                     provider: "ollama".to_string(),
                     model: "llama3.2".to_string(),
                 }),
+                chat_state: None,
+                approved_actions: None,
             }),
         )
         .await;
@@ -1883,6 +2139,7 @@ mod tests {
                 last_event_id: None,
             }),
             HeaderMap::new(),
+            None,
         )
         .await
         {

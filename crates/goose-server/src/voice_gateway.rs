@@ -881,6 +881,7 @@ mod tests {
             .ok()
             .unwrap();
         assert!(a.gate.still_valid(&reg));
+        assert!(!a.origin.owner_credential, "a Watch is not the Mac");
         reg.revoke(&w.id).unwrap();
         assert!(!a.gate.still_valid(&reg));
         assert_eq!(

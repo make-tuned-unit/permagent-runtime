@@ -235,6 +235,10 @@ impl ProviderDef for VeniceProvider {
 
 #[async_trait]
 impl Provider for VeniceProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }

@@ -241,6 +241,10 @@ impl Provider for GeminiCliProvider {
         messages: &[Message],
         _tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
+        // Calls that bypass the agent's check (compaction, naming) stop here.
+        if crate::security::owner_gate::is_unproved() {
+            return Err(crate::security::owner_gate::cannot_limit());
+        }
         if super::cli_common::is_session_description_request(system) {
             let (message, provider_usage) = super::cli_common::generate_simple_session_description(
                 &model_config.model_name,
@@ -486,5 +490,32 @@ mod inventory_presence_tests {
             !ran.exists(),
             "the presence check must not execute the command"
         );
+    }
+}
+
+#[cfg(test)]
+mod limited_turn_tests {
+    use super::*;
+
+    /// A limited turn must not reach a CLI that runs its own tools.
+    #[tokio::test]
+    async fn a_limited_turn_never_starts_this_cli() {
+        let provider = GeminiCliProvider {
+            command: "/usr/bin/false".into(),
+            model: ModelConfig::new("gemini-2.5-pro").unwrap(),
+            name: "gemini-cli".to_string(),
+            cli_session_id: Default::default(),
+        };
+        let model = provider.model.clone();
+        let messages = [crate::conversation::message::Message::user().with_text("hi")];
+        let gate = crate::security::owner_gate::TurnGate::new("s", "d", Vec::new());
+        let result = crate::security::owner_gate::scope(
+            Some(gate),
+            Provider::stream(&provider, &model, "s", "", &messages, &[]),
+        )
+        .await;
+        assert!(result
+            .err()
+            .is_some_and(|e| e.to_string().contains("runs its own tools")));
     }
 }

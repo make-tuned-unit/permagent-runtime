@@ -5345,7 +5345,9 @@ async fn roadmap_decision_is_approved(pool: &sqlx::Pool<sqlx::Sqlite>, decision_
         .ok()
         .flatten()
         .is_some_and(|d| {
-            d.status == "answered" && d.answer_choice_id.as_deref() == Some("approve-roadmap")
+            d.status == "answered"
+                && d.answer.as_deref() == Some("choice")
+                && d.answer_choice_id.as_deref() == Some("approve-roadmap")
         })
 }
 
@@ -55935,6 +55937,49 @@ mod tests {
         let root = std::path::Path::new("/Users/x/ws");
         let text = "/Users/other/fizzbuzz.py exists";
         assert!(try_file_exists(text, &text.to_ascii_lowercase(), root).is_none());
+    }
+
+    /// A rejection that carries the approving choice id approves nothing.
+    #[tokio::test]
+    async fn a_rejection_with_the_approving_choice_is_not_approval() {
+        let pool = test_pool().await;
+        let decision = crate::decisions::create_decision(
+            &pool,
+            crate::decisions::NewDecision {
+                kind: "choice".to_string(),
+                headline: Some("Approve this roadmap?".to_string()),
+                detail: Some("Approve exact roadmap".to_string()),
+                payload: serde_json::json!({
+                    "question": "Create this exact roadmap?",
+                    "options": [
+                        {"id": "approve-roadmap", "label": "Approve and begin"},
+                        {"id": "reject-roadmap", "label": "Reject"}
+                    ],
+                    "proposal": crate::decisions::PROPOSAL_ROADMAP_CREATE,
+                    "roadmap_approval": {"proposal_hash": "deadbeef"}
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        for (answer, approved) in [("choice", true), ("reject", false)] {
+            sqlx::query(
+                "UPDATE decisions SET status = 'answered', answer = ?, \
+                 answer_choice_id = 'approve-roadmap', acted_by = 'jesse', \
+                 resolved_at = datetime('now') WHERE id = ?",
+            )
+            .bind(answer)
+            .bind(&decision.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                super::roadmap_decision_is_approved(&pool, &decision.id).await,
+                approved,
+                "{answer}"
+            );
+        }
     }
 
     pub(super) async fn test_pool() -> sqlx::Pool<sqlx::Sqlite> {

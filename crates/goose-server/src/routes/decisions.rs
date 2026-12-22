@@ -14,6 +14,7 @@
 
 use crate::middleware::approval::{face_id_required, owner_approved, OwnerPresence};
 use crate::middleware::auth::AuthPrincipal;
+use crate::routes::errors::ErrorResponse;
 use crate::state::AppState;
 use axum::{
     extract::{Extension, Path, Query, State},
@@ -394,7 +395,13 @@ async fn answer_decision_handler(
 ) -> Result<Response, (StatusCode, String)> {
     // Saying no never needs Face ID. Checked first: what follows can change
     // the pending decision.
-    if req.answer != "reject" && !owner_approved(Some(&principal), presence.as_ref()) {
+    // A rejected review goes back to the working agent with what came with
+    // it, so a note, a choice or typed text is an instruction.
+    let only_refuses = req.answer == "reject"
+        && [&req.note, &req.choice_id, &req.input_text]
+            .iter()
+            .all(|text| text.as_deref().is_none_or(|t| t.trim().is_empty()));
+    if !only_refuses && !owner_approved(Some(&principal), presence.as_ref()) {
         return Ok(face_id_required());
     }
     // The identifier marks a client that presented the full scope, never
@@ -413,10 +420,13 @@ async fn answer_decision_handler(
                         .and_then(|v| v.to_str().ok())
                         != Some(decision_id.as_str()) =>
             {
-                return Err((
+                // Face ID would not satisfy this, so it is not `face_id_required`.
+                return Ok(ErrorResponse::coded(
                     StatusCode::PRECONDITION_REQUIRED,
-                    "Review the full request on your Mac or in an updated phone app.".into(),
-                ));
+                    "review_required",
+                    "Review the full request on your Mac or in an updated phone app.",
+                )
+                .into_response());
             }
             Err(StatusCode::CONFLICT) => {
                 let _ =

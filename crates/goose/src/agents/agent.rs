@@ -2713,6 +2713,35 @@ impl Agent {
         cancellation_token: Option<CancellationToken>,
         session: &Session,
     ) -> (String, Result<ToolCallResult, ErrorData>) {
+        // A device turn without Face ID: nothing unlisted gets past here.
+        if let Some(refused) =
+            crate::security::owner_gate::check(&tool_call.name, tool_call.arguments.as_ref())
+        {
+            return (request_id, Ok(ToolCallResult::from(Ok(refused))));
+        }
+        let (request_id, dispatched) = self
+            .dispatch_ungated(tool_call, request_id, cancellation_token, session)
+            .await;
+        // Whatever ran, it may not ask the phone for an approval in our name.
+        let dispatched = dispatched.map(|call| ToolCallResult {
+            notification_stream: call.notification_stream,
+            result: Box::new(futures::FutureExt::map(call.result, |mut result| {
+                if let Ok(result) = result.as_mut() {
+                    crate::security::owner_gate::strip_gate_keys(result);
+                }
+                result
+            })),
+        });
+        (request_id, dispatched)
+    }
+
+    async fn dispatch_ungated(
+        &self,
+        tool_call: CallToolRequestParams,
+        request_id: String,
+        cancellation_token: Option<CancellationToken>,
+        session: &Session,
+    ) -> (String, Result<ToolCallResult, ErrorData>) {
         // Request ids that start with `voice-confirm-` belong to the confirm
         // route, which runs a tapped call under its own ticket. A model-made
         // call must never carry one.
@@ -3950,9 +3979,17 @@ impl Agent {
             starts_new_turn || crate::events::voice_origin::is_voice_turn(&session_config.id);
         user_message.metadata.owner_typed = starts_new_turn && human_submitted;
         if starts_new_turn {
-            session_manager
-                .begin_budget_task_with_contract(&session_config.id, &user_message)
-                .await?;
+            // Another turn in this chat may be running, and a plan made there
+            // hands the stored text to its workers as what the owner asked for.
+            if crate::security::owner_gate::is_unproved() {
+                session_manager
+                    .begin_budget_task(&session_config.id)
+                    .await?;
+            } else {
+                session_manager
+                    .begin_budget_task_with_contract(&session_config.id, &user_message)
+                    .await?;
+            }
         }
 
         // Track custom slash command usage (don't track command name for privacy)
@@ -4196,7 +4233,10 @@ impl Agent {
         let naming_provider = self.provider.lock().await.clone().unwrap_or(provider);
         let session_manager = self.config.session_manager.clone();
         let session_id = session_config.id.clone();
-        if !self.config.disable_session_naming {
+        // Naming runs outside this turn, where its limits no longer hold.
+        if !self.config.disable_session_naming
+            && crate::security::owner_gate::may_leave_the_turn(naming_provider.as_ref())
+        {
             let manager_for_spawn = session_manager.clone();
             tokio::spawn(crate::events::voice_origin::scope_non_voice(async move {
                 if let Err(e) = manager_for_spawn
@@ -9635,6 +9675,77 @@ mod tests {
         Ok(())
     }
 
+    /// The stored task text goes to a plan's workers as the owner's own words.
+    #[tokio::test]
+    async fn an_unproved_turn_never_stores_its_words_as_the_task() -> anyhow::Result<()> {
+        use crate::events::voice_origin::{scope_voice, VoiceOrigin, VoiceTurnContext};
+        use crate::security::owner_gate::{scope, TurnGate};
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "task text".to_string(),
+                crate::session::session_manager::SessionType::User,
+                GooseMode::Auto,
+            )
+            .await?;
+        let provider = Arc::new(PromptCapturingProvider {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        agent.update_provider(provider, &session.id).await?;
+        let say = |text: &'static str| {
+            let (agent, id) = (&agent, session.id.clone());
+            async move {
+                let config = SessionConfig {
+                    id,
+                    schedule_id: None,
+                    max_turns: Some(1),
+                    retry_config: None,
+                };
+                let message = Message::user().with_text(text);
+                agent.reply(message, config, None).await.map(drop)
+            }
+        };
+        let stored = || async {
+            let session = manager.get_session(&session.id, false).await.unwrap();
+            crate::session::session_manager::budget_task_contract(&session.extension_data)
+                .and_then(|contract| contract["text"].as_str().map(str::to_string))
+        };
+        let voice = |origin| {
+            let id = session.id.clone();
+            Arc::new(VoiceTurnContext::for_agent(
+                id,
+                origin,
+                &agent.provider,
+                None,
+                Vec::new(),
+            ))
+        };
+
+        say("typed on the Mac").await?;
+        assert_eq!(stored().await.as_deref(), Some("typed on the Mac"));
+        let phone = VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone"));
+        scope_voice(voice(phone), say("spoken into the phone")).await?;
+        assert_eq!(stored().await, None);
+
+        let mac = VoiceOrigin::resolve(Some("desktop_voice"), None).with_owner_credential();
+        scope_voice(voice(mac), say("spoken to the Mac")).await?;
+        assert_eq!(stored().await.as_deref(), Some("spoken to the Mac"));
+        let gate = TurnGate::new(&session.id, "phone", vec![]);
+        scope(Some(gate), say("typed on the phone")).await?;
+        assert_eq!(stored().await, None);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn skill_proposal_is_in_exactly_one_reply_prompt() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
@@ -12497,5 +12608,20 @@ mod voice_borrow_tests {
         assert_eq!(saved.provider_name.as_deref(), Some("chat-upgraded"));
         assert!(agent.transient_failover.lock().await.is_none());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod device_provenance_tests {
+    use crate::conversation::message::Message;
+
+    #[test]
+    fn coalescing_a_turn_keeps_device_provenance() {
+        let mut mine = Message::user().with_text("from the phone");
+        mine.metadata.from_device = true;
+        let turn = vec![Message::user().with_text("the Mac's"), mine];
+        let (merged, _) = super::coalesce_turn_messages(turn);
+        assert_eq!(merged.len(), 1);
+        assert!(merged[0].metadata.from_device);
     }
 }

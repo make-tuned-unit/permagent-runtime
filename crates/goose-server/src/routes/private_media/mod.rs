@@ -141,6 +141,22 @@ pub(super) async fn is_private(state: &AppState, session_id: &str) -> Result<boo
         .map_err(|_| unavailable())
 }
 
+/// Whether [`classify`] would take this message, without marking anything.
+pub(super) async fn would_take(
+    state: &AppState,
+    session_id: &str,
+    message: &Message,
+) -> Result<bool, ErrorResponse> {
+    Ok(matches_intent(&message.as_concat_text()) || is_private(state, session_id).await?)
+}
+
+/// Whether a paired device needs Face ID for this private media message: it
+/// could queue a download. Searching and job status do not. The one place for
+/// this rule, so that the owner can relax it here.
+pub(super) fn needs_owner(text: &str) -> bool {
+    local::may_queue(text)
+}
+
 /// Persist the boundary before returning control to any route that could start a provider.
 pub(super) async fn classify(
     state: &AppState,

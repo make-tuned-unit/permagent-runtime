@@ -47,27 +47,44 @@ pub fn list_commands() -> &'static [CommandDef] {
     COMMANDS
 }
 
+/// `(command, rest)` of a slash command, or `None` for ordinary text.
+fn parse_command(message_text: &str) -> Option<(String, String)> {
+    let mut trimmed = message_text.trim().to_string();
+    if COMPACT_TRIGGERS.contains(&trimmed.as_str()) {
+        trimmed = COMPACT_TRIGGERS[0].to_string();
+    }
+    let command_str = trimmed.strip_prefix('/')?;
+    let (command, params) = command_str
+        .split_once(' ')
+        .map(|(cmd, p)| (cmd, p.trim()))
+        .unwrap_or((command_str, ""));
+    Some((command.to_string(), params.to_string()))
+}
+
+/// Whether a paired device needs Face ID to send this: it clears the chat, runs
+/// a recipe (which can start programs) or stores an extension's output. A
+/// `/word` that is no command and no recipe is ordinary text.
+pub fn command_needs_owner(message_text: &str) -> bool {
+    let Some((command, _)) = parse_command(message_text) else {
+        return false;
+    };
+    match command.as_str() {
+        "compact" | "skills" | "prompts" | "media" => false,
+        "clear" | "prompt" | "doctor" => true,
+        other => crate::slash_commands::get_recipe_for_command(other).is_some(),
+    }
+}
+
 impl Agent {
     pub async fn execute_command(
         &self,
         message_text: &str,
         session_id: &str,
     ) -> Result<Option<Message>> {
-        let mut trimmed = message_text.trim().to_string();
-
-        if COMPACT_TRIGGERS.contains(&trimmed.as_str()) {
-            trimmed = COMPACT_TRIGGERS[0].to_string();
-        }
-
-        if !trimmed.starts_with('/') {
+        let Some((command, params_str)) = parse_command(message_text) else {
             return Ok(None);
-        }
-
-        let command_str = trimmed.strip_prefix('/').unwrap_or(&trimmed);
-        let (command, params_str) = command_str
-            .split_once(' ')
-            .map(|(cmd, p)| (cmd, p.trim()))
-            .unwrap_or((command_str, ""));
+        };
+        let (command, params_str) = (command.as_str(), params_str.as_str());
 
         let params: Vec<&str> = if params_str.is_empty() {
             vec![]
@@ -443,5 +460,21 @@ impl Agent {
             .join("\n\n");
 
         Ok(Some(Message::user().with_text(prompt)))
+    }
+}
+
+#[cfg(test)]
+mod owner_command_tests {
+    use super::*;
+
+    #[test]
+    fn only_harmless_commands_pass_without_the_owner() {
+        for text in ["/clear", "  /clear foo ", "/doctor", "/prompt x", "/prompt"] {
+            assert!(command_needs_owner(text), "{text}");
+        }
+        let compact = COMPACT_TRIGGERS.iter().copied();
+        for text in compact.chain(["/skills", "/prompts", "/media x", "hello", "/no-such-word"]) {
+            assert!(!command_needs_owner(text), "{text}");
+        }
     }
 }

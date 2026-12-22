@@ -259,6 +259,7 @@ pub struct RequestGuard {
     bus: std::sync::Arc<SessionEventBus>,
     request_id: String,
     disarmed: bool,
+    announce: bool,
 }
 
 impl RequestGuard {
@@ -267,7 +268,30 @@ impl RequestGuard {
             bus,
             request_id,
             disarmed: false,
+            announce: true,
         }
+    }
+
+    /// Holds the slot while the request is still being checked. A client that
+    /// hangs up drops this, which frees the slot without a frame: no reply has
+    /// started, and a refusal is told by the HTTP answer.
+    pub fn while_checking(bus: std::sync::Arc<SessionEventBus>, request_id: String) -> Self {
+        let mut guard = Self::new(bus, request_id);
+        guard.announce = false;
+        guard
+    }
+
+    /// The reply starts: from here on a drop announces its death.
+    pub fn reply_started(mut self) -> Self {
+        self.announce = true;
+        self
+    }
+
+    /// Free the slot now, for a request that is refused.
+    pub async fn release(mut self) {
+        // In this order: a hang-up during the cleanup still frees the slot.
+        self.bus.cleanup_request(&self.request_id).await;
+        self.disarmed = true;
     }
 
     pub fn disarm(&mut self) {
@@ -280,6 +304,7 @@ impl Drop for RequestGuard {
         if !self.disarmed {
             let bus = self.bus.clone();
             let request_id = self.request_id.clone();
+            let announce = self.announce;
             // `try_current` (not a bare `tokio::spawn`) keeps this Drop
             // panic-free even when it runs off-runtime (e.g. runtime teardown)
             // — a panicking Drop during an unwind would abort the process.
@@ -289,6 +314,9 @@ impl Drop for RequestGuard {
                     // that reacts to the Error by re-sending never races a
                     // stale slot into a 400 "already has an active request".
                     bus.cleanup_request(&request_id).await;
+                    if !announce {
+                        return;
+                    }
                     bus.publish(
                         Some(request_id),
                         MessageEvent::Error {
@@ -469,6 +497,35 @@ mod tests {
             error_published,
             "armed drop must publish a terminal Error frame so the UI settles"
         );
+    }
+
+    #[tokio::test]
+    async fn a_request_that_never_started_frees_its_slot_quietly() {
+        let bus = std::sync::Arc::new(SessionEventBus::new());
+        let id = || "req-checked".to_string();
+        bus.try_register_request(id()).await.unwrap();
+        let guard = RequestGuard::while_checking(bus.clone(), id());
+        assert!(bus.has_unfinished_requests().await);
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while bus.has_unfinished_requests().await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a hang-up frees the slot");
+
+        bus.try_register_request(id()).await.unwrap();
+        RequestGuard::while_checking(bus.clone(), id())
+            .release()
+            .await;
+        assert!(!bus.has_unfinished_requests().await, "freed at once");
+        // A released guard must not free the slot of the same request sent again.
+        bus.try_register_request(id()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(bus.has_unfinished_requests().await);
+        let (replay, _, _rx) = bus.subscribe(None).await.unwrap();
+        assert!(replay.is_empty(), "nothing had started");
     }
 
     #[tokio::test]

@@ -2382,7 +2382,7 @@ mod tests {
         let request = request.body(Body::from(body)).unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected, "{uri}");
-        if expected != StatusCode::OK {
+        if !matches!(expected, StatusCode::OK | StatusCode::PRECONDITION_REQUIRED) {
             return Value::Null;
         }
         if matches!(uri, "/api/voice/briefs" | "/api/voice/follow") {
@@ -2553,7 +2553,11 @@ mod tests {
         call(&app, owner, &format!("{path}/{id}/approve"), S::CONFLICT).await;
         let decision = draft["approval_id"].as_str().unwrap();
         let route = format!("/api/decisions/{decision}/answer");
-        call(&app, &phone_token, &route, S::PRECONDITION_REQUIRED).await;
+        // Signed with Face ID but not reviewed: its own code, so the phone
+        // does not ask for Face ID again.
+        let refused = call(&app, &phone_token, &route, S::PRECONDITION_REQUIRED).await;
+        assert_eq!(refused["code"], "review_required", "{refused}");
+        assert!(refused["message"].is_string(), "{refused}");
         reviewed_call(
             &app,
             &phone_token,

@@ -429,6 +429,10 @@ impl Provider for AcpProvider {
         messages: &[Message],
         _tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
+        // Calls that bypass the agent's check (compaction, naming) stop here.
+        if crate::security::owner_gate::is_unproved() {
+            return Err(crate::security::owner_gate::cannot_limit());
+        }
         crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
             .map_err(ProviderError::ExecutionError)?;
         let session_id = self.acp_session_id();

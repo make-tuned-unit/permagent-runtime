@@ -104,6 +104,10 @@ impl OpenAiCompatibleProvider {
 
 #[async_trait::async_trait]
 impl Provider for OpenAiCompatibleProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     // Request/retry operations are direct awaits; no spawned request transport.
     fn supports_native_pretransport_gate(&self) -> bool {
         true

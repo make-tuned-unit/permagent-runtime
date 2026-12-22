@@ -102,6 +102,10 @@ impl ProviderDef for NanoGptProvider {
 
 #[async_trait]
 impl Provider for NanoGptProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }

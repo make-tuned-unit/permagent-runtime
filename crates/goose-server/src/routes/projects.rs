@@ -34,6 +34,7 @@
 //! which login identity is used, never a password/secret — no such field is
 //! accepted or stored.
 
+use crate::middleware::auth::{is_mac_app, AuthPrincipal};
 use crate::state::AppState;
 use axum::{
     body::Body,
@@ -41,7 +42,7 @@ use axum::{
     http::{header, StatusCode},
     response::IntoResponse,
     routing::{delete, get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use permagent::agents::platform_extensions::analyze;
 use permagent::events;
@@ -69,13 +70,17 @@ pub struct ProjectResponse {
     status: String,
     root_path: Option<String>,
     site_url: Option<String>,
-    repo_url: Option<String>,
+    /// Left out for a paired device: a remote URL can hold a token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo_url: Option<Option<String>>,
     notes: String,
     /// General project metadata bag (schema v26). Known keys: `build_command`
     /// / `build_timeout_secs` — the project-level default completion check —
     /// and `publish_sequence` — ordered post-push steps required before a
     /// change is live (#457).
-    metadata_json: serde_json::Value,
+    /// Left out for a paired device: it carries build and publish commands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata_json: Option<serde_json::Value>,
     tags: Vec<String>,
     created_at: String,
     updated_at: String,
@@ -92,9 +97,9 @@ impl From<projects::Project> for ProjectResponse {
             status: p.status,
             root_path: p.root_path,
             site_url: p.site_url,
-            repo_url: p.repo_url,
+            repo_url: Some(p.repo_url),
             notes: p.notes,
-            metadata_json: p.metadata_json,
+            metadata_json: Some(p.metadata_json),
             tags: p.tags,
             created_at: p.created_at,
             updated_at: p.updated_at,
@@ -348,8 +353,19 @@ async fn delete_project_intel_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// What `principal` may read of a project. No principal is not the Mac.
+fn shown(project: projects::Project, principal: Option<&AuthPrincipal>) -> ProjectResponse {
+    let mut response = ProjectResponse::from(project);
+    if !is_mac_app(principal) {
+        response.repo_url = None;
+        response.metadata_json = None;
+    }
+    response
+}
+
 async fn list_projects_handler(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     Query(query): Query<ListProjectsQuery>,
 ) -> Result<Json<Vec<ProjectResponse>>, StatusCode> {
     let pool = state
@@ -360,11 +376,15 @@ async fn list_projects_handler(
     let items = projects::list_projects(&pool, query.status.as_deref())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(items.into_iter().map(ProjectResponse::from).collect()))
+    let principal = principal.as_ref().map(|p| &p.0);
+    Ok(Json(
+        items.into_iter().map(|p| shown(p, principal)).collect(),
+    ))
 }
 
 async fn get_project_handler(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     Path(id): Path<String>,
 ) -> Result<Json<ProjectResponse>, StatusCode> {
     let pool = state
@@ -376,7 +396,7 @@ async fn get_project_handler(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(ProjectResponse::from(project)))
+    Ok(Json(shown(project, principal.as_ref().map(|p| &p.0))))
 }
 
 async fn create_project_handler(

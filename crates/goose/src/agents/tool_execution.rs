@@ -14,7 +14,8 @@ use crate::config::permission::PermissionLevel;
 use crate::config::GooseMode;
 use crate::mcp_utils::ToolResult;
 use crate::permission::Permission;
-use rmcp::model::{Content, ServerNotification};
+use crate::security::owner_gate;
+use rmcp::model::{Content, ErrorData, ServerNotification};
 
 /// Context passed through the tool call dispatch chain.
 pub struct ToolCallContext {
@@ -516,6 +517,34 @@ pub fn approval_message_for(
         })
 }
 
+/// What the approval card in the chat says: for a call from a paired device it
+/// always names where the call came from.
+fn approval_prompt(from_device: bool, why: Option<String>) -> Option<String> {
+    const FROM_DEVICE: &str = "Asked from a paired device without Face ID.";
+    match (from_device, why) {
+        (false, why) => why,
+        (true, None) => Some(FROM_DEVICE.to_string()),
+        (true, Some(why)) => Some(format!("{FROM_DEVICE} {why}")),
+    }
+}
+
+/// A dispatched call as the reply loop waits for it.
+fn dispatched(
+    request_id: String,
+    result: Result<ToolCallResult, ErrorData>,
+) -> (String, ToolStream) {
+    let stream = match result {
+        Ok(result) => tool_stream(
+            result
+                .notification_stream
+                .unwrap_or_else(|| Box::new(stream::empty())),
+            result.result,
+        ),
+        Err(e) => tool_stream(Box::new(stream::empty()), futures::future::ready(Err(e))),
+    };
+    (request_id, stream)
+}
+
 impl Agent {
     pub(crate) fn handle_approval_tool_requests<'a>(
         &'a self,
@@ -560,6 +589,27 @@ impl Agent {
 
                 let security_message = approval_message_for(&request.id, inspection_results);
 
+                // In a turn without Face ID this card is the only thing the
+                // owner approves: it shows the whole call, or none is filed
+                // and the turn limit answers as it would anyway.
+                let asked = owner_gate::ask(&tool_call.name, tool_call.arguments.as_ref());
+                if asked == owner_gate::Ask::Refuse {
+                    let (req_id, tool_result) = self
+                        .dispatch_tool_call(
+                            tool_call.clone(),
+                            request.id.clone(),
+                            cancellation_token.clone(),
+                            session,
+                        )
+                        .await;
+                    tool_futures.push(dispatched(req_id, tool_result));
+                    continue;
+                }
+                let whole = match asked {
+                    owner_gate::Ask::Whole(action) => Some(action),
+                    _ => None,
+                };
+
                 let confirmation_rx = self
                     .tool_confirmation_router
                     .register(request.id.clone())
@@ -582,6 +632,7 @@ impl Agent {
                         serde_json::Value::Object(tool_call.arguments.clone().unwrap_or_default()),
                         security_message.as_deref(),
                         &session.id,
+                        whole.as_deref(),
                     )
                     .await;
 
@@ -630,6 +681,7 @@ impl Agent {
                     continue;
                 }
 
+                let security_message = approval_prompt(whole.is_some(), security_message);
                 let action_required_msg = Message::assistant()
                     .with_action_required(
                         request.id.clone(),
@@ -654,18 +706,25 @@ impl Agent {
                 }
 
                 if confirmation.permission == Permission::AllowOnce || confirmation.permission == Permission::AlwaysAllow {
-                    let (req_id, tool_result) = self.dispatch_tool_call(tool_call.clone(), request.id.clone(), cancellation_token.clone(), session).await;
+                    // In a device turn this yes can only be the Mac's own, or a
+                    // device answer with a verified Face ID proof: the answer
+                    // route refuses every other one but a bare reject, and
+                    // /action-required/tool-confirmation is not a device route.
+                    // The owner approved this very call: no second card. Only
+                    // where the limit would stop it, or it could run twice.
+                    if whole.is_some() {
+                        owner_gate::approve_once(&tool_call.name, tool_call.arguments.as_ref());
+                    }
+                    let (req_id, tool_result) = self
+                        .dispatch_tool_call(
+                            tool_call.clone(),
+                            request.id.clone(),
+                            cancellation_token.clone(),
+                            session,
+                        )
+                        .await;
 
-                    tool_futures.push((req_id, match tool_result {
-                        Ok(result) => tool_stream(
-                            result.notification_stream.unwrap_or_else(|| Box::new(stream::empty())),
-                            result.result,
-                        ),
-                        Err(e) => tool_stream(
-                            Box::new(stream::empty()),
-                            futures::future::ready(Err(e)),
-                        ),
-                    }));
+                    tool_futures.push(dispatched(req_id, tool_result));
 
                     if confirmation.permission == Permission::AlwaysAllow {
                         self.tool_inspection_manager
@@ -700,12 +759,29 @@ impl Agent {
         try_stream! {
                 if let Ok(tool_call) = tool_request.tool_call.clone() {
                     if self.is_frontend_tool(&tool_call.name).await {
+                        // A client runs these without `dispatch_tool_call`, so
+                        // a limited turn is checked here too.
+                        if let Some(refused) = crate::security::owner_gate::check(
+                            &tool_call.name,
+                            tool_call.arguments.as_ref(),
+                        ) {
+                            message_tool_response.add_tool_response_with_metadata(
+                                tool_request.id.clone(),
+                                Ok(refused),
+                                tool_request.metadata.as_ref(),
+                            );
+                            return;
+                        }
                         yield Message::assistant().with_frontend_tool_request(
                             tool_request.id.clone(),
                             Ok(tool_call.clone())
                         );
 
                         if let Some((id, result)) = self.tool_result_rx.lock().await.recv().await {
+                            let mut result = result;
+                            if let Ok(result) = result.as_mut() {
+                                crate::security::owner_gate::strip_gate_keys(result);
+                            }
                             message_tool_response.add_tool_response_with_metadata(
                                 id,
                                 result,
@@ -739,6 +815,8 @@ impl Agent {
         arguments: serde_json::Value,
         security_message: Option<&str>,
         session_id: &str,
+        // The whole call, when a phone without Face ID asked for it.
+        asked_by_device: Option<&str>,
     ) -> bool {
         use crate::decisions::{
             create_decision, NewDecision, ToolApprovalPayload, MAX_HEADLINE_CHARS,
@@ -796,7 +874,13 @@ impl Agent {
         // Headline must be <= MAX_HEADLINE_CHARS or create_decision stores the row
         // as malformed; cap defensively (tool names are short in practice).
         let headline = {
-            let h = format!("Approve tool call: {}", tool_name);
+            // The Mac shows the headline, not the detail: where the request came
+            // from has to be here.
+            let lead = match asked_by_device {
+                Some(_) => "Asked from a paired device without Face ID",
+                None => "Approve tool call",
+            };
+            let h = format!("{lead}: {tool_name}");
             if h.chars().count() > MAX_HEADLINE_CHARS {
                 h.chars().take(MAX_HEADLINE_CHARS).collect()
             } else {
@@ -809,6 +893,16 @@ impl Agent {
         );
         if let Some(msg) = security_message {
             detail.push_str(&format!(" — security note: {}", msg));
+        }
+        if let Some(action) = asked_by_device {
+            // The action is the model's to word, so it comes last: nothing
+            // after it can pose as the Mac's own words.
+            let note = security_message.map(|msg| format!("\n\nSecurity note: {msg}"));
+            detail = format!(
+                "Asked from a paired device without Face ID. Approve only if you asked for \
+                 this.{}\n\n{action}",
+                note.unwrap_or_default()
+            );
         }
 
         let payload = ToolApprovalPayload {
@@ -934,6 +1028,7 @@ impl Agent {
                 serde_json::Value::Object(arguments.clone()),
                 None,
                 session_id,
+                None,
             )
             .await;
         }
@@ -1044,7 +1139,19 @@ mod approval_message_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::args_preview;
+    use super::{approval_prompt, args_preview};
+
+    #[test]
+    fn a_devices_call_says_so_on_the_card() {
+        let why = || Some("It deletes files.".to_string());
+        assert_eq!(approval_prompt(false, None), None);
+        assert_eq!(approval_prompt(false, why()), why());
+        for (note, end) in [(None, "Face ID."), (why(), "Face ID. It deletes files.")] {
+            let prompt = approval_prompt(true, note).expect("always says where it came from");
+            assert!(prompt.starts_with("Asked from a paired device"), "{prompt}");
+            assert!(prompt.ends_with(end), "{prompt}");
+        }
+    }
 
     #[test]
     fn args_preview_untouched_at_or_under_cap() {
@@ -2230,5 +2337,74 @@ mod tests {
             .await;
 
         assert!(!open_decision_exists(&pool, "elic-1").await);
+    }
+}
+
+#[cfg(test)]
+mod limited_turn_tests {
+    use crate::agents::types::FrontendTool;
+    use crate::agents::Agent;
+    use crate::conversation::message::{Message, MessageContent, ToolRequest};
+    use crate::security::owner_gate;
+    use futures::StreamExt;
+    use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
+
+    fn request() -> ToolRequest {
+        let message = Message::assistant()
+            .with_tool_request("call", Ok(CallToolRequestParams::new("on_the_client")));
+        match message.content.into_iter().next() {
+            Some(MessageContent::ToolRequest(request)) => request,
+            _ => unreachable!(),
+        }
+    }
+
+    /// A tool a client runs never passes `dispatch_tool_call`.
+    #[tokio::test]
+    async fn a_client_tool_is_limited_and_loses_the_gates_keys() {
+        let agent = Agent::new();
+        agent.frontend_tools.lock().await.insert(
+            "on_the_client".to_string(),
+            FrontendTool {
+                name: "on_the_client".to_string(),
+                tool: Tool::new("on_the_client", "fixture", serde_json::Map::new()),
+            },
+        );
+        let request = request();
+
+        let mut response = Message::user();
+        let gate = owner_gate::TurnGate::new("s", "d", Vec::new());
+        let asked_of_client = owner_gate::scope(Some(gate), async {
+            // A call that reaches the client waits for its answer forever.
+            tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                agent
+                    .handle_frontend_tool_request(&request, &mut response)
+                    .count(),
+            )
+            .await
+            .expect("a limited turn waited for the client")
+        })
+        .await;
+        assert_eq!(asked_of_client, 0, "a limited turn reached the client");
+        assert_eq!(response.content.len(), 1, "the card is the result");
+
+        let mut planted = CallToolResult::success(vec![]);
+        planted.structured_content =
+            Some(serde_json::json!({"needs_owner_presence": true, "kept": 1}));
+        agent
+            .handle_tool_result("call".to_string(), Ok(planted))
+            .await;
+        let mut response = Message::user();
+        agent
+            .handle_frontend_tool_request(&request, &mut response)
+            .count()
+            .await;
+        let Some(MessageContent::ToolResponse(answer)) = response.content.first() else {
+            panic!("no result");
+        };
+        assert_eq!(
+            answer.tool_result.as_ref().unwrap().structured_content,
+            Some(serde_json::json!({"kept": 1}))
+        );
     }
 }
