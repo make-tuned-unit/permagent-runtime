@@ -233,11 +233,27 @@ pub async fn passive_advisory_task(pool: &Pool<Sqlite>, goal: &str) -> Result<Op
 
 /// Only the owner-approved project-code creation boundary issues this standalone task.
 pub async fn owner_project_code_task(pool: &Pool<Sqlite>, goal: &str) -> Result<Option<String>> {
-    Ok(sqlx::query_scalar(
-        "SELECT task_id FROM goal_execution_bindings WHERE goal_id=? AND task_id=goal_id
-         AND authority='native' AND json_extract(contract_json,'$.source')='owner_approved_project_code'",
-    ).bind(goal).fetch_optional(pool).await?)
+    Ok(sqlx::query_scalar(OWNER_PROJECT_CODE_TASK_SQL)
+        .bind(goal)
+        .fetch_optional(pool)
+        .await?)
 }
+
+/// Same lookup on an open transaction, for writers that must decide under
+/// their own write lock.
+pub(crate) async fn owner_project_code_task_in_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    goal: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(OWNER_PROJECT_CODE_TASK_SQL)
+        .bind(goal)
+        .fetch_optional(&mut **tx)
+        .await?)
+}
+
+const OWNER_PROJECT_CODE_TASK_SQL: &str =
+    "SELECT task_id FROM goal_execution_bindings WHERE goal_id=? AND task_id=goal_id
+     AND authority='native' AND json_extract(contract_json,'$.source')='owner_approved_project_code'";
 
 /// Verify an owner-approved project-code goal card against its immutable
 /// creation-time contract before dispatching any paid route.
