@@ -1,6 +1,6 @@
 use crate::routes::reply::MessageEvent;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
@@ -28,15 +28,20 @@ pub struct SessionEvent {
     pub event: MessageEvent,
 }
 
-/// The turns whose reply tasks have not ended, under one lock so that a turn
-/// is never missed while it moves from one set to the other.
+/// The turns whose reply tasks have not ended, and what a delete did to them.
+/// Under one lock, so that a turn is never missed while it moves from one set
+/// to the other and a delete's mark never outlives its turn.
 #[derive(Default)]
 struct Requests {
     /// By request id: the registration number and cancel token.
     active: HashMap<String, (u64, CancellationToken)>,
     /// Registrations that were cancelled and then replaced by a new turn,
-    /// kept with their request id until their own cleanup.
-    winding_down: HashMap<u64, String>,
+    /// kept until their own cleanup.
+    winding_down: HashSet<u64>,
+    /// The registrations in either of the above when a delete of the session
+    /// came, kept until their own cleanup. By number, not by request id: a
+    /// later turn may use the same id.
+    cancelled_for_delete: HashSet<u64>,
 }
 
 pub struct SessionEventBus {
@@ -52,12 +57,12 @@ pub struct SessionEventBus {
     /// (model still generating, or idle).
     /// Read by `/api/henry/status` (#84) so the HUD can show "working: <tool>".
     current_tool: Mutex<Option<(u64, String)>>,
-    /// Requests cancelled because their session is being deleted. Turns that
-    /// were already replaced are not in here, see `is_cancelled_for_delete`.
-    deleted_requests: Mutex<HashSet<String>>,
-    /// Set by a delete that has started stopping this session's turns: no
-    /// new request may register until the delete fails and reopens it.
-    closing: AtomicBool,
+    /// Deletes that have started stopping this session's turns and have not
+    /// failed: while there is one, no new request may register. A count,
+    /// because one that fails must not reopen the bus under another. Raised
+    /// and read under the lock of `active_requests`; an atomic, because the
+    /// drop of `ClosedForDelete` lowers it and cannot wait for that lock.
+    closing: AtomicUsize,
 }
 
 impl SessionEventBus {
@@ -70,8 +75,7 @@ impl SessionEventBus {
             active_requests: Mutex::new(Requests::default()),
             next_registration: AtomicU64::new(1),
             current_tool: Mutex::new(None),
-            deleted_requests: Mutex::new(HashSet::new()),
-            closing: AtomicBool::new(false),
+            closing: AtomicUsize::new(0),
         }
     }
 
@@ -212,19 +216,20 @@ impl SessionEventBus {
         request_id: String,
     ) -> Result<(CancellationToken, u64), String> {
         let mut requests = self.active_requests.lock().await;
-        if self.closing.load(Ordering::SeqCst) {
+        if self.closing.load(Ordering::SeqCst) > 0 {
             return Err(SESSION_CLOSING.into());
         }
         let Requests {
             active,
             winding_down,
+            ..
         } = &mut *requests;
-        active.retain(|id, (registration, token)| {
+        active.retain(|_, (registration, token)| {
             // Read once: a cancel between two reads would drop the turn from
             // both sets.
             let cancelled = token.is_cancelled();
             if cancelled {
-                winding_down.insert(*registration, id.clone());
+                winding_down.insert(*registration);
             }
             !cancelled
         });
@@ -235,7 +240,7 @@ impl SessionEventBus {
             let mut tool = self.current_tool.lock().await;
             if tool
                 .as_ref()
-                .is_some_and(|(owner, _)| winding_down.contains_key(owner))
+                .is_some_and(|(owner, _)| winding_down.contains(owner))
             {
                 *tool = None;
             }
@@ -270,43 +275,49 @@ impl SessionEventBus {
         *self.current_tool.lock().await = None;
     }
 
-    /// Cancel every active request because the session is being deleted,
-    /// remembering which, so their reply tasks skip what only makes sense for
-    /// a session that stays (the Brain capture of the turn). Also closes the
-    /// bus: under the same lock, so a reply either registered before (and is
+    /// Cancel every active request because the session is being deleted. Every
+    /// turn that has not ended, replaced ones included, is marked, so that its
+    /// reply task skips what only makes sense for a session that stays (the
+    /// Brain capture of the turn). Also closes the bus until the guard drops:
+    /// under the same lock, so a reply either registered before (and is
     /// cancelled here) or is refused.
-    pub async fn cancel_all_requests_for_delete(&self) {
-        {
-            let requests = self.active_requests.lock().await;
-            self.closing.store(true, Ordering::SeqCst);
-            self.deleted_requests
-                .lock()
-                .await
-                .extend(requests.active.keys().cloned());
-        }
+    pub async fn cancel_all_requests_for_delete(&self) -> ClosedForDelete<'_> {
+        let closed = {
+            let mut requests = self.active_requests.lock().await;
+            self.closing.fetch_add(1, Ordering::SeqCst);
+            let closed = ClosedForDelete {
+                bus: self,
+                disarmed: false,
+            };
+            let Requests {
+                active,
+                winding_down,
+                cancelled_for_delete,
+            } = &mut *requests;
+            cancelled_for_delete.extend(active.values().map(|(registration, _)| *registration));
+            cancelled_for_delete.extend(winding_down.iter().copied());
+            closed
+        };
         self.cancel_all_requests().await;
+        closed
     }
 
-    /// Accept requests again after a delete that did not happen.
-    pub fn reopen(&self) {
-        self.closing.store(false, Ordering::SeqCst);
-    }
-
-    /// Whether `request_id` was cancelled by a delete of its session, or was
-    /// cancelled and replaced and is still ending while a delete runs. The
-    /// second is not remembered: once a failed delete has reopened the bus,
-    /// a later turn may use the same id and must keep its Brain capture.
-    pub async fn is_cancelled_for_delete(&self, request_id: &str) -> bool {
-        if self.deleted_requests.lock().await.contains(request_id) {
-            return true;
-        }
-        let requests = self.active_requests.lock().await;
+    /// How many deletes have the bus closed.
+    #[cfg(test)]
+    pub fn closing_deletes(&self) -> usize {
         self.closing.load(Ordering::SeqCst)
-            && requests.winding_down.values().any(|id| id == request_id)
     }
 
-    /// Remove what a completed request's registration still holds. A turn
-    /// that was replaced leaves the newer turn's token and tool name alone.
+    /// Whether a delete of the session found this registration's turn
+    /// unfinished. Its cleanup removes the mark, so a reply task asks first.
+    pub async fn is_cancelled_for_delete(&self, registration: u64) -> bool {
+        let requests = self.active_requests.lock().await;
+        requests.cancelled_for_delete.contains(&registration)
+    }
+
+    /// Remove what a completed request's registration still holds, a delete's
+    /// mark included. A turn that was replaced leaves the newer turn's token
+    /// and tool name alone.
     pub async fn cleanup_request(&self, request_id: &str, registration: u64) {
         let mut requests = self.active_requests.lock().await;
         if requests
@@ -318,6 +329,7 @@ impl SessionEventBus {
         } else {
             requests.winding_down.remove(&registration);
         }
+        requests.cancelled_for_delete.remove(&registration);
         drop(requests);
         // The request is done — never leave a stale in-flight tool name behind.
         self.clear_tool_of(registration).await;
@@ -327,6 +339,37 @@ impl SessionEventBus {
 impl Default for SessionEventBus {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Keeps a session's bus closed while a delete of the session runs. Dropping
+/// it takes back this delete's own share of `closing`, so a delete that fails,
+/// returns early or panics lets the chat take replies again, unless another
+/// delete still has it closed.
+///
+/// The marks stay, those of replaced turns too: a turn that a delete found
+/// unfinished skips its Brain capture also when that delete failed; only its
+/// transcript stays. The person will retry the delete, and a capture written
+/// in between would be left behind. A mark goes when its turn ends, so a turn
+/// that registers from then on has none.
+#[must_use = "dropping it opens the bus again"]
+pub struct ClosedForDelete<'a> {
+    bus: &'a SessionEventBus,
+    disarmed: bool,
+}
+
+impl ClosedForDelete<'_> {
+    /// The session is deleted: its bus stays closed for whoever still holds it.
+    pub fn disarm(mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for ClosedForDelete<'_> {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            self.bus.closing.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -442,11 +485,12 @@ mod tests {
     #[tokio::test]
     async fn a_delete_cancel_is_remembered_per_request() {
         let bus = SessionEventBus::new();
-        let (token, _) = bus.register_request("r1".to_string()).await;
-        bus.cancel_all_requests_for_delete().await;
+        let (token, registration) = bus.register_request("r1".to_string()).await;
+        let _closed = bus.cancel_all_requests_for_delete().await;
         assert!(token.is_cancelled());
-        assert!(bus.is_cancelled_for_delete("r1").await);
-        assert!(!bus.is_cancelled_for_delete("r2").await);
+        assert!(bus.is_cancelled_for_delete(registration).await);
+        // A number that no turn has.
+        assert!(!bus.is_cancelled_for_delete(registration + 1).await);
     }
 
     /// A cancelled request stops being listed as active at once, but stays
@@ -468,10 +512,10 @@ mod tests {
     #[tokio::test]
     async fn a_delete_closes_the_bus_until_reopened() {
         let bus = SessionEventBus::new();
-        bus.cancel_all_requests_for_delete().await;
+        let closed = bus.cancel_all_requests_for_delete().await;
         let refused = bus.try_register_request("r1".to_string()).await;
         assert_eq!(refused.unwrap_err(), SESSION_CLOSING);
-        bus.reopen();
+        drop(closed);
         assert!(bus.try_register_request("r1".to_string()).await.is_ok());
     }
 
@@ -825,15 +869,15 @@ mod tests {
         let (_, a) = bus.try_register_request("a".to_string()).await.unwrap();
         bus.cancel_request("a").await;
         let (_, b) = bus.try_register_request("b".to_string()).await.unwrap();
-        assert!(!bus.is_cancelled_for_delete("a").await, "only replaced");
+        assert!(!bus.is_cancelled_for_delete(a).await, "only replaced");
 
-        bus.cancel_all_requests_for_delete().await;
-        assert!(bus.is_cancelled_for_delete("a").await);
-        assert!(bus.is_cancelled_for_delete("b").await);
+        let _closed = bus.cancel_all_requests_for_delete().await;
+        assert!(bus.is_cancelled_for_delete(a).await);
+        assert!(bus.is_cancelled_for_delete(b).await);
 
         bus.cleanup_request("b", b).await;
         assert!(bus.has_unfinished_requests().await);
-        assert!(bus.is_cancelled_for_delete("a").await);
+        assert!(bus.is_cancelled_for_delete(a).await);
         bus.cleanup_request("a", a).await;
         assert!(!bus.has_unfinished_requests().await);
     }
@@ -845,12 +889,13 @@ mod tests {
         bus.cancel_request("x").await;
         let (_, b) = bus.try_register_request("x".to_string()).await.unwrap();
 
-        bus.cancel_all_requests_for_delete().await;
-        assert!(bus.is_cancelled_for_delete("x").await);
+        let _closed = bus.cancel_all_requests_for_delete().await;
+        assert!(bus.is_cancelled_for_delete(a).await);
+        assert!(bus.is_cancelled_for_delete(b).await);
 
         bus.cleanup_request("x", b).await;
         assert!(bus.has_unfinished_requests().await);
-        assert!(bus.is_cancelled_for_delete("x").await);
+        assert!(bus.is_cancelled_for_delete(a).await);
         bus.cleanup_request("x", a).await;
         assert!(!bus.has_unfinished_requests().await);
     }
@@ -860,15 +905,101 @@ mod tests {
     #[tokio::test]
     async fn a_failed_delete_leaves_no_mark_on_a_replaced_turns_id() {
         let bus = SessionEventBus::new();
-        bus.try_register_request("a".to_string()).await.unwrap();
+        let (_, a) = bus.try_register_request("a".to_string()).await.unwrap();
         bus.cancel_request("a").await;
         bus.try_register_request("b".to_string()).await.unwrap();
-        bus.cancel_all_requests_for_delete().await;
-        assert!(bus.is_cancelled_for_delete("a").await);
+        let closed = bus.cancel_all_requests_for_delete().await;
+        assert!(bus.is_cancelled_for_delete(a).await);
 
-        bus.reopen();
+        drop(closed);
 
-        bus.try_register_request("a".to_string()).await.unwrap();
-        assert!(!bus.is_cancelled_for_delete("a").await);
+        let (_, later) = bus.try_register_request("a".to_string()).await.unwrap();
+        assert!(!bus.is_cancelled_for_delete(later).await);
+    }
+
+    /// The delete met two turns that shared an id, and failed. A later turn
+    /// with that id must keep its Brain capture.
+    #[tokio::test]
+    async fn a_failed_delete_does_not_mark_a_later_turn_that_shares_the_id() {
+        let bus = SessionEventBus::new();
+        let (_, first) = bus.try_register_request("x".to_string()).await.unwrap();
+        bus.cancel_request("x").await;
+        let (_, second) = bus.try_register_request("x".to_string()).await.unwrap();
+
+        let closed = bus.cancel_all_requests_for_delete().await;
+        assert!(bus.is_cancelled_for_delete(first).await);
+        assert!(bus.is_cancelled_for_delete(second).await);
+
+        drop(closed);
+        bus.cleanup_request("x", first).await;
+        bus.cleanup_request("x", second).await;
+
+        let (_, later) = bus.try_register_request("x".to_string()).await.unwrap();
+        assert!(!bus.is_cancelled_for_delete(later).await);
+    }
+
+    #[tokio::test]
+    async fn a_delete_mark_ends_with_its_turn() {
+        let bus = SessionEventBus::new();
+        let (_, replaced) = bus.try_register_request("a".to_string()).await.unwrap();
+        bus.cancel_request("a").await;
+        let (_, active) = bus.try_register_request("b".to_string()).await.unwrap();
+        let _closed = bus.cancel_all_requests_for_delete().await;
+
+        bus.cleanup_request("b", active).await;
+        assert!(!bus.is_cancelled_for_delete(active).await);
+        assert!(bus.is_cancelled_for_delete(replaced).await, "still ending");
+
+        bus.cleanup_request("a", replaced).await;
+        assert!(!bus.is_cancelled_for_delete(replaced).await);
+    }
+
+    /// The person will retry the delete, so the turns that it cancelled stay
+    /// marked until they end.
+    #[tokio::test]
+    async fn a_failed_delete_leaves_the_turns_it_cancelled_marked() {
+        let bus = SessionEventBus::new();
+        let (_, a) = bus.try_register_request("a".to_string()).await.unwrap();
+        bus.cancel_request("a").await;
+        let (_, b) = bus.try_register_request("b".to_string()).await.unwrap();
+        let closed = bus.cancel_all_requests_for_delete().await;
+
+        drop(closed);
+        assert!(bus.is_cancelled_for_delete(a).await, "was replaced");
+        assert!(bus.is_cancelled_for_delete(b).await, "was active");
+
+        let (_, later) = bus.try_register_request("c".to_string()).await.unwrap();
+        assert!(!bus.is_cancelled_for_delete(later).await);
+        assert!(bus.is_cancelled_for_delete(b).await, "now replaced too");
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_does_not_reopen_the_bus_under_another() {
+        let bus = SessionEventBus::new();
+        let first = bus.cancel_all_requests_for_delete().await;
+        let second = bus.cancel_all_requests_for_delete().await;
+
+        drop(first);
+        let refused = bus.try_register_request("a".to_string()).await;
+        assert_eq!(refused.unwrap_err(), SESSION_CLOSING);
+
+        drop(second);
+        assert!(bus.try_register_request("a".to_string()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_refused_registration_keeps_the_live_turns_tool_name() {
+        let bus = SessionEventBus::new();
+        let (_, a) = bus.try_register_request("a".to_string()).await.unwrap();
+        bus.cancel_request("a").await;
+        let (_, b) = bus.try_register_request("b".to_string()).await.unwrap();
+        bus.set_current_tool(b, Some("shell".to_string())).await;
+
+        // Refused with a replaced turn still ending, then without one.
+        assert!(bus.try_register_request("c".to_string()).await.is_err());
+        assert_eq!(bus.current_tool().await, Some("shell".to_string()));
+        bus.cleanup_request("a", a).await;
+        assert!(bus.try_register_request("c".to_string()).await.is_err());
+        assert_eq!(bus.current_tool().await, Some("shell".to_string()));
     }
 }

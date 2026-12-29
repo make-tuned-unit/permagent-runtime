@@ -252,6 +252,55 @@ fn serialize_session_event(seq: u64, request_id: Option<&str>, event: &MessageEv
     format_sse_event(seq, &json_str)
 }
 
+async fn find_chat(
+    state: &AppState,
+    session_id: &str,
+) -> Result<permagent::session::Session, ErrorResponse> {
+    state
+        .session_manager()
+        .get_session(session_id, false)
+        .await
+        .map_err(|e| match e.is::<permagent::session::SessionNotFound>() {
+            true => ErrorResponse::not_found(format!("Session {} not found", session_id)),
+            false => ErrorResponse::internal("Could not read this chat."),
+        })
+}
+
+/// The event bus of a chat that exists, and the chat. Every request except a
+/// delete gets its bus here and uses this one to the end.
+///
+/// A chat without a bus is looked up before it gets one, so a request for a
+/// chat that does not exist leaves none behind, also when its client hangs up.
+pub(super) async fn bus_of_chat(
+    state: &AppState,
+    session_id: &str,
+) -> Result<(Arc<SessionEventBus>, permagent::session::Session), ErrorResponse> {
+    if state.get_event_bus(session_id).await.is_none() {
+        find_chat(state, session_id).await?;
+    }
+    bus_then_chat(state, session_id).await
+}
+
+/// The second half of [`bus_of_chat`]: the bus first, then the look at the
+/// chat that counts. A delete that finishes before this look shows in it, and
+/// one that finishes later has closed this bus. A bus taken after the look
+/// could be a new, open one.
+async fn bus_then_chat(
+    state: &AppState,
+    session_id: &str,
+) -> Result<(Arc<SessionEventBus>, permagent::session::Session), ErrorResponse> {
+    let bus = state.get_or_create_event_bus(session_id).await;
+    match find_chat(state, session_id).await {
+        Ok(session) => Ok((bus, session)),
+        Err(error) => {
+            if error.status == http::StatusCode::NOT_FOUND {
+                state.release_event_bus(session_id, bus).await;
+            }
+            Err(error)
+        }
+    }
+}
+
 // ── GET /sessions/{id}/events ───────────────────────────────────────────
 
 /// Query parameters for the SSE endpoint. `last_event_id` mirrors the
@@ -288,10 +337,7 @@ pub async fn session_events(
     headers: HeaderMap,
     principal: Option<Extension<AuthPrincipal>>,
 ) -> Result<SseEventStream, axum::http::StatusCode> {
-    // Validate the session exists before creating an event bus.
-    state
-        .session_manager()
-        .get_session(&session_id, false)
+    let (bus, _) = bus_of_chat(&state, &session_id)
         .await
         .map_err(|_| axum::http::StatusCode::NOT_FOUND)?;
 
@@ -304,8 +350,6 @@ pub async fn session_events(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse().ok())
         .or_else(|| query.last_event_id.as_deref().and_then(|s| s.parse().ok()));
-
-    let bus = state.get_or_create_event_bus(&session_id).await;
 
     let (replay, replay_max_seq, mut live_rx) = match bus.subscribe(last_event_id).await {
         Ok(result) => result,
@@ -782,15 +826,7 @@ async fn session_reply_inner(
         ));
     }
 
-    // Validate session exists before allocating a bus/registering work
-    let session_data = state
-        .session_manager()
-        .get_session(&session_id, false)
-        .await
-        .map_err(|e| match e.is::<permagent::session::SessionNotFound>() {
-            true => ErrorResponse::not_found(format!("Session {} not found", session_id)),
-            false => ErrorResponse::internal("Could not read this chat."),
-        })?;
+    let (bus, session_data) = bus_of_chat(&state, &session_id).await?;
 
     if device.is_some() {
         if !device_may_reply(&session_data) {
@@ -838,9 +874,11 @@ async fn session_reply_inner(
                 ));
             }
         }
-        let bus = state.get_or_create_event_bus(&session_id).await;
         let (cancel, guard) = match take_turn(&bus, &request_id).await {
             Ok(slot) => slot,
+            // Before the model is read: that would load an agent again for a
+            // chat that is being deleted or gone.
+            Err(closing) if closing.message == SESSION_CLOSING => return Err(closing),
             // 428 comes before busy. The running turn's model is read, never
             // changed, while it has the slot.
             Err(busy) => {
@@ -884,7 +922,6 @@ async fn session_reply_inner(
         }
     }
     if let Some(pool) = classified? {
-        let bus = state.get_or_create_event_bus(&session_id).await;
         let (cancel, guard) = match turn_slot {
             Some(slot) => slot,
             None => take_turn(&bus, &request_id).await?,
@@ -996,8 +1033,6 @@ async fn session_reply_inner(
             );
         }
     }
-
-    let bus = state.get_or_create_event_bus(&session_id).await;
 
     // A device's turn already holds the slot and has synced its model.
     let (cancel_token, slot_guard) = match turn_slot {
@@ -1492,7 +1527,7 @@ async fn session_reply_inner(
 
             let reply_end = end_reply_stream(
                 &task_bus,
-                &task_request_id,
+                registration,
                 cancelled,
                 stream,
                 get_token_state(task_state.session_manager(), &task_session_id),
@@ -1505,7 +1540,9 @@ async fn session_reply_inner(
             recall_trace.finish(traced_assistant_reply);
 
             // ── Phase 4: Remember turn after response completes ──
-            // Not for a turn stopped because its session is being deleted.
+            // Not for a turn that a delete of its session cut off, also when
+            // that delete failed: then the transcript stays, but this turn's
+            // memory is not written (see `ClosedForDelete`).
             let skip_capture = reply_end.skip_brain_capture;
             if let Some(brain) = task_state.brain.as_ref().filter(|_| !skip_capture) {
                 let user_text = user_message.as_concat_text();
@@ -1634,8 +1671,9 @@ async fn session_reply_inner(
 struct ReplyEnd {
     /// The Finish frame is already out; the task must not publish another.
     finish_published: bool,
-    /// The turn was cancelled by a delete of its session: skip its Brain
-    /// capture.
+    /// A delete of the session cut the turn off: skip its Brain capture, also
+    /// when that delete failed. Then the transcript stays, but this turn's
+    /// memory is not written.
     skip_brain_capture: bool,
 }
 
@@ -1647,7 +1685,7 @@ struct ReplyEnd {
 /// awaited for it.
 async fn end_reply_stream<S, T, P, F>(
     bus: &SessionEventBus,
-    request_id: &str,
+    registration: u64,
     cancelled: bool,
     stream: S,
     token_state: T,
@@ -1669,7 +1707,7 @@ where
     }
     ReplyEnd {
         finish_published: cancelled,
-        skip_brain_capture: bus.is_cancelled_for_delete(request_id).await,
+        skip_brain_capture: bus.is_cancelled_for_delete(registration).await,
     }
 }
 
@@ -1761,14 +1799,14 @@ mod reply_end_tests {
     #[tokio::test]
     async fn a_cancelled_reply_finishes_at_once() {
         let bus = SessionEventBus::new();
-        let (token, _) = bus.register_request("r1".to_string()).await;
+        let (token, r1) = bus.register_request("r1".to_string()).await;
         bus.cancel_request("r1").await;
         assert!(token.is_cancelled());
         assert!(bus.active_request_ids().await.is_empty());
         let (published, publish) = recorder();
 
         let token_state = std::future::ready(TokenState::default());
-        let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
+        let end = end_reply_stream(&bus, r1, true, unpollable(), token_state, publish).await;
 
         {
             let published = published.lock().unwrap();
@@ -1790,12 +1828,12 @@ mod reply_end_tests {
     #[tokio::test]
     async fn a_reply_cancelled_by_a_delete_skips_its_brain_capture() {
         let bus = SessionEventBus::new();
-        bus.register_request("r1".to_string()).await;
-        bus.cancel_all_requests_for_delete().await;
+        let (_, r1) = bus.register_request("r1".to_string()).await;
+        let _closed = bus.cancel_all_requests_for_delete().await;
         let (published, publish) = recorder();
 
         let token_state = std::future::ready(TokenState::default());
-        let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
+        let end = end_reply_stream(&bus, r1, true, unpollable(), token_state, publish).await;
 
         assert_eq!(published.lock().unwrap().len(), 1);
         assert!(end.skip_brain_capture);
@@ -1805,14 +1843,14 @@ mod reply_end_tests {
     #[tokio::test]
     async fn a_replaced_reply_skips_its_brain_capture_in_a_delete() {
         let bus = SessionEventBus::new();
-        bus.try_register_request("r1".to_string()).await.unwrap();
+        let (_, r1) = bus.try_register_request("r1".to_string()).await.unwrap();
         bus.cancel_request("r1").await;
         bus.try_register_request("r2".to_string()).await.unwrap();
-        bus.cancel_all_requests_for_delete().await;
+        let _closed = bus.cancel_all_requests_for_delete().await;
         let (_published, publish) = recorder();
 
         let token_state = std::future::ready(TokenState::default());
-        let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
+        let end = end_reply_stream(&bus, r1, true, unpollable(), token_state, publish).await;
 
         assert!(end.skip_brain_capture);
     }
@@ -1822,15 +1860,127 @@ mod reply_end_tests {
     #[tokio::test]
     async fn an_uncancelled_reply_leaves_its_finish_to_the_task() {
         let bus = SessionEventBus::new();
-        bus.register_request("r1".to_string()).await;
+        let (_, r1) = bus.register_request("r1".to_string()).await;
         let (published, publish) = recorder();
 
         let token_state = std::future::ready(TokenState::default());
-        let end = end_reply_stream(&bus, "r1", false, unpollable(), token_state, publish).await;
+        let end = end_reply_stream(&bus, r1, false, unpollable(), token_state, publish).await;
 
         assert!(published.lock().unwrap().is_empty());
         assert!(!end.finish_published);
         assert!(!end.skip_brain_capture);
+    }
+}
+
+#[cfg(test)]
+mod bus_of_chat_tests {
+    use super::*;
+    use axum::body::Body;
+    use permagent::config::GooseMode;
+    use permagent::session::session_manager::SessionType;
+    use serial_test::serial;
+    use tower::ServiceExt;
+
+    /// No chat of these tests gets this id.
+    const UNKNOWN: &str = "20000101_1";
+
+    async fn new_state() -> Arc<AppState> {
+        crate::test_support::test_root();
+        AppState::new(true).await.unwrap()
+    }
+
+    async fn new_chat(state: &AppState) -> String {
+        state
+            .session_manager()
+            .create_session(
+                crate::test_support::test_root(),
+                "bus of a chat".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// The whole delete, as the Mac's app asks for it.
+    async fn delete_chat(state: &Arc<AppState>, session_id: &str) {
+        let request = http::Request::delete(format!("/api/sessions/{session_id}"))
+            .extension(AuthPrincipal::Master)
+            .body(Body::empty())
+            .unwrap();
+        let routes = crate::routes::session::routes(state.clone());
+        let answer = routes.oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), http::StatusCode::OK);
+    }
+
+    /// The reply had its bus and had seen its chat when the delete came.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_reply_that_a_delete_overtakes_gets_no_turn() {
+        let state = new_state().await;
+        let session_id = new_chat(&state).await;
+        let (bus, _) = bus_of_chat(&state, &session_id).await.unwrap();
+        delete_chat(&state, &session_id).await;
+
+        let refusal = take_turn(&bus, "late").await.err();
+        assert_eq!(refusal.expect("it got a turn").message, SESSION_CLOSING);
+        assert!(state.get_event_bus(&session_id).await.is_none());
+        assert!(!state.agent_manager.has_session(&session_id).await);
+    }
+
+    /// As if a delete had finished between the two looks: only the second half
+    /// runs after it, and that makes a bus first.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_chat_deleted_between_the_two_looks_leaves_no_bus() {
+        let state = new_state().await;
+        let session_id = new_chat(&state).await;
+        delete_chat(&state, &session_id).await;
+
+        let refusal = bus_then_chat(&state, &session_id).await.err();
+        let status = refusal.expect("it found the chat").status;
+        assert_eq!(status, http::StatusCode::NOT_FOUND);
+        assert!(state.get_event_bus(&session_id).await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_released_bus_goes_with_its_last_holder() {
+        let state = new_state().await;
+        let first = state.get_or_create_event_bus(UNKNOWN).await;
+        let second = state.get_or_create_event_bus(UNKNOWN).await;
+        state.release_event_bus(UNKNOWN, first).await;
+        assert!(state.get_event_bus(UNKNOWN).await.is_some());
+        state.release_event_bus(UNKNOWN, second).await;
+        assert!(state.get_event_bus(UNKNOWN).await.is_none());
+
+        // A bus that is no longer the one in the map. The clone makes two
+        // holders of it, so only the comparison keeps the new entry.
+        let old = state.get_or_create_event_bus(UNKNOWN).await;
+        state.remove_event_bus(UNKNOWN).await;
+        let new = state.get_or_create_event_bus(UNKNOWN).await;
+        state.release_event_bus(UNKNOWN, old.clone()).await;
+        let known = state.get_event_bus(UNKNOWN).await;
+        assert!(known.is_some_and(|bus| Arc::ptr_eq(&bus, &new)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn an_event_stream_for_an_unknown_chat_leaves_no_bus() {
+        let state = new_state().await;
+        let answer = session_events(
+            State(state.clone()),
+            Path(UNKNOWN.to_string()),
+            Query(SessionEventsQuery {
+                last_event_id: None,
+            }),
+            HeaderMap::new(),
+            None,
+        )
+        .await;
+        assert_eq!(answer.err(), Some(http::StatusCode::NOT_FOUND));
+        assert!(state.get_event_bus(UNKNOWN).await.is_none());
     }
 }
 

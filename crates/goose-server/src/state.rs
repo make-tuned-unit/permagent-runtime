@@ -1259,6 +1259,25 @@ impl AppState {
         buses.remove(session_id);
     }
 
+    /// Give back the bus of a session that turned out not to exist. Its entry
+    /// goes with the last holder only: another request that has this bus may
+    /// still find the session, if it is created by then.
+    pub async fn release_event_bus(&self, session_id: &str, bus: Arc<SessionEventBus>) {
+        let mut buses = self.session_buses.lock().await;
+        // The map and this caller make two. New holders come only through the
+        // map, under this lock, and a running turn holds its bus too.
+        let last = Arc::strong_count(&bus) == 2
+            && buses
+                .get(session_id)
+                .is_some_and(|known| Arc::ptr_eq(known, &bus));
+        if last {
+            buses.remove(session_id);
+        }
+        // Under the lock as well, or two callers that come together each count
+        // the other and both leave the entry.
+        drop(bus);
+    }
+
     pub async fn get_agent(
         &self,
         session_id: String,

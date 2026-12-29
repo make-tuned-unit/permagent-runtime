@@ -354,7 +354,7 @@ pub async fn reply(
     .await?
     {
         let id = super::private_media::legacy_request_id(&request.user_message);
-        let bus = state.get_or_create_event_bus(&session_id).await;
+        let (bus, _) = super::session_events::bus_of_chat(&state, &session_id).await?;
         let (cancel, registration) = bus
             .try_register_request(id.clone())
             .await
