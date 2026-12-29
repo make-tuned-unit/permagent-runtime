@@ -247,27 +247,7 @@
       "scope": "code"
     }
   ],
-  "exceptions": [
-    {
-      "id": "workspace-snapshot-dev-canon-example",
-      "ruleId": "operational-home-root",
-      "path": "crates/goose-server/src/automation/workspace_snapshot.yaml",
-      "line": 35,
-      "exactLine": "  **Yesterday you worked on:** [group modified files by parent directory, e.g., \"3 files in ~/dev/canon, 2 files in ~/Documents\"]",
-      "contextBefore": [
-        ""
-      ],
-      "contextAfter": [
-        "",
-        "  **Disk:** [X% full, Y GB free]"
-      ],
-      "matchedText": "~/dev",
-      "expectedMatches": 1,
-      "reasonCode": "illustrativeExample",
-      "reason": "Template labels the path as an example in the report shape, not a configured root.",
-      "reviewBy": "2026-12-22"
-    }
-  ],
+  "exceptions": [],
   "fileExceptions": [
     {
       "id": "local-model-resolver",
