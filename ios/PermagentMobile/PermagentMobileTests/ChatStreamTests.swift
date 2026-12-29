@@ -1231,7 +1231,7 @@ final class FakeHub: @unchecked Sendable {
                 return lock.withLock {
                     _reads += 1
                     let rows = _readScript.isEmpty ? [] : (_readScript.count > 1 ? _readScript.removeFirst() : _readScript[0])
-                    return (rows: rows, isPrivate: false, running: _snapshotRunning)
+                    return (rows: rows, isPrivate: false, running: _snapshotRunning, chatState: nil)
                 }
             },
             isRunning: { [self] _ in
@@ -1281,6 +1281,120 @@ final class ChatTurnRunnerTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTFail("timed out: \(what)")
+    }
+
+    private func changeMac() {
+        let defaults = UserDefaults(suiteName: "mac-change-test")!
+        WatchDraft.leaveMac(defaults)
+        defaults.removePersistentDomain(forName: "mac-change-test")
+    }
+
+    private func notSent(_ runner: ChatTurnRunner) -> [String] {
+        runner.model.rows().map(\.text).filter { $0.hasPrefix("Your other Mac may not have received this: “") }
+    }
+
+    func testAnUnfinishedSendIsNeverGivenBackAfterTheMacChanged() async {
+        let runner = make(FakeHub())
+        var given: [String] = []
+        runner.onRestoreDraft = { given.append($0) }
+        runner.dispatch(.opened(session: "s1", rows: [], hubRunning: false))
+        runner.dispatch(.sent("pay it"))
+        runner.dispatch(.connectionLost, session: "s1")
+        changeMac()
+        // The new Mac's chat of that number does not hold the message.
+        runner.dispatch(.refreshRequested)
+        await runner.settle()
+        XCTAssertEqual(given, [])
+        XCTAssertFalse(runner.model.isRunning)
+        XCTAssertEqual(notSent(runner), ["Your other Mac may not have received this: “pay it”"])
+        // It outlasts following the new Mac's chat, until the next send.
+        runner.dispatch(.sessionSwitched("s2"))
+        XCTAssertEqual(notSent(runner), ["Your other Mac may not have received this: “pay it”"])
+        runner.dispatch(.sent("next"))
+        XCTAssertEqual(notSent(runner), [])
+    }
+
+    func testALateEndOfAnOldSendTouchesNothingButIsQuotedOnce() {
+        let runner = make(FakeHub())
+        runner.dispatch(.opened(session: "s1", rows: [], hubRunning: false))
+        let mac = WatchDraft.macChanges
+        runner.dispatch(.sent("pay it"))
+        let first = runner.lastSend
+        func ends() -> Bool { runner.macLeft(since: mac, send: first, unsent: "pay it", privateMedia: false) }
+        XCTAssertFalse(ends())
+        XCTAssertTrue(runner.model.isRunning)
+        changeMac()
+        XCTAssertTrue(ends())
+        XCTAssertTrue(ends())
+        XCTAssertEqual(notSent(runner), ["Your other Mac may not have received this: “pay it”"])
+        // The owner says it again and the new Mac takes it. When the first
+        // request times out, that says nothing about the message on screen.
+        runner.dispatch(.sent("pay it"))
+        XCTAssertNotEqual(runner.lastSend, first)
+        XCTAssertTrue(ends())
+        XCTAssertTrue(runner.model.isRunning, "a send to the new Mac is not ended by the old one")
+        XCTAssertEqual(notSent(runner), [])
+    }
+
+    /// As it goes on screen: the words are quoted the moment the Mac changes,
+    /// long before the old request gives up.
+    func testWordsQuotedAtTheChangeAreNotQuotedAgainUnderANewerMessage() {
+        let runner = make(FakeHub())
+        runner.dispatch(.opened(session: "s1", rows: [], hubRunning: false))
+        let mac = WatchDraft.macChanges
+        runner.dispatch(.sent("pay it"))
+        let first = runner.lastSend
+        changeMac()
+        runner.leaveOldMac()
+        XCTAssertEqual(notSent(runner), ["Your other Mac may not have received this: “pay it”"])
+        runner.dispatch(.sent("pay it"))
+        XCTAssertTrue(runner.macLeft(since: mac, send: first, unsent: "pay it", privateMedia: false))
+        XCTAssertTrue(runner.model.isRunning)
+        XCTAssertEqual(notSent(runner), [])
+    }
+
+    func testASendLeftInAnotherChatIsQuotedUnlessItWasPrivate() {
+        for isPrivate in [false, true] {
+            let runner = make(FakeHub())
+            runner.dispatch(.opened(session: "s1", rows: [], hubRunning: false))
+            let mac = WatchDraft.macChanges
+            runner.dispatch(.sent("pay it", privateMedia: isPrivate))
+            let first = runner.lastSend
+            runner.dispatch(.opened(session: "s2", rows: [], hubRunning: false))
+            changeMac()
+            for _ in 0..<2 {
+                XCTAssertTrue(runner.macLeft(since: mac, send: first, unsent: "pay it", privateMedia: isPrivate))
+            }
+            XCTAssertEqual(notSent(runner),
+                           isPrivate ? [] : ["Your other Mac may not have received this: “pay it”"])
+        }
+    }
+
+    func testAMessageTheOldMacTookOrTheCardsOwnIsNotCalledUnsent() {
+        for (approval, accepted) in [(false, true), (true, false)] {
+            let runner = make(FakeHub())
+            runner.dispatch(.opened(session: "s1", rows: [], hubRunning: false))
+            runner.dispatch(.sent("pay it", approval: approval))
+            if accepted {
+                runner.dispatch(.delta(ReplyDelta(text: "", thinking: "", awaitingApproval: nil, accepted: true)),
+                                session: "s1")
+            }
+            changeMac()
+            runner.leaveOldMac()
+            XCTAssertFalse(runner.model.isRunning)
+            XCTAssertEqual(notSent(runner), [])
+        }
+    }
+
+    func testAPrivateChatsUnsentWordsStayWithIt() {
+        let runner = make(FakeHub())
+        runner.dispatch(.opened(session: "s1", rows: [], hubRunning: false))
+        runner.dispatch(.sent("secret", privateMedia: true))
+        changeMac()
+        runner.leaveOldMac()
+        XCTAssertEqual(notSent(runner), ["Your other Mac may not have received this: “secret”"])
+        runner.dispatch(.sessionSwitched("s2"))
+        XCTAssertEqual(notSent(runner), [])
     }
 
     func testARefreshAlwaysAsksWhetherATurnIsRunning() async {
@@ -1402,7 +1516,7 @@ final class ChatTurnRunnerTests: XCTestCase {
 
     func testAProbeThatTimesOutCountsAsNotRunning() async {
         let slow = ChatTurnServices(
-            readChat: { _ in (rows: [ChatBubble(role: "user", text: "q"), ChatBubble(role: "assistant", text: "a")], isPrivate: false, running: nil) },
+            readChat: { _ in (rows: [ChatBubble(role: "user", text: "q"), ChatBubble(role: "assistant", text: "a")], isPrivate: false, running: nil, chatState: nil) },
             isRunning: { _ in try? await Task.sleep(nanoseconds: 10_000_000_000); return true },
             events: { _ in AsyncThrowingStream { $0.finish() } },
             sleep: { _ in }
@@ -1495,6 +1609,30 @@ final class ChatTurnRunnerTests: XCTestCase {
 final class MobileDecisionPreviewTests: XCTestCase {
     private let hub = URL(string: "https://hub.invalid")!
     private let header = "X-Permagent-Reviewed-Decision"
+
+    func testARefusedApprovalShowsTheMacsReason() throws {
+        func refusal(_ status: Int, _ body: String) -> MobileDecisionResult? {
+            MobileDecisionReceipt.refusal(status: status, body: Data(body.utf8))
+        }
+        let refused = #"{"decision":{"id":"d","status":"open"},"refused":true,"reason":"The checks failed.\u202E"}"#
+        XCTAssertEqual(refusal(422, refused), .failed("The checks failed."))
+        // Everything else stays the error it was.
+        XCTAssertNil(refusal(422, #"{"message":"unreadable"}"#))
+        XCTAssertNil(refusal(422, #"{"refused":true}"#))
+        XCTAssertNil(refusal(422, #"{"reason":"no"}"#))
+        XCTAssertNil(refusal(409, "This decision is already resolved."))
+        XCTAssertNil(refusal(409, refused))
+        XCTAssertNil(refusal(428, #"{"code":"review_required","message":"Review it first."}"#))
+
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PermagentMobile/APIClient.swift")
+        let lines = try String(contentsOf: app, encoding: .utf8).components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        let asked = try XCTUnwrap(lines.firstIndex(
+            of: "if let refused = MobileDecisionReceipt.refusal(status: (response as? HTTPURLResponse)?.statusCode,"))
+        XCTAssertEqual(lines[asked + 1], "body: data) { return refused }")
+        XCTAssertEqual(lines[asked + 2], "try Self.check(response)", "before a non-2xx is thrown")
+    }
     private let report = "Read the full report.\n\nProject limits apply.\n\nFinding one\nFinding two\nFinding three\nLast finding"
 
     private func decision(_ action: String, id: String = "decision-1", detail: String? = nil,
@@ -1920,5 +2058,1299 @@ final class MobileWorkRequestTests: XCTestCase {
         XCTAssertEqual(adopted[3].id, b.id, "eligible assistant row reused once")
         XCTAssertNotEqual(adopted[4].id, b.id, "cannot reuse the same previous row twice")
         XCTAssertNotEqual(adopted[4].id, released.id, "released rows must not donate identity")
+    }
+}
+
+/// "Allow with Face ID": when a tool did not run for want of the owner.
+final class OwnerPresenceTests: XCTestCase {
+    private func item(_ action: String?, _ actionId: String? = nil, id: String = "t1") -> String {
+        let field = (action.map { #","action":"# + $0 } ?? "") + (actionId.map { #","action_id":"# + $0 } ?? "")
+        return #"{"type":"toolResponse","id":"\#(id)","toolResult":{"status":"success","value":{"content":[{"type":"text","text":"NOT RUN"}],"structuredContent":{"needs_owner_presence":true\#(field)},"isError":true}}}"#
+    }
+
+    /// Action and id as JSON, so escapes stay escapes.
+    private func result(_ calls: [(String?, String?)], role: String = "user") -> String {
+        let items = calls.enumerated().map { item($1.0, $1.1, id: "t\($0)") }.joined(separator: ",")
+        return #"{"type":"Message","message":{"role":"\#(role)","created":0,"content":[\#(items)]}}"#
+    }
+
+    private func heard(_ json: String) -> [BlockedAction] {
+        var parser = ReplyStreamParser()
+        return parser.steps(for: "data: " + json).flatMap { step -> [BlockedAction] in
+            if case .delta(let d) = step { d.blockedActions } else { [] }
+        }
+    }
+
+    private func row(_ text: String?, _ ids: String...) -> BlockedAction {
+        var out = BlockedAction(text)
+        out.ids = ids
+        return out
+    }
+
+    func testTheStreamCarriesLinesAndIdsInOrder() {
+        let frame = result([(#""Run b""#, #""1""#), (#""Run a""#, #""2""#), (#""Run b""#, #""3""#), (#""Run b""#, #""1""#)])
+        XCTAssertEqual(heard(frame), [row("Run b", "1", "3"), row("Run a", "2")], "same text, one row, both ids")
+        XCTAssertEqual(heard(result([(#""Run a""#, #""9""#)], role: "assistant")), [row("Run a", "9")])
+        XCTAssertEqual(heard(#"{"type":"Message","message":{"role":"user","created":0,"content":[{"type":"toolResponse","id":"t","toolResult":{"status":"success","value":{"content":[],"structuredContent":{"needs_owner_presence":false,"action":"x","action_id":"1"}}}}]}}"#), [])
+    }
+
+    func testAMissingOrUnreadableFieldStillAsks() {
+        for bad in [nil, "7", "null", #""""#] {
+            XCTAssertEqual(heard(result([(#""Run a""#, bad)])), [row("Run a")], "\(bad ?? "absent")")
+            // Without a line there is nothing seen, so no id is offered.
+            XCTAssertEqual(heard(result([(bad, #""1""#)])), [row(nil)], "\(bad ?? "absent")")
+        }
+        XCTAssertEqual(row(nil).line, "A change it didn’t describe")
+    }
+
+    func testEveryNewLineStaysVisible() {
+        XCTAssertEqual(row("git status\nrm -rf x").text, "git status ⏎ rm -rf x")
+        XCTAssertEqual(row("a\r\nb\rc\u{2028}d\u{2029}e\u{85}f\tg").text, "a ⏎ b ⏎ c ⏎ d ⏎ e ⏎ f g")
+        XCTAssertFalse(row("a\nb\tc").stripped)
+    }
+
+    func testStrippedCharactersAreSaidSo() {
+        let got = heard(result([(#""Delete \u202Egnp.exe\u202C \u2066a\u2069\u200Bb\u0007c""#, #""1""#)]))
+        XCTAssertEqual(got.map(\.text), ["Delete gnp.exe abc"])
+        XCTAssertEqual(got.map(\.stripped), [true])
+        XCTAssertFalse(row("plain").stripped)
+        // A clean line and a doctored one that looks like it are two rows.
+        XCTAssertEqual(BlockedActions.merged([row("ab"), row("a\u{200B}b")]).count, 2)
+        // A markdown link stays exactly as written; the card draws it verbatim.
+        XCTAssertEqual(row("[safe](http://evil.example)").text, "[safe](http://evil.example)")
+    }
+
+    func testAnOddToolResultNeverCostsTheFrameItsText() {
+        for odd in [#""x""#, #"{"status":"error","error":"no"}"#, #"{"status":"success","value":[]}"#,
+                    #"{"status":"success","value":{"structuredContent":[1]}}"#, "null"] {
+            var parser = ReplyStreamParser()
+            let got = parser.steps(for: #"data: {"type":"Message","message":{"role":"assistant","created":0,"content":[{"type":"text","text":"Hi"},{"type":"toolResponse","id":"t","toolResult":\#(odd)}]}}"#)
+            guard case .delta(let d) = got.first else { return XCTFail("lost the text for \(odd)") }
+            XCTAssertEqual(d.text, "Hi")
+            XCTAssertEqual(d.blockedActions, [])
+        }
+    }
+
+    private func blocked(_ actions: [BlockedAction]) -> TurnEvent {
+        .delta(ReplyDelta(text: "", thinking: "", awaitingApproval: nil, blockedActions: actions))
+    }
+
+    private let answer = [ChatBubble(role: "user", text: "rename it"), ChatBubble(role: "assistant", text: "I need your OK.")]
+
+    private func finished(_ batches: [[BlockedAction]]) -> ChatTurnModel {
+        var model = ChatTurnModel()
+        model.apply(.sessionSwitched("s"))
+        model.apply(.sent("rename it"))
+        for batch in batches { model.apply(blocked(batch)) }
+        model.apply(.finished)
+        model.apply(.transcriptLoaded(token: model.fetchSeq, rows: answer, hubRunning: false))
+        return model
+    }
+
+    private func approve(_ rows: [BlockedAction], whole: Bool = false, current: [BlockedAction]? = nil,
+                         running: Bool = false, method: String = "Face ID", opened: Bool = true,
+                         shownState: String? = "v1", latestState: String? = "v1",
+                         unshown: Bool = false) -> ReplyApproval? {
+        BlockedActions.approval(
+            whole: whole,
+            consent: CardConsent(shown: rows, openedList: opened ? rows : nil, openedRows: opened ? rows : []),
+            current: current ?? rows, running: running, method: method,
+            shownState: shownState, latestState: latestState, unshown: unshown)
+    }
+
+    func testSeveralResultsInOneTurnAccumulate() {
+        var model = ChatTurnModel()
+        model.apply(.sessionSwitched("s"))
+        model.apply(.sent("rename it"))
+        model.apply(blocked([row("a", "1"), row("b", "2")]))
+        XCTAssertEqual(model.blockedActions, [row("a", "1"), row("b", "2")])
+        XCTAssertTrue(model.isRunning, "the card's buttons stay off until this ends")
+        XCTAssertNil(approve(model.blockedActions, running: model.isRunning))
+        XCTAssertNil(approve(model.blockedActions, whole: true, running: model.isRunning))
+        model = finished([[row("a", "1")], [row("a", "2"), row("b", "3")]])
+        XCTAssertEqual(model.blockedActions, [row("a", "1", "2"), row("b", "3")])
+    }
+
+    func testUpToThreeRowsShowAndTheRestOpenInPlace() {
+        let five = ["a", "b", "c", "d", "e"].map { row($0, $0) }
+        for (count, folded) in [(1, 0), (3, 0), (4, 1), (5, 2)] {
+            XCTAssertEqual(BlockedActions.hidden(Array(five.prefix(count)), opened: nil), folded, "\(count)")
+        }
+        XCTAssertEqual(BlockedActions.hidden(five, opened: five), 0)
+        XCTAssertEqual(BlockedActions.hidden(five + [row("f")], opened: five), 3, "a changed list folds again")
+    }
+
+    func testALongActionIsKeptWholeAndMustBeOpened() {
+        let long = "Run a command: " + String(repeating: "x", count: 1985)
+        let got = heard(result([(#""\#(long)""#, #""1""#)]))
+        XCTAssertEqual(got.map(\.text), [long], "2,000 characters, none cut")
+        XCTAssertTrue(BlockedActions.folds(got[0]))
+        XCTAssertFalse(BlockedActions.folds(row(String(repeating: "x", count: 240))))
+        XCTAssertTrue(BlockedActions.unseen(got, openedList: nil, openedRows: []))
+        XCTAssertFalse(BlockedActions.unseen(got, openedList: nil, openedRows: got))
+        XCTAssertTrue(BlockedActions.unseen([row(long, "2")], openedList: nil, openedRows: got), "a changed row folds again")
+        // A long row among those behind "and N more" counts too.
+        let four = [row("a"), row("b"), row("c"), row(long)]
+        XCTAssertTrue(BlockedActions.unseen(four, openedList: four, openedRows: []))
+        let sent = approve(got)!.text.split(separator: "\n")[1]
+        XCTAssertEqual(sent.count, 200)
+        XCTAssertTrue(sent.hasSuffix("…"))
+        XCTAssertEqual(approve(got)!.actionIds, ["1"])
+        // Not opened, not allowed: by the follow-up itself, not only the button.
+        for whole in [false, true] {
+            XCTAssertNil(approve(got, whole: whole, opened: false))
+            XCTAssertNil(approve(four, whole: whole, opened: false))
+        }
+    }
+
+    private func approved(_ row: BlockedAction) -> [ApprovedAction] {
+        row.ids.map { ApprovedAction(id: $0, sha256: row.sha256) }
+    }
+
+    func testTheFollowUpNamesAndCarriesWhatWasShown() {
+        let rows = [row("Run a", "1", "2"), row("too long to show"), row("Run b", "3")]
+        XCTAssertEqual(approve(rows), ReplyApproval(
+            text: "Go ahead, I approved this with Face ID:\nRun a (2 times)\nRun b",
+            actions: approved(rows[0]) + approved(rows[2])))
+        XCTAssertEqual(approve(rows, whole: true, method: "Touch ID"), ReplyApproval(
+            text: "Go ahead with the whole request, I approved it with Touch ID.", actions: nil, chatState: "v1"))
+        // No id at all: only the whole request.
+        XCTAssertNil(approve([row("a")]))
+        XCTAssertNotNil(approve([row("a")], whole: true))
+    }
+
+    func testTheHashIsOfTheStringAsItArrived() {
+        // Cleaned for the screen, hashed as received.
+        let raw = "Run a command: a\u{200B}b\n  c  "
+        let got = BlockedAction(raw, id: "1")
+        XCTAssertNotEqual(got.text, raw)
+        XCTAssertEqual(got.raw, raw)
+        XCTAssertEqual(BlockedAction("abc", id: "1").sha256,
+                       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        XCTAssertNotEqual(got.sha256, BlockedAction(got.text, id: "1").sha256)
+        // The Mac's tests read the same file.
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/approval_proof_vector.json")
+        let v = try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
+        XCTAssertEqual(BlockedAction(v?["approved_action"], id: "1").sha256, v?["approved_action_sha256"])
+    }
+
+    func testOnlyTheVerySameStringIsOneRowAndItSaysHowManyTimes() {
+        let pay = BlockedActions.merged(["1", "2", "3"].map { BlockedAction("./pay-invoice 42", id: $0) })
+        XCTAssertEqual(pay.map(\.countLabel), ["3 times"])
+        XCTAssertNil(BlockedAction("./pay-invoice 42", id: "1").countLabel)
+        // Lines that read alike after cleaning, and two spellings of one
+        // letter, stay apart, each with its own hash.
+        for (a, b) in [("Edit a\tb", "Edit a b"), ("Edit x", "Edit x "), ("a\u{200B}", "a\u{200C}"),
+                       ("caf\u{E9}", "cafe\u{301}")] {
+            let rows = BlockedActions.merged([BlockedAction(a, id: "1"), BlockedAction(b, id: "2")])
+            XCTAssertEqual(rows.count, 2, "\(a.debugDescription) \(b.debugDescription)")
+            XCTAssertNotEqual(rows[0].sha256, rows[1].sha256)
+        }
+        // A call without an id never hides inside one that has one.
+        let mixed = BlockedActions.merged([BlockedAction("a", id: "1"), BlockedAction("a")])
+        XCTAssertEqual(mixed.map(\.ids), [["1"], []])
+    }
+
+    func testRightToLeftNamesKeepTheirOrderAndMarksCannotPileUp() {
+        let command = "Run a command: mv \u{5E9}\u{5DC} \u{5E2}\u{5D5}"
+        XCTAssertEqual(BlockedAction(command).display,
+                       "\u{200E}Run a command: mv \u{2068}\u{5E9}\u{5DC}\u{2069} \u{2068}\u{5E2}\u{5D5}\u{2069}")
+        XCTAssertEqual(BlockedAction("mv a b").display, "mv a b")
+        let pile = BlockedAction("a" + String(repeating: "\u{301}", count: 30) + "b", id: "1")
+        XCTAssertEqual(pile.text.unicodeScalars.count, 2 + BlockedAction.markLimit)
+        XCTAssertTrue(pile.stripped)
+    }
+
+    func testNothingIsSentWhenTheListChangedWhileThePromptWasUp() {
+        for now in [[row("a", "1"), row("b", "2")], [row("b", "1")], [], [row("a", "2")]] {
+            for whole in [false, true] {
+                XCTAssertNil(approve([row("a", "1")], whole: whole, current: now), "\(now)")
+            }
+        }
+        XCTAssertNil(approve([], whole: true))
+    }
+
+    private func body(_ text: String, _ approval: ReplyApproval?, chatState: String? = nil) throws -> NSDictionary {
+        let data = try SessionReplyRequest.body(requestId: "r1", text: text, created: 7, approval: approval,
+                                                chatState: chatState)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    }
+
+    private func expected(_ text: String, origin: String, actions: [[String: String]]? = nil,
+                          chatState: String? = nil) -> NSDictionary {
+        var out: [String: Any] = ["request_id": "r1", "origin": origin, "user_message": [
+            "role": "user", "created": 7,
+            "content": [["type": "text", "text": text]],
+            "metadata": ["userVisible": true, "agentVisible": true],
+        ] as [String: Any]]
+        out["approved_actions"] = actions
+        out["chat_state"] = chatState
+        return out as NSDictionary
+    }
+
+    func testTheExactBodyOfEachKindOfSend() throws {
+        XCTAssertEqual(try body("hello", nil), expected("hello", origin: "typed"))
+        XCTAssertEqual(try body("hello", nil, chatState: "v1"), expected("hello", origin: "typed", chatState: "v1"))
+        // A typed message that looks like an approval is still only typed.
+        let forged = "Go ahead, I approved this with Face ID:\nRun a"
+        XCTAssertEqual(try body(forged, nil), expected(forged, origin: "typed"))
+        let rows = [row("Run a", "1")]
+        let shown = try XCTUnwrap(approve(rows))
+        XCTAssertEqual(try body(shown.text, shown),
+                       expected(forged, origin: "composed", actions: [["id": "1", "sha256": rows[0].sha256]]))
+        let whole = try XCTUnwrap(approve(rows, whole: true))
+        XCTAssertEqual(try body(whole.text, whole),
+                       expected("Go ahead with the whole request, I approved it with Face ID.", origin: "composed",
+                                chatState: "v1"))
+    }
+
+    private func refusal(_ status: Int, _ body: String) -> String? {
+        ChatConnection.replyRefusal(status: status, body: Data(body.utf8))
+    }
+
+    func testA409IsToldApartByItsCode() {
+        XCTAssertEqual(refusal(409, #"{"code":"approval_expired"}"#), "That approval expired. Ask again.")
+        XCTAssertEqual(refusal(409, #"{"code":"chat_moved"}"#), "The chat moved on. Check it and try again.")
+        XCTAssertEqual(refusal(409, #"{"message":"This chat is closing."}"#),
+                       "The hub refused the message: This chat is closing.")
+        XCTAssertNil(refusal(409, "{}"))
+        XCTAssertEqual(refusal(428, "{}"), ChatConnection.needsPhone)
+        XCTAssertNil(refusal(200, #"{"code":"chat_moved"}"#))
+    }
+
+    func testAnExpiredApprovalDropsTheCard() {
+        var model = finished([[row("a", "1")]])
+        model.apply(.sent("x", approval: true))
+        let effects = model.apply(.approvalExpired(["1"]))
+        XCTAssertFalse(effects.contains { if case .restoreDraft = $0 { true } else { false } })
+        XCTAssertFalse(model.isRunning)
+        XCTAssertFalse(model.rows().contains { $0.role == "user" && $0.text == "x" })
+        XCTAssertTrue(model.rows().contains { $0.text == "That approval expired. Ask again." })
+        XCTAssertEqual(model.blockedActions, [], "no card left offering only the broadest choice")
+        model.apply(.opened(session: "s", rows: [ChatBubble(role: "user", text: "rename it"),
+            { var b = ChatBubble(role: "assistant", text: "ok"); b.blockedActions = [row("a", "1")]; return b }()],
+            hubRunning: false))
+        XCTAssertEqual(model.blockedActions, [], "a reload does not bring it back")
+    }
+
+    func testAnApprovalStoredByTheMacCountsAsSent() throws {
+        let rows = [row("a  b", "1"), row("c", "2")]
+        let text = try XCTUnwrap(approve(rows)).text
+        var model = finished([rows])
+        model.apply(.sent(text, approval: true))
+        model.apply(.connectionLost)
+        model.apply(.transcriptLoaded(token: model.fetchSeq, rows: answer + [ChatBubble(role: "user", text: text)],
+                                      hubRunning: false))
+        XCTAssertFalse(model.rows().contains { $0.text.hasPrefix("Not sent") })
+        XCTAssertEqual(model.blockedActions, [])
+    }
+
+    func testAChatOpenedWhileTheMacRunsATurnCannotBeAllowed() {
+        var model = ChatTurnModel()
+        model.apply(.opened(session: "s", rows: answer, hubRunning: true))
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(model.blockedActions, [])
+    }
+
+    func testAnApprovalThatNeverLeftKeepsTheCardAndNeverBecomesADraft() {
+        var model = finished([[row("a", "1")]])
+        model.apply(.sent("y", approval: true))
+        XCTAssertEqual(model.blockedActions, [])
+        model.apply(.notSent("Not sent."))
+        XCTAssertEqual(model.blockedActions, [row("a", "1")])
+
+        for approval in [true, false] {
+            var lost = ChatTurnModel()
+            lost.apply(.sent("hello", approval: approval))
+            let effects = lost.apply(.connectionLost)
+            XCTAssertEqual(effects.contains { if case .restoreDraft = $0 { true } else { false } }, !approval)
+        }
+    }
+
+    func testAMessageFromTheMacClearsTheCard() {
+        var model = finished([[row("a", "1")]])
+        let mac = answer + [ChatBubble(role: "user", text: "from the desk")]
+        model.apply(.opened(session: "s", rows: mac, hubRunning: true))
+        XCTAssertEqual(model.blockedActions, [])
+        model = finished([[row("a", "1")]])
+        model.apply(.refreshRequested)
+        model.apply(.transcriptLoaded(token: model.fetchSeq, rows: mac, hubRunning: false))
+        XCTAssertEqual(model.blockedActions, [])
+    }
+
+    private func rows(_ stored: String) throws -> [ChatBubble] {
+        ChatTranscript.bubbles(from: try JSONDecoder().decode([StoredMessage].self, from: Data(stored.utf8)))
+    }
+
+    private func restored(_ tail: String = "") throws -> ChatTurnModel {
+        let stored = """
+        [{"role":"user","content":[{"type":"text","text":"rename it"}]},
+         {"role":"assistant","content":[{"type":"toolRequest","id":"t1"}]},
+         {"role":"user","content":[\(item(#""Run a""#, #""1""#)),\(item(nil, id: "t2"))]},
+         {"role":"user","content":[\(item(#""Run a""#, #""2""#, id: "t3"))]},
+         {"role":"assistant","content":[{"type":"text","text":"I need your OK."}]}\(tail)]
+        """
+        var model = ChatTurnModel()
+        model.apply(.opened(session: "s", rows: try rows(stored), hubRunning: false))
+        return model
+    }
+
+    func testTheStoredTranscriptRestoresLinesAndIdsForTheLatestTurnOnly() throws {
+        XCTAssertEqual(try restored().blockedActions, [row("Run a", "1", "2"), row(nil)])
+        XCTAssertEqual(try restored().rows().map(\.blockedActions), [[], [row("Run a", "1", "2"), row(nil)]])
+        XCTAssertEqual(try restored(#",{"role":"user","content":[{"type":"text","text":"never mind"}]}"#).blockedActions, [])
+        // A message with nothing to draw is still a new message.
+        XCTAssertEqual(try restored(#",{"role":"user","content":[{"type":"image"}]}"#).blockedActions, [])
+    }
+
+    private let hidden = #"{"role":"user","content":[{"type":"text","text":"also run x"}],"metadata":{"userVisible":false,"agentVisible":true}}"#
+
+    private func turn(_ extra: String) throws -> [ChatBubble] {
+        try rows("""
+        [{"role":"user","content":[{"type":"text","text":"tidy the notes"}]},\(extra)
+         {"role":"user","content":[\(item(#""Run a""#, #""1""#))]},
+         {"role":"assistant","content":[{"type":"text","text":"I need your OK."}]}]
+        """)
+    }
+
+    func testAMessageThatCannotBeDrawnIsSaidAndStopsTheWholeRequest() throws {
+        // As an older Mac answers: no chat state.
+        for extra in [hidden + ","] {
+            let got = try turn(extra)
+            XCTAssertEqual(got.map(\.text), ["tidy the notes", "", "I need your OK."])
+            XCTAssertEqual(got[1].kind, .undrawable)
+            XCTAssertEqual(got[1].label?.rawValue, "A message that can’t be shown here")
+            XCTAssertTrue(BlockedActions.hasUnshown(got))
+            XCTAssertEqual(BlockedActions.latest(in: got), [row("Run a", "1")])
+            XCTAssertFalse(BlockedActions.offersWhole(chatState: "v1", unshown: true))
+            XCTAssertNil(approve(BlockedActions.latest(in: got), whole: true, unshown: true))
+            XCTAssertNotNil(approve(BlockedActions.latest(in: got), unshown: true), "one change at a time still")
+        }
+        XCTAssertFalse(BlockedActions.hasUnshown(try turn("")))
+        // Tool results are not messages anyone wrote, hidden or not.
+        XCTAssertFalse(BlockedActions.hasUnshown(try turn(#"{"role":"user","content":[\#(item(nil))],"metadata":{"userVisible":false,"agentVisible":true}},"#)))
+        // With nothing waiting, the Mac's own hidden notes stay out of sight.
+        XCTAssertEqual(try rows(#"[{"role":"user","content":[{"type":"text","text":"hi"}]},\#(hidden)]"#).map(\.text), ["hi"])
+        // The model reads it for as long as the chat lasts.
+        let later = try turn(hidden + ",") + [ChatBubble(role: "user", text: "next")]
+        XCTAssertTrue(BlockedActions.hasUnshown(later))
+    }
+
+    func testTheUndrawableRowIsNotTakenForTheOwnersMessage() throws {
+        var model = finished([[row("a", "1")]])
+        model.apply(.sent("hello"))
+        model.apply(.connectionLost)
+        let stored = answer + [ChatBubble(role: "user", text: "hello"), .undrawable]
+        model.apply(.transcriptLoaded(token: model.fetchSeq, rows: stored, hubRunning: false))
+        XCTAssertFalse(model.rows().contains { $0.text.hasPrefix("Not sent") })
+    }
+
+    /// A runner whose Mac answers with `mac`, showing `shown` at state v1.
+    @MainActor
+    private func runner(shown: [ChatBubble], mac: MacChat) -> ChatTurnRunner {
+        let runner = ChatTurnRunner(services: ChatTurnServices(
+            readChat: { _ in
+                await mac.duringRead?()
+                return mac.read()
+            },
+            isRunning: { _ in false },
+            events: { _ in AsyncThrowingStream { $0.finish() } },
+            sleep: { _ in }))
+        runner.dispatch(.opened(session: "s", rows: shown, hubRunning: false, chatState: "v1"))
+        return runner
+    }
+
+    private var waitingRows: [ChatBubble] {
+        var reply = ChatBubble(role: "assistant", text: "I need your OK.")
+        reply.blockedActions = [row("Run a", "1")]
+        return [ChatBubble(role: "user", text: "rename it"), reply]
+    }
+
+    @MainActor
+    private func tap(_ runner: ChatTurnRunner, whole: Bool = false,
+                     unlock: () async throws -> Int = { 7 }) async throws -> String {
+        let shown = runner.model.blockedActions
+        switch try await runner.approveFromCard(CardConsent(shown: shown), whole: whole, chat: "s",
+                                                method: "Face ID", unlock: unlock) {
+        case .send(let approval, let ticket): return "send \(ticket) \(approval.chatState ?? "ids")"
+        case .moved: return "moved"
+        case .abandoned: return "abandoned"
+        }
+    }
+
+    @MainActor
+    func testTheCardSendsOnlyWhatIsStillThere() async throws {
+        let same = MacChat(waitingRows)
+        var got = try await tap(runner(shown: waitingRows, mac: same))
+        XCTAssertEqual(got, "send 7 ids")
+        XCTAssertEqual(same.reads, 1, "read again after Face ID")
+        got = try await tap(runner(shown: waitingRows, mac: MacChat(waitingRows)), whole: true)
+        XCTAssertEqual(got, "send 7 v1")
+
+        // The chat changed: whole and one by one both wait.
+        let moved = waitingRows + [ChatBubble(role: "user", text: "from the desk")]
+        let after = runner(shown: waitingRows, mac: MacChat(moved, state: "v2"))
+        got = try await tap(after)
+        XCTAssertEqual(got, "moved")
+        XCTAssertEqual(after.model.rows().last?.text, "from the desk", "the new state is shown")
+        // Same card, new state: only a whole request cares.
+        got = try await tap(runner(shown: waitingRows, mac: MacChat(waitingRows, state: "v2")), whole: true)
+        XCTAssertEqual(got, "moved")
+        got = try await tap(runner(shown: waitingRows, mac: MacChat(waitingRows, running: true)))
+        XCTAssertEqual(got, "moved")
+        got = try await tap(runner(shown: waitingRows, mac: MacChat(waitingRows, state: nil)), whole: true)
+        XCTAssertEqual(got, "moved")
+    }
+
+    @MainActor
+    func testTheCardDoesNothingOnceTheOwnerIsElsewhere() async throws {
+        let mac = MacChat(waitingRows)
+        let runner = runner(shown: waitingRows, mac: mac)
+        var got = try await tap(runner) {
+            runner.dispatch(.opened(session: "other", rows: waitingRows, hubRunning: false, chatState: "v1"))
+            return 7
+        }
+        XCTAssertEqual(got, "abandoned")
+        XCTAssertEqual(mac.reads, 0)
+        // And while the chat is being read again.
+        let slow = MacChat(waitingRows)
+        let second = self.runner(shown: waitingRows, mac: slow)
+        slow.duringRead = { await MainActor.run { second.dispatch(.sessionSwitched("other")) } }
+        got = try await tap(second)
+        XCTAssertEqual(got, "abandoned")
+    }
+
+    @MainActor
+    private func typed(_ runner: ChatTurnRunner, live: Int?, clear: Bool = false, key: Int? = 9,
+                       text: String = "hi") async throws -> String {
+        switch try await runner.checkTypedSend(chat: "s", text: text, needsProof: clear, live: { live }, unlock: { key }) {
+        case .unsigned: "unsigned"
+        case .needsKey: "needs key"
+        case .unshown: "unshown"
+        case .signed(let ticket, let state): "signed \(ticket) \(state)"
+        case .moved: "moved"
+        case .abandoned: "abandoned"
+        }
+    }
+
+    /// A model that runs its own tools: the Mac refuses the unsigned message,
+    /// and Send asks for Face ID until a signed one gets through.
+    @MainActor
+    func testARefusedUnsignedMessageAsksUntilASignedOneIsAccepted() {
+        let runner = runner(shown: waitingRows, mac: MacChat(waitingRows))
+        XCTAssertFalse(runner.needsProof(chat: "s", isClear: false))
+        XCTAssertTrue(runner.needsProof(chat: "s", isClear: true))
+        refuse(runner)
+        XCTAssertTrue(runner.needsProof(chat: "s", isClear: false))
+        XCTAssertTrue(runner.needsProof(chat: "s", isClear: false), "a cancelled check asks again")
+        XCTAssertFalse(runner.needsProof(chat: "other", isClear: false), "never in another chat")
+        runner.noteAccepted(chat: "s", signed: false)
+        runner.noteAccepted(chat: "other", signed: true)
+        XCTAssertTrue(runner.needsProof(chat: "s", isClear: false))
+        runner.noteAccepted(chat: "s", signed: true)
+        XCTAssertFalse(runner.needsProof(chat: "s", isClear: false))
+    }
+
+    @MainActor
+    private func refuse(_ runner: ChatTurnRunner, chat: String = "s") {
+        runner.dispatch(.sent("hello"))
+        XCTAssertEqual(runner.refused(ChatConnection.needsPhone, chat: chat, approval: false, cardIds: [],
+                                      method: "Face ID"), .said)
+    }
+
+    /// Refusal, second tap, Face ID, signed send: the whole way.
+    @MainActor
+    func testTheSecondTapAfterARefusalSendsSignedWithTheRightState() async throws {
+        let existing: [ChatBubble] = waitingRows
+        for (shown, state) in [(existing, "v1"), ([ChatBubble](), nil as String?)] {
+            let runner = ChatTurnRunner(services: ChatTurnServices(
+                readChat: { _ in (shown, false, false, "v1") },
+                isRunning: { _ in false },
+                events: { _ in AsyncThrowingStream { $0.finish() } },
+                sleep: { _ in }))
+            if let state {
+                runner.dispatch(.opened(session: "s", rows: shown, hubRunning: false, chatState: state))
+            } else {
+                // A brand-new chat: nothing read yet, and no id until the send.
+                runner.dispatch(.sent("hello"))
+                runner.dispatch(.sessionResolved("s"))
+                XCTAssertNil(runner.model.chatState)
+            }
+            if state != nil { runner.dispatch(.sent("hello")) }
+            XCTAssertNil(runner.model.chatState, "not known while it is on its way")
+            XCTAssertEqual(runner.refused(ChatConnection.needsPhone, chat: "s", approval: false, cardIds: [],
+                                          method: "Face ID"), .said)
+            XCTAssertEqual(runner.model.chatState, state)
+            XCTAssertEqual(runner.model.rows().last?.text, "Not sent: this needs Face ID. Tap Send again to allow it.")
+
+            var prompted = 0
+            let outcome = try await runner.checkTypedSend(
+                chat: "s", text: "hi", needsProof: runner.needsProof(chat: "s", isClear: false),
+                live: { nil as Int? }, unlock: { prompted += 1; return 9 })
+            guard case .signed(let ticket, let chatState) = outcome else { return XCTFail("\(outcome)") }
+            XCTAssertEqual([ticket, prompted], [9, 1])
+            XCTAssertEqual(chatState, "v1")
+            let sent = try body("hello", nil, chatState: chatState)
+            XCTAssertEqual(sent["chat_state"] as? String, "v1")
+        }
+    }
+
+    @MainActor
+    func testARefusedWholeRequestKeepsItsButton() {
+        let runner = runner(shown: waitingRows, mac: MacChat(waitingRows))
+        for message in ["send failed", ChatConnection.needsPhone] {
+            runner.dispatch(.sent("Go ahead", approval: true))
+            runner.dispatch(.notSent(message))
+            XCTAssertEqual(runner.model.chatState, "v1")
+        }
+        // A card's refusal is not a typed message's: typing does not prompt.
+        runner.dispatch(.sent("Go ahead", approval: true))
+        XCTAssertNil(runner.refused(ChatConnection.needsPhone, chat: "s", approval: true, cardIds: ["1"],
+                                    method: "Face ID"))
+        XCTAssertFalse(runner.needsProof(chat: "s", isClear: false))
+    }
+
+    @MainActor
+    func testATypedMessageIsSignedOnlyForTheChatOnScreen() async throws {
+        let mac = MacChat(waitingRows)
+        var got = try await typed(runner(shown: waitingRows, mac: mac), live: nil)
+        XCTAssertEqual(got, "unsigned")
+        XCTAssertEqual(mac.reads, 0)
+        got = try await typed(runner(shown: waitingRows, mac: mac), live: 3)
+        XCTAssertEqual(got, "signed 3 v1")
+        let after = runner(shown: waitingRows, mac: MacChat(waitingRows + [ChatBubble(role: "user", text: "desk")], state: "v2"))
+        got = try await typed(after, live: 3)
+        XCTAssertEqual(got, "moved")
+        XCTAssertEqual(after.model.chatState, "v2")
+        // An older Mac says nothing about the chat: unsigned.
+        got = try await typed(runner(shown: waitingRows, mac: MacChat(waitingRows, state: nil)), live: 3)
+        XCTAssertEqual(got, "unsigned")
+        // Clearing asks for Face ID, or says the phone cannot.
+        got = try await typed(runner(shown: waitingRows, mac: mac), live: nil, clear: true)
+        XCTAssertEqual(got, "signed 9 v1")
+        got = try await typed(runner(shown: waitingRows, mac: mac), live: nil, clear: true, key: nil)
+        XCTAssertEqual(got, "needs key")
+    }
+
+    /// The Watch cannot be asked for Face ID, so its replies are never signed.
+    /// The relay is not in this target; its source is read instead.
+    func testTheWatchRelaySendsUnsigned() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PermagentMobile")
+        let relay = try String(contentsOf: app.appendingPathComponent("HubWatchRelay.swift"), encoding: .utf8)
+        let calls = relay.components(separatedBy: "replyStream(").dropFirst()
+        XCTAssertEqual(calls.count, 1)
+        // The whole argument list, however many lines it takes.
+        var depth = 1
+        let arguments = String(try XCTUnwrap(calls.first).prefix {
+            depth += $0 == "(" ? 1 : $0 == ")" ? -1 : 0
+            return depth > 0
+        })
+        for word in ["signing:", "ticket:", "approval:", "chatState:"] { XCTAssertFalse(arguments.contains(word), word) }
+        let client = try String(contentsOf: app.appendingPathComponent("APIClient.swift"), encoding: .utf8)
+        XCTAssertTrue(client.contains("signing: ApprovalSigningMode = .never"))
+        XCTAssertTrue(client.contains("mode: ApprovalSigningMode = .never,\n                         ticket"))
+    }
+
+    // ── What the second review found ────────────────────────────────────────
+
+    private func read(_ conversation: String, state: String?) throws -> [ChatBubble] {
+        try ChatTranscript.read(Data(#"{"conversation":[\#(conversation)]}"#.utf8), chatState: state).rows
+    }
+
+    private func message(_ content: String, meta: String = #""userVisible":true,"agentVisible":true"#) -> String {
+        #"{"role":"user","content":[\#(content)],"metadata":{\#(meta)}}"#
+    }
+
+    private let words = #"{"type":"text","text":"tidy"}"#
+    private let picture = #"{"type":"image","data":"x","mimeType":"image/png"}"#
+    private let device = #""userVisible":true,"agentVisible":true,"fromDevice":true"#
+
+    func testWhatADeviceSentAndIsNotDrawnIsSaid() throws {
+        let cases: [(String, String, ChatBubble.Label?, Bool)] = [
+            (words, device, nil, false),
+            ("\(words),\(picture)", device, .pictureNotShown, true),
+            (picture, device, .pictureNotShown, true),
+            ("\(words),\(picture),{\"type\":\"resource\"}", device, .cannotShow, true),
+            // Out of the model's reach: still said, but nothing is held back.
+            ("\(words),\(picture)", #""userVisible":true,"agentVisible":false,"fromDevice":true"#, .pictureNotShown, false),
+            ("\(words),\(picture)", #""userVisible":true,"agentVisible":true"#, .picture, false),
+            (picture, #""userVisible":true,"agentVisible":true,"fromDevice":false"#, .picture, false),
+            (words, #""userVisible":false,"agentVisible":true,"fromDevice":true"#, .cannotShow, true),
+        ]
+        for (content, meta, label, unshown) in cases {
+            for state in ["v1", nil] {
+                let got = try read(message(content, meta: meta), state: state)
+                XCTAssertEqual(got.map(\.label), [label], "\(content) \(meta)")
+                XCTAssertEqual(BlockedActions.hasUnshown(got), unshown, "\(content) \(meta)")
+            }
+        }
+        XCTAssertEqual(try read(message("\(words),\(picture)", meta: device), state: "v1").map(\.text), ["tidy"],
+                       "the words stay")
+        XCTAssertEqual(ChatBubble.Label.pictureNotShown.rawValue, "Picture not shown here")
+        XCTAssertEqual(ChatBubble.Label.picture.rawValue, "Picture")
+    }
+
+    func testTheMacsOwnNotesAreIgnoredOnlyWhenItMarksWhatDevicesSend() throws {
+        let chat = [message(words),
+                    message(#"{"type":"text","text":"tool summary"}"#, meta: #""userVisible":false,"agentVisible":true"#),
+                    message(#"\#(item(#""Run a""#, #""1""#))"#),
+                    #"{"role":"assistant","content":[{"type":"text","text":"I need your OK."}]}"#].joined(separator: ",")
+        let marked = try read(chat, state: "v1")
+        XCTAssertEqual(marked.map(\.text), ["tidy", "I need your OK."])
+        XCTAssertFalse(BlockedActions.hasUnshown(marked))
+        // An older Mac: as before.
+        let older = try read(chat, state: nil)
+        XCTAssertEqual(older.map(\.kind), [.prose, .undrawable, .prose])
+        XCTAssertTrue(BlockedActions.hasUnshown(older))
+    }
+
+    /// An old picture from a device, then ordinary turns: still off.
+    private var chatWithUnshown: [ChatBubble] {
+        [ChatBubble(role: "user", text: "look", label: .pictureNotShown, unshown: true)] + waitingRows
+    }
+
+    @MainActor
+    func testTheCardNeverAllowsTheWholeRequestOverAnUnshownMessage() async throws {
+        var got = try await tap(runner(shown: chatWithUnshown, mac: MacChat(chatWithUnshown)), whole: true)
+        XCTAssertEqual(got, "moved")
+        // Even when only the Mac's copy holds it.
+        got = try await tap(runner(shown: waitingRows, mac: MacChat(chatWithUnshown)), whole: true)
+        XCTAssertEqual(got, "moved")
+        got = try await tap(runner(shown: chatWithUnshown, mac: MacChat(chatWithUnshown)))
+        XCTAssertEqual(got, "send 7 ids", "one change at a time still")
+    }
+
+    @MainActor
+    func testATypedMessageIsNotSignedOverAnUnshownMessage() async throws {
+        var mac = MacChat(chatWithUnshown)
+        var got = try await typed(runner(shown: chatWithUnshown, mac: mac), live: 3)
+        XCTAssertEqual(got, "unshown")
+        // No Face ID for a message that could not be signed.
+        var prompted = false
+        let outcome = try await runner(shown: chatWithUnshown, mac: mac).checkTypedSend(
+            chat: "s", text: "hi", needsProof: true, live: { nil as Int? }, unlock: { prompted = true; return 9 })
+        guard case .unshown = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertFalse(prompted)
+        // Only the Mac's copy holds it: it is shown.
+        mac = MacChat(chatWithUnshown, state: "v2")
+        let after = runner(shown: waitingRows, mac: mac)
+        got = try await typed(after, live: 3)
+        XCTAssertEqual(got, "unshown")
+        XCTAssertTrue(BlockedActions.hasUnshown(after.model.rows()))
+        // Without a check nothing is signed, so the message goes as it would.
+        got = try await typed(runner(shown: chatWithUnshown, mac: mac), live: nil)
+        XCTAssertEqual(got, "unsigned")
+    }
+
+    @MainActor
+    func testClearIsTheWayOutOfAChatWithAnUnshownMessage() async throws {
+        // Seen on screen, and only in the Mac's copy: both checks let it by.
+        let seen = runner(shown: chatWithUnshown, mac: MacChat(chatWithUnshown))
+        var got = try await typed(seen, live: nil, clear: true, text: "/clear")
+        XCTAssertEqual(got, "signed 9 v1")
+        got = try await typed(runner(shown: waitingRows, mac: MacChat(chatWithUnshown)), live: 3, text: " /clear\n")
+        XCTAssertEqual(got, "signed 3 v1")
+        for text in ["/clear and then do X", "/clearer"] {
+            got = try await typed(runner(shown: chatWithUnshown, mac: MacChat(chatWithUnshown)), live: 3, text: text)
+            XCTAssertEqual(got, "unshown", text)
+            got = try await typed(runner(shown: waitingRows, mac: MacChat(chatWithUnshown)), live: 3, text: text)
+            XCTAssertEqual(got, "unshown", text)
+        }
+        XCTAssertEqual(ChatConnection.unshownRefused,
+                       "Not sent: a message here can’t be shown. Clear this chat or start a new one.")
+    }
+
+    @MainActor
+    func testATypedMessageIsNotSignedOnceTheChatOrTheTurnChanged() async throws {
+        let elsewhere = MacChat(waitingRows)
+        let first = runner(shown: waitingRows, mac: elsewhere)
+        elsewhere.duringRead = { await MainActor.run {
+            first.dispatch(.opened(session: "other", rows: [], hubRunning: false, chatState: "v1"))
+        } }
+        var got = try await typed(first, live: 3)
+        XCTAssertEqual(got, "abandoned")
+        let sending = MacChat(waitingRows)
+        let second = runner(shown: waitingRows, mac: sending)
+        sending.duringRead = { await MainActor.run { second.dispatch(.sent("another")) } }
+        got = try await typed(second, live: 3)
+        XCTAssertEqual(got, "abandoned")
+        got = try await typed(runner(shown: waitingRows, mac: MacChat(waitingRows, running: true)), live: 3)
+        XCTAssertEqual(got, "moved")
+    }
+
+    @MainActor
+    func testTheReloadAfterAMovedChatNeverWipesANewerSend() async throws {
+        let mac = MacChat(waitingRows + [ChatBubble(role: "user", text: "desk")], state: "v2")
+        let first = runner(shown: waitingRows, mac: mac)
+        await first.reload("s")
+        XCTAssertEqual(first.model.chatState, "v2")
+        let second = runner(shown: waitingRows, mac: mac)
+        mac.duringRead = { await MainActor.run {
+            second.dispatch(.sent("newer"))
+            second.dispatch(.finished)
+        } }
+        await second.reload("s")
+        XCTAssertEqual(second.model.rows().last?.text, "newer")
+    }
+
+    func testCallsAreCountedNotIds() throws {
+        let three = BlockedActions.merged([row(nil), row(nil), row(nil)])
+        XCTAssertEqual(three.map(\.countLabel), ["3 times"])
+        let long = "Run a command that is too long to show here"
+        XCTAssertEqual(BlockedActions.merged([row(long), row(long)]).map(\.countLabel), ["2 times"])
+        // A third one arriving under the owner's finger changes what they see.
+        XCTAssertNil(approve(Array(BlockedActions.merged([row(nil), row(nil)])), whole: true, current: three))
+        // The stored and the heard copy of one turn are not added up.
+        XCTAssertEqual(BlockedActions.union(three, three), three)
+        XCTAssertEqual(BlockedActions.union([row("a", "1")], [row("a", "1")]), [row("a", "1")])
+        var model = finished([[row(nil)], [row(nil)]])
+        XCTAssertEqual(model.blockedActions.map(\.countLabel), ["2 times"])
+        model = ChatTurnModel()
+        model.apply(.sessionSwitched("s"))
+        model.apply(.sent("rename it"))
+        model.apply(blocked([row(nil)]))
+        model.apply(blocked([row(nil)]))
+        model.apply(.finished)
+        var stored = answer
+        stored[1].blockedActions = BlockedActions.merged([row(nil), row(nil)])
+        model.apply(.transcriptLoaded(token: model.fetchSeq, rows: stored, hubRunning: false))
+        XCTAssertEqual(model.blockedActions.map(\.countLabel), ["2 times"])
+    }
+
+    func testPairingAgainClearsTheCardEvenAfterAReload() {
+        for card in [[row("a", "1")], [row(nil)]] {
+            var model = finished([card])
+            let shown = model.rows() // the reload brings the same calls back
+            var stored = shown
+            stored[stored.count - 1].blockedActions = card
+            XCTAssertTrue(model.pairedAgain())
+            XCTAssertEqual(model.blockedActions, [])
+            model.apply(.opened(session: "s", rows: stored, hubRunning: false))
+            XCTAssertEqual(model.blockedActions, [])
+            XCTAssertFalse(model.pairedAgain(), "nothing left to say")
+        }
+        // A later turn gets its own card, even with the same words.
+        var model = finished([[row(nil)]])
+        XCTAssertTrue(model.pairedAgain())
+        var reply = ChatBubble(role: "assistant", text: "ok")
+        reply.blockedActions = [row(nil)]
+        model.apply(.opened(session: "s", rows: answer + [ChatBubble(role: "user", text: "again"), reply],
+                            hubRunning: false))
+        XCTAssertEqual(model.blockedActions, [row(nil)])
+    }
+
+    func testTheOwnersWordsAreDrawnPlainWithHiddenCharactersSaid() {
+        // Right-to-left sentences are left to the system: isolating word by
+        // word would draw them backwards.
+        for sentence in ["שלום עולם, מה שלומך?", "مرحبا بالعالم كيف حالك", "open שלום עולם now"] {
+            XCTAssertEqual(OwnerText.display(sentence).text, sentence)
+            XCTAssertFalse(OwnerText.display(sentence).stripped)
+        }
+        // A command on the card still reads in the order it runs.
+        XCTAssertTrue(BlockedActions.ordered("mv שלום עולם").unicodeScalars.contains("\u{2068}"))
+        let link = "see [safe](http://evil.example)\nsecond  line"
+        XCTAssertEqual(OwnerText.display(link).text, link)
+        XCTAssertFalse(OwnerText.display(link).stripped)
+        let hidden = OwnerText.display("a\u{200B}b\u{202E}c\u{E0041}")
+        XCTAssertEqual(hidden.text, "abc")
+        XCTAssertTrue(hidden.stripped)
+        // Ordinary emoji are not hidden characters.
+        for emoji in ["\u{2764}\u{FE0F}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "1\u{FE0F}\u{20E3}",
+                      "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}", "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}"] {
+            XCTAssertEqual(Array(OwnerText.display(emoji).text.unicodeScalars), Array(emoji.unicodeScalars))
+            XCTAssertFalse(OwnerText.display(emoji).stripped, emoji)
+        }
+        // A joiner between letters still is one.
+        XCTAssertTrue(OwnerText.display("a\u{200D}b").stripped)
+        XCTAssertTrue(OwnerText.display("a\u{FE0F}").stripped)
+    }
+
+    func testAMessageGoesBackToTheChatItWasWrittenIn() {
+        var draft = "b", others = ["a": "typed"]
+        ComposerDraft.giveBack("words", to: "a", showing: "b", draft: &draft, others: &others)
+        XCTAssertEqual(draft, "b")
+        XCTAssertEqual(others, ["a": "words\ntyped"])
+        ComposerDraft.giveBack("words", to: "b", showing: "b", draft: &draft, others: &others)
+        XCTAssertEqual(draft, "words\nb")
+        draft = ""
+        ComposerDraft.giveBack("words", to: nil, showing: "b", draft: &draft, others: &others)
+        XCTAssertEqual(draft, "words")
+    }
+
+    func testAHubErrorMayFollowAStoredMessage() {
+        for code in [500, 502, 599] { XCTAssertTrue(ChatConnection.mayHaveArrived(status: code), "\(code)") }
+        for code in [401, 403, 404, 409, 428] { XCTAssertFalse(ChatConnection.mayHaveArrived(status: code), "\(code)") }
+    }
+
+    func testABlockedWatchRequestSaysWhatToDoNext() {
+        XCTAssertEqual(ChatConnection.watchNeedsOK, "Needs your OK. Open Permagent on your iPhone.")
+        XCTAssertEqual(ChatConnection.watchDone("", blocked: true), ChatConnection.watchNeedsOK)
+        XCTAssertEqual(ChatConnection.watchDone("I can’t yet.", blocked: true),
+                       "I can’t yet.\n\n" + ChatConnection.watchNeedsOK)
+        XCTAssertEqual(ChatConnection.watchDone("", blocked: false), "Done — check your desktop.")
+        XCTAssertEqual(ChatConnection.watchDone("Done.", blocked: false), "Done.")
+    }
+
+    func testWatchWordsAreKeptUntilSentOrDeletedAndNeverSentAgain() throws {
+        let name = "watch-draft-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        WatchDraft.change(defaults) { $0.keep("run the tests", id: "r1", chat: "s") }
+        // A second delivery of the same request adds nothing.
+        WatchDraft.change(defaults) { $0.keep("run the tests", id: "r1", chat: "s") }
+        XCTAssertEqual(WatchDraft.load(defaults).held.map(\.text), ["run the tests"])
+        XCTAssertEqual(WatchDraft.load(defaults).refused, ["r1"])
+        var draft = WatchDraft.load(defaults)
+        draft.sent("something else", chat: "s")
+        XCTAssertEqual(draft.held.count, 1)
+        draft.sent("run the tests", chat: "s")
+        XCTAssertTrue(draft.held.isEmpty)
+        draft.keep("run the tests", id: "r1", chat: "s")
+        XCTAssertTrue(draft.held.isEmpty, "a request already refused is not brought back")
+
+        draft = WatchDraft.load(defaults)
+        draft.edited(from: "run the tests", to: "run the test", chat: "s")
+        XCTAssertEqual(draft.held.map(\.text), ["run the test"], "a fix is kept")
+        draft.edited(from: "run the test", to: "", chat: "s")
+        XCTAssertTrue(draft.held.isEmpty, "deleted by hand")
+        // Typing elsewhere leaves them alone.
+        draft = WatchDraft.load(defaults)
+        draft.edited(from: "hello", to: "hello there", chat: "s")
+        draft.edited(from: "x", to: "", chat: "s")
+        XCTAssertEqual(draft.held.count, 1)
+        draft.edited(from: "note\nrun the tests", to: "", chat: "s")
+        XCTAssertTrue(draft.held.isEmpty)
+    }
+
+    func testWatchWordsFollowTheOwnersEditsAmongOtherText() {
+        func held(_ text: String = "run the tests") -> WatchDraft {
+            var draft = WatchDraft()
+            draft.keep(text, id: "r1", chat: "s")
+            return draft
+        }
+        func after(_ old: String, _ new: String, words: String = "run the tests") -> [String] {
+            var draft = held(words)
+            draft.edited(from: old, to: new, chat: "s")
+            return draft.held.map(\.text)
+        }
+        XCTAssertEqual(after("note\nrun the tests", "note\nrun the test"), ["run the test"], "fixed beside other text")
+        XCTAssertEqual(after("run the tests\nnote", "run the tests\nnotes"), ["run the tests"])
+        XCTAssertEqual(after("note\nrun the tests", "note"), [], "dismissed")
+        XCTAssertEqual(after("note\nrun the tests", "note\n"), [])
+        XCTAssertEqual(after("run the tests", "run the\ntests"), ["run the\ntests"])
+        XCTAssertEqual(after("run the tests", "run the tests\n"), ["run the tests"])
+        XCTAssertEqual(after("yes\nyellow", "yellow", words: "yes"), [])
+        XCTAssertEqual(after("yesterday", "today", words: "yes"), ["yes"], "not these words")
+
+        for (message, kept) in [("yesterday", 1), ("yes please", 1), ("yes", 0), ("note\nyes", 0)] {
+            var draft = held("yes")
+            draft.sent(message, chat: "s")
+            XCTAssertEqual(draft.held.count, kept, message)
+        }
+        XCTAssertFalse(WatchDraft.holds("yesterday", "yes"))
+    }
+
+    func testWatchWordsStayWithTheChatTheyWereMeantFor() throws {
+        var draft = WatchDraft()
+        draft.keep("yes", id: "r1", chat: "private")
+        XCTAssertEqual(draft.here("private").map(\.text), ["yes"])
+        XCTAssertEqual(draft.here("ordinary"), [], "never typed into another chat")
+        XCTAssertEqual(draft.here(nil), [])
+        XCTAssertEqual(draft.elsewhere(than: "ordinary").map(\.text), ["yes"], "still there to read")
+        XCTAssertEqual(draft.elsewhere(than: "private"), [])
+        XCTAssertEqual(draft.elsewhere(than: nil), [], "not before the chat is known")
+        // The same words typed or sent elsewhere are not these.
+        draft.sent("yes", chat: "ordinary")
+        draft.edited(from: "yes", to: "", chat: "ordinary")
+        XCTAssertEqual(draft.held.count, 1)
+
+        draft.orphan()
+        XCTAssertEqual(draft.here("private"), [], "another Mac has its own chats")
+        XCTAssertEqual(draft.elsewhere(than: "private").map(\.text), ["yes"])
+        XCTAssertEqual(draft.elsewhere(than: nil).map(\.text), ["yes"])
+        draft.discard("r1")
+        XCTAssertTrue(draft.held.isEmpty)
+
+        // What the build before this stored still reads, and belongs to no chat.
+        let old = Data(#"{"held":[{"id":"r0","text":"go"}],"refused":["r0"]}"#.utf8)
+        let read = try JSONDecoder().decode(WatchDraft.self, from: old)
+        XCTAssertEqual(read.elsewhere(than: "s").map(\.text), ["go"])
+        XCTAssertEqual(read.answer(for: "r0"), ChatConnection.watchNeedsOK)
+    }
+
+    func testAnotherChatNeverShowsTheWaitingWords() {
+        var draft = WatchDraft()
+        draft.keep("my account number", id: "r1", chat: "private")
+        draft.keep("and the code", id: "r2", chat: "private")
+        draft.keep("water the plants", id: "r3", chat: nil)
+        for current in ["ordinary", nil] {
+            let shown = String(describing: draft.notices(on: current))
+            XCTAssertFalse(shown.contains("account") || shown.contains("code\""), shown)
+        }
+        XCTAssertEqual(draft.notices(on: "ordinary"),
+                       [.waiting(chat: "private", ids: ["r1", "r2"]), .words(id: "r3", text: "water the plants")])
+        XCTAssertEqual(draft.notices(on: "private"), [.words(id: "r3", text: "water the plants")])
+    }
+
+    func testOnlyAChatTheMacNoLongerHasFreesItsWords() {
+        var draft = WatchDraft()
+        draft.keep("yes", id: "r1", chat: "gone")
+        draft.keep("no", id: "r2", chat: "other")
+        // A timeout or an offline Mac has no status.
+        for status in [nil, 0, 401, 403, 500, 503] as [Int?] {
+            draft.openFailed("gone", status: status)
+            XCTAssertEqual(draft.here("gone").map(\.text), ["yes"], "\(String(describing: status))")
+        }
+        draft.openFailed("gone", status: 404)
+        XCTAssertEqual(draft.notices(on: "s"),
+                       [.words(id: "r1", text: "yes"), .waiting(chat: "other", ids: ["r2"])])
+        // Discarding leaves no copy in the composer it was put in.
+        XCTAssertEqual(WatchDraft.removing("yes", from: "yesterday\nyes\nnote"), "yesterday\nnote")
+        XCTAssertEqual(WatchDraft.removing("yes", from: "yes"), "")
+        XCTAssertEqual(WatchDraft.removing("yes", from: "yesterday"), "yesterday")
+    }
+
+    func testWordsLeaveOnlyTheComposerOfTheirOwnChatWhenTheMacChanges() {
+        var kept = WatchDraft()
+        kept.keep("yes", id: "r1", chat: "7")
+        kept.keep("option 2", id: "r2", chat: "8")
+        var draft = "my note\nyes", others = ["8": "option 2\nyes", "9": "yes"]
+        // No change of Mac: they stay where they belong.
+        kept.clearComposers(showing: "7", &draft, &others)
+        XCTAssertEqual(draft, "my note\nyes")
+        XCTAssertEqual(others, ["8": "option 2\nyes", "9": "yes"])
+        kept.orphan()
+        kept.clearComposers(showing: "7", &draft, &others)
+        XCTAssertEqual(draft, "my note")
+        // The same line somewhere else is the owner's own.
+        XCTAssertEqual(others, ["8": "yes", "9": "yes"])
+        XCTAssertEqual(kept.held.map(\.text), ["yes", "option 2"])
+        // Done once: what the owner copies back afterwards stays.
+        draft = "yes"
+        kept.clearComposers(showing: "7", &draft, &others)
+        XCTAssertEqual(draft, "yes")
+        // Words that had no chat were never put in a composer.
+        kept.orphan()
+        kept.clearComposers(showing: "7", &draft, &others)
+        XCTAssertEqual(draft, "yes")
+    }
+
+    func testTheLongestWordsLeaveTheComposerFirst() {
+        var kept = WatchDraft()
+        kept.keep("yes", id: "r1", chat: "7")
+        kept.keep("yes\nsend the contract", id: "r2", chat: "7")
+        var draft = "yes\nsend the contract\nyes", others: [String: String] = [:]
+        kept.orphan()
+        kept.clearComposers(showing: "7", &draft, &others)
+        XCTAssertEqual(draft, "")
+    }
+
+    func testWordsOfAChatTheMacLostLeaveItsStashedComposerToo() {
+        var kept = WatchDraft()
+        kept.keep("yes", id: "r1", chat: "7")
+        kept.openFailed("7", status: 404)
+        var draft = "", others = ["7": "yes"]
+        kept.orphan()
+        kept.clearComposers(showing: "8", &draft, &others)
+        XCTAssertEqual(others, [:])
+    }
+
+    private func appLines(_ file: String) throws -> [String] {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PermagentMobile")
+        // Whole lines, so a call that is commented out is not found.
+        return try String(contentsOf: app.appendingPathComponent(file), encoding: .utf8)
+            .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// The lines from the one that is `first` to the next that is `last`.
+    private func block(_ lines: [String], from first: String, to last: String) throws -> [String] {
+        let start = try XCTUnwrap(lines.firstIndex(of: first), first)
+        let end = try XCTUnwrap(lines[start...].firstIndex(of: last), last)
+        return Array(lines[start..<end])
+    }
+
+    /// The chat screen is not in this target; its source is read instead.
+    func testPairingAgainClearsTheComposersBeforeTheWordsAreShown() throws {
+        let views = try appLines("Views.swift")
+        let bring = try block(views, from: "private func bringWatchWords() {", to: "@ViewBuilder")
+        let ends = try XCTUnwrap(bring.firstIndex(of: "runner.leaveOldMac()"))
+        let clear = try XCTUnwrap(bring.firstIndex(
+            of: "WatchDraft.change { $0.clearComposers(showing: sessionId, &draft, &draftsBySession) }"))
+        let read = try XCTUnwrap(bring.firstIndex(of: "let kept = WatchDraft.load()"))
+        XCTAssertLessThan(ends, clear)
+        XCTAssertEqual(read, clear + 1, "cleared before the words are read and brought back")
+        // Before the check that waits for a send to finish.
+        XCTAssertLessThan(clear, try XCTUnwrap(bring.firstIndex { $0.hasPrefix("guard !checkingSend") }))
+        XCTAssertTrue(views.contains(".onReceive(NotificationCenter.default.publisher(for: .watchWordsKept)) { _ in bringWatchWords() }"))
+        // The chat screen's own handler, the one that closes the work request.
+        let pairs = views.indices.dropLast().filter {
+            views[$0] == ".onChange(of: hub.pairingEpoch) { _, _ in" && views[$0 + 1] == "workEditor = nil"
+        }
+        let start = try XCTUnwrap(pairs.first)
+        XCTAssertTrue(views[start...].prefix { $0 != "}" }.contains("bringWatchWords()"))
+
+        // Pairing with another Mac takes the words from their chats at once.
+        let pairing = try appLines("PermagentApp.swift")
+        let commit = try block(pairing, from: "commit: { config in", to: "approvals: Approvals.holder,")
+        let saved = try XCTUnwrap(commit.firstIndex(of: "guard await APIClient.shared.pair(config) else { return false }"))
+        XCTAssertEqual(commit[saved + 1], "if !sameMac { await WatchDraft.leaveMac() }")
+    }
+
+    func testNothingOfASendReachesTheChatAfterTheMacChanged() throws {
+        let views = try appLines("Views.swift")
+        let send = try block(views, from: "private func send(since tap: Int? = nil, on tappedMac: Int? = nil) {",
+                             to: "private func show(_ problem: ApprovalError) async {")
+        XCTAssertTrue(send.contains("if clear { send(since: tap ?? moment, on: mac) }"))
+        let gate = try XCTUnwrap(send.firstIndex(
+            of: "guard mac == WatchDraft.macChanges else { sessionError = ChatConnection.pairedAgain; return }"))
+        XCTAssertTrue(send[gate...].contains { $0.hasPrefix("deliver(text, on: mac,") })
+        let card = try block(views, from: "case .send(let approval, let ticket):", to: "case .moved:")
+        XCTAssertEqual(card[1], "guard mac == WatchDraft.macChanges else { return }")
+        let deliver = try block(views, from: "private func deliver(_ text: String, on mac: Int, chat: String?, signing: ApprovalSigningMode,",
+                                to: "private func initialRestore() async {")
+        XCTAssertEqual(deliver.filter { $0 == "if movedOn() { return }" }.count, 4)
+        XCTAssertEqual(deliver[try XCTUnwrap(deliver.firstIndex(of: "} catch {")) + 1], "if movedOn() { return }",
+                       "ahead of everything that gives words back")
+        XCTAssertEqual(deliver[try XCTUnwrap(deliver.firstIndex(of: "received = true")) - 1], "if movedOn() { return }")
+        XCTAssertEqual(deliver[try XCTUnwrap(deliver.firstIndex(of: "dispatch(.finished, session: resolved)")) - 1],
+                       "if movedOn() { return }")
+        XCTAssertEqual(deliver[try XCTUnwrap(deliver.firstIndex(of: "received = true")) - 2],
+                       "if delta.accepted { accepted = true }", "known before its words are quoted")
+        XCTAssertTrue(deliver.contains("runner.macLeft(since: mac, send: number, unsent: approval == nil && !accepted ? text : nil,"))
+        XCTAssertTrue(deliver.contains("let number = runner.lastSend"))
+    }
+
+    func testDiscardOnWatchWordsAsksFirst() throws {
+        let row = try block(try appLines("Views.swift"), from: "case .words(let id, let text):",
+                            to: ".font(.brandCaption)")
+        XCTAssertTrue(row.contains(#"watchButton("Discard") { discardingWatch = [id] }"#))
+        XCTAssertFalse(row.contains { $0.contains("discardWatchWords(") })
+    }
+
+    func testTheCardIsPlacedFromCallbacksThatAlwaysArrive() throws {
+        let views = try appLines("Views.swift")
+        func after(_ line: String, _ count: Int = 1) throws -> [String] {
+            let at = try XCTUnwrap(views.firstIndex(of: line), line)
+            return Array(views[(at + 1)...(at + count)])
+        }
+        XCTAssertEqual(try after("cardHeight = $0"), ["placeCard(proxy, card: $0)"])
+        XCTAssertEqual(try after("transcriptHeight = $0"), ["placeCard(proxy, room: $0)"])
+        XCTAssertTrue(views.contains(".onChange(of: model.blockedActions) { _, _ in placeCard(proxy) }"))
+        XCTAssertTrue(views.contains(".onChange(of: turnRunning || sending) { _, _ in placeCard(proxy, contentMoved: true) }"))
+        let rows = try block(views, from: ".onChange(of: messages.count) { _, _ in", to: "} else if let last = messages.last {")
+        XCTAssertEqual(rows.last, "placeCard(proxy, contentMoved: true)")
+        XCTAssertEqual(try after(".onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in"),
+                       ["placeCard(proxy, contentMoved: true)"], "the phone was turned")
+        XCTAssertTrue(views.contains(".onChange(of: dynamicTypeSize) { _, _ in placeCard(proxy, contentMoved: true) }"))
+        XCTAssertTrue(views.contains("proxy.scrollTo(Self.cardID, anchor: anchor == .whole ? .bottom : .top)"))
+        XCTAssertTrue(views.contains(".onDisappear { if model.blockedActions.isEmpty { cardHeight = 0 } }"))
+        let settle = try block(views, from: "cardSettle = Task {", to: "private func scrollToCard(_ proxy: ScrollViewProxy, _ anchor: CardPlacement.Anchor) {")
+        XCTAssertTrue(settle.contains("scrollToCard(proxy, anchor)"), "made again once the layout is quiet")
+    }
+
+    func testTheNoticesNeverTakeMoreThanAShareOfTheChat() throws {
+        let views = try appLines("Views.swift")
+        let area = try block(views, from: "CappedScroll(cap: middleHeight * 0.4) {", to: "if let sessionError {")
+        XCTAssertTrue(area.contains("ForEach(watchNotices) { watchNoticeRow($0) }"))
+        // The cap depends on this height, so it only follows a real change.
+        XCTAssertEqual(views.filter { $0.contains("middleHeight = $0") },
+                       ["if abs($0 - middleHeight) > CardPlacement.same { middleHeight = $0 }"])
+        XCTAssertTrue(views.contains(".frame(height: max(min(height, cap), 1))"))
+    }
+
+    /// The Mac's own test runs the same file through its gate.
+    func testTheMacsActionStringsHashTheSameOnThePhone() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/approved_actions_vector.json")
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        XCTAssertFalse(entries.isEmpty)
+        var accents: [String] = []
+        for entry in entries {
+            let note = try XCTUnwrap(entry["note"] as? String)
+            let action = try XCTUnwrap(entry["action"] as? String, note)
+            let offerable = try XCTUnwrap(entry["offerable"] as? Bool, note)
+            var structured: [String: Any] = ["needs_owner_presence": true, "action": action]
+            if offerable { structured["action_id"] = "call-1" }
+            let result: [String: Any] = ["type": "toolResponse", "id": "t",
+                                         "toolResult": ["value": ["structuredContent": structured]]]
+            // Both ways a result reaches the phone: the stored chat and the live reply.
+            let stored = try JSONSerialization.data(withJSONObject: ["conversation": [
+                ["role": "user", "content": [result]],
+                ["role": "assistant", "content": [["type": "text", "text": "Not yet."]]],
+            ]])
+            let frame = try JSONSerialization.data(withJSONObject:
+                ["type": "Message", "message": ["role": "user", "created": 0, "content": [result]]])
+            var parser = ReplyStreamParser()
+            guard case .delta(let live) = parser.consume(line: "data: " + String(decoding: frame, as: UTF8.self))
+            else { XCTFail(note); continue }
+            let read = try ChatTranscript.read(stored, chatState: nil).rows.last?.blockedActions
+            for blocked in [try XCTUnwrap(read?.first, note), try XCTUnwrap(live.blockedActions.first, note)] {
+                XCTAssertEqual(blocked.sha256, entry["sha256"] as? String, note)
+                XCTAssertEqual(Array(blocked.raw.unicodeScalars), Array(action.unicodeScalars), note)
+                XCTAssertEqual(blocked.ids, offerable ? ["call-1"] : [], note)
+                if note == "hidden characters are spelled out" {
+                    XCTAssertTrue(blocked.line.contains(#"a\u{200B}b"#), blocked.line)
+                    XCTAssertFalse(blocked.stripped)
+                }
+                if note.hasPrefix("accents") { accents.append(blocked.sha256) }
+            }
+        }
+        XCTAssertEqual(accents.count, 4)
+        XCTAssertEqual(Set(accents).count, 2, "two spellings, two hashes")
+        XCTAssertTrue(entries.contains { $0["note"] as? String == "hidden characters are spelled out" })
+    }
+
+    @MainActor
+    func testLeavingAMacDetachesTheWordsAndSaysSoAtOnce() throws {
+        let name = "leave-mac-test"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        WatchDraft.change(defaults) { $0.keep("yes", id: "r1", chat: "7") }
+        let told = expectation(forNotification: .watchWordsKept, object: nil)
+        let before = WatchDraft.macChanges
+        WatchDraft.leaveMac(defaults)
+        wait(for: [told], timeout: 1)
+        XCTAssertEqual(WatchDraft.macChanges, before + 1)
+        var kept = WatchDraft.load(defaults)
+        XCTAssertEqual(kept.here("7"), [])
+        var draft = "yes", others: [String: String] = [:]
+        kept.clearComposers(showing: "7", &draft, &others)
+        XCTAssertEqual(draft, "")
+    }
+
+    private let oneAction = [BlockedAction("Run a command: a", id: "a")]
+
+    /// The sizes SwiftUI reported at the largest accessibility text but two.
+    func testTheTracedLayoutEndsWithTheCardAtItsFirstLine() {
+        var place = CardPlacement()
+        var steps: [CardPlacement.Anchor?] = []
+        for (card, room) in [(0.0, 1105.09), (363.67, 1105.09), (363.67, 1086.76), (541.67, 1086.76),
+                             (541.67, 192.0), (415.33, 192.0), (415.33, 218.67), (415.33, 334.33)] {
+            steps.append(place.next(actions: oneAction, card: card, room: room))
+        }
+        XCTAssertEqual(steps, [nil, .whole, .whole, .whole, .firstLine, nil, nil, nil])
+    }
+
+    func testTheCardFollowsTheKeyboardWithoutFightingTheOwner() {
+        var place = CardPlacement()
+        XCTAssertEqual(place.next(actions: oneAction, card: 300, room: 600), .whole)
+        XCTAssertNil(place.next(actions: oneAction, card: 300, room: 600), "nothing changed")
+        XCTAssertEqual(place.next(actions: oneAction, card: 300, room: 350), .whole, "less room, still fits")
+        XCTAssertEqual(place.next(actions: oneAction, card: 300, room: 200), .firstLine)
+        XCTAssertNil(place.next(actions: oneAction, card: 300, room: 180), "the owner is reading it")
+        XCTAssertNil(place.next(actions: oneAction, card: 300, room: 600), "more room hides nothing")
+        XCTAssertEqual(place.next(actions: oneAction, card: 300, room: 200), .firstLine)
+        XCTAssertNil(place.next(actions: oneAction, card: 300, room: 600))
+        XCTAssertEqual(place.next(actions: oneAction, card: 320, room: 600), .whole, "taller: part would hide")
+        XCTAssertNil(place.next(actions: oneAction, card: 310, room: 600))
+    }
+
+    /// The heights traced on screen went round these three without a real change.
+    func testTheLastDigitsOfAHeightMoveNothing() {
+        let rooms = [256.20000000000016, 256.19999999999993, 256.20000000000005]
+        for card in [200.0, 256.2, 400.0] {
+            var place = CardPlacement()
+            XCTAssertEqual(place.next(actions: oneAction, card: card, room: rooms[0]), card > 300 ? .firstLine : .whole)
+            for i in 1..<30 {
+                XCTAssertNil(place.next(actions: oneAction, card: card + Double(i % 2) * 1e-13, room: rooms[i % 3]))
+            }
+        }
+        // Around the point where it stops fitting it is placed once, then left.
+        var place = CardPlacement()
+        XCTAssertEqual(place.next(actions: oneAction, card: 300, room: 300), .whole)
+        XCTAssertEqual(place.next(actions: oneAction, card: 300.6, room: 300), .firstLine)
+        for i in 0..<10 { XCTAssertNil(place.next(actions: oneAction, card: 300.4 + Double(i % 2) * 0.2, room: 300)) }
+    }
+
+    func testManySmallStepsAddUp() {
+        var place = CardPlacement()
+        XCTAssertEqual(place.next(actions: oneAction, card: 300, room: 600), .whole)
+        let rooms = (1...5).map { place.next(actions: oneAction, card: 300, room: 600 - Double($0) * 0.2) }
+        XCTAssertEqual(rooms, [nil, nil, .whole, nil, nil])
+        let cards = (1...3).map { place.next(actions: oneAction, card: 300 + Double($0) * 0.2, room: 700) }
+        XCTAssertEqual(cards, [nil, nil, .whole])
+    }
+
+    func testAChangeAboveTheCardPlacesItByFitAgain() {
+        var place = CardPlacement()
+        XCTAssertNil(place.contentMoved(actions: oneAction, card: 0, room: 600))
+        XCTAssertEqual(place.next(actions: oneAction, card: 700, room: 600), .firstLine)
+        XCTAssertNil(place.next(actions: oneAction, card: 700, room: 600))
+        XCTAssertEqual(place.contentMoved(actions: oneAction, card: 700, room: 600), .firstLine)
+        XCTAssertNil(place.next(actions: oneAction, card: 300, room: 600), "it shrank: nothing hides")
+        XCTAssertEqual(place.contentMoved(actions: oneAction, card: 300, room: 600), .whole)
+        XCTAssertEqual(place.contentMoved(actions: oneAction, card: 300, room: 600), .whole, "again after whole")
+        XCTAssertNil(place.contentMoved(actions: [], card: 300, room: 600))
+        XCTAssertEqual(place, CardPlacement())
+    }
+
+    func testNewActionsAreAlwaysPlacedAndNoneForgetsEverything() {
+        var place = CardPlacement()
+        let two = oneAction + [BlockedAction("Run a command: b", id: "b")]
+        XCTAssertNil(place.next(actions: oneAction, card: 0, room: 600))
+        XCTAssertNil(place.next(actions: oneAction, card: 300, room: 0))
+        XCTAssertEqual(place.next(actions: oneAction, card: 700, room: 600), .firstLine)
+        XCTAssertNil(place.next(actions: oneAction, card: 700, room: 500))
+        XCTAssertEqual(place.next(actions: two, card: 700, room: 500), .firstLine)
+        XCTAssertNil(place.next(actions: [], card: 700, room: 500))
+        XCTAssertEqual(place, CardPlacement())
+        XCTAssertEqual(place.next(actions: two, card: 700, room: 500), .firstLine)
+    }
+
+    func testJoiningTheWatchWordsToAnotherLineKeepsThem() {
+        for (old, new) in [("note\nrun the tests", "noterun the tests"),
+                           ("run the tests\nnote", "run the testsnote"),
+                           ("a\nrun the tests\nb", "a run the tests\nb")] {
+            var draft = WatchDraft()
+            draft.keep("run the tests", id: "r1", chat: "s")
+            draft.edited(from: old, to: new, chat: "s")
+            XCTAssertEqual(draft.held.map(\.text), [String(new.split(separator: "\n")[0])], new)
+            draft.sent(new, chat: "s")
+            XCTAssertTrue(draft.held.isEmpty, new)
+        }
+    }
+
+    func testARepeatedRefusedRequestGetsTheSameAnswer() {
+        var draft = WatchDraft()
+        draft.keep("a", id: "face", chat: "s")
+        draft.keep("b", id: "mac", chat: "s", macOnly: true)
+        XCTAssertEqual(draft.answer(for: "face"), ChatConnection.watchNeedsOK)
+        XCTAssertEqual(draft.answer(for: "mac"), "Continue this chat on your Mac.")
+        XCTAssertNil(draft.answer(for: "new"))
+        // Still so once the words are gone.
+        draft.discard("mac")
+        XCTAssertEqual(draft.answer(for: "mac"), ChatConnection.chatOnMacOnly)
+    }
+
+    func testAChatOnlyTheMacMayContinueSaysSo() {
+        let body = Data(#"{"code":"chat_on_mac_only","message":"m"}"#.utf8)
+        XCTAssertEqual(ChatConnection.replyRefusal(status: 403, body: body), "Continue this chat on your Mac.")
+        XCTAssertNil(ChatConnection.replyRefusal(status: 403, body: Data("{}".utf8)))
+    }
+
+}
+
+/// The Mac's copy of one chat.
+private final class MacChat: @unchecked Sendable {
+    private let lock = NSLock()
+    private let rows: [ChatBubble]
+    private let state: String?
+    private let running: Bool
+    private var count = 0
+    var duringRead: (@Sendable () async -> Void)?
+    var reads: Int { lock.withLock { count } }
+
+    init(_ rows: [ChatBubble], state: String? = "v1", running: Bool = false) {
+        self.rows = rows
+        self.state = state
+        self.running = running
+    }
+
+    func read() -> (rows: [ChatBubble], isPrivate: Bool, running: Bool?, chatState: String?) {
+        lock.withLock { count += 1 }
+        return (rows, false, running, state)
     }
 }

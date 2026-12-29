@@ -267,14 +267,23 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             }
             return false
         }
+        // Refused before: it is a draft now, never sent again.
+        if let answer = WatchDraft.load().answer(for: id) {
+            send(.fail(id, op: "chatDelta", answer))
+            return true
+        }
         var acc = AssistantAccumulator()
+        var blocked = false
+        var chat: String?
         do {
             // Watch chat joins the suite-wide current chat (shared with the
             // phone chat and voice views, the desktop and the Orb).
             let sid = try await MobileSession.currentChatSessionId()
+            chat = sid
             var lastSent = Date.distantPast
             for try await delta in APIClient.shared.replyStream(text, sessionId: sid, expected: pairing) {
                 acc.apply(delta)
+                if !delta.blockedActions.isEmpty { blocked = true }
                 if let approval = delta.awaitingApproval {
                     // Something the owner must answer is never held back.
                     var ask = WatchResponse.ack(id, op: "chatDelta")
@@ -297,8 +306,17 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             }
             var done = WatchResponse.ack(id, op: "chatDelta")
             done.done = true
-            done.text = acc.text.isEmpty ? "Done — check your desktop." : acc.text
+            done.text = ChatConnection.watchDone(acc.text, blocked: blocked)
             send(done)
+            return true
+        } catch APIError.daemon(let message)
+            where message == ChatConnection.needsPhone || message == ChatConnection.chatOnMacOnly {
+            // The relay never signs and cannot move chats, so sending again
+            // cannot help. The words wait with the chat they were meant for.
+            let macOnly = message == ChatConnection.chatOnMacOnly
+            WatchDraft.change { $0.keep(text, id: id, chat: chat, macOnly: macOnly) }
+            NotificationCenter.default.post(name: .watchWordsKept, object: nil)
+            send(.fail(id, op: "chatDelta", WatchDraft.load().answer(for: id) ?? message))
             return true
         } catch APIError.daemon(let message) {
             // 2026-11-06 (F7 repair): the hub answered — e.g. "still working
@@ -334,6 +352,8 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                        "Pairing unconfirmed. Recording held on iPhone."))
             return kept
         }
+        // Kept as words already: the recording does not go to the Mac again.
+        if WatchDraft.load().refused.contains(requestId) { return true }
         let data = await Task.detached(priority: .userInitiated) {
             try? Data(contentsOf: url)
         }.value

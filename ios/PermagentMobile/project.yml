@@ -148,6 +148,7 @@ targets:
         PermagentGitDirty: unknown
         NSMicrophoneUsageDescription: Permagent uses the microphone to dictate notes, record meetings you choose to record, and talk with your agent.
         NSCameraUsageDescription: Permagent uses the camera to scan the pairing QR code displayed on your Mac.
+        NSFaceIDUsageDescription: Approve work on your Mac.
         NSLocalNetworkUsageDescription: Permagent connects to your Permagent hub on your local network or tailnet.
         # App Transport Security. NSAllowsArbitraryLoads used to sit here beside
         # NSAllowsLocalNetworking, which does NOT mean "allow everything": from
@@ -168,12 +169,13 @@ targets:
               NSExceptionAllowsInsecureHTTPLoads: true
               NSIncludesSubdomains: true
         # Export compliance, declared up front so App Store Connect stops asking
-        # on every upload. FALSE is the correct answer here and was verified
-        # against the source, not assumed: the app implements no cryptography of
-        # its own — no CryptoKit, no CommonCrypto, no custom cipher. It uses only
-        # Apple-provided TLS (URLSession/wss) and the Keychain, which are exempt.
-        # If custom crypto is ever added, this MUST be revisited — it is a legal
-        # declaration, not a build setting.
+        # on every upload. FALSE was verified against the source when the app used
+        # only Apple's TLS (URLSession/wss) and the Keychain. Since 2026-12-22 it
+        # also uses CryptoKit for an authentication signature (a Secure Enclave
+        # key proving Face ID approval) and a SHA-256 hash. No encryption was
+        # added, and the owner confirmed on 2026-12-22 that the answer stays
+        # FALSE. It is a legal declaration, not a build setting: ask the owner
+        # again before adding any encryption.
         ITSAppUsesNonExemptEncryption: false
         # An EMPTY UILaunchScreen dict means a WHITE launch screen, and this app
         # is deep-void dark end to end — the simulator showed over a second of
@@ -389,6 +391,9 @@ targets:
       - path: PermagentMobile/VoiceEnroll.swift
       - path: PermagentMobile/HubEvents.swift
       - path: PermagentMobile/ChatStream.swift
+      # Face ID approvals: the signed bytes and the holder. Pure, no UIKit.
+      - path: PermagentMobile/ApprovalProof.swift
+      - path: PermagentMobile/ApprovalSigning.swift
       - path: PermagentMobile/ModelSwitchFeedback.swift
       - path: PermagentMobile/DesignPolicy.swift
       # Pairing as a transaction (HubConfig, claim flow, host display): Foundation-only.

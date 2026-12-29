@@ -90,12 +90,14 @@ final class PairingFlowTests: XCTestCase {
                       learnedHubId: String? = nil,
                       previous: HubConfig? = nil,
                       revokes: Revokes = Revokes(),
+                      approvals: ApprovalHolder = testApprovals(),
                       stored: Box) -> PairingFlow {
         let marker = StoreBox(store)
         return PairingFlow(
-            exchangeClaim: { _, _ in claim },
+            exchangeClaim: { _, _, _ in claim },
             verifyToken: { _ in verify },
             commit: { if saves { stored.config = $0 }; revokes.order.append("commit"); return saves },
+            approvals: approvals,
             publishBinding: { config in await PairingMarker.publish(hubId: config.hubId, baseURL: config.baseURL, store: marker.store) },
             fetchHubId: { _ in learnedHubId },
             previousPairing: { previous },
@@ -147,6 +149,23 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(store.currentPairing()?.hubLabel, "new-mac.ts.net")
         let raw = try String(contentsOf: root.appendingPathComponent("pairing.json"), encoding: .utf8)
         XCTAssertFalse(raw.contains("new-token"), "the token never goes in the shared marker")
+    }
+
+    func testTheApprovalKeyIsSavedWithItsPairingAndSurvivesAHubIdUpdate() async throws {
+        let key = Data("stored-key".utf8)
+        var claim = PairingClaim(token: "t", deviceId: "d", hubId: "h")
+        claim.approvalKey = key
+        let stored = Box(oldConfig)
+        _ = await flow(claim: .success(claim), stored: stored).run(url: "http://mac.ts.net/ui/#claim=c")
+        let saved = try XCTUnwrap(stored.config)
+        XCTAssertEqual(saved.approvalKey, key)
+        let decoded = try JSONDecoder().decode(HubConfig.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(decoded.approvalKey, key)
+        XCTAssertEqual(PairingHubIdUpdate.updated(current: .found(saved), expected: saved, hubId: "h2")?.approvalKey, key)
+        // Pairing again with a Mac that stores no key leaves none behind.
+        _ = await flow(claim: .success(PairingClaim(token: "t2", deviceId: "d2", hubId: "h")), stored: stored)
+            .run(url: "http://mac.ts.net/ui/#claim=d")
+        XCTAssertNil(stored.config?.approvalKey)
     }
 
     func testKeychainFailureFailsBeforeWritingTheMarkerAndKeepsTheOldPairing() async throws {
@@ -398,13 +417,91 @@ final class PairingFlowRevokesOldDeviceTests: XCTestCase {
                       stored: PairingFlowTests.Box) -> PairingFlow {
         let marker = PairingFlowTests.StoreBox(store)
         return PairingFlow(
-            exchangeClaim: { _, _ in .success(PairingClaim(token: "tok-NEW", deviceId: "dev-NEW", hubId: claimHub)) },
+            exchangeClaim: { _, _, _ in .success(PairingClaim(token: "tok-NEW", deviceId: "dev-NEW", hubId: claimHub)) },
             verifyToken: { _ in .success(()) },
             commit: { if saves { stored.config = $0 }; revokes.order.append("commit"); return saves },
+            approvals: testApprovals(),
             publishBinding: { await PairingMarker.publish(hubId: $0.hubId, baseURL: $0.baseURL, store: marker.store) },
             previousPairing: { previous },
             revokeOldDevice: { revokes.order.append("revoke"); revokes.requests.append($0) }
         )
+    }
+
+    // ── Approval key enrolment and the Face ID check ────────────────────────
+
+    private final class Seen: @unchecked Sendable {
+        var secrets: [Data?] = []
+        var order: [String] = []
+    }
+
+    private func recording(_ seen: Seen, approvals: ApprovalHolder? = nil) -> PairingFlow {
+        PairingFlow(
+            exchangeClaim: { _, _, secret in
+                seen.secrets.append(secret)
+                return .success(PairingClaim(token: "tok", deviceId: "dev", hubId: "hub"))
+            },
+            verifyToken: { _ in .success(()) },
+            commit: { _ in seen.order.append("commit"); return true },
+            approvals: approvals ?? testApprovals(),
+            publishBinding: { _ in })
+    }
+
+    func testTheLinksSecretReachesTheClaimInEveryForm() async {
+        let secret = Data((0..<32).map { UInt8($0 + 200) })
+        let k = secret.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        for (fragment, expected) in [("claim=c&k=\(k)", secret), ("k=\(k)&claim=c", secret), ("claim=c", nil),
+                                     ("claim=c&k=\(k) \n", secret)] as [(String, Data?)] {
+            let seen = Seen()
+            let result = await recording(seen).run(url: "http://mac.ts.net/ui/#\(fragment)")
+            guard case .success = result else { return XCTFail("\(fragment) must still pair") }
+            XCTAssertEqual(seen.secrets, [expected], fragment)
+        }
+        // A secret that cannot be read is said, with the claim still unspent.
+        for fragment in ["claim=c&k=", "claim=c&k=short", "claim=c&k=\(k)AA", "claim=c&k=\(k.dropLast())!"] {
+            let seen = Seen()
+            let result = await recording(seen).run(url: "http://mac.ts.net/ui/#\(fragment)")
+            guard case .failure(.damagedLink) = result else { return XCTFail("\(fragment) \(result)") }
+            XCTAssertTrue(seen.secrets.isEmpty, fragment)
+            XCTAssertTrue(seen.order.isEmpty, fragment)
+        }
+        // A legacy token link claims nothing.
+        let seen = Seen()
+        _ = await recording(seen).run(url: "http://mac.ts.net:3001/ui/#token=abc")
+        XCTAssertTrue(seen.secrets.isEmpty)
+        XCTAssertEqual(seen.order, ["commit"])
+    }
+
+    func testPairingAgainEndsTheFaceIDCheckBeforeTheNewPairingIsSaved() async throws {
+        let seen = Seen()
+        let approvals = testApprovals(ended: { seen.order.append("end check") })
+        let ticket = try await approvals.unlock(key: Data("old".utf8))
+        _ = await recording(seen, approvals: approvals).run(url: "http://mac.ts.net/ui/#claim=c")
+        XCTAssertEqual(seen.order, ["end check", "commit"])
+        do { _ = try await approvals.sign(Data(), ticket: ticket); XCTFail("the old check still signs") }
+        catch { XCTAssertEqual(error as? ApprovalError, .lapsed) }
+    }
+
+    func testTheEnrolmentSecretIsNotShownButStillPairs() {
+        let k = String(repeating: "A", count: 43)
+        let whole = "http://mac.ts.net/ui/#claim=c&k=\(k)"
+        let shown = PairingFlow.shownLink(whole)
+        XCTAssertEqual(shown, "http://mac.ts.net/ui/#claim=c")
+        XCTAssertEqual(PairingFlow.shownLink("http://mac.ts.net/ui/#k=\(k)&claim=c"), "http://mac.ts.net/ui/#claim=c")
+        XCTAssertEqual(PairingFlow.linkToPair(field: shown, whole: whole), whole)
+        // An edited field is what gets used.
+        XCTAssertEqual(PairingFlow.linkToPair(field: shown + "d", whole: whole), shown + "d")
+        XCTAssertEqual(PairingFlow.linkToPair(field: "typed", whole: nil), "typed")
+        // A damaged secret is hidden too, and Connect still reads the whole link.
+        let damaged = "http://mac.ts.net/ui/#claim=c&k=short"
+        XCTAssertEqual(PairingFlow.shownLink(damaged), shown)
+        XCTAssertEqual(PairingFlow.linkToPair(field: shown, whole: damaged), damaged)
+        // A pasted space changes nothing.
+        XCTAssertEqual(PairingFlow.shownLink(whole + " "), shown)
+        XCTAssertEqual(PairingFlow.linkToPair(field: shown + " ", whole: whole + " "), whole + " ")
+        for plain in ["http://mac.ts.net/ui/#claim=c", "http://mac.ts.net", "not a link"] {
+            XCTAssertEqual(PairingFlow.shownLink(plain), plain)
+        }
     }
 
     func testSameMacRePairRevokesTheOldEntryOnlyAfterTheNewPairingIsSaved() async {
@@ -483,5 +580,12 @@ final class LibraryAlertPairingTests: XCTestCase {
                     "https://home.example/ready?token=other", "https://home.example/ready#fragment"] {
             XCTAssertThrowsError(try LibraryPair(code: invite(url)))
         }
+    }
+}
+
+/// A real holder, so what pairing does to a live check is what is tested.
+private func testApprovals(ended: @escaping @Sendable () -> Void = {}) -> ApprovalHolder {
+    ApprovalHolder(isForeground: { true }, center: NotificationCenter()) { _ in
+        ApprovalGrant(sign: { _ in Data() }, invalidate: ended, seal: {})
     }
 }

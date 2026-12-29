@@ -144,6 +144,13 @@ private struct DesignPreviewRoot: View {
             case "capture-states": CaptureStatesDesignPreview()
             case "capture-held": CaptureHeldDesignPreview()
             case "capture-share": CaptureShareDesignPreview(state: DesignPreview.captureState)
+            case "approval": ApprovalDesignPreview(status: .ready, actions: 1)
+            case "approval-five": ApprovalDesignPreview(status: .ready, actions: 5)
+            case "approval-open": ApprovalDesignPreview(status: .ready, actions: 5, open: true)
+            case "approval-long": ApprovalDesignPreview(status: .ready, actions: 1, long: true)
+            case "approval-long-open": ApprovalDesignPreview(status: .ready, actions: 1, open: true, long: true)
+            case "approval-whole": ApprovalDesignPreview(status: .ready, actions: 2, noIds: true)
+            case "approval-pair": ApprovalDesignPreview(status: .needsPairing, actions: 1)
             default: ChatView()
             }
         }
@@ -156,6 +163,48 @@ private struct DesignPreviewRoot: View {
                 .padding(4)
                 .background(Brand.deepVoid)
                 .accessibilityLabel("Design preview, sample data, controls disabled")
+        }
+    }
+}
+
+/// The approval card under a sample reply.
+private struct ApprovalDesignPreview: View {
+    let status: APIClient.ApprovalStatus
+    let actions: Int
+    var open = false
+    var long = false
+    var noIds = false
+    private var rows: [BlockedAction] {
+        if long {
+            let folders = (1...14).map { "reports/2026/month-\($0)" }.joined(separator: " ")
+            return [BlockedAction("Run a command: mkdir -p \(folders)\nmv draft\u{200B}.md reports/index.md", id: "a")]
+        }
+        return sample.prefix(actions).enumerated().map { BlockedAction($1, id: noIds ? nil : "a\($0)") }
+    }
+    private let sample = [
+        "Run a command: git mv notes-old.txt notes.txt",
+        "Edit a file: docs/index.md",
+        "Run a command: git mv todo-old.txt todo.txt",
+        "Schedule a job: tidy the downloads folder every Friday at 5 pm",
+        "Delete a file: drafts/unused-outline.md",
+    ]
+    var body: some View {
+        ZStack {
+            AppBackdrop()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("I can rename those two files and update the list that points to them. I haven’t changed anything yet.")
+                        .font(.chatProse)
+                        .lineSpacing(4)
+                        .foregroundStyle(ChatSurface.text)
+                    OwnerPresenceCard(agent: "Henry", actions: rows,
+                                      status: status, busy: false,
+                                      allow: { _, _ in }, pairAgain: {}, startsOpen: open)
+                }
+                .padding(18)
+                .padding(.bottom, 80)
+            }
+            .defaultScrollAnchor(CommandLine.arguments.contains("--preview-end") ? .bottom : .top)
         }
     }
 }
@@ -254,7 +303,8 @@ final class HubSession: ObservableObject {
     }
 
     /// Pair from a scanned/pasted URL. Two forms:
-    /// - current hub: http://<hub>/ui/#claim=<code> — a one-time claim code
+    /// - current hub: http://<hub>/ui/#claim=<code>&k=<secret> — a one-time claim code
+    ///   (`k` proves the approval key and never leaves the phone)
     ///   exchanged for this device's own bearer token via the public
     ///   `POST /pair/claim` (routes/devices.rs, #628)
     /// - legacy:      http://<hub>:3001/ui/#token=<token> — a raw bearer token
@@ -435,8 +485,12 @@ final class HubSession: ObservableObject {
     /// codes answer 404. Only `token` is needed here — the device name was
     /// fixed when the hub minted the code.
     
-    static func exchangeClaim(code: String, base: URL) async -> Result<PairingClaim, PairingError> {
-        struct Req: Encodable { let code: String }
+    static func exchangeClaim(code: String, base: URL, secret: Data?) async -> Result<PairingClaim, PairingError> {
+        // A fresh key for every pairing. It is kept only if this pairing
+        // succeeds and the Mac says it stored the public half; without Face ID
+        // or a passcode there is none and pairing goes on as before.
+        // Without the link's secret the Mac will not take a key, so none is made.
+        let approvalKey = secret == nil ? nil : ApprovalKey.makeNew()
         struct Resp: Decodable {
             struct Device: Decodable { let id: String }
             let token: String
@@ -447,7 +501,8 @@ final class HubSession: ObservableObject {
         var req = URLRequest(url: base.appendingPathComponent("/pair/claim"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guard let body = try? JSONEncoder().encode(Req(code: code)) else {
+        guard let body = try? JSONEncoder().encode(
+            ApprovalClaimRequest(code: code, publicKey: approvalKey?.publicKey, secret: secret)) else {
             return .failure(.unexpectedResponse(statusCode: nil))
         }
         req.httpBody = body
@@ -472,7 +527,8 @@ final class HubSession: ObservableObject {
         }
         WatchVoiceProvisioner.rememberPairedDevice(claimResponse: data)
         return .success(PairingClaim(token: decoded.token, deviceId: decoded.device?.id,
-                                     hubId: decoded.hub_id.flatMap { $0.isEmpty ? nil : $0 }))
+                                     hubId: decoded.hub_id.flatMap { $0.isEmpty ? nil : $0 },
+                                     approvalKey: ApprovalClaimResponse.enrolled(data) ? approvalKey?.stored : nil))
     }
 
     private var listenTask: Task<Void, Never>?
@@ -515,9 +571,18 @@ final class HubSession: ObservableObject {
 
 extension PairingFlow {
     static var live: PairingFlow { PairingFlow(
-        exchangeClaim: { code, base in await HubSession.exchangeClaim(code: code, base: base) },
+        exchangeClaim: { code, base, secret in await HubSession.exchangeClaim(code: code, base: base, secret: secret) },
         verifyToken: { config in await HubSession.verifyToken(config) },
-        commit: { config in await APIClient.shared.pair(config) },
+        commit: { config in
+            var sameMac = false
+            if case .found(let old) = KeychainStore.loadResult() {
+                sameMac = old.hubId != nil && old.hubId == config.hubId
+            }
+            guard await APIClient.shared.pair(config) else { return false }
+            if !sameMac { await WatchDraft.leaveMac() }
+            return true
+        },
+        approvals: Approvals.holder,
         publishBinding: { config in await HubSession.publishCaptureBinding(config: config) },
         fetchHubId: { config in await HubSession.fetchHubId(config: config) },
         previousPairing: {
