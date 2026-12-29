@@ -549,8 +549,9 @@ async fn take_turn(
 ) -> Result<(CancellationToken, RequestGuard), ErrorResponse> {
     let taken = bus.try_register_request(request_id.to_string()).await;
     taken
-        .map(|cancel| {
-            let guard = RequestGuard::while_checking(bus.clone(), request_id.to_string());
+        .map(|(cancel, registration)| {
+            let guard =
+                RequestGuard::while_checking(bus.clone(), request_id.to_string(), registration);
             (cancel, guard)
         })
         .map_err(|reason| {
@@ -933,7 +934,7 @@ async fn session_reply_inner(
             )
             .await;
             guard.disarm();
-            bus.cleanup_request(&id).await;
+            bus.cleanup_request(&id, guard.registration()).await;
         });
         return Ok(Json(SessionReplyResponse { request_id }));
     }
@@ -1122,6 +1123,7 @@ async fn session_reply_inner(
         gate,
         permagent::events::voice_origin::scope_non_voice(async move {
             let mut _guard = slot_guard.reply_started();
+            let registration = _guard.registration();
 
             let publish = |rid: Option<String>, event: MessageEvent| {
                 let bus = task_bus.clone();
@@ -1148,7 +1150,9 @@ async fn session_reply_inner(
                     // This Error IS the terminal frame — disarm so the guard's
                     // armed-drop handler doesn't publish a duplicate one.
                     _guard.disarm();
-                    task_bus.cleanup_request(&task_request_id).await;
+                    task_bus
+                        .cleanup_request(&task_request_id, registration)
+                        .await;
                     return;
                 }
             };
@@ -1179,7 +1183,9 @@ async fn session_reply_inner(
                     .await;
                     // Terminal frame published — disarm (see above).
                     _guard.disarm();
-                    task_bus.cleanup_request(&task_request_id).await;
+                    task_bus
+                        .cleanup_request(&task_request_id, registration)
+                        .await;
                     return;
                 }
             };
@@ -1378,7 +1384,9 @@ async fn session_reply_inner(
                     .await;
                     // Terminal frame published — disarm (see above).
                     _guard.disarm();
-                    task_bus.cleanup_request(&task_request_id).await;
+                    task_bus
+                        .cleanup_request(&task_request_id, registration)
+                        .await;
                     return;
                 }
             };
@@ -1408,12 +1416,15 @@ async fn session_reply_inner(
                                         permagent::conversation::message::MessageContent::ToolRequest(req) => {
                                             if let Ok(tool_call) = &req.tool_call {
                                                 task_bus
-                                                    .set_current_tool(Some(tool_call.name.to_string()))
+                                                    .set_current_tool(
+                                                        registration,
+                                                        Some(tool_call.name.to_string()),
+                                                    )
                                                     .await;
                                             }
                                         }
                                         permagent::conversation::message::MessageContent::ToolResponse(_) => {
-                                            task_bus.set_current_tool(None).await;
+                                            task_bus.set_current_tool(registration, None).await;
                                         }
                                         _ => {}
                                     }
@@ -1610,7 +1621,9 @@ async fn session_reply_inner(
             }
 
             _guard.disarm();
-            task_bus.cleanup_request(&task_request_id).await;
+            task_bus
+                .cleanup_request(&task_request_id, registration)
+                .await;
         }),
     )));
 
@@ -1748,7 +1761,7 @@ mod reply_end_tests {
     #[tokio::test]
     async fn a_cancelled_reply_finishes_at_once() {
         let bus = SessionEventBus::new();
-        let token = bus.register_request("r1".to_string()).await;
+        let (token, _) = bus.register_request("r1".to_string()).await;
         bus.cancel_request("r1").await;
         assert!(token.is_cancelled());
         assert!(bus.active_request_ids().await.is_empty());
@@ -2007,7 +2020,9 @@ mod tests {
         let bus = state.get_or_create_event_bus(&session.id).await;
         bus.cancel_request(&request_id).await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !bus.active_request_ids().await.is_empty() {
+            // The cancel empties the active list at once; only this waits for
+            // the reply task to end.
+            while bus.has_unfinished_requests().await {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -2213,7 +2228,7 @@ mod tests {
         let rid = uuid::Uuid::new_v4().to_string();
 
         let bus = state.get_or_create_event_bus(&sid).await;
-        let turn = bus.try_register_request(rid.clone()).await.unwrap();
+        let (turn, registration) = bus.try_register_request(rid.clone()).await.unwrap();
 
         // The phone opens the session stream and sees its own turn listed.
         let mut stream = open_events(&state, &sid).await;
@@ -2253,7 +2268,7 @@ mod tests {
         assert_eq!(replayed["type"], "Finish");
         assert_eq!(replayed["chat_request_id"], serde_json::json!(rid.clone()));
 
-        bus.cleanup_request(&rid).await;
+        bus.cleanup_request(&rid, registration).await;
         assert!(bus.active_request_ids().await.is_empty());
     }
 }

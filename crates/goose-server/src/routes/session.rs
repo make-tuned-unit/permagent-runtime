@@ -1185,12 +1185,12 @@ mod in_flight_request_tests {
     async fn ids_are_present_while_a_request_is_registered_and_empty_after_cleanup() {
         let bus = SessionEventBus::new();
         assert!(in_flight_request_ids(Some(&bus)).await.is_empty());
-        bus.register_request("r1".to_string()).await;
+        let (_, registration) = bus.register_request("r1".to_string()).await;
         assert_eq!(
             in_flight_request_ids(Some(&bus)).await,
             vec!["r1".to_string()]
         );
-        bus.cleanup_request("r1").await;
+        bus.cleanup_request("r1", registration).await;
         assert!(in_flight_request_ids(Some(&bus)).await.is_empty());
     }
 
@@ -1249,12 +1249,12 @@ mod activity_route_tests {
         );
         assert!(state.get_event_bus(&id).await.is_none());
         let bus = state.get_or_create_event_bus(&id).await;
-        bus.register_request("r1".to_string()).await;
+        let (_, registration) = bus.register_request("r1".to_string()).await;
         assert_eq!(
             get_json(&state, uri.clone()).await,
             serde_json::json!({ "active_request_ids": ["r1"] })
         );
-        bus.cleanup_request("r1").await;
+        bus.cleanup_request("r1", registration).await;
         assert_eq!(
             get_json(&state, uri).await,
             serde_json::json!({ "active_request_ids": [] })
@@ -1387,7 +1387,7 @@ mod delete_route_tests {
         let state = AppState::new(true).await.unwrap();
         let session_id = chat_session(&state).await;
         let bus = state.get_or_create_event_bus(&session_id).await;
-        let token = bus
+        let (token, registration) = bus
             .try_register_request("turn-1".to_string())
             .await
             .unwrap();
@@ -1398,7 +1398,7 @@ mod delete_route_tests {
             tokio::spawn(async move {
                 token.cancelled().await;
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                bus.cleanup_request("turn-1").await;
+                bus.cleanup_request("turn-1", registration).await;
             })
         };
 
@@ -1422,13 +1422,13 @@ mod delete_route_tests {
         let state = AppState::new(true).await.unwrap();
         let session_id = chat_session(&state).await;
         let bus = state.get_or_create_event_bus(&session_id).await;
-        let _token = bus.try_register_request("stuck".to_string()).await.unwrap();
+        let (_token, registration) = bus.try_register_request("stuck".to_string()).await.unwrap();
 
         let stopped = stop_session_turns(&state, &session_id, Duration::from_millis(200)).await;
         let error = stopped.unwrap_err();
         assert_eq!(error.status, StatusCode::CONFLICT);
         assert!(session_exists(&state, &session_id).await);
-        bus.cleanup_request("stuck").await;
+        bus.cleanup_request("stuck", registration).await;
     }
 
     /// A live goal's worker is refused before anything is cancelled.
@@ -1463,7 +1463,7 @@ mod delete_route_tests {
             .unwrap();
         drop(conn);
         let bus = state.get_or_create_event_bus(&session_id).await;
-        let token = bus
+        let (token, registration) = bus
             .try_register_request("worker-turn".to_string())
             .await
             .unwrap();
@@ -1476,7 +1476,7 @@ mod delete_route_tests {
         assert!(!token.is_cancelled(), "a refused delete stops nothing");
         assert!(session_exists(&state, &session_id).await);
 
-        bus.cleanup_request("worker-turn").await;
+        bus.cleanup_request("worker-turn", registration).await;
         sqlx::query("DELETE FROM cards WHERE id = ?")
             .bind(&card_id)
             .execute(&pool)

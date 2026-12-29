@@ -355,19 +355,25 @@ pub async fn reply(
     {
         let id = super::private_media::legacy_request_id(&request.user_message);
         let bus = state.get_or_create_event_bus(&session_id).await;
-        let cancel = bus
+        let (cancel, registration) = bus
             .try_register_request(id.clone())
             .await
             .map_err(|_| ErrorResponse::conflict("This session already has a pending turn."))?;
+        // Before the next await: a client that hangs up there gives the slot back.
+        let guard = crate::session_event_bus::RequestGuard::while_checking(
+            bus.clone(),
+            id.clone(),
+            registration,
+        );
         if let Err(error) =
             super::private_media::bind_device(&state, &pool, &session_id, None).await
         {
-            bus.cleanup_request(&id).await;
+            guard.release().await;
             return Err(error);
         }
         let (tx, rx) = mpsc::channel(4);
         tokio::spawn(async move {
-            let mut guard = crate::session_event_bus::RequestGuard::new(bus.clone(), id.clone());
+            let mut guard = guard.reply_started();
             if let Ok(message) =
                 super::private_media::respond(&pool, &session_id, &id, &request.user_message, false)
                     .await
@@ -401,7 +407,7 @@ pub async fn reply(
             )
             .await;
             guard.disarm();
-            bus.cleanup_request(&id).await;
+            bus.cleanup_request(&id, guard.registration()).await;
         });
         return Ok(SseResponse::new(ReceiverStream::new(rx)));
     }

@@ -190,7 +190,7 @@ async fn streaming_lifecycle_truth_signals() {
 
     // ── 3. Live request: subscribe lists it; cancel is honest both ways ──
     let bus = state.get_or_create_event_bus(&sid).await;
-    let token = bus
+    let (token, registration) = bus
         .try_register_request("req-live-1".to_string())
         .await
         .unwrap();
@@ -229,7 +229,7 @@ async fn streaming_lifecycle_truth_signals() {
 
     // After cleanup (what the reply task does when the turn settles), the same
     // id is stale — cancelling it again must be honest about doing nothing.
-    bus.cleanup_request("req-live-1").await;
+    bus.cleanup_request("req-live-1", registration).await;
     let resp = app
         .clone()
         .oneshot(post_json(
