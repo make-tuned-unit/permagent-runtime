@@ -1,8 +1,10 @@
-//! Tauri command for emitting activity events to the daemon bus.
+//! Emits activity events to the daemon bus.
 //!
 //! Frontend surfaces (browser, terminal, file viewer, project picker) call
 //! `emit_activity` instead of POSTing to the daemon directly. This centralizes
 //! auth token management, event construction, and session context in one place.
+//! Rust itself uses `send_activity`: the commands of a terminal come from
+//! `shell_marks.rs`.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +37,16 @@ pub struct EmitResult {
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn emit_activity(
+    event_type: String,
+    source_surface: String,
+    payload: serde_json::Value,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<EmitResult, String> {
+    send_activity(event_type, source_surface, payload, session_id, project_id).await
+}
+
+pub async fn send_activity(
     event_type: String,
     source_surface: String,
     payload: serde_json::Value,

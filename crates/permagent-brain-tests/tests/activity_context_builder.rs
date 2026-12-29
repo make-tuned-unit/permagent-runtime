@@ -49,20 +49,26 @@ fn live_state_tracks_browser_url() {
 
 #[test]
 fn live_state_tracks_terminal_command() {
-    let brain = common::shared_context_builder_brain();
-    let cb = ContextBuilder::new(SafeBrain::from_arc(brain));
-
-    let event = make_event(
+    // A command that ends quickly is never reported as started.
+    for event_type in [
         ActivityEventType::TerminalCommandStarted,
-        SourceSurface::Terminal,
-        EventTier::Ephemeral,
-        serde_json::json!({"command": "ls -la", "working_directory": "/home"}),
-    );
-    cb.handle_event(&event);
+        ActivityEventType::TerminalCommandCompleted,
+    ] {
+        let brain = common::shared_context_builder_brain();
+        let cb = ContextBuilder::new(SafeBrain::from_arc(brain));
 
-    let state = cb.live_state_snapshot();
-    assert_eq!(state.last_terminal_command.as_deref(), Some("ls -la"));
-    assert_eq!(state.last_terminal_cwd.as_deref(), Some("/home"));
+        let event = make_event(
+            event_type,
+            SourceSurface::Terminal,
+            EventTier::Ephemeral,
+            serde_json::json!({"command": "ls -la", "working_directory": "/home"}),
+        );
+        cb.handle_event(&event);
+
+        let state = cb.live_state_snapshot();
+        assert_eq!(state.last_terminal_command.as_deref(), Some("ls -la"));
+        assert_eq!(state.last_terminal_cwd.as_deref(), Some("/home"));
+    }
 }
 
 #[test]

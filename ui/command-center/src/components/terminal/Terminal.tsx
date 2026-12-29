@@ -4,7 +4,6 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import '@xterm/xterm/css/xterm.css';
-import { useEventBus } from '../../lib/eventBus';
 import { useTheme } from '../../styles/useTheme';
 import { duration, ease, font, space, textSize } from '../../styles/tokens';
 import { Button } from '../common/Button';
@@ -15,7 +14,12 @@ import {
   CHROME_GEOM,
 } from './terminalChrome';
 import { onRepaintRegain } from '../../lib/repaintOnRegain';
-import { handlePtyData, type PtyDataPayload, type PtyStreamSink } from './ptyStream';
+import {
+  handlePtyData,
+  type PtyCommandEndedPayload,
+  type PtyDataPayload,
+  type PtyStreamSink,
+} from './ptyStream';
 import {
   FALLBACK_PTY_GRID,
   advertisedGrid,
@@ -154,11 +158,6 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
 
     (async () => {
       if (!containerRef.current) return;
-
-      // Captured BEFORE the spawn block consumes initialCommandRef (it clears
-      // the ref to fire-once) — the coding-session capture below needs to
-      // know a harness was launched here.
-      const launchCommand = initialCommandRef.current ?? null;
 
       const api = await getTauriApi();
       // Arm readiness-gated delivery of an undelivered follow-up prompt. Called
@@ -395,8 +394,59 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
         scheduleFlush();
       };
 
+      const reportGrowthAction = () => {
+        const ga = growthActionRef.current;
+        if (!ga) return;
+        growthActionRef.current = undefined;
+        daemonApi.completeGrowthActionFromHarness(ga.projectId, ga.actionId)
+          .then((result) => {
+            if (!result.implemented) {
+              term.writeln('\r\n\x1b[33mGrow action: completion not verified. Review the work, then use Verify in Grow when ready.\x1b[0m');
+            }
+          })
+          .catch((err: unknown) => {
+            console.debug('[terminal] growth-action complete failed:', err);
+            term.writeln('\r\n\x1b[33mGrow action: completion not verified. Check Grow and retry Verify when ready.\x1b[0m');
+          });
+      };
+
+      // ── Coding-session memory (#reported 2026-08-06) ──────────────────────
+      // When a harness (claude/codex/permagent) finishes, ship the transcript
+      // tail to the daemon → summarized → remembered in the Brain. The backend
+      // says which command ended, typed or launched alike, and gives its output
+      // to one panel only: a second one on this PTY gets null. An empty output is
+      // no null: the agent ended, but none of its output is left to summarize.
+      // What ended while no panel was there comes with the replay of the next one.
+      const finishCodingSession = async (ended: PtyCommandEndedPayload) => {
+        if (!api || ended.session_id !== sessionIdRef.current) return;
+        if (!isHarnessCommand(ended.command)) return;
+        try {
+          const output = (await api.invoke('take_pty_command_output', {
+            sessionId: ended.session_id,
+            number: ended.number,
+          })) as string | null;
+          if (output === null) return;
+          // The Grow action belongs to the launch, the PTY's first command.
+          if (ended.number === 0) reportGrowthAction();
+          const nowMs = Date.now();
+          const payload = buildCodingSessionPayload({
+            rawTranscript: output,
+            // Not the panel's folder: the shell may have moved on since.
+            cwd: ended.folder || cwdRef.current,
+            command: ended.command,
+            spawnedAtMs: nowMs - ended.duration_ms,
+            nowMs,
+          });
+          if (payload) await daemonApi.codingSessionSummary(payload);
+        } catch (err) {
+          // Memory is best-effort; the terminal itself must never care.
+          console.debug('[terminal] coding-session summary failed:', err);
+        }
+      };
+
       let unlistenData: (() => void) | null = null;
       let unlistenExit: (() => void) | null = null;
+      let unlistenCommand: (() => void) | null = null;
 
       if (api) {
         unlistenData =
@@ -424,9 +474,15 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
               }
             }
           })) ?? null;
+
+        unlistenCommand =
+          (await api.listen('pty_command_ended', (e) => {
+            void finishCodingSession(e.payload as PtyCommandEndedPayload);
+          })) ?? null;
         if (cancelled) {
           unlistenData?.();
           unlistenExit?.();
+          unlistenCommand?.();
           term.dispose();
           return;
         }
@@ -438,7 +494,7 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
           try {
             const replay = await api.invoke('get_pty_output', {
               sessionId: sessionIdRef.current,
-            }) as { data: string; seq: number; grid?: GridMark[] };
+            }) as { data: string; seq: number; grid?: GridMark[]; ended?: PtyCommandEndedPayload[] };
             if (!cancelled && replay?.data) {
               // Parse every byte at the grid it was PAINTED for, then fit to
               // this container. A harness frame is absolute rows under a
@@ -456,7 +512,10 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
               onPtyDataRef.current?.(replay.data);
               followUpDeliveryRef.current?.onData(replay.data);
             }
-            if (!cancelled) releaseHeld(replay?.seq ?? null);
+            if (!cancelled) {
+              releaseHeld(replay?.seq ?? null);
+              replay?.ended?.forEach((ended) => void finishCodingSession(ended));
+            }
           } catch {
             // Session may have exited during the handoff — release anyway, or
             // the terminal would sit mute with live bytes stuck in the queue.
@@ -477,149 +536,26 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
         if (cancelled) {
           unlistenData?.();
           unlistenExit?.();
+          unlistenCommand?.();
           term.dispose();
           return;
         }
       }
 
       // Forward keystrokes to PTY
-      let inputBuffer = '';
-      // Last Enter-sniffed command awaiting its OSC 133;D completion mark
-      // (the zsh precmd hook injected by terminal.rs). Null when no command
-      // is in flight — the mark also fires on bare prompts, which are ignored.
-      let pendingCommand: string | null = null;
-
-      // ── Coding-session memory (#reported 2026-08-06) ──────────────────────
-      // When a harness (claude/codex/permagent) finishes, ship the transcript
-      // tail to the daemon → summarized → remembered in the Brain. Typed
-      // launches are caught by the Enter sniffer; project-tab launches are
-      // injected (never typed), so the pending launch command stands in for
-      // the first completion mark that arrives after a real session length.
-      const spawnedAt = Date.now();
-      let pendingLaunchHarness: string | null =
-        isHarnessCommand(launchCommand) ? launchCommand : null;
-      const captureCodingSession = (command: string) => {
-        void (async () => {
-          try {
-            if (!api || !sessionIdRef.current) return;
-            const replay = (await api.invoke('get_pty_output', {
-              sessionId: sessionIdRef.current,
-            })) as { data: string } | null;
-            const payload = buildCodingSessionPayload({
-              rawTranscript: replay?.data ?? '',
-              cwd: cwdRef.current,
-              command,
-              spawnedAtMs: spawnedAt,
-              nowMs: Date.now(),
-            });
-            if (payload) {
-              await daemonApi.codingSessionSummary(payload);
-            }
-          } catch (err) {
-            // Memory is best-effort; the terminal itself must never care.
-            console.debug('[terminal] coding-session summary failed:', err);
-          }
-        })();
-      };
-
-      const reportGrowthAction = () => {
-        const ga = growthActionRef.current;
-        if (!ga) return;
-        growthActionRef.current = undefined;
-        daemonApi.completeGrowthActionFromHarness(ga.projectId, ga.actionId)
-          .then((result) => {
-            if (!result.implemented) {
-              term.writeln('\r\n\x1b[33mGrow action: completion not verified. Review the work, then use Verify in Grow when ready.\x1b[0m');
-            }
-          })
-          .catch((err: unknown) => {
-            console.debug('[terminal] growth-action complete failed:', err);
-            term.writeln('\r\n\x1b[33mGrow action: completion not verified. Check Grow and retry Verify when ready.\x1b[0m');
-          });
-      };
-
-      // OSC 133;D;<exit> — pair the completion mark with the sniffed command
-      // and emit terminal_command_completed (the initiative layer's #360
-      // signal). Same transitional frontend-emission caveat as onData below.
-      const oscHandlerDisposable = term.parser.registerOscHandler(133, (data) => {
-        if (!data.startsWith('D')) return false;
-        const command = pendingCommand;
-        pendingCommand = null;
-        // Coding-session memory: a completed harness command ends a session.
-        // Typed commands arrive via the sniffer; an injected project-tab
-        // launch was never typed, so the first completion mark after a real
-        // session length (>5s — the instant at-spawn prompt mark is not a
-        // session) stands in for it.
-        let sessionCommand = command;
-        if (!sessionCommand && pendingLaunchHarness && Date.now() - spawnedAt > 5_000) {
-          sessionCommand = pendingLaunchHarness;
-          pendingLaunchHarness = null;
-        }
-        if (sessionCommand && isHarnessCommand(sessionCommand)) {
-          captureCodingSession(sessionCommand);
-          reportGrowthAction();
-        }
-        if (command && api) {
-          const exitCode = Number(data.split(';')[1]);
-          api.invoke('emit_activity', {
-            event_type: 'terminal_command_completed',
-            source_surface: 'terminal',
-            payload: {
-              command,
-              exit_code: Number.isFinite(exitCode) ? exitCode : null,
-              working_directory: cwdRef.current || null,
-            },
-            session_id: null,
-            project_id: null,
-          }).catch((err: unknown) => console.debug('[activity] terminal_command_completed emission failed:', err));
-        }
-        return true;
-      });
-
       const onDataDisposable = term.onData((data) => {
         // No local echo: keystrokes are forwarded to the PTY only, and the
         // authoritative echo comes back through the stream (#573 — a second
         // writer here corrupted TUI status-line repaints; see ptyStream.ts).
+        //
+        // Nothing here may read them as commands: they can be the password a
+        // program asks for. Only the shell knows what it ran, and it says so to
+        // the backend (shell_marks.rs).
         if (api && sessionIdRef.current) {
           api.invoke('write_to_pty', {
             sessionId: sessionIdRef.current,
             data,
           }).catch(() => {});
-        }
-
-        // Detect Enter to emit terminal_command event
-        // TODO: Frontend-driven emission is transitional. Lifecycle hooks should move
-        // to Rust-owned surfaces in Phase 2.5 (see docs/architecture/PHASE_2_5_TAURI_REFACTOR.md).
-        if (data === '\r' || data === '\n') {
-          const command = inputBuffer.trim();
-          if (command.length > 0) {
-            useEventBus.getState().addEvent({
-              id: 'term-' + Date.now(),
-              type: 'task_created',
-              timestamp: new Date().toISOString(),
-              payload: {
-                source: 'terminal',
-                command,
-                session_id: sessionIdRef.current,
-              },
-            });
-            // Activity: terminal command started
-            if (api) {
-              api.invoke('emit_activity', {
-                event_type: 'terminal_command_started',
-                source_surface: 'terminal',
-                payload: { command, working_directory: cwdRef.current || null },
-                session_id: null,
-                project_id: null,
-              }).catch((err: unknown) => console.debug('[activity] terminal_command_started emission failed:', err));
-            }
-            pendingCommand = command;
-          }
-          inputBuffer = '';
-        } else if (data === '\x7f') {
-          inputBuffer = inputBuffer.slice(0, -1);
-        } else if (data.length === 1 && data >= ' ') {
-          inputBuffer += data;
         }
       });
 
@@ -677,12 +613,12 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
             project_id: null,
           }).catch((err: unknown) => console.debug('[activity] terminal_session_ended emission failed:', err));
         }
-        oscHandlerDisposable.dispose();
         onDataDisposable.dispose();
         onTitleDisposable.dispose();
         onResizeDisposable.dispose();
         unlistenData?.();
         unlistenExit?.();
+        unlistenCommand?.();
         unsubFonts();
         if (resizeTimer) clearTimeout(resizeTimer);
         if (flushTimer) clearTimeout(flushTimer);

@@ -440,10 +440,24 @@ async fn coding_session_summary(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
+/// Hide the credentials in what the model reads and the Brain keeps. The
+/// transcript is whatever the terminal showed, the command a line somebody typed,
+/// and the folder is part of the memory's key too.
+fn without_credentials(req: CodingSessionReq) -> CodingSessionReq {
+    use permagent::privacy::mask_recorded_credentials;
+    CodingSessionReq {
+        transcript: mask_recorded_credentials(&req.transcript),
+        cwd: req.cwd.as_deref().map(mask_recorded_credentials),
+        command: req.command.as_deref().map(mask_recorded_credentials),
+        ..req
+    }
+}
+
 async fn summarize_and_store(
     state: Arc<AppState>,
     req: CodingSessionReq,
 ) -> Result<Json<CodingSessionResp>, (StatusCode, String)> {
+    let req = without_credentials(req);
     let brain = state.brain.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
         "Brain is not available".to_string(),
@@ -723,6 +737,26 @@ mod tests {
         })
         .await
         .is_err());
+    }
+
+    #[test]
+    fn a_coding_session_is_summarized_without_its_credentials() {
+        let req = without_credentials(CodingSessionReq {
+            transcript: "$ claude\nexport API_KEY='two words'\nAll 12 tests pass.".into(),
+            cwd: Some("/w/ghp_0123456789abcdefABCD/app".into()),
+            command: Some("claude --token=abc123 fix the tests".into()),
+            duration_secs: Some(60),
+        });
+        assert_eq!(
+            req.transcript,
+            "$ claude\nexport [hidden]\nAll 12 tests pass."
+        );
+        assert_eq!(
+            req.command.as_deref(),
+            Some("claude --[hidden] fix the tests")
+        );
+        assert_eq!(req.cwd.as_deref(), Some("/w/[hidden]/app"));
+        assert_eq!(req.duration_secs, Some(60));
     }
 
     fn sample_budget() -> BudgetProjection {
