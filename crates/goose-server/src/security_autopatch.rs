@@ -9,6 +9,7 @@
 
 use crate::state::AppState;
 use async_trait::async_trait;
+use permagent::agents::platform_extensions::goal_engine::NO_PROJECT_HOOKS;
 use permagent::security_autopatch as sa;
 use sa::{DiffStats, FindingInput, GateInputs, NewTestEvidence, Recheck, TestRun};
 use serde_json::{json, Value};
@@ -133,10 +134,12 @@ async fn sh(dir: &Path, cmd: &str, limit: Duration) -> Option<(bool, String)> {
     Some((out.status.success(), tail))
 }
 
+/// Without the project's hooks ([`NO_PROJECT_HOOKS`]): `dir` holds the worker's code.
 async fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = tokio::process::Command::new("git")
         .arg("-C")
         .arg(dir)
+        .args(NO_PROJECT_HOOKS)
         .args(args)
         .output()
         .await
@@ -2160,6 +2163,46 @@ mod tests {
             None => std::env::remove_var(marker),
         }
         assert_eq!(result, Some((true, "scrubbed".to_string())));
+    }
+
+    /// With `core.hooksPath` in a tracked folder the project's hooks are files the
+    /// worker can edit: the gates' checkout of the base runs none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_base_checkout_runs_no_hook_of_the_project() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let marker = dir.path().join("hook-ran");
+        let hook = repo.join(".githooks/post-checkout");
+        std::fs::create_dir_all(repo.join(".githooks")).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let plain = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        plain(&["init", "-q"]);
+        plain(&["config", "user.email", "t@t.t"]);
+        plain(&["config", "user.name", "t"]);
+        plain(&["add", "."]);
+        plain(&["commit", "-q", "-m", "base"]);
+        plain(&["config", "core.hooksPath", ".githooks"]);
+
+        let base = git(&repo, &["worktree", "add", "--detach", "../base"]).await;
+        assert!(base.is_some());
+        assert!(!marker.exists(), "the checkout ran the project's hook");
+
+        plain(&["worktree", "add", "--detach", "../plain"]);
+        assert!(marker.exists(), "sanity: a plain checkout runs the hook");
     }
 
     #[test]

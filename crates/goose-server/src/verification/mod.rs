@@ -1937,14 +1937,15 @@ async fn git_is_ancestor(
 
 /// Analyze the worker's changes and grade declared-path discipline.
 ///
-/// For a head-recorded (external-CLI) goal the diff is anchored to the worker's
-/// TRUE base (`work_base`), the parent of its first commit captured emit-side by
-/// an in-worktree git hook (#523). `work_base..head` is exactly the worker's own
-/// work — correct for N commits and robust to fast-forward/rebase after dispatch.
-/// If a head is recorded but `work_base` is absent (the hook did not fire), the
-/// analysis is Uncertain — we never silently fall back to the stale dispatch
-/// baseline. The legacy working-tree path (diff vs `baseline_commit`) is used
-/// ONLY for evidence with no recorded head (in-process subagent).
+/// For a head-recorded goal the diff is anchored to the worker's TRUE base
+/// (`work_base`), the parent of its first commit captured emit-side by an
+/// in-worktree git hook (#523). `work_base..head` is the worker's own work — correct
+/// for N commits and robust to fast-forward/rebase after dispatch — plus whatever it
+/// merged after its first commit. If a head is recorded but `work_base` is absent
+/// (the hook recorded none, or it was withheld because the head lacks work of the
+/// run), the analysis is Uncertain — we never silently fall back to the stale
+/// dispatch baseline. The legacy working-tree path (diff vs `baseline_commit`) is
+/// used ONLY for evidence with no recorded head.
 pub async fn analyze_diff(
     working_dir: Option<&Path>,
     baseline_commit: Option<&str>,
@@ -1988,12 +1989,13 @@ pub async fn analyze_diff(
     // path-discipline Fail) or — when the local root never advanced — reads EMPTY
     // (the #505 false zero-diff Fail). `work_base` is the parent of the worker's
     // first commit, captured emit-side by the in-worktree hook and re-captured on
-    // rebase; `work_base..head` is exactly the worker's own commits (1 or N) and
-    // is read from the DURABLE shared object store (survives the #511 reaper).
+    // rebase; `work_base..head` is read from the DURABLE shared object store
+    // (survives the #511 reaper).
     //
-    // A head WITHOUT a work_base means the capture hook did not fire. We do NOT
-    // silently fall back to the stale dispatch baseline (the silent-wrongness that
-    // is this whole bug class) — we record Uncertain and surface it loudly.
+    // A head WITHOUT a work_base: the hook recorded none, or the evidence withheld
+    // it because the head lacks work of the run. We do NOT silently fall back to the
+    // stale dispatch baseline (the silent-wrongness that is this whole bug class) —
+    // we record Uncertain and surface it loudly.
     let (names, numstat, porcelain, effective_baseline, diff_range_args) = match head_commit {
         Some(head) => {
             let Some(base) = work_base else {
@@ -2001,13 +2003,13 @@ pub async fn analyze_diff(
                     target: "permagentd::verification",
                     dispatch_baseline = %baseline,
                     head_commit = %head,
-                    "work_base_commit absent for a head-recorded goal — the base-capture \
-                     hook did not fire; recording Uncertain rather than diffing against a \
-                     possibly-stale baseline"
+                    "work_base_commit absent for a head-recorded goal (not captured, or \
+                     withheld because the head lacks work of the run); recording Uncertain \
+                     rather than diffing against a possibly-stale baseline"
                 );
                 return uncertain_analysis(
-                    "work-base capture hook did not fire — the worker's true base is \
-                     unprovable; refusing to diff against the stale dispatch baseline",
+                    "no work base is recorded for this head — the range of the worker's own \
+                     work is unprovable; refusing to diff against the stale dispatch baseline",
                 );
             };
             // Defensive (#531): never diff an INVERTED range. `work_base..head` is

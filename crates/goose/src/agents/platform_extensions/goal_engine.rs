@@ -466,20 +466,43 @@ pub(crate) fn acceptance_commands_block(
 
 /// Compose the ephemeral `GIT_CONFIG_*` env pairs injected into the worker's
 /// process (#523 hooks pattern): the push block is unconditional; the
-/// work-base hooks path is added when available. Inherited only by this
-/// worker's git subprocesses — the user's repo config is never touched.
+/// work-base hooks are added when available. The user's repo config is never
+/// touched.
+///
+/// Every git process below the worker inherits the pairs, including those its
+/// test suite starts in other repositories. A plain `core.hooksPath` pair would
+/// run the hooks there too: they would overwrite this goal's record with foreign
+/// commits, and that repository's own hooks would not run. So the pair is a
+/// conditional include, which git follows only for the goal worktree's git dir,
+/// of the config file that sets `core.hooksPath` ([`install_work_base_hooks`]).
 pub(crate) fn worker_git_env(hooks_dir: Option<&PathBuf>) -> Vec<(String, String)> {
     let mut pairs = vec![(
         "remote.origin.pushurl".to_string(),
         PUSH_BLOCK_SENTINEL.to_string(),
     )];
-    if let Some(dir) = hooks_dir {
+    if let Some((dir, git_dir)) = hooks_dir.and_then(|dir| Some((dir, dir.parent()?))) {
         pairs.push((
-            "core.hooksPath".to_string(),
-            dir.to_string_lossy().into_owned(),
+            format!(
+                "includeIf.gitdir:{}.path",
+                escape_gitdir_pattern(&git_dir.to_string_lossy())
+            ),
+            work_base_hooks_config(dir).to_string_lossy().into_owned(),
         ));
     }
     pairs
+}
+
+/// `path` as a `gitdir:` condition that matches only itself: git reads the
+/// condition as a wildcard pattern.
+fn escape_gitdir_pattern(path: &str) -> String {
+    let mut pattern = String::with_capacity(path.len());
+    for c in path.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[' | ']') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
 }
 
 /// The [`GoalOutcome::Failed`] text for an in-process worker whose reply loop
@@ -659,26 +682,24 @@ pub struct GoalEvidence {
     pub worktree_path: String,
     /// Dispatch-time HEAD the work was branched off (the diff baseline).
     pub baseline_commit: String,
-    /// Fix (#531): the worker's TRUE head — the worktree HEAD at its LAST commit,
-    /// recorded emit-side by the in-worktree hook (last-wins, re-captured on
-    /// rebase), falling back to a completion-time `git rev-parse HEAD` only when
-    /// the hook did not fire. The hook value is robust to the worker integrating a
-    /// concurrent push, which can otherwise leave the detached worktree HEAD ref
-    /// reading as an ANCESTOR of the true tip — diffing `work_base..stale-head`
-    /// then inverts the range and false-fails correct multi-commit work. Paired
-    /// with `work_base_commit`, `work_base_commit..head_commit` is exactly the
-    /// worker's own commits (1 or N).
+    /// The worktree's HEAD when this evidence was collected: the commit that the
+    /// credential scan, the checks, the push and the landing act on. The last
+    /// commit the in-worktree hook recorded for the worker (#531) only bears
+    /// witness ([`work_missing_from_head`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_commit: Option<String>,
     /// Fix (#523): the worker's TRUE base — the parent of its FIRST commit,
     /// captured by an in-worktree git hook (re-captured on rebase). This is the
     /// commit the worker actually forked onto AFTER any pull/fast-forward, so
-    /// `work_base_commit..head_commit` is exactly the worker's own work — correct
-    /// for N commits and robust to fast-forward/rebase after dispatch. The
-    /// dispatch `baseline_commit` is a stale project-root snapshot and must NOT
+    /// `work_base_commit..head_commit` is the worker's own work — correct for N
+    /// commits and robust to fast-forward/rebase after dispatch — plus whatever
+    /// it merged after its first commit.
+    /// The dispatch `baseline_commit` is a stale project-root snapshot and must NOT
     /// be used on its own to anchor verification. If the daemon made the
     /// attempt's first commit, teardown can supply its directly observed,
-    /// verified checkpoint parent. Without either observation this is `None`.
+    /// verified checkpoint parent. Without either observation this is `None`, and
+    /// so it is when `head_commit` lacks work of the run: the verifier then
+    /// records Uncertain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_base_commit: Option<String>,
     /// Commits the worker produced (`baseline..HEAD`), newest first, as
@@ -2803,6 +2824,8 @@ pub(crate) async fn resolve_internal_isolation(
         "Internal goal dispatch requires a git baseline commit, but the project root is not a git repository".to_string()
     })?;
     let worktree = create_goal_worktree(working_dir, baseline, run_id).await?;
+    // The path is not handed on: an in-process worker gets no env at dispatch,
+    // its shell finds the hooks from its cwd ([`goal_worktree_hooks_dir`]).
     let _ = install_work_base_hooks(&worktree).await;
     Ok((worktree, baseline.to_string()))
 }
@@ -2851,6 +2874,12 @@ async fn point_session_at_worktree(
 pub(crate) const HARNESS_GIT_USER_NAME: &str = "permagent";
 /// See [`HARNESS_GIT_USER_NAME`].
 pub(crate) const HARNESS_GIT_USER_EMAIL: &str = "permagent@localhost";
+
+/// Git options that keep the project's hooks out of a command the harness itself runs in
+/// a goal's folder: with `core.hooksPath` in a tracked folder the hooks are files a worker
+/// can edit, so they would run the worker's code outside its sandbox, and a hook that
+/// fails or hangs would strand the work.
+pub const NO_PROJECT_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
 /// Harness loop, Lane V (V3): a headless Auto roadmap's project may have no
 /// git history at all — a fresh eval workspace, or any brand-new non-git
@@ -2957,19 +2986,20 @@ pub(crate) async fn ensure_headless_git_baseline(root: &Path, roadmap_id: &str) 
 }
 
 /// Fix (#523): install per-worktree git hooks that record the worker's TRUE base
-/// commit — the parent of its FIRST commit, re-captured if the worker rebases
-/// (e.g. to integrate a concurrent push before re-pushing). This is the only
+/// commit — the parent of its FIRST commit, re-captured if the worker rebases that
+/// commit (e.g. to integrate a concurrent push before re-pushing). This is the only
 /// anchor that is correct for N commits AND robust to a fast-forward/rebase after
-/// dispatch; it cannot be computed at completion, because the worker's
-/// `git push origin HEAD:main` makes `origin/main == HEAD` before we look.
+/// dispatch; it cannot be computed at completion, because the history does not tell
+/// the worker's commits from those a fast-forward or a rebase put below them.
 ///
 /// The hooks live inside the worktree's private git dir, so `git worktree remove`
-/// (#511) reaps them automatically, and are reached via an ephemeral
-/// `core.hooksPath` env on the worker process only — the user's repo config is
-/// never modified. `post-commit` runs even under `--no-verify`. Returns
-/// `(hooks_dir, work_base_file)`, or `None` if the hooks could not be installed
-/// (the verifier then records Uncertain rather than diffing a possibly-stale
-/// base — we never silently fall back to a weaker anchor).
+/// (#511) reaps them automatically. Beside them goes the config file that sets
+/// `core.hooksPath` to their directory; only the worker's ephemeral env refers to
+/// it ([`worker_git_env`]) — the user's repo config is never modified.
+/// `post-commit` runs even under `--no-verify`. Returns the hooks directory, or
+/// `None` if the hooks could not be installed (the verifier then records
+/// Uncertain rather than diffing a possibly-stale base — we never silently fall
+/// back to a weaker anchor).
 pub(crate) async fn install_work_base_hooks(worktree: &Path) -> Option<PathBuf> {
     let git_dir = git_text(worktree, &["rev-parse", "--absolute-git-dir"]).await;
     if git_dir.is_empty() {
@@ -3000,10 +3030,9 @@ pub(crate) async fn install_work_base_hooks(worktree: &Path) -> Option<PathBuf> 
     let whf = work_head_file.to_string_lossy().replace('\'', "'\\''");
     // At commit time, record BOTH the worker's true base (parent of its FIRST
     // commit, write-once — #523) AND its true head (current HEAD, last-wins —
-    // #531). The head is captured here, not at completion, because the worker's
-    // concurrent-push integration can leave the detached worktree HEAD reading as
-    // an ANCESTOR of the true tip — a completion-time `git rev-parse HEAD` then
-    // inverts the verifier's diff range and false-fails correct work.
+    // #531). Completion reviews the worktree's HEAD; the recorded head is the
+    // witness that tells it when that HEAD has lost a commit of the worker
+    // ([`work_missing_from_head`]).
     let post_commit = format!(
         "#!/bin/sh\n\
          # Permagent (#523/#531): record the worker's true base (parent of FIRST commit,\n\
@@ -3016,20 +3045,31 @@ pub(crate) async fn install_work_base_hooks(worktree: &Path) -> Option<PathBuf> 
     );
     // On rebase (worker integrated a concurrent push), the commits are reparented;
     // re-capture the parent of the earliest rewritten commit = the NEW base, and
-    // the rebased tip = the NEW head.
+    // the rebased tip = the NEW head. Git leaves out the commits it did not have to
+    // rewrite, so that parent can be one of the worker's own commits: it is when it
+    // lies on the first-parent chain of the old commits above the recorded base. The
+    // recorded base then stays, and it also stays when git cannot answer: a base that
+    // is too old shows too much, a base that is too new hides work.
     let post_rewrite = format!(
         "#!/bin/sh\n\
          # Permagent (#523/#531): after a rebase (concurrent-push integration) re-capture\n\
-         # BOTH the base (parent of the earliest rewritten commit) and the head (the\n\
-         # rebased tip = newest rewritten commit) from the rewrite MAP on stdin. The map\n\
-         # ('old new' per commit, oldest first) is authoritative; reading `git rev-parse\n\
-         # HEAD` here races the rebase's ref update and intermittently reads empty (#531).\n\
+         # BOTH the base (parent of the earliest rewritten commit, unless it is a commit\n\
+         # of the worker) and the head (the rebased tip = newest rewritten commit) from\n\
+         # the rewrite MAP on stdin. The map ('old new' per commit, oldest first) is\n\
+         # authoritative; reading `git rev-parse HEAD` here races the rebase's ref update\n\
+         # and intermittently reads empty (#531).\n\
          [ \"$1\" = rebase ] || exit 0\n\
          map=\"$(cat)\"\n\
          [ -n \"$map\" ] || exit 0\n\
          first=\"$(printf '%s\\n' \"$map\" | head -n1 | awk '{{print $2}}')\"\n\
          last=\"$(printf '%s\\n' \"$map\" | tail -n1 | awk '{{print $2}}')\"\n\
-         [ -n \"$first\" ] && p=\"$(git rev-parse \"${{first}}^\" 2>/dev/null)\" && printf '%s\\n' \"$p\" > '{wbf}'\n\
+         p=\"$(git rev-parse --verify --quiet \"${{first}}^\")\"\n\
+         b=\"$(cat '{wbf}' 2>/dev/null)\"\n\
+         if [ -n \"$b\" ]; then\n\
+         own=\"$(printf '^%s\\n%s\\n' \"$b\" \"$map\" | awk '{{print $1}}' | git rev-list --first-parent --stdin 2>/dev/null)\" || p=\n\
+         case \"$own\" in *\"$p\"*) p= ;; esac\n\
+         fi\n\
+         [ -n \"$p\" ] && printf '%s\\n' \"$p\" > '{wbf}'\n\
          [ -n \"$last\" ] && printf '%s\\n' \"$last\" > '{whf}'\n\
          exit 0\n"
     );
@@ -3051,13 +3091,103 @@ pub(crate) async fn install_work_base_hooks(worktree: &Path) -> Option<PathBuf> 
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
         }
     }
+
+    // Last, because its presence stands for a complete installation
+    // ([`goal_worktree_hooks_dir`]). Git writes the file, so quoting is git's job.
+    // The git dir also goes into the include's key ([`worker_git_env`]), and git
+    // refuses a key with a newline: every git command of the worker would fail.
+    let config = work_base_hooks_config(&hooks_dir);
+    let configured = !git_dir.contains('\n')
+        && git_try(
+            worktree,
+            &[
+                "config",
+                "-f",
+                &config.to_string_lossy(),
+                "core.hooksPath",
+                &hooks_dir.to_string_lossy(),
+            ],
+        )
+        .await
+        .is_some();
+    if !configured {
+        tracing::error!(
+            target: "permagentd::brain",
+            config = %config.display(),
+            "failed to write the work-base hooks config (#523) — verification will be Uncertain"
+        );
+        return None;
+    }
     Some(hooks_dir)
 }
 
 /// The hooks directory the work-base capture lives in, inside a worktree's
-/// private git dir (#523). Single source of truth for install and read-back.
+/// private git dir (#523). Single source of truth for install and read-back;
+/// [`worker_git_env`] takes its parent for the git dir.
 fn work_base_hooks_dir(git_dir: &str) -> PathBuf {
     PathBuf::from(git_dir).join("permagent-base-hooks")
+}
+
+/// The git config file in `hooks_dir` that sets `core.hooksPath` to it.
+fn work_base_hooks_config(hooks_dir: &Path) -> PathBuf {
+    hooks_dir.join("gitconfig")
+}
+
+/// The work-base hooks of the goal worktree `working_dir` lies in, if
+/// [`install_work_base_hooks`] completed there. The in-process worker's shell asks
+/// before every command, so this reads `.git` itself and starts no git process.
+pub(crate) fn goal_worktree_hooks_dir(working_dir: &Path) -> Option<PathBuf> {
+    let root = crate::security::write_jail::goal_worktree_root(working_dir)?;
+    let hooks_dir = work_base_hooks_dir(&checkout_git_dir(&root)?.to_string_lossy());
+    work_base_hooks_config(&hooks_dir)
+        .is_file()
+        .then_some(hooks_dir)
+}
+
+/// The git dir of the checkout at `root`, spelled as `git rev-parse
+/// --absolute-git-dir` prints it: git compares an include condition as text.
+/// In a linked worktree `.git` is a file that names the git dir; in a main
+/// checkout `.git` is the git dir.
+fn checkout_git_dir(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    if dot_git.is_dir() {
+        return std::fs::canonicalize(dot_git).ok();
+    }
+    let text = read_dot_git_file(&dot_git)?;
+    let git_dir = Path::new(text.strip_prefix("gitdir:")?.trim());
+    if git_dir.is_absolute() {
+        // Git wrote the real path. `canonicalize` may spell it differently
+        // (`\\?\` on Windows).
+        return Some(git_dir.to_path_buf());
+    }
+    std::fs::canonicalize(root.join(git_dir)).ok()
+}
+
+/// More than any `.git` file needs: it holds one path.
+const DOT_GIT_FILE_MAX_BYTES: u64 = 8 * 1024;
+
+/// The text of the `.git` file at `path`. The worker can put anything there, and
+/// its next command waits for this read: so never wait for a FIFO, and never read
+/// more than the limit.
+fn read_dot_git_file(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(DOT_GIT_FILE_MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= DOT_GIT_FILE_MAX_BYTES).then_some(text)
 }
 
 /// Read the worker's true base SHA recorded by the work-base hooks (#523), if
@@ -3076,12 +3206,11 @@ async fn read_work_base(worktree: &Path) -> Option<String> {
     }
 }
 
-/// Read the worker's true head SHA recorded by the work-base hooks (#531) — the
-/// worktree HEAD at the worker's LAST commit (last-wins, re-captured on rebase).
-/// Mirrors [`read_work_base`]. `None` when the hook did not fire. This is the
-/// durable head the verifier anchors `work_base..head` to; the completion-time
-/// `git rev-parse HEAD` is unreliable once the worker integrates a concurrent
-/// push (the detached worktree HEAD can read as an ANCESTOR of the true tip).
+/// Read the worker's LAST commit as the work-base hooks recorded it (#531;
+/// last-wins, re-captured on rebase). Mirrors [`read_work_base`]. `None` when the
+/// hook did not fire. It bears witness to work the worker committed and is not the
+/// commit to review: a reset or a checkout leaves it behind and a merge passes it,
+/// and these hooks see none of them.
 async fn read_work_head(worktree: &Path) -> Option<String> {
     let git_dir = git_text(worktree, &["rev-parse", "--absolute-git-dir"]).await;
     if git_dir.is_empty() {
@@ -3092,6 +3221,52 @@ async fn read_work_head(worktree: &Path) -> Option<String> {
         Ok(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         _ => None,
     }
+}
+
+async fn head_contains(worktree: &Path, commit: &str) -> bool {
+    git_try(worktree, &["merge-base", "--is-ancestor", commit, "HEAD"])
+        .await
+        .is_some()
+}
+
+/// Whether the worktree's HEAD contains the worker's last recorded commit; `true`
+/// without a record. For gates that credit HEAD with a check that passed earlier, or
+/// with having no change: a reset is the worker's decision, but the check may have
+/// run on the commit it dropped.
+pub(crate) async fn head_contains_worker_commit(worktree: &Path) -> bool {
+    match read_work_head(worktree).await {
+        Some(recorded) => head_contains(worktree, &recorded).await,
+        None => true,
+    }
+}
+
+/// A commit of this run that the worktree's HEAD does not contain, so that nothing
+/// scanned or tested it. On the run's own goal branch there is none: what a reset
+/// drops there is the worker's decision. A HEAD elsewhere (detached, another
+/// branch, an unfinished rebase) is no such decision. `None` without a record and
+/// outside a goal worktree.
+pub(crate) async fn work_missing_from_head(worktree: &Path) -> Option<String> {
+    let recorded = read_work_head(worktree).await?;
+    let run_id = super::worktree_env::goal_worktree_run_id(worktree)?;
+    let own_branch = format!("refs/heads/{}", goal_branch_name(&run_id));
+    if git_text(worktree, &["rev-parse", "--symbolic-full-name", "HEAD"]).await == own_branch {
+        return None;
+    }
+    if !head_contains(worktree, &recorded).await {
+        return Some(recorded);
+    }
+    // An unfinished rebase can have moved the record to the commits it already
+    // applied. Then only the goal branch still names the others.
+    git_line(
+        worktree,
+        &[
+            "for-each-ref",
+            "--no-merged=HEAD",
+            "--format=%(objectname)",
+            &own_branch,
+        ],
+    )
+    .await
 }
 
 /// Detect git stderr messages caused by macOS iCloud Drive / FileProvider
@@ -4484,13 +4659,29 @@ fn block_message(path: &str, finding: &crate::steward::secret_scan::SecretFindin
     )
 }
 
+/// `summary` with the note that names a commit HEAD lacks
+/// ([`work_missing_from_head`]). In front, because readers cut a long summary at its
+/// end, and only once, because a teardown checkpoint collects the evidence again.
+fn with_missing_work_note(summary: String, missing: &str) -> String {
+    let note = format!(
+        "[commit check: review needed — commit {missing} of this goal was neither scanned nor \
+         tested: the worktree was left off the goal's branch, at a commit that does not contain \
+         it]"
+    );
+    if summary.contains(&note) {
+        summary
+    } else {
+        format!("{note}\n\n{summary}")
+    }
+}
+
 /// Collect deterministic verification evidence from the worker's worktree
 /// against `baseline`, after a clean exit. Every git call is failure-tolerant:
 /// a non-repo dir or a git error degrades the affected field (empty / `None`),
 /// never the outcome — a missing diffstat must not turn a success into a
 /// failure. Push detection asks whether any remote ref already contains HEAD
-/// (the worker's `git push origin HEAD:main` updates the shared repo's
-/// `refs/remotes/origin/main`, which the worktree sees).
+/// (a push from any worktree updates the `refs/remotes/` that all worktrees of
+/// the repository share).
 pub(crate) async fn collect_evidence(
     worktree: &Path,
     baseline: &str,
@@ -4498,28 +4689,34 @@ pub(crate) async fn collect_evidence(
 ) -> GoalEvidence {
     let range = format!("{}..HEAD", baseline);
 
-    // Fix (#531): prefer the DURABLE head recorded by the in-worktree hook at the
-    // worker's last commit (last-wins, re-captured on rebase) over a
-    // completion-time `git rev-parse HEAD`. After the worker integrates a
-    // concurrent push, the detached worktree HEAD can read as an ANCESTOR of the
-    // true tip — a multi-commit goal then false-fails on the inverted range
-    // work_base..stale-head. The hook captures the tip in the worktree's own
-    // commit context, the same way work_base is captured, so work_base..head is
-    // exactly the worker's commits for N commits. Fall back to `rev-parse HEAD`
-    // only when the hook did not fire. A later first-commit checkpoint may
-    // supply its observed parent at teardown; this collection never infers it.
-    let head_commit = match read_work_head(worktree).await {
-        Some(h) => Some(h),
-        // R47 (A44): record the FULL sha, matching what the post-commit hook
-        // writes, so head_commit comparisons bind byte-for-byte.
-        None => git_line(worktree, &["rev-parse", "HEAD"]).await,
-    };
+    // HEAD, not the last commit the hooks recorded: the scan, the checks, the push
+    // and the landing all act on HEAD, and the hooks see neither a reset nor a merge
+    // after that commit. R47 (A44): the FULL sha, so head_commit comparisons bind
+    // byte-for-byte.
+    let head_commit = git_line(worktree, &["rev-parse", "HEAD"]).await;
     // Fix (#523): the worker's true base, recorded by the in-worktree git hook at
     // its first commit (re-captured on rebase). It lives in the worktree's private
     // git dir, so we read it while the worktree still exists (before the #511
     // reaper) and persist the durable SHA on the card. Self-resolved from the
     // git dir so every caller (dispatch + restart recovery) gets it for free.
-    let work_base_commit = read_work_base(worktree).await;
+    // Withheld when HEAD lacks work of the run: the verifier grades a head without
+    // a base Uncertain, while any grade of HEAD alone would hide that work. A later
+    // first-commit checkpoint may supply its observed parent at teardown; this
+    // collection never infers it.
+    let (work_base_commit, worker_summary) = match work_missing_from_head(worktree).await {
+        None => (read_work_base(worktree).await, worker_summary),
+        Some(missing) => {
+            tracing::warn!(
+                target: "permagentd::brain",
+                worktree = %worktree.display(),
+                head = head_commit.as_deref().unwrap_or("(unknown)"),
+                missing = %missing,
+                "the worktree was left off its goal branch and HEAD lacks a commit of the \
+                 run — verification will be Uncertain for this goal"
+            );
+            (None, with_missing_work_note(worker_summary, &missing))
+        }
+    };
     let commits = git_text(worktree, &["log", "--format=%h %s", &range])
         .await
         .lines()
@@ -6867,20 +7064,8 @@ mod tests {
         // Plain git (no hook): the foreign commits exist BEFORE the worktree's
         // hooks are installed — in reality they arrive via fetch/fast-forward, not
         // a local `git commit`, so `post-commit` never fires for them.
-        let plain = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        let rev = |r: &str| {
-            String::from_utf8(plain(&["rev-parse", r]).stdout)
-                .unwrap()
-                .trim()
-                .to_string()
-        };
+        let plain = |args: &[&str]| worker_git_ok(&repo, &[], args);
+        let rev = |r: &str| plain(&["rev-parse", r]);
 
         plain(&["init", "-q", "-b", "work"]);
         plain(&["config", "user.email", "t@t.t"]);
@@ -6898,17 +7083,8 @@ mod tests {
         // routed at them exactly as the dispatch env does.
         let hooks_dir = install_work_base_hooks(&repo).await.expect("hooks install");
         let work_base_file = hooks_dir.join("work_base");
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-                .env("GIT_CONFIG_VALUE_0", &hooks_dir)
-                .args(args)
-                .output()
-                .unwrap()
-        };
+        let pairs = worker_git_env(Some(&hooks_dir));
+        let git = |args: &[&str]| worker_git_ok(&repo, &pairs, args);
 
         // The worker's FIRST commit — post-commit records its parent (= O1).
         std::fs::write(repo.join("work.txt"), "the work\n").unwrap();
@@ -6919,6 +7095,15 @@ mod tests {
             captured.trim(),
             o1,
             "base must be the parent of the worker's first commit (post-FF), not the dispatch baseline"
+        );
+        let w1 = rev("HEAD");
+        git(&["commit", "-q", "--amend", "-m", "W1 amended"]);
+        let amended = rev("HEAD");
+        assert_ne!(amended, w1);
+        assert_eq!(
+            std::fs::read_to_string(&work_base_file).unwrap().trim(),
+            o1,
+            "amending the first commit must not move the base"
         );
 
         // A concurrent push lands as a foreign O2 on top of O1 (again via plain
@@ -6932,6 +7117,7 @@ mod tests {
         let o2 = rev("HEAD");
         plain(&["checkout", "-q", "work"]);
         git(&["rebase", "-q", "side"]);
+        assert_ne!(rev("HEAD"), amended);
         let captured2 = std::fs::read_to_string(&work_base_file).unwrap();
         assert_eq!(
             captured2.trim(),
@@ -6942,30 +7128,16 @@ mod tests {
 
     /// Fix (#531), the head-side mechanism test: the in-worktree hook records the
     /// worker's TRUE head — the tip at its LAST commit (last-wins), re-captured on
-    /// rebase. This is the head analogue of the #523 base fix. The bug it guards:
-    /// a completion-time `git rev-parse HEAD` in the detached worktree can read as
-    /// an ANCESTOR of the true tip after a concurrent-push integration, inverting
-    /// the verifier's `work_base..head` range and false-failing N-commit work.
+    /// rebase. This is the head analogue of the #523 base fix. A record that stays
+    /// behind would not show that the worktree's HEAD lacks the worker's last commit.
     #[tokio::test]
     async fn work_head_hook_captures_tip_across_multi_commit_and_rebase() {
         let tmp = tempfile::TempDir::new().unwrap();
         let repo = tmp.path().join("proj");
         std::fs::create_dir(&repo).unwrap();
 
-        let plain = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        let rev = |r: &str| {
-            String::from_utf8(plain(&["rev-parse", r]).stdout)
-                .unwrap()
-                .trim()
-                .to_string()
-        };
+        let plain = |args: &[&str]| worker_git_ok(&repo, &[], args);
+        let rev = |r: &str| plain(&["rev-parse", r]);
 
         plain(&["init", "-q", "-b", "work"]);
         plain(&["config", "user.email", "t@t.t"]);
@@ -6977,17 +7149,8 @@ mod tests {
 
         let hooks_dir = install_work_base_hooks(&repo).await.expect("hooks install");
         let work_head_file = hooks_dir.join("work_head");
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-                .env("GIT_CONFIG_VALUE_0", &hooks_dir)
-                .args(args)
-                .output()
-                .unwrap()
-        };
+        let pairs = worker_git_env(Some(&hooks_dir));
+        let git = |args: &[&str]| worker_git_ok(&repo, &pairs, args);
 
         // First worker commit W1 — head records W1.
         std::fs::write(repo.join("w1.txt"), "one\n").unwrap();
@@ -7000,8 +7163,7 @@ mod tests {
             "head must record the first commit"
         );
 
-        // Second worker commit W2 — head LAST-WINS to the tip (the exact #531 bug:
-        // a stale read would leave the head at the ancestor W1, not the tip W2).
+        // Second worker commit W2 — the record is LAST-WINS and moves to the tip.
         std::fs::write(repo.join("w2.txt"), "two\n").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "W2"]);
@@ -7011,6 +7173,15 @@ mod tests {
             std::fs::read_to_string(&work_head_file).unwrap().trim(),
             w2,
             "head must re-capture (last-wins) to the worker's TIP, not stay at the ancestor W1"
+        );
+
+        git(&["commit", "-q", "--amend", "-m", "W2 amended"]);
+        let amended = rev("HEAD");
+        assert_ne!(w2, amended);
+        assert_eq!(
+            std::fs::read_to_string(&work_head_file).unwrap().trim(),
+            amended,
+            "amending the tip must move the head with it"
         );
 
         // A concurrent push lands a foreign O on the side; the worker rebases its
@@ -7023,11 +7194,257 @@ mod tests {
         plain(&["checkout", "-q", "work"]);
         git(&["rebase", "-q", "side"]);
         let rebased_tip = rev("HEAD");
+        assert_ne!(amended, rebased_tip);
         assert_eq!(
             std::fs::read_to_string(&work_head_file).unwrap().trim(),
             rebased_tip,
             "after a rebase the head must re-capture to the new rebased tip"
         );
+    }
+
+    /// The worker's env also reaches the repositories its test suite works in.
+    /// Commits there are not the goal's work: they leave the record alone, before
+    /// and after the worker's first commit, and run that repository's own hooks.
+    #[tokio::test]
+    async fn work_base_hooks_ignore_commits_in_other_repositories() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let wt = create_goal_worktree(&repo, &baseline, "cli-other-repos")
+            .await
+            .unwrap();
+        let hooks_dir = install_work_base_hooks(&wt).await.expect("hooks install");
+        let pairs = worker_git_env(Some(&hooks_dir));
+        let commit = |dir: &Path, message: &str| {
+            let out = worker_git(
+                dir,
+                &pairs,
+                &["commit", "-q", "--allow-empty", "-m", message],
+            );
+            assert!(out.status.success(), "{out:?}");
+        };
+
+        let suite = tmp.path().join("suite");
+        std::fs::create_dir(&suite).unwrap();
+        let (other, _) = init_repo_with_remote(&suite);
+        let own_hook = other.join(".git").join("hooks").join("post-commit");
+        std::fs::create_dir_all(own_hook.parent().unwrap()).unwrap();
+        std::fs::write(&own_hook, "#!/bin/sh\necho ran >> own-hook.log\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&own_hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        commit(&other, "suite, before");
+        assert_eq!(read_work_base(&wt).await, None);
+        assert_eq!(read_work_head(&wt).await, None);
+
+        commit(&wt, "the work");
+        let head = git_text(&wt, &["rev-parse", "HEAD"]).await;
+        commit(&other, "suite, after");
+        assert_eq!(read_work_base(&wt).await, Some(baseline));
+        assert_eq!(read_work_head(&wt).await, Some(head));
+
+        let log = std::fs::read_to_string(other.join("own-hook.log")).unwrap_or_default();
+        assert_eq!(log.lines().count(), 2, "the repository's own hook must run");
+    }
+
+    /// A goal worktree with the hooks in place, and the worker in it.
+    struct HookedWorktree {
+        repo: PathBuf,
+        dir: PathBuf,
+        baseline: String,
+        hooks_dir: PathBuf,
+        _tmp: tempfile::TempDir,
+    }
+
+    impl HookedWorktree {
+        async fn new(run_id: &str) -> Self {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let (repo, baseline) = init_repo_with_remote(tmp.path());
+            let dir = create_goal_worktree(&repo, &baseline, run_id)
+                .await
+                .unwrap();
+            let hooks_dir = install_work_base_hooks(&dir).await.expect("hooks install");
+            Self {
+                repo,
+                dir,
+                baseline,
+                hooks_dir,
+                _tmp: tmp,
+            }
+        }
+
+        /// A git command of the worker, which must succeed. Returns its output.
+        fn git(&self, args: &[&str]) -> String {
+            worker_git_ok(&self.dir, &worker_git_env(Some(&self.hooks_dir)), args)
+        }
+
+        fn head(&self) -> String {
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        /// The worker commits a new `file`. Returns the commit.
+        fn commit(&self, file: &str) -> String {
+            std::fs::write(self.dir.join(file), file).unwrap();
+            self.git(&["add", file]);
+            self.git(&["commit", "-q", "-m", file]);
+            self.head()
+        }
+
+        /// Base and head in the files the hooks write. The evidence would hide a
+        /// missing head, it names the worktree's.
+        fn recorded(&self) -> (String, String) {
+            let read = |name: &str| {
+                let text = std::fs::read_to_string(self.hooks_dir.join(name)).unwrap();
+                text.trim().to_string()
+            };
+            (read("work_base"), read("work_head"))
+        }
+
+        async fn evidence(&self) -> GoalEvidence {
+            collect_evidence(&self.dir, &self.baseline, "Done.".to_string()).await
+        }
+    }
+
+    /// The evidence names the commit that the scan, the checks and the landing act
+    /// on, also when the worker's last step is one the hooks do not see. A reset on
+    /// the goal branch is the worker's decision, so nothing is missing after it.
+    #[tokio::test]
+    async fn evidence_names_the_live_commit_after_a_fast_forward_or_a_reset() {
+        let worker = HookedWorktree::new("cli-live-head").await;
+        let first = worker.commit("w1.txt");
+        git(&worker.repo, &["checkout", "-q", "-b", "side", &first]);
+        commit_in_worktree(&worker.repo, "other.txt");
+        worker.git(&["merge", "-q", "--ff-only", "side"]);
+        let merged = worker.head();
+        assert_ne!(merged, first);
+        assert_eq!(worker.recorded(), (worker.baseline.clone(), first));
+        let evidence = worker.evidence().await;
+        assert_eq!(evidence.head_commit.as_ref(), Some(&merged));
+        assert_eq!(evidence.work_base_commit.as_ref(), Some(&worker.baseline));
+
+        let dropped = worker.commit("w2.txt");
+        worker.git(&["reset", "-q", "--hard", &merged]);
+        assert_eq!(worker.recorded(), (worker.baseline.clone(), dropped));
+        let evidence = worker.evidence().await;
+        assert_eq!(evidence.head_commit.as_ref(), Some(&merged));
+        assert_eq!(evidence.work_base_commit.as_ref(), Some(&worker.baseline));
+        assert_eq!(evidence.worker_summary, "Done.");
+    }
+
+    /// HEAD was left off the goal branch and lacks a commit of the worker: the
+    /// evidence has a head without a base, which the verifier grades Uncertain, and
+    /// its summary names the commit.
+    #[tokio::test]
+    async fn evidence_withholds_the_base_when_head_off_the_goal_branch_lacks_work() {
+        let worker = HookedWorktree::new("cli-off-branch").await;
+        let first = worker.commit("w1.txt");
+        let second = worker.commit("w2.txt");
+
+        worker.git(&["checkout", "-q", "--detach"]);
+        let evidence = worker.evidence().await;
+        assert_eq!(evidence.head_commit.as_ref(), Some(&second));
+        assert_eq!(evidence.work_base_commit.as_ref(), Some(&worker.baseline));
+        assert_eq!(evidence.worker_summary, "Done.", "HEAD has all the work");
+
+        let elsewhere: [&[&str]; 2] = [
+            &["checkout", "-q", "--detach", first.as_str()],
+            &["checkout", "-q", "-b", "elsewhere", first.as_str()],
+        ];
+        for checkout in elsewhere {
+            worker.git(checkout);
+            let evidence = worker.evidence().await;
+            assert_eq!(evidence.head_commit.as_ref(), Some(&first));
+            assert_eq!(evidence.work_base_commit, None);
+            let summary = evidence.worker_summary;
+            assert!(summary.contains("review needed"), "{summary}");
+            assert!(summary.contains(&second), "{summary}");
+            assert!(summary.ends_with("Done."), "{summary}");
+        }
+    }
+
+    /// A rebase that stops at a conflict has applied the commits before it, and the
+    /// hooks can have recorded those. The others are on the goal branch alone.
+    #[tokio::test]
+    async fn evidence_withholds_the_base_during_an_unfinished_rebase() {
+        let worker = HookedWorktree::new("cli-unfinished-rebase").await;
+        worker.commit("w1.txt");
+        let second = worker.commit("clash.txt");
+        commit_in_worktree(&worker.repo, "clash.txt");
+        let pairs = worker_git_env(Some(&worker.hooks_dir));
+        let out = worker_git(&worker.dir, &pairs, &["rebase", "-q", "main"]);
+        assert!(!out.status.success(), "it must conflict: {out:?}");
+
+        let evidence = worker.evidence().await;
+        assert_eq!(evidence.head_commit, Some(worker.head()));
+        assert_eq!(evidence.work_base_commit, None);
+        let summary = evidence.worker_summary;
+        assert!(summary.contains(&second), "{summary}");
+    }
+
+    /// Git lists only the commits a rebase rewrote. The parent of the first one is no
+    /// new base when it is a commit of the worker, or when git cannot tell.
+    #[tokio::test]
+    async fn work_base_stays_when_a_rebase_keeps_the_workers_first_commit() {
+        // Swaps the first two commits in the list of an interactive rebase.
+        const SWAP: &str = "sequence.editor=f() { \
+            sed -e '1{h;d;}' -e 2G \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"; }; f";
+
+        let worker = HookedWorktree::new("cli-base-stays").await;
+        let first = worker.commit("w1.txt");
+        let second = worker.commit("w2.txt");
+        let rebase = |editor: &str, onto: &str| {
+            let before = worker.head();
+            worker.git(&["-c", editor, "rebase", "-q", "-i", "--autosquash", onto]);
+            assert_ne!(worker.head(), before);
+            assert_eq!(worker.recorded().1, worker.head());
+            let range = format!("{}..HEAD", worker.baseline);
+            let subjects = worker.git(&["log", "--reverse", "--format=%s", &range]);
+            (subjects.replace('\n', " "), worker.recorded().0)
+        };
+        let base = worker.baseline.clone();
+
+        std::fs::write(worker.dir.join("w2.txt"), "better").unwrap();
+        worker.git(&["commit", "-q", "-a", &format!("--fixup={second}")]);
+        let squashed = rebase("sequence.editor=:", &first);
+        assert_eq!(squashed, ("w1.txt w2.txt".to_string(), base.clone()));
+
+        worker.commit("w3.txt");
+        let last_two = rebase(SWAP, &first);
+        assert_eq!(last_two, ("w1.txt w3.txt w2.txt".to_string(), base.clone()));
+        let first_two = rebase(SWAP, &base);
+        assert_eq!(
+            first_two,
+            ("w3.txt w1.txt w2.txt".to_string(), base.clone())
+        );
+
+        let unknown = "1".repeat(40);
+        std::fs::write(worker.hooks_dir.join("work_base"), &unknown).unwrap();
+        assert_eq!(rebase(SWAP, &base).1, unknown);
+    }
+
+    /// The base follows the worker's first commit onto a newer main. It lies there too
+    /// when main already has that commit, so that the rebase drops it.
+    #[tokio::test]
+    async fn work_base_moves_when_a_rebase_moves_or_drops_the_workers_first_commit() {
+        for main_has_the_first in [false, true] {
+            let worker = HookedWorktree::new("cli-base-moves").await;
+            let first = worker.commit("w1.txt");
+            let second = worker.commit("w2.txt");
+            commit_in_worktree(&worker.repo, "other.txt");
+            if main_has_the_first {
+                worker_git_ok(&worker.repo, &[], &["cherry-pick", &first]);
+            }
+            let main = worker.git(&["rev-parse", "main"]);
+            assert_ne!(main, worker.baseline);
+
+            worker.git(&["rebase", "-q", "main"]);
+            assert_ne!(worker.head(), second);
+            let own = worker.git(&["rev-list", "--count", "main..HEAD"]);
+            assert_eq!(own, if main_has_the_first { "1" } else { "2" });
+            assert_eq!(worker.recorded(), (main, worker.head()));
+        }
     }
 
     /// #508: the credential guard scans the worker's committed changes. A clean
@@ -7539,13 +7956,34 @@ mod tests {
 
     // ── #504 worktree reaper ────────────────────────────────────────────────
 
+    /// `git` in `dir`, without the machine's own config like [`worker_git`].
     fn git(dir: &Path, args: &[&str]) -> std::process::Output {
-        std::process::Command::new("git")
-            .arg("-C")
+        worker_git(dir, &[], args)
+    }
+
+    /// `git` in `dir` as the worker's processes run it: with `pairs`
+    /// ([`worker_git_env`]) in the env, exactly as dispatch sets them. The
+    /// machine's own config stays out, it could name a `core.hooksPath` itself.
+    fn worker_git(dir: &Path, pairs: &[(String, String)], args: &[&str]) -> std::process::Output {
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("-C")
             .arg(dir)
             .args(args)
-            .output()
-            .unwrap()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_COUNT", pairs.len().to_string());
+        for (i, (k, v)) in pairs.iter().enumerate() {
+            cmd.env(format!("GIT_CONFIG_KEY_{i}"), k)
+                .env(format!("GIT_CONFIG_VALUE_{i}"), v);
+        }
+        cmd.output().unwrap()
+    }
+
+    /// [`worker_git`] for a command that must succeed. Returns its trimmed output.
+    fn worker_git_ok(dir: &Path, pairs: &[(String, String)], args: &[&str]) -> String {
+        let out = worker_git(dir, pairs, args);
+        assert!(out.status.success(), "git {args:?} failed: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
     /// Init a repo at `<tmp>/proj` with an `origin` bare remote and one baseline
@@ -7553,11 +7991,7 @@ mod tests {
     /// counts as "pushed". Returns the baseline short-resolvable SHA.
     fn init_repo_with_remote(tmp: &Path) -> (PathBuf, String) {
         let origin = tmp.join("origin.git");
-        std::process::Command::new("git")
-            .args(["init", "-q", "--bare"])
-            .arg(&origin)
-            .output()
-            .unwrap();
+        git(tmp, &["init", "-q", "--bare", "origin.git"]);
         let repo = tmp.join("proj");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
@@ -8101,7 +8535,7 @@ mod tests {
     // ── #522 push-ownership inversion ───────────────────────────────────────
 
     /// The env composer always blocks the worker's push and adds hooks when
-    /// available.
+    /// available — for the worktree's git dir alone, whatever its path holds.
     #[test]
     fn worker_git_env_always_blocks_push() {
         let no_hooks = worker_git_env(None);
@@ -8113,13 +8547,16 @@ mod tests {
             )]
         );
 
-        let dir = PathBuf::from("/tmp/hooks");
+        let dir = PathBuf::from("/a [b] *?/p.git/worktrees/r").join("hooks");
         let with_hooks = worker_git_env(Some(&dir));
         assert_eq!(with_hooks.len(), 2);
         assert_eq!(with_hooks[0].1, PUSH_BLOCK_SENTINEL);
         assert_eq!(
             with_hooks[1],
-            ("core.hooksPath".to_string(), "/tmp/hooks".to_string())
+            (
+                r"includeIf.gitdir:/a \[b\] \*\?/p.git/worktrees/r.path".to_string(),
+                dir.join("gitconfig").to_string_lossy().into_owned()
+            )
         );
     }
 
@@ -8135,18 +8572,14 @@ mod tests {
             .unwrap();
         commit_in_worktree(&wt, "work.txt");
 
-        let pairs = worker_git_env(None);
-        let mut cmd = std::process::Command::new("git");
-        cmd.arg("-C")
-            .arg(&wt)
-            .args(["push", "origin", "HEAD:main"])
-            .env("GIT_CONFIG_COUNT", pairs.len().to_string());
-        for (i, (k, v)) in pairs.iter().enumerate() {
-            cmd.env(format!("GIT_CONFIG_KEY_{i}"), k)
-                .env(format!("GIT_CONFIG_VALUE_{i}"), v);
+        let hooks_dir = install_work_base_hooks(&wt).await.expect("hooks install");
+        for pairs in [worker_git_env(None), worker_git_env(Some(&hooks_dir))] {
+            let out = worker_git(&wt, &pairs, &["push", "origin", "HEAD:main"]);
+            assert!(!out.status.success(), "worker push must be refused");
+            // Refused by the sentinel, not by config that git cannot read.
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("permagent-credential-guard"), "{stderr}");
         }
-        let out = cmd.output().unwrap();
-        assert!(!out.status.success(), "worker push must be refused");
 
         // And nothing reached origin.
         let remote_tip =

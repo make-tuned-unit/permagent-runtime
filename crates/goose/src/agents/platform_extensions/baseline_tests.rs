@@ -61,6 +61,7 @@ use super::developer::verify::{
 use super::ecosystem_pick::{
     check_command_ecosystem, has_python_project_marker, preferred_ecosystems,
 };
+use super::goal_engine::NO_PROJECT_HOOKS;
 use super::worktree_env::{self, EnvironmentReadiness};
 
 /// The card metadata key the record is written under and read from.
@@ -2199,6 +2200,7 @@ async fn compute_baseline_at_commit_for_goal(
     let added = tokio::process::Command::new("git")
         .arg("-C")
         .arg(worktree)
+        .args(NO_PROJECT_HOOKS)
         .args(["worktree", "add", "--detach"])
         .arg(&seed_dir)
         .arg(seed_commit)
@@ -2501,6 +2503,7 @@ async fn add_detached(worktree: &Path, dest: &Path, commit: &str) -> Result<(), 
     let output = tokio::process::Command::new("git")
         .arg("-C")
         .arg(worktree)
+        .args(NO_PROJECT_HOOKS)
         .args(["worktree", "add", "--detach"])
         .arg(dest)
         .arg(commit)
@@ -5379,6 +5382,38 @@ mod tests {
             .join(".permagent-goal-worktrees")
             .join(".baseline-run1")
             .exists());
+    }
+
+    /// With `core.hooksPath` in a tracked folder the project's hooks are files the
+    /// worker can edit: no seed checkout runs one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_seed_checkout_runs_a_hook_of_the_project() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (tmp, repo, _) = x1b_fixture();
+        let marker = tmp.path().join("hook-ran");
+        let hook = repo.join(".githooks/post-checkout");
+        std::fs::create_dir(repo.join(".githooks")).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "hook"]);
+        git(&repo, &["config", "core.hooksPath", ".githooks"]);
+        let seed = git(&repo, &["rev-parse", "HEAD"]);
+
+        let dest = detached_dir_for(&repo).unwrap();
+        add_detached(&repo, &dest, &seed).await.unwrap();
+        let record = compute_baseline_at_commit(&repo, &seed, &[]).await;
+        assert_eq!(record.status, BaselineStatus::Verified, "{record:?}");
+        assert!(!marker.exists(), "a seed checkout ran the project's hook");
+
+        let plain = tmp.path().join("plain");
+        git(
+            &repo,
+            &["worktree", "add", "--detach", plain.to_str().unwrap()],
+        );
+        assert!(marker.exists(), "sanity: a plain checkout runs the hook");
     }
 
     #[tokio::test]

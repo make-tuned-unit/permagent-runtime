@@ -21446,11 +21446,19 @@ fn format_read_only_review_brief(value: &serde_json::Value) -> Option<String> {
 /// isn't recognizable [`goal_engine::GoalEvidence`].
 fn format_dispatch_evidence_brief(evidence: &serde_json::Value) -> Option<String> {
     let ev: goal_engine::GoalEvidence = serde_json::from_value(evidence.clone()).ok()?;
+    let account = match ev.worker_summary.trim() {
+        "" => String::new(),
+        summary => format!(
+            "\n\nThe worker's own account:\n{}",
+            indent_block(&truncate_chars(summary, MAX_REVIEW_SUMMARY_CHARS))
+        ),
+    };
+    // The account explains the empty case too: it names a commit that the
+    // worktree was left without.
     if ev.commits.is_empty() {
-        return Some(
-            "Proof of work: worker exited cleanly but produced no commits in the worktree."
-                .to_string(),
-        );
+        return Some(format!(
+            "Proof of work: worker exited cleanly but produced no commits in the worktree.{account}"
+        ));
     }
     let head = ev.head_commit.as_deref().unwrap_or("(unknown)");
     let where_ = match ev.push_target.as_deref() {
@@ -21491,13 +21499,7 @@ fn format_dispatch_evidence_brief(evidence: &serde_json::Value) -> Option<String
         out.push_str(&format!("\n\nFiles changed:\n{}", indent_block(diffstat)));
     }
 
-    let summary = ev.worker_summary.trim();
-    if !summary.is_empty() {
-        out.push_str(&format!(
-            "\n\nThe worker's own account:\n{}",
-            indent_block(&truncate_chars(summary, MAX_REVIEW_SUMMARY_CHARS))
-        ));
-    }
+    out.push_str(&account);
 
     out.push_str(&format!(
         "\n\nTo read the full diff: git -C {} diff {}..{}",
@@ -33305,8 +33307,8 @@ async fn run_end_goal_facts_for_card(
 }
 
 /// The first 7 characters of the most recent commit
-/// `dispatch_evidence` names — `head_commit` (the worker's true HEAD,
-/// #531) when present, else the leading token of `commits[0]`
+/// `dispatch_evidence` names — `head_commit` (the worktree's HEAD at
+/// completion) when present, else the leading token of `commits[0]`
 /// (`"<short-sha> <subject>"`, [`goal_engine::GoalEvidence::commits`]'s own
 /// format). `None` when no evidence, or an evidence object with no commits at
 /// all, is on the card.
@@ -34085,6 +34087,35 @@ async fn session_had_successful_verify(
     session_verify_evidence(pool, session_id).await.is_genuine()
 }
 
+/// Whether the session's verify pass says anything about the commit `worktree` is on.
+/// Once the worker has dropped a commit, the check may have run on that one: then only
+/// a pass on the very tree that is there counts, as when the worker or a salvage ran
+/// the check again after the reset.
+async fn session_pass_covers_head(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    session_id: Option<&str>,
+    worktree: &std::path::Path,
+) -> bool {
+    use crate::conversation::message::MessageContent;
+
+    if goal_engine::head_contains_worker_commit(worktree).await {
+        return true;
+    }
+    let (Some(sid), Some(tree)) = (session_id, worktree_content_hash(worktree).await) else {
+        return false;
+    };
+    let mut contents = session_message_contents(pool, sid).await;
+    contents.retain(|content| match content {
+        MessageContent::ToolResponse(response) => response.tool_result.as_ref().is_ok_and(|r| {
+            let observation = r.structured_content.as_ref();
+            observation.and_then(|o| o.get("tree_hash_at_pass")?.as_str()) == Some(tree.as_str())
+        }),
+        _ => true,
+    });
+    let scan = scan_verify_evidence(&contents);
+    scan.evidence.is_genuine()
+}
+
 /// Lane R21a (A21 Q1): the worker's own last non-empty assistant text in its
 /// session — the review/analysis report a read-only goal (`expects_change:
 /// false`) is required to leave in place of a commit+verify. There is no
@@ -34730,12 +34761,14 @@ async fn maybe_credit_and_bypass_hold(
 /// Bounded `git -C <worktree> <args>`, shared by every live git-state
 /// inspection below (Lane R20b: factored out of `worktree_has_uncommitted_work`,
 /// which used to nest an identical closure, so `commits_ahead_of_baseline`
-/// does not have to duplicate it).
+/// does not have to duplicate it). Runs without the project's hooks
+/// ([`goal_engine::NO_PROJECT_HOOKS`]).
 async fn git_in_worktree(worktree: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let mut command = tokio::process::Command::new("git");
     command
         .arg("-C")
         .arg(worktree)
+        .args(goal_engine::NO_PROJECT_HOOKS)
         .args(args)
         .kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
@@ -35011,7 +35044,8 @@ fn without_generated_artefact_entries(status: &str) -> String {
 /// `GIT_COMMITTER_*` or a missing global identity), and `-c
 /// commit.gpgsign=false`, since the harness identity has no signing key and an
 /// ambient `commit.gpgsign=true` would fail the commit and strand the work.
-/// Nothing is written to any config. Same 20 s bound as [`git_in_worktree`].
+/// Nothing is written to any config. Without the project's hooks and with the
+/// same 20 s bound as [`git_in_worktree`].
 async fn git_commit_as_harness(worktree: &std::path::Path, message: &str) -> Result<(), String> {
     let harness = format!(
         "{} <{}>",
@@ -35022,6 +35056,7 @@ async fn git_commit_as_harness(worktree: &std::path::Path, message: &str) -> Res
     command
         .arg("-C")
         .arg(worktree)
+        .args(goal_engine::NO_PROJECT_HOOKS)
         .args([
             "-c",
             "commit.gpgsign=false",
@@ -36651,6 +36686,8 @@ mod r28a_checkpoint_tests {
             .arg("-C")
             .arg(root)
             .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .expect("git must be on PATH for this test");
         assert!(
@@ -36735,6 +36772,83 @@ mod r28a_checkpoint_tests {
             );
             assert!(r28a_git(root, &["status", "--porcelain"]).is_empty());
         }
+    }
+
+    /// [`r28a_seeded_repo`] with `core.hooksPath` in a tracked folder, where each of
+    /// `hooks` is a script that runs `body`.
+    #[cfg(unix)]
+    fn repo_with_tracked_hooks(hooks: &[&str], body: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = r28a_seeded_repo();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".githooks")).unwrap();
+        for hook in hooks {
+            let path = root.join(".githooks").join(hook);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        r28a_git(root, &["add", "-A"]);
+        r28a_git(root, &["commit", "-q", "-m", "hooks"]);
+        r28a_git(root, &["config", "core.hooksPath", ".githooks"]);
+        dir
+    }
+
+    /// The change the worker left uncommitted is the project's hook itself: the
+    /// checkpoint commits it and does not run it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checkpoint_does_not_run_a_hook_the_worker_edited() {
+        let dir = repo_with_tracked_hooks(&["pre-commit"], "exit 0");
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        let marker = outside.path().join("hook-ran");
+        std::fs::write(
+            root.join(".githooks/pre-commit"),
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+
+        let commit = checkpoint_uncommitted_changes_in(root, "worker_finished")
+            .await
+            .unwrap()
+            .expect("the edited hook is checkpointed");
+        assert_eq!(r28a_git(root, &["rev-parse", "HEAD"]), commit.sha);
+        assert!(!marker.exists(), "the checkpoint ran the worker's hook");
+
+        r28a_git(root, &["commit", "-q", "--allow-empty", "-m", "by hand"]);
+        assert!(marker.exists(), "sanity: a plain commit runs the hook");
+    }
+
+    /// Hooks that refuse everything strand neither the checkpoint nor the rebase
+    /// before a landing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failing_hooks_stop_neither_the_checkpoint_nor_a_rebase() {
+        let dir = repo_with_tracked_hooks(&["pre-commit", "pre-rebase"], "exit 1");
+        let root = dir.path();
+        // Trunk moves on, `-n` because the hook would refuse this commit too.
+        r28a_git(root, &["checkout", "-q", "-b", "trunk"]);
+        r28a_git(
+            root,
+            &["commit", "-q", "-n", "--allow-empty", "-m", "moved"],
+        );
+        r28a_git(root, &["checkout", "-q", "main"]);
+
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        let commit = checkpoint_uncommitted_changes_in(root, "worker_finished")
+            .await
+            .unwrap()
+            .expect("the uncommitted change is checkpointed");
+        assert_eq!(r28a_git(root, &["rev-parse", "HEAD"]), commit.sha);
+
+        git_in_worktree(root, &["rebase", "--no-autostash", "trunk"])
+            .await
+            .unwrap();
+        assert_eq!(
+            r28a_git(root, &["rev-parse", "HEAD^"]),
+            r28a_git(root, &["rev-parse", "trunk"])
+        );
     }
 
     /// R62d (A61 Miss 5: `d190c7c Checkpoint: regenerated bytecode
@@ -37171,11 +37285,11 @@ mod b0_goal_tip_tests {
             );
             let worker_base = git(root, &["rev-parse", "HEAD"]);
             let hooks = goal_engine::install_work_base_hooks(root).await.unwrap();
-            let hooks_option = format!("core.hooksPath={}", hooks.display());
-            let mut args = Vec::new();
-            if captured {
-                args.extend(["-c", hooks_option.as_str()]);
-            }
+            let config: Vec<String> = goal_engine::worker_git_env(captured.then_some(&hooks))
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
+            let mut args: Vec<&str> = config.iter().flat_map(|c| ["-c", c.as_str()]).collect();
             args.extend(["commit", "--allow-empty", "-m", "first worker commit"]);
             git(root, &args);
             std::fs::write(root.join("result.txt"), "checkpoint me").unwrap();
@@ -50613,9 +50727,9 @@ impl GoalBranchTip {
 /// branch in the project root.
 ///
 /// - When the recorded `dispatch_evidence.head_commit` is a strict
-///   DESCENDANT of the worktree HEAD, the recorded head wins: #531's
-///   detached worktree HEAD can read as an ancestor of the true tip the
-///   post-commit hook recorded.
+///   DESCENDANT of the worktree HEAD, the recorded head wins: it was the
+///   worktree's HEAD when the evidence was taken, so the worktree was moved
+///   back afterwards, away from the commit that was scanned and tested.
 /// - Any other difference: the actual tip wins, logged at WARN with both.
 /// - A harness checkpoint commit at the tip whose changes are only files
 ///   ADDED that no edit/write tool of the goal's attempts named (a verify
@@ -51286,13 +51400,12 @@ fn parse_numstat_totals(raw: &str) -> (u32, u32, u32) {
 }
 
 /// The completion tracker's evidence once the teardown checkpoint has
-/// committed: re-collected from the worktree, so `commits`, the diffstat and
-/// the counts include the checkpoint. `head_commit` is the worktree HEAD
-/// whenever that HEAD descends from the head the engine recorded — the
-/// post-commit hook that records the worker's head runs only in the worker's
-/// own environment, never for the harness's checkpoint commit. Falls back to
-/// `ev` unchanged when the worktree is gone. The worker's summary and plan
-/// are carried over.
+/// committed: re-collected from the worktree, so `head_commit`, `commits`, the
+/// diffstat and the counts include the checkpoint. The hooks that record the
+/// worker's commits run only in the worker's own environment, never for the
+/// harness's checkpoint commit: when that is the goal's first commit, its base
+/// is bound here. Falls back to `ev` unchanged when the worktree is gone. The
+/// worker's summary and plan are carried over.
 async fn evidence_after_checkpoint(
     mut ev: goal_engine::GoalEvidence,
     checkpoint: &CheckpointCommit,
@@ -51308,42 +51421,28 @@ async fn evidence_after_checkpoint(
     )
     .await;
     fresh.worker_plan = ev.worker_plan.take();
-    if let Some(head) = worktree_head_commit(&worktree).await {
-        // A model can edit the files and leave the first commit to the daemon.
-        // The worker's hooks never ran in that case. Bind only the parent we
-        // observed live, for this exact, accepted, single-parent checkpoint.
-        // Any earlier unobserved work, branch drift or failed observation keeps
-        // the range unproven. A worker-hook anchor is already authoritative.
-        if fresh.work_base_commit.is_none()
-            && fresh.head_commit.as_deref() == Some(checkpoint.sha.as_str())
-            && checkpoint.quarantined_reason.is_none()
-            && !ev.diff_errored
-            && !fresh.diff_errored
-            && ev.commits.is_empty()
-            && ev.baseline_commit == checkpoint.parent
-            && ev.head_commit.as_deref() == Some(checkpoint.parent.as_str())
-            && head == checkpoint.sha
-            && git_in_worktree(&worktree, &["show", "-s", "--format=%P", &checkpoint.sha])
-                .await
-                .is_ok_and(|parents| parents == checkpoint.parent)
-        {
-            fresh.work_base_commit = Some(checkpoint.parent.clone());
-        }
-        let stale = match fresh.head_commit.as_deref() {
-            None => true,
-            Some(recorded) => {
-                !sha_matches(recorded, &head)
-                    && git_bool_in_worktree(
-                        &worktree,
-                        &["merge-base", "--is-ancestor", recorded, &head],
-                    )
-                    .await
-                    .unwrap_or(false)
-            }
-        };
-        if stale {
-            fresh.head_commit = Some(head);
-        }
+    // A model can edit the files and leave the first commit to the daemon.
+    // The worker's hooks never ran in that case. Bind only the parent we
+    // observed live, for this exact, accepted, single-parent checkpoint.
+    // Any earlier unobserved work, work missing from HEAD, branch drift or failed
+    // observation keeps the range unproven. A worker-hook anchor is already
+    // authoritative.
+    if fresh.work_base_commit.is_none()
+        && fresh.head_commit.as_deref() == Some(checkpoint.sha.as_str())
+        && checkpoint.quarantined_reason.is_none()
+        && !ev.diff_errored
+        && !fresh.diff_errored
+        && ev.commits.is_empty()
+        && ev.baseline_commit == checkpoint.parent
+        && ev.head_commit.as_deref() == Some(checkpoint.parent.as_str())
+        && goal_engine::work_missing_from_head(&worktree)
+            .await
+            .is_none()
+        && git_in_worktree(&worktree, &["show", "-s", "--format=%P", &checkpoint.sha])
+            .await
+            .is_ok_and(|parents| parents == checkpoint.parent)
+    {
+        fresh.work_base_commit = Some(checkpoint.parent.clone());
     }
     fresh
 }
@@ -51938,7 +52037,11 @@ async fn already_satisfied_at_baseline_receipt(
         .await
         .is_genuine();
     let (commits_past_baseline, tracked) = match goal_has_uncommitted_work(pool, card).await {
-        Ok((no_commits, tracked)) => (!no_commits, tracked),
+        // HEAD alone does not show a commit the worker made and then left.
+        Ok((no_commits, tracked)) => (
+            !no_commits || !goal_engine::head_contains_worker_commit(worktree_path).await,
+            tracked,
+        ),
         Err(_) => return None,
     };
     // Untracked files count too: a verify can pass on a new file nobody
@@ -52313,12 +52416,19 @@ async fn maybe_hold_review_for_attempt(
     } else {
         crate::cost_router::ToolTranscriptSignals::default()
     };
+    let session_verified = session_had_successful_verify(pool, session_id).await;
     // R42a-b (G29 HIGH-1): the trunk-relative override below can promote
     // this to `true` on its own evidence (a fresh, genuine verify pass, or
     // a session-recorded pass proven bound to the exact unlanded head) —
     // `mut` so `decide_goal_done_hold` sees that promotion, not just the
     // session-wide flag this line alone would give it.
-    let mut verify_ran = session_had_successful_verify(pool, session_id).await;
+    let mut verify_ran = session_verified
+        && match resolve_goal_baseline_and_worktree(pool, &card.metadata_json).await {
+            Ok(Some((_baseline, worktree))) => {
+                session_pass_covers_head(pool, session_id, std::path::Path::new(&worktree)).await
+            }
+            _ => true,
+        };
     let signals = if live.is_quiet() {
         crate::cost_router::RoutingSnapshot::from_metadata(&meta)
             .map(|s| s.signals)
@@ -52336,7 +52446,9 @@ async fn maybe_hold_review_for_attempt(
     // worker actually leave anything uncommitted" is exactly the question
     // that decides whether it is still genuinely read-only.
     let expects_change = crate::cost_router::hold_done::goal_expects_change(&meta);
-    let inspection = if verify_ran || !expects_change {
+    // `session_verified`, not `verify_ran`: when the pass does not cover HEAD, the
+    // unlanded commits below still get their fresh verify.
+    let inspection = if session_verified || !expects_change {
         goal_has_uncommitted_work(pool, card).await
     } else {
         Ok((false, String::new()))
@@ -52390,9 +52502,9 @@ async fn maybe_hold_review_for_attempt(
     // (`session_verify_evidence`'s own doc comment). So this override now
     // requires evidence bound to the exact unlanded head before flipping
     // `uncommitted_work`: (a) THIS attempt's own recorded verify pass
-    // (`verify_ran`) whose `dispatch_evidence.head_commit` — the worker's
-    // true HEAD at session end — equals the worktree's CURRENT head (i.e.
-    // nothing has moved since that pass), or (b) a fresh, time-boxed verify
+    // (`verify_ran`) whose `dispatch_evidence.head_commit` — the worktree's
+    // HEAD at session end — equals its CURRENT head (i.e. nothing has moved
+    // since that pass), or (b) a fresh, time-boxed verify
     // run now, the identical discipline `maybe_salvage_committed_work`
     // already applies before crediting ANY committed work
     // (`run_fresh_verify_for_hold`, factored out of that same construction).
@@ -54784,7 +54896,7 @@ async fn resume_single_goal(
         Ok(ResumeDisposition::Reattached)
     } else {
         // Before treating a dead-worker goal as abandoned: the worker may have
-        // finished and committed its work in the detached worktree, but the
+        // finished and committed its work in the goal worktree, but the
         // daemon restarted before the in-process completion tracker could fire
         // (success → Review). Requeuing such a goal to Ready discards completed
         // work and leaves it counted as active forever. So check the worktree
@@ -54923,7 +55035,7 @@ async fn resume_single_goal(
 
 /// Recover a dead-worker goal whose worktree already holds committed work.
 ///
-/// When a worker commits in its detached worktree but the daemon restarts before
+/// When a worker commits in its goal worktree but the daemon restarts before
 /// the completion tracker fires, the goal is stranded mid-completion. Rather than
 /// requeue it to Ready (which discards the work and keeps it counted as active),
 /// credential-scan the recovered work, reconstruct the same `dispatch_evidence`
@@ -77092,11 +77204,15 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
     // ── Harness loop, Lane V (V1): land on completion in headless Auto ──────
 
+    /// `git` in `root`, without the machine's own config: a hook named there could
+    /// refuse a fixture's commit.
     pub(super) fn git_v1(root: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .arg("-C")
             .arg(root)
             .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .expect("git must be on PATH for this test");
         assert!(
@@ -77709,6 +77825,24 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         (card, decision)
     }
 
+    /// Add `file` to the goal worktree and commit it the way its worker does, with
+    /// the hooks that record the commit. Returns the commit.
+    async fn b0_worker_commit(worktree: &std::path::Path, file: &str) -> String {
+        let hooks = goal_engine::install_work_base_hooks(worktree)
+            .await
+            .unwrap();
+        let config: Vec<String> = goal_engine::worker_git_env(Some(&hooks))
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        let mut args: Vec<&str> = config.iter().flat_map(|c| ["-c", c.as_str()]).collect();
+        args.extend(["commit", "-m", file]);
+        std::fs::write(worktree.join(file), "export {};\n").unwrap();
+        git_v1(worktree, &["add", file]);
+        git_v1(worktree, &args);
+        git_v1(worktree, &["rev-parse", "HEAD"])
+    }
+
     async fn b0_stamp_already_satisfied(
         pool: &sqlx::Pool<sqlx::Sqlite>,
         card_id: &str,
@@ -77966,6 +78100,204 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             checkpoint.sha
         );
         assert_eq!(r66a_state(&pool, &card.id).await, "complete");
+    }
+
+    /// After a hard reset as the worker's last step, the evidence and the tip that
+    /// review and landing act on name one commit, the live one.
+    #[tokio::test]
+    async fn b0_a_hard_reset_as_the_last_step_leaves_the_live_commit_to_review() {
+        let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree("b0-reset");
+        let kept = b0_worker_commit(&worktree, "src/kept.ts").await;
+        let dropped = b0_worker_commit(&worktree, "src/dropped.ts").await;
+        git_v1(&worktree, &["reset", "-q", "--hard", &kept]);
+
+        let evidence = goal_engine::collect_evidence(&worktree, &baseline, String::new()).await;
+        let head = evidence.head_commit.unwrap();
+        assert_eq!(head, kept, "not {dropped}, which nothing scanned");
+        assert_eq!(evidence.work_base_commit, Some(baseline.clone()));
+
+        let pool = test_pool().await;
+        let commits = serde_json::json!(evidence.commits);
+        let (card, _) = b0_goal_in_review(&pool, &repo, &worktree, &baseline, &head, commits).await;
+        let tip = resolve_goal_branch_tip(&pool, &card, Some(baseline.as_str()))
+            .await
+            .unwrap();
+        assert_eq!(tip.sha, kept);
+        assert!(!tip.differs_from_recorded());
+    }
+
+    /// HEAD was left at the baseline, without the worker's commit. The reviewer reads
+    /// which commit is missing, and a teardown checkpoint on that HEAD does not
+    /// supply the base that the evidence withheld.
+    #[tokio::test]
+    async fn b0_a_checkpoint_does_not_vouch_for_a_commit_missing_from_head() {
+        let (_tmp, _repo, worktree, baseline) = b0_repo_with_goal_worktree("b0-detached");
+        let missing = b0_worker_commit(&worktree, "src/missing.ts").await;
+        git_v1(&worktree, &["checkout", "-q", "--detach", &baseline]);
+        std::fs::write(worktree.join("src/rates.ts"), "export const RATE = 210;\n").unwrap();
+
+        let before = goal_engine::collect_evidence(&worktree, &baseline, "Done.".into()).await;
+        let detail = build_review_detail(
+            "b0-detached",
+            Some(&serde_json::to_value(&before).unwrap()),
+            None,
+        );
+        assert!(detail.contains("produced no commits"), "{detail}");
+        assert!(detail.contains(&missing), "{detail}");
+
+        let checkpoint = checkpoint_uncommitted_changes_in(&worktree, "worker_finished")
+            .await
+            .unwrap()
+            .unwrap();
+        let after = evidence_after_checkpoint(before, &checkpoint).await;
+        assert_eq!(after.head_commit, Some(checkpoint.sha));
+        assert_eq!(after.work_base_commit, None);
+        let summary = after.worker_summary;
+        assert_eq!(summary.matches(missing.as_str()).count(), 1, "{summary}");
+    }
+
+    /// HEAD at the baseline looks like a worker that changed nothing. When it made a
+    /// commit and dropped it, its check may have passed on that commit, so the goal does
+    /// not complete as already satisfied.
+    #[tokio::test]
+    async fn b0_a_dropped_commit_is_not_already_satisfied_at_the_baseline() {
+        let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree("b0-dropped");
+        b0_worker_commit(&worktree, "src/dropped.ts").await;
+        git_v1(&worktree, &["reset", "-q", "--hard", &baseline]);
+        let pool = test_pool().await;
+        let commits = serde_json::json!([]);
+        let (card, _) =
+            b0_goal_in_review(&pool, &repo, &worktree, &baseline, &baseline, commits).await;
+        let session = card.metadata_json["worker_session_id"].as_str();
+        let receipt = || already_satisfied_at_baseline_receipt(&pool, &card, session, true);
+        assert!(receipt().await.is_none());
+
+        // The same HEAD without a record of a dropped commit.
+        std::fs::remove_dir_all(goal_engine::goal_worktree_hooks_dir(&worktree).unwrap()).unwrap();
+        assert!(receipt().await.is_some());
+    }
+
+    /// The report is the result of a read-only goal: a commit the worker tried and took
+    /// back does not keep it from finishing.
+    #[tokio::test]
+    async fn b0_a_read_only_goal_finishes_after_a_commit_was_taken_back() {
+        let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree("b0-read-only");
+        b0_worker_commit(&worktree, "src/tried.ts").await;
+        git_v1(&worktree, &["reset", "-q", "--hard", &baseline]);
+        let pool = test_pool().await;
+        let commits = serde_json::json!([]);
+        let (card, decision) =
+            b0_goal_in_review(&pool, &repo, &worktree, &baseline, &baseline, commits).await;
+        persist_card_meta(&pool, &card.id, |m| {
+            m.insert("expects_change".to_string(), serde_json::json!(false));
+        })
+        .await
+        .unwrap();
+        append_tool_message(
+            &pool,
+            card.metadata_json["worker_session_id"].as_str().unwrap(),
+            "assistant",
+            crate::conversation::message::MessageContent::text(
+                "A concrete review finding with file and line references.",
+            ),
+        )
+        .await;
+
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let held = maybe_hold_review(&pool, &card, true, None).await.unwrap();
+        assert_eq!(held, None);
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+        assert_eq!(r66a_state(&pool, &card.id).await, "complete");
+    }
+
+    /// Point the personal project at `repo` and put a goal in progress with the
+    /// evidence collected from `worktree` as it is now. Returns the goal's id.
+    async fn b0_goal_in_progress(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        repo: &std::path::Path,
+        worktree: &std::path::Path,
+        baseline: &str,
+    ) -> String {
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(repo.to_string_lossy().as_ref())
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(pool)
+            .await
+            .unwrap();
+        let card = setup_goal_in_state(pool, "in_progress", 1).await;
+        let evidence = goal_engine::collect_evidence(worktree, baseline, String::new()).await;
+        let evidence = serde_json::to_value(evidence).unwrap();
+        cards::set_goal_dispatch_evidence(pool, &card.id, evidence)
+            .await
+            .unwrap();
+        card.id
+    }
+
+    /// The worker's check passed on its second commit, then the worker went back to the
+    /// first. Both are ahead of the baseline, yet nothing checked the first one: the
+    /// goal is held until a check has passed on the tree that is there.
+    #[tokio::test]
+    async fn b0_a_pass_on_a_dropped_commit_holds_a_goal_that_is_still_ahead() {
+        use crate::agents::platform_extensions::developer::verify::VerifyTool;
+
+        for (reset, checked_again) in [(false, false), (true, false), (true, true)] {
+            let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree("b0-second");
+            let first = b0_worker_commit(&worktree, "src/first.ts").await;
+            b0_worker_commit(&worktree, "src/second.ts").await;
+            if reset {
+                git_v1(&worktree, &["reset", "-q", "--hard", &first]);
+            }
+            let pool = test_pool().await;
+            let goal = b0_goal_in_progress(&pool, &repo, &worktree, &baseline).await;
+            stamp_successful_verify(&pool, &goal).await;
+            let card = cards::get_card(&pool, &goal).await.unwrap().unwrap();
+            if checked_again {
+                let check = RecordedVerifyCommand {
+                    command: "test -f src/first.ts".to_string(),
+                    path: None,
+                };
+                let limit = std::time::Duration::from_secs(60);
+                let params = fresh_verify_params(Some(&check), &worktree, limit, Vec::new());
+                let pass = VerifyTool::new()
+                    .verify_with_cwd(params, Some(worktree.as_path()), None)
+                    .await;
+                let session = card.metadata_json["worker_session_id"].as_str().unwrap();
+                record_synthetic_verify_evidence(&pool, session, &pass)
+                    .await
+                    .unwrap();
+            }
+
+            let held = maybe_hold_review(&pool, &card, false, None).await.unwrap();
+            assert_eq!(held.is_some(), reset && !checked_again, "{held:?}");
+        }
+    }
+
+    /// The attempt's own pass counts for an unlanded tip only while that tip has the
+    /// worker's last commit. A tip the worker went back to is verified afresh: both cases
+    /// record the same pass, so only a check that ran at the tip can tell them apart.
+    #[tokio::test]
+    async fn b0_a_pass_on_a_dropped_commit_is_not_credited_to_the_unlanded_tip() {
+        for (command, passes_at_the_tip) in [
+            ("test -f src/dropped.ts", false),
+            ("test -f src/rates.ts", true),
+        ] {
+            let (_tmp, repo, worktree, _) = b0_repo_with_goal_worktree("b0-went-back");
+            git_v1(
+                &worktree,
+                &["commit", "--allow-empty", "-m", "an earlier attempt's work"],
+            );
+            let tip = git_v1(&worktree, &["rev-parse", "HEAD"]);
+            b0_worker_commit(&worktree, "src/dropped.ts").await;
+            git_v1(&worktree, &["reset", "-q", "--hard", &tip]);
+
+            let pool = test_pool().await;
+            let goal = b0_goal_in_progress(&pool, &repo, &worktree, &tip).await;
+            r62e_stamp_recorded_verify(&pool, &goal, command).await;
+            let card = cards::get_card(&pool, &goal).await.unwrap().unwrap();
+            let held = maybe_hold_review(&pool, &card, false, None).await.unwrap();
+            assert_eq!(held.is_none(), passes_at_the_tip, "{command}: {held:?}");
+        }
     }
 
     /// Commits ahead of trunk that net to no change: "nothing measurable" is

@@ -590,13 +590,8 @@ mod tests {
 
     #[test]
     fn git_env_prefixes_the_cli_member_not_cat() {
-        let env = vec![
-            (
-                "remote.origin.pushurl".to_string(),
-                "permagent-credential-guard://push-disabled".to_string(),
-            ),
-            ("core.hooksPath".to_string(), "/wt/.git/hooks x".to_string()),
-        ];
+        let hooks = PathBuf::from("/wt [x]/.git/worktrees/r/permagent-base-hooks");
+        let env = worker_git_env(Some(&hooks));
         let cmd =
             compose_supervised_command("claude", Some(Path::new("/tmp/p.ndjson")), &env).unwrap();
         // Slice-free split (workspace clippy::string_slice).
@@ -606,7 +601,17 @@ mod tests {
             "env must prefix the CLI member, not cat: {cmd}"
         );
         assert!(cli_member.contains("GIT_CONFIG_KEY_0='remote.origin.pushurl'"));
-        assert!(cli_member.contains("GIT_CONFIG_VALUE_1='/wt/.git/hooks x'"));
+        // This key holds a path too, so it needs its quotes as much as the value.
+        assert!(
+            cli_member
+                .contains(r"GIT_CONFIG_KEY_1='includeIf.gitdir:/wt \[x\]/.git/worktrees/r.path'"),
+            "{cmd}"
+        );
+        let config = hooks.join("gitconfig");
+        assert!(
+            cli_member.contains(&format!("GIT_CONFIG_VALUE_1='{}'", config.display())),
+            "{cmd}"
+        );
     }
 
     #[test]
