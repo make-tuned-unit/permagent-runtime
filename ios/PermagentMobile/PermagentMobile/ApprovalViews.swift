@@ -12,7 +12,7 @@ extension ApprovalError {
         case .needsPairing: "Pair this iPhone again from your Mac to approve with \(method)."
         case .noBiometrics: "Turn on \(method) for Permagent in Settings, then pair this iPhone again from your Mac."
         case .locked: "\(method) is locked. Unlock your iPhone with your passcode, then try again."
-        case .lapsed: "Your \(method) check ended. Tap again to approve."
+        case .lapsed: "Your \(method) check ended. Try again."
         case .refused: Self.refusedSentence
         case .revoked: Self.revokedSentence
         }

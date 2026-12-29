@@ -17,9 +17,14 @@ import Foundation
 
 // ── Decisions shared by phone Chat, Voice and Inbox ────────────────────────
 
-enum MobileDecisionChoice: String, Encodable, Sendable {
+enum MobileDecisionChoice: Sendable {
     case reject
-    case approveAfterReview = "approve"
+    case approveAfterReview
+    /// A "no" that cancels a stuck goal for good. Only after the owner agreed.
+    case endGoal
+
+    /// The answer as the Mac takes it, stores it and gives it back.
+    var answer: String { self == .approveAfterReview ? "approve" : "reject" }
 }
 
 struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
@@ -33,7 +38,19 @@ struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
     let project_id: String?
     let tier: Int?
     let approveStartsReview: Bool?
+    let reject_ends_goal: Lenient<Bool>?
+    /// What each answer does, in the Mac's words.
+    let effects: Lenient<[String: String]>?
     let payload: Payload?
+
+    /// A field that another Mac may send in another shape: what can't be read
+    /// is nil, and never stops the list from decoding.
+    struct Lenient<Value: Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
+        let value: Value?
+        init(from decoder: Decoder) throws {
+            value = try? decoder.singleValueContainer().decode(Value.self)
+        }
+    }
 
     struct Payload: Decodable, Equatable, Sendable {
         let request_id: String?
@@ -93,6 +110,39 @@ struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
         return existing && headline.hasPrefix("Update ") && detail.hasPrefix("Update project “")
     }
 
+    /// Whether a "no" cancels a stuck goal for good. An older Mac doesn't say,
+    /// and cancels on a plain "no": there, any goal's unblock counts.
+    var rejectEndsGoal: Bool { reject_ends_goal?.value ?? (kind == "unblock" && goal_id != nil) }
+
+    var declineLabel: String {
+        if rejectEndsGoal { return "Cancel goal…" }
+        return kind == "approve_review" ? "Send back" : "Decline"
+    }
+
+    /// Shown under "Cancel this goal?".
+    var cancelGoalWarning: String {
+        let warning = "It stops for good and can't be resumed. Its branch and history stay on your Mac."
+        guard let title = goal_title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty
+        else { return warning }
+        return "“\(title)”\n\(warning)"
+    }
+
+    /// The Mac's sentence for Approve. Left out where the tap does something
+    /// else: it starts the independent review, or the phone's own request.
+    var approveEffect: String? {
+        guard approveStartsReview != true, !isVoiceRequest, let sentence = effects?.value?["approve"],
+              !sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return sentence
+    }
+
+    private func allows(_ choice: MobileDecisionChoice) -> Bool {
+        switch choice {
+        case .reject: return !rejectEndsGoal
+        case .approveAfterReview: return canApprove
+        case .endGoal: return rejectEndsGoal
+        }
+    }
+
     /// Identifiers alone don't establish that this is still what was shown.
     /// Recheck the complete displayed scope after the tap and before the POST.
     func request(for choice: MobileDecisionChoice, matching fresh: [OpenDecision],
@@ -101,12 +151,18 @@ struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
             (48...57).contains(byte) || (65...90).contains(byte) ||
             (97...122).contains(byte) || byte == 45 || byte == 95
         }), status == "open", isBinary, fresh.filter({ $0.id == id }) == [self],
-              choice == .reject || canApprove
+              allows(choice)
         else { return nil }
+        struct Body: Encodable {
+            let answer: String
+            /// Left out of the JSON when nil.
+            let endGoal: Bool?
+        }
         var req = URLRequest(url: baseURL.appendingPathComponent("/api/decisions/\(id)/answer"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(["answer": choice])
+        req.httpBody = try JSONEncoder().encode(
+            Body(answer: choice.answer, endGoal: choice == .endGoal ? true : nil))
         if choice == .approveAfterReview && isVoiceRequest {
             req.setValue(id, forHTTPHeaderField: "X-Permagent-Reviewed-Decision")
         }
@@ -455,7 +511,7 @@ struct MobileDecisionReceipt: Decodable {
     let refused: Bool?
     let reason: String?
 
-    /// An Approve the Mac refused: a 422 whose body says why. Nil for anything
+    /// An answer the Mac refused: a 422 whose body says why. Nil for anything
     /// else, which stays the error it was.
     static func refusal(status: Int?, body: Data) -> MobileDecisionResult? {
         guard status == 422, let receipt = try? JSONDecoder().decode(Self.self, from: body),
@@ -476,11 +532,19 @@ struct MobileDecisionReceipt: Decodable {
         if status == 202 && decision.status == "open" && choice == .approveAfterReview {
             return .reviewing
         }
-        guard status == 200, decision.status == "answered", decision.answer == choice.rawValue else {
+        guard status == 200, decision.status == "answered", decision.answer == choice.answer else {
             return .failed("The hub hasn't confirmed this answer. Check Decisions.")
+        }
+        // The answer counts, but another one may have sent the goal back to work.
+        if choice == .endGoal, !Self.cancelled.contains(effect ?? "") {
+            return .failed(effect.map { "The goal was not cancelled: \($0)." }
+                ?? "Your Mac hasn’t confirmed that the goal is cancelled. Check Decisions.")
         }
         return .answered(effect)
     }
+
+    /// What the Mac says of a goal that is cancelled (`decisions_effects.rs`).
+    private static let cancelled: Set = ["goal cancelled at your request", "goal was already cancelled"]
 }
 
 // ── The transcript's atoms ───────────────────────────────────────────────────

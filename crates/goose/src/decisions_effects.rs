@@ -1998,12 +1998,21 @@ pub fn answer_effects_for_goal(
                 ("approve", "Lets the tool call run this once.".into()),
                 ("reject", "Refuses the tool call.".into()),
             ],
+            // Nothing carries the ruling into the session (the answer route's
+            // `session_gate` arm).
             "session_gate" => vec![
                 (
                     "approve",
-                    "Lets the terminal session continue past this step.".into(),
+                    "Records your yes. The session keeps waiting until you answer it in its \
+                     terminal tab."
+                        .into(),
                 ),
-                ("reject", "Stops the terminal session at this step.".into()),
+                (
+                    "reject",
+                    "Records your no. The session keeps waiting until you answer it in its \
+                     terminal tab."
+                        .into(),
+                ),
             ],
             "regression_proposal" => vec![
                 ("approve", "Saves this as a regression test task.".into()),
@@ -2083,6 +2092,43 @@ pub(crate) async fn is_users_verdict(
 /// uses ("already unparked" for everything else).
 pub fn goal_state_is_parked(state: Option<&str>) -> bool {
     matches!(state, Some("failed" | "triage"))
+}
+
+/// Whether a `reject` can cancel the decision's goal for good (D8): an unblock
+/// of a goal that is parked on this very decision. The one rule for the reject
+/// arm and for everything that explains such a reject or asks before it.
+///
+/// `goal_state` is `None` without a goal. `another_open`: another unblock of the
+/// goal is open, so the goal waits on that one. Read this way the result is the
+/// same before the decision is answered and after, when the arm runs.
+pub fn reject_ends_goal_in(
+    kind: &str,
+    payload: &serde_json::Value,
+    goal_state: Option<&str>,
+    another_open: bool,
+) -> bool {
+    // The scheduler answers a scheduled job's unblock; the arm never sees it.
+    kind == "unblock"
+        && payload["reason"] != decisions::CONSECUTIVE_FAILURE_LIMIT
+        && goal_state_is_parked(goal_state)
+        && !another_open
+}
+
+/// [`reject_ends_goal_in`] for one decision, read from the database. It does
+/// not say whether `decision` is still open: a caller that runs before the
+/// answer checks that itself.
+pub async fn reject_ends_goal(pool: &Pool<Sqlite>, decision: &Decision) -> Result<bool, String> {
+    let Some(goal_id) = decision.goal_id.as_deref() else {
+        return Ok(false);
+    };
+    let state = goal_state(pool, goal_id).await?;
+    let open = decisions::list_open_decisions_for_goal(pool, goal_id, "unblock").await?;
+    Ok(reject_ends_goal_in(
+        &decision.kind,
+        &decision.payload,
+        state.as_deref(),
+        open.iter().any(|unblock| unblock.id != decision.id),
+    ))
 }
 
 /// Whether the goal's wall clock is what would re-park it (D7). Keyed on the
@@ -4048,6 +4094,10 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
         // an answer to record — "no" to the worker's question — never a reason
         // to kill a live worker. And only the user's own verdict cancels: the
         // inbox tap or their words relayed by chat, never an automated actor.
+        //
+        // It must also carry `END_GOAL_CONSENT`. This arm can run long after
+        // the answer (an outbox retry) or beside another one, when the goal has
+        // come to wait on this decision without anyone having been asked.
         ("unblock", Some("reject")) if decision.goal_id.is_some() => {
             let goal_id = decision.goal_id.as_deref().expect("checked above");
             let state = goal_state(pool, goal_id).await?;
@@ -4057,19 +4107,20 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
                 Some("complete") => return already_applied("goal was already complete"),
                 _ => {}
             }
-            // The one-open-unblock-per-goal dedupe means a parked goal with
-            // another unblock still open is paused on that one, not this.
-            let parked_on_this = goal_state_is_parked(state.as_deref())
-                && decisions::find_open_decision_for_goal(pool, goal_id, "unblock")
-                    .await
-                    .map_err(GuardError::Db)?
-                    .is_none_or(|open| open.id == decision.id);
-            if !is_users_verdict(pool, decision, &acted_by).await? {
-                return already_applied(if parked_on_this {
-                    format!("unblock declined by {acted_by}; the goal stays parked")
-                } else {
-                    format!("unblock declined by {acted_by}; recorded only")
-                });
+            let parked_on_this = reject_ends_goal(pool, decision)
+                .await
+                .map_err(GuardError::Db)?;
+            let users_verdict = is_users_verdict(pool, decision, &acted_by).await?;
+            let agreed = users_verdict
+                && decision.answer_choice_id.as_deref() == Some(decisions::END_GOAL_CONSENT);
+            if parked_on_this && !agreed {
+                return already_applied(
+                    "answer recorded without an agreement to cancel the goal, so the goal stays \
+                     parked",
+                );
+            }
+            if !users_verdict {
+                return already_applied(format!("unblock declined by {acted_by}; recorded only"));
             }
             if !parked_on_this {
                 return already_applied(
@@ -4080,6 +4131,8 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
             crate::agents::platform_extensions::orchestrator::cancel_goal(pool, goal_id)
                 .await
                 .map_err(GuardError::Invalid)?;
+            // The phone takes only this sentence, and the one for a goal that was
+            // already cancelled, for a cancelled goal (`MobileDecisionReceipt`).
             already_applied("goal cancelled at your request")
         }
         ("risk_gate", Some("approve"))

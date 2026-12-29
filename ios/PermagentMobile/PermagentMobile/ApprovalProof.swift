@@ -48,7 +48,8 @@ enum ApprovalProof {
     }
 
     /// Mirrors "Actions that need it from a device". `path` is the wire path.
-    /// Stopping things (reject, pause, kill, turning a worker off) never does.
+    /// Stopping things (a plain reject, pause, kill, turning a worker off)
+    /// never does; cancelling a goal for good (`endGoal`) does.
     static func requiresPresence(method: String, path: String, body: Data?) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         // The last segments, so a base URL with a path prefix still matches.
@@ -61,7 +62,9 @@ enum ApprovalProof {
         }
         switch method.uppercased() {
         case "POST":
-            if ends(["api", "decisions", "*", "answer"]) { return field("answer") as? String != "reject" }
+            if ends(["api", "decisions", "*", "answer"]) {
+                return field("answer") as? String != "reject" || field("endGoal") as? Bool == true
+            }
             if ends(["schedule", "*", "run_now"]) || ends(["schedule", "*", "unpause"]) { return true }
             // A device may only write worker switches, so `true` is "turn one on".
             if ends(["config", "upsert"]) {

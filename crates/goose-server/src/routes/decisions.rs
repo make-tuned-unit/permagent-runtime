@@ -24,7 +24,7 @@ use axum::{
     Json, Router,
 };
 use permagent::decisions::{self, AnswerError, DecisionAnswer};
-use permagent::decisions_effects::AnsweredEffect;
+use permagent::decisions_effects::{reject_ends_goal, AnsweredEffect};
 use permagent::goal_state::GoalAction;
 use permagent::goal_transition::{self, GuardError, TransitionEffects};
 use permagent::permission::permission_confirmation::PrincipalType;
@@ -104,6 +104,9 @@ pub struct AnswerRequest {
     note: Option<String>,
     choice_id: Option<String>,
     input_text: Option<String>,
+    /// The owner agreed that this `reject` cancels the goal for good. Without
+    /// it such a reject is refused; on any other answer it changes nothing.
+    end_goal: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -122,16 +125,22 @@ pub(crate) struct AnswerResponse {
     /// in this response is still OPEN, and the status is 202.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) review: Option<permagent::native_owner_review::OwnerReviewView>,
-    /// `true` when an Approve was refused with a reason and the decision is
+    /// `true` when the answer was refused with a reason and the decision is
     /// still OPEN (status 422). 409 stays for "already resolved / conflict".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) refused: Option<bool>,
-    /// Why the Approve was refused (with `refused`).
+    /// Why the answer was refused (with `refused`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
 }
 
-/// An Approve refused with a reason; the decision is still open (422).
+/// Why a plain `reject` that would cancel a goal is refused. Phone apps from
+/// build 4146 on show it as it is; older ones only say "No confirmation. Check
+/// Decisions on your Mac before trying again."
+const ENDS_GOAL_REFUSAL: &str = "This goal is stuck, not finished. Saying no would cancel it for \
+     good, so nothing was changed. Cancel it on your Mac, or update the phone app.";
+
+/// An answer refused with a reason; the decision is still open (422).
 fn refused_answer(decision: decisions::Decision, reason: String) -> AnswerResponse {
     AnswerResponse {
         decision,
@@ -393,20 +402,41 @@ async fn answer_decision_handler(
     headers: axum::http::HeaderMap,
     Json(req): Json<AnswerRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    // Saying no never needs Face ID. Checked first: what follows can change
-    // the pending decision.
+    let pool = pool_of(&state).await?;
+    // The pending decision, when this reject would cancel its goal for good.
+    let mut ends_goal = None;
+    if req.answer == "reject" {
+        if let Some(pending) = decisions::get_decision(&pool, &decision_id)
+            .await
+            .map_err(internal)?
+        {
+            if pending.status == "open"
+                && reject_ends_goal(&pool, &pending).await.map_err(internal)?
+            {
+                ends_goal = Some(pending);
+            }
+        }
+    }
+    let agreed = req.end_goal == Some(true);
+    let cancels = agreed && ends_goal.is_some();
+    // Saying no never needs Face ID; cancelling a goal does. Checked before
+    // what follows, which can change the pending decision.
     // A rejected review goes back to the working agent with what came with
     // it, so a note, a choice or typed text is an instruction.
     let only_refuses = req.answer == "reject"
+        && !cancels
         && [&req.note, &req.choice_id, &req.input_text]
             .iter()
             .all(|text| text.as_deref().is_none_or(|t| t.trim().is_empty()));
     if !only_refuses && !owner_approved(Some(&principal), presence.as_ref()) {
         return Ok(face_id_required());
     }
+    if let Some(pending) = ends_goal.filter(|_| !agreed) {
+        let refused = refused_answer(pending, ENDS_GOAL_REFUSAL.to_string());
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(refused)).into_response());
+    }
     // The identifier marks a client that presented the full scope, never
     // authorization. Bind the active proposal before committing an answer.
-    let pool = pool_of(&state).await?;
     let mut owner_action = false;
     if let Some(mut pending) = decisions::get_decision(&pool, &decision_id)
         .await
@@ -449,10 +479,18 @@ async fn answer_decision_handler(
     // Once a reviewed phone action is admitted, the hub owns the answer and
     // the effect together. A lost HTTP response cannot abandon a committed tap.
     let answer_and_resolve = async move {
+        // Stored with the answer, the consent to cancel comes only from the
+        // check above. Sent as a `choiceId` it is dropped.
+        let choice_id = if cancels {
+            Some(decisions::END_GOAL_CONSENT.to_string())
+        } else {
+            req.choice_id
+                .filter(|id| req.answer != "reject" || id != decisions::END_GOAL_CONSENT)
+        };
         let answer = DecisionAnswer {
             answer: req.answer,
             note: req.note,
-            choice_id: req.choice_id,
+            choice_id,
             input_text: req.input_text,
         };
 

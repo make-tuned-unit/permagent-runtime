@@ -225,8 +225,8 @@ function localActions(d: Decision, agentName: string, canCancelGoal: boolean): D
       // Deviation from the report's table, kept honest: the session advances
       // when the gate is answered in its own tab (decisionEffects history).
       return [
-        primary('approve', 'Allow', 'Records your ruling; the session continues once its tab takes it.', APPROVE, { doneLabel: 'Allowed' }),
-        ghost('reject', 'Deny', 'Records your ruling; the session stops at this step.', '3', REJECT, { doneLabel: 'Denied' }),
+        primary('approve', 'Allow', 'Records your yes. The session keeps waiting until you answer it in its terminal tab.', APPROVE, { doneLabel: 'Allowed' }),
+        ghost('reject', 'Deny', 'Records your no. The session keeps waiting until you answer it in its terminal tab.', '3', REJECT, { doneLabel: 'Denied' }),
       ];
     case 'malformed':
       return [primary('approve', 'Dismiss', 'Removes it from your queue. Nothing else changes.', APPROVE, { doneLabel: 'Dismissed' })];

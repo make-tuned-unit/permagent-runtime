@@ -51,6 +51,7 @@ final class ApprovalProofTests: XCTestCase {
         let needs: [(String, String, String?)] = [
             ("POST", "/api/decisions/d1/answer", #"{"answer":"approve"}"#),
             ("POST", "/api/decisions/d1/answer", #"{"answer":"anything_else"}"#),
+            ("POST", "/api/decisions/d1/answer", #"{"answer":"reject","endGoal":true}"#),
             ("POST", "/api/decisions/d1/answer", nil),
             ("POST", "/schedule/j1/run_now", nil),
             ("POST", "/schedule/j1/unpause", nil),
@@ -68,6 +69,7 @@ final class ApprovalProofTests: XCTestCase {
     func testStoppingAndReadingNeverNeedFaceID() {
         let free: [(String, String, String?)] = [
             ("POST", "/api/decisions/d1/answer", #"{"answer":"reject"}"#),
+            ("POST", "/api/decisions/d1/answer", #"{"answer":"reject","endGoal":false}"#),
             ("POST", "/schedule/j1/pause", nil),
             ("POST", "/schedule/j1/kill", nil),
             ("POST", "/config/upsert", #"{"key":"strix_enabled","value":false}"#),

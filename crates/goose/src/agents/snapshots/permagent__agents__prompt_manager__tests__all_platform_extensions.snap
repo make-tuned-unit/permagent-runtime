@@ -360,7 +360,9 @@ approval from silence, and read back what you are about to apply
 ("approving these 5: …") before calling. Each listed decision says
 what approve and reject do; read that back too. Rejecting the
 unblock a goal is paused on CANCELS that goal for good — it is not
-"leave it parked".
+"leave it parked". It is refused unless its id is in `end_goals`
+too, and that is only for a goal the user has said shall be
+cancelled. A general no is not that: ask them about that goal first.
 If the user has already explicitly given a verdict covering the
 listed items, apply that supported verdict without asking for the
 same permission again. Report each refused or stale item separately;

@@ -145,7 +145,12 @@ actor APIClient {
         guard let config = currentConfig() else { throw APIError.notPaired }
         // Ask for Face ID before the freshness read, so nothing can change
         // while the prompt is up.
-        let ticket = choice == .reject ? nil : try await unlockIfEnrolled()
+        let ticket: ApprovalTicket? = switch choice {
+        case .reject: nil
+        case .approveAfterReview: try await unlockIfEnrolled()
+        case .endGoal:
+            try await ApprovalKey.$reason.withValue("Cancel this goal.") { try await unlockIfEnrolled() }
+        }
         let fresh = try await openDecisions()
         guard currentConfig() == config,
               var req = try preview.request(for: choice, matching: fresh, baseURL: config.baseURL)

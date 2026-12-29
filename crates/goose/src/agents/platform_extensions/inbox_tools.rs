@@ -14,9 +14,9 @@
 //! `decisions_effects::apply_answered_effect_now` — the same function the
 //! inbox's HTTP answer route calls — so a verdict the user states in chat has
 //! exactly the effect of the same tap in the Inbox (a paused goal's reject
-//! cancels it; a timed-out goal's approve restarts its clock). Kinds that
-//! need a live delivery channel (tool approvals, session gates) are refused
-//! here and stay Inbox-only.
+//! cancels it, once `end_goals` says the user means that; a timed-out goal's
+//! approve restarts its clock). Kinds that need a live delivery channel (tool
+//! approvals, session gates) are refused here and stay Inbox-only.
 
 use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::mcp_client::{Error, McpClientTrait};
@@ -124,6 +124,11 @@ struct AnswerDecisionsParams {
     answer: String,
     /// Optional note recorded on each decision (e.g. the user's reason).
     note: Option<String>,
+    /// Those of the `decision_ids` whose goal the user has said shall be
+    /// cancelled; a general no ("no to all of them") is not that. A reject that
+    /// would cancel a stuck goal for good is refused unless its id is listed
+    /// here too.
+    end_goals: Option<Vec<String>>,
 }
 
 /// Optional arguments of `list_pending_decisions`.
@@ -175,7 +180,9 @@ impl InboxClient {
                 ("approving these 5: …") before calling. Each listed decision says
                 what approve and reject do; read that back too. Rejecting the
                 unblock a goal is paused on CANCELS that goal for good — it is not
-                "leave it parked".
+                "leave it parked". It is refused unless its id is in `end_goals`
+                too, and that is only for a goal the user has said shall be
+                cancelled. A general no is not that: ask them about that goal first.
                 If the user has already explicitly given a verdict covering the
                 listed items, apply that supported verdict without asking for the
                 same permission again. Report each refused or stale item separately;
@@ -269,16 +276,25 @@ impl InboxClient {
 
         let mut applied = Vec::new();
         let mut refused = Vec::new();
+        let end_goals = params.end_goals.unwrap_or_default();
+        for id in &end_goals {
+            if !params.decision_ids.contains(id) {
+                refused.push(format!(
+                    "{id}: is in `end_goals` but not in `decision_ids`, so nothing was done with it"
+                ));
+            }
+        }
         for id in &params.decision_ids {
             // Live-channel kinds are refused BEFORE answering: their effect
             // cannot ride the outbox, so answering here would strand them.
-            let (kind, tier, goal_id) = match decisions::get_decision(&pool, id).await? {
-                Some(d) => (d.kind, d.tier, d.goal_id),
+            let pending = match decisions::get_decision(&pool, id).await? {
+                Some(d) => d,
                 None => {
                     refused.push(format!("{id}: not found"));
                     continue;
                 }
             };
+            let (kind, tier) = (pending.kind.as_str(), pending.tier);
             // Refuse the human-only tier explicitly, so the reason is legible
             // rather than surfacing as an opaque Forbidden from the tier gate.
             if tier > MAX_TIER_FROM_CHAT {
@@ -287,9 +303,23 @@ impl InboxClient {
                 ));
                 continue;
             }
-            if decisions::effect_outbox_claim_key(id, &kind).is_none() {
+            if decisions::effect_outbox_claim_key(id, kind).is_none() {
                 refused.push(format!(
                     "{id}: kind '{kind}' needs a live channel — tap Approve in this chat or say yes on voice"
+                ));
+                continue;
+            }
+            // A general no must not cancel a goal for good.
+            let ends_goal = params.answer == "reject"
+                && pending.status == "open"
+                && crate::decisions_effects::reject_ends_goal(&pool, &pending).await?;
+            if ends_goal && !end_goals.contains(id) {
+                let subject = decisions::decision_subject(&pool, &pending).await;
+                refused.push(format!(
+                    "{id}: {subject} — this goal is stuck, not finished. A reject would cancel \
+                     it for good, so nothing was changed. Ask the user whether this goal shall \
+                     be cancelled. Only if they say so, call again with this id in both \
+                     `decision_ids` and `end_goals`."
                 ));
                 continue;
             }
@@ -298,8 +328,8 @@ impl InboxClient {
             // is refused here, before answering, so the decision stays open.
             if let Some(why) = crate::decisions_effects::approval_refused_before_answering(
                 &pool,
-                &kind,
-                goal_id.as_deref(),
+                kind,
+                pending.goal_id.as_deref(),
                 &params.answer,
                 true,
             )
@@ -311,7 +341,7 @@ impl InboxClient {
             let answer = decisions::DecisionAnswer {
                 answer: params.answer.clone(),
                 note: params.note.clone(),
-                choice_id: None,
+                choice_id: ends_goal.then(|| decisions::END_GOAL_CONSENT.to_string()),
                 input_text: None,
             };
             let (d, proof) = match decisions::answer_decision_as_session(
@@ -526,11 +556,11 @@ impl InboxClient {
                  or more decisions by id. Bundle what they approved together into one call, and \
                  read the list back to them first, with what each answer does (the listing's \
                  effects line). Rejecting the unblock a goal is paused on cancels that goal for \
-                 good. NEVER call this on your own judgment; the verdict must be the user's \
-                 words. High-tier decisions (deletions, merges, spend, secrets) and \
-                 live-channel kinds (tool approvals, session gates) are refused here — tell \
-                 them to tap Approve in this chat (or say yes on voice), not to leave for the \
-                 Inbox."
+                 good, so it is refused unless its id is in `end_goals` too. NEVER call this on \
+                 your own judgment; the verdict must be the user's words. High-tier decisions \
+                 (deletions, merges, spend, secrets) and live-channel kinds (tool approvals, \
+                 session gates) are refused here — tell them to tap Approve in this chat (or \
+                 say yes on voice), not to leave for the Inbox."
                     .to_string(),
                 answer_schema,
             ),
@@ -928,5 +958,153 @@ mod tests {
                 .unwrap();
             assert_ne!(rejected.status, "open", "{authority}: reject still answers");
         }
+    }
+
+    /// "No to all of them" sends the review back and leaves the stuck goals
+    /// alone; only a goal named in `end_goals` is cancelled.
+    #[tokio::test]
+    async fn a_general_no_from_chat_never_cancels_a_stuck_goal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = std::sync::Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let session = sm
+            .create_session(
+                tmp.path().to_path_buf(),
+                "owner chat".to_string(),
+                SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let project = crate::projects::PERSONAL_PROJECT_ID;
+        crate::cards::seed_goal_columns(&pool, project)
+            .await
+            .unwrap();
+        let mut filed = Vec::new();
+        for (state, title, kind, payload) in [
+            (
+                "review",
+                "Finished goal",
+                "approve_review",
+                serde_json::json!({}),
+            ),
+            (
+                "failed",
+                "Stuck goal",
+                "unblock",
+                serde_json::json!({"reason": "stuck"}),
+            ),
+            (
+                "failed",
+                "Another one",
+                "unblock",
+                serde_json::json!({"reason": "stuck"}),
+            ),
+        ] {
+            let column = crate::cards::get_goal_column(&pool, project, state)
+                .await
+                .unwrap()
+                .unwrap();
+            let card = crate::cards::create_card(
+                &pool,
+                crate::cards::CreateCard {
+                    project_id: project.to_string(),
+                    title: title.to_string(),
+                    description: Some("test".to_string()),
+                    card_type: Some("goal".to_string()),
+                    column_id: Some(column.id),
+                    created_by: None,
+                    metadata_json: Some(serde_json::json!({"goal_state": state})),
+                },
+            )
+            .await
+            .unwrap();
+            let decision = decisions::create_decision(
+                &pool,
+                decisions::NewDecision {
+                    kind: kind.to_string(),
+                    goal_id: Some(card.id.clone()),
+                    project_id: Some(project.to_string()),
+                    headline: Some("Needs your answer".to_string()),
+                    detail: Some("evidence".to_string()),
+                    payload,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(decision.kind, kind);
+            filed.push((card.id, decision.id));
+        }
+        let (review, (stuck_goal, stuck)) = (&filed[0].1, &filed[1]);
+        let (other_goal, other) = &filed[2];
+        let client = InboxClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: sm.clone(),
+            session: None,
+        })
+        .unwrap();
+        let answer = |args: serde_json::Value| {
+            let (client, session) = (&client, &session);
+            async move {
+                let out = client
+                    .handle_answer(&session.id, args.as_object().cloned())
+                    .await
+                    .unwrap();
+                format!("{out:?}")
+            }
+        };
+        let state_of = |goal: String| {
+            let pool = pool.clone();
+            async move {
+                let card = crate::cards::get_card(&pool, &goal).await.unwrap().unwrap();
+                let column = crate::cards::get_column(&pool, &card.column_id).await;
+                column.unwrap().unwrap().state_binding.unwrap_or_default()
+            }
+        };
+
+        for end_goals in [
+            serde_json::Value::Null,
+            serde_json::json!([]),
+            serde_json::json!([review]),
+        ] {
+            let text = answer(serde_json::json!({
+                "decision_ids": [review, stuck],
+                "answer": "reject",
+                "end_goals": end_goals,
+            }))
+            .await;
+            let (_, left) = text.split_once("Not applied:").expect("a refusal");
+            for part in [stuck.as_str(), "Stuck goal", "Ask the user", "`end_goals`"] {
+                assert!(left.contains(part), "{part}: {text}");
+            }
+            for (id, status) in [(review, "answered"), (stuck, "open")] {
+                let decision = decisions::get_decision(&pool, id).await.unwrap().unwrap();
+                assert_eq!(decision.status, status, "{text}");
+            }
+            assert_eq!(state_of(stuck_goal.clone()).await, "failed");
+        }
+
+        // Naming one goal cancels that one, not every stuck goal in the call.
+        let text = answer(serde_json::json!({
+            "decision_ids": [stuck, other],
+            "answer": "reject",
+            "end_goals": [stuck, "not-in-the-call"],
+        }))
+        .await;
+        let (done, left) = text.split_once("Not applied:").expect("two refusals");
+        assert!(done.contains(stuck.as_str()), "{text}");
+        assert!(!left.contains(stuck.as_str()), "{text}");
+        assert!(left.contains(other.as_str()), "{text}");
+        assert!(
+            left.contains("not-in-the-call: is in `end_goals` but not in `decision_ids`"),
+            "{text}"
+        );
+        assert_eq!(state_of(stuck_goal.clone()).await, "cancelled");
+        assert_eq!(state_of(other_goal.clone()).await, "failed");
+        let other = decisions::get_decision(&pool, other).await.unwrap();
+        assert_eq!(other.unwrap().status, "open");
     }
 }
