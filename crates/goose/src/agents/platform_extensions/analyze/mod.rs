@@ -660,10 +660,11 @@ mod tests {
     use std::sync::Arc;
     use tempfile::tempdir;
 
-    fn ctx() -> PlatformExtensionContext {
+    /// `data` must outlive the client: the store opens its database on first use.
+    fn ctx(data: &tempfile::TempDir) -> PlatformExtensionContext {
         PlatformExtensionContext {
             extension_manager: None,
-            session_manager: Arc::new(SessionManager::new(std::env::temp_dir())),
+            session_manager: Arc::new(SessionManager::new(data.path().to_path_buf())),
             session: None,
         }
     }
@@ -689,7 +690,8 @@ mod tests {
         )
         .unwrap();
 
-        let client = AnalyzeClient::new(ctx()).unwrap();
+        let data = tempdir().unwrap();
+        let client = AnalyzeClient::new(ctx(&data)).unwrap();
         let result = client.analyze(
             AnalyzeParams {
                 path: tmp.path().to_str().unwrap().into(),
@@ -735,7 +737,8 @@ fn helper() { validate(0); }
         )
         .unwrap();
 
-        let client = AnalyzeClient::new(ctx()).unwrap();
+        let data = tempdir().unwrap();
+        let client = AnalyzeClient::new(ctx(&data)).unwrap();
         let result = client.analyze(
             AnalyzeParams {
                 path: file.to_str().unwrap().into(),
@@ -769,7 +772,8 @@ fn helper() { validate(0); }
         fs::write(tmp.path().join("a.rs"), "fn process() { validate(1); }\n").unwrap();
         fs::write(tmp.path().join("b.rs"), "fn validate() { process(); }\n").unwrap();
 
-        let client = AnalyzeClient::new(ctx()).unwrap();
+        let data = tempdir().unwrap();
+        let client = AnalyzeClient::new(ctx(&data)).unwrap();
         let result = client.analyze(
             AnalyzeParams {
                 path: tmp.path().to_str().unwrap().into(),
@@ -790,7 +794,8 @@ fn helper() { validate(0); }
 
     #[tokio::test]
     async fn error_and_edge() {
-        let client = AnalyzeClient::new(ctx()).unwrap();
+        let data = tempdir().unwrap();
+        let client = AnalyzeClient::new(ctx(&data)).unwrap();
 
         // Nonexistent path
         let result = client.analyze(
@@ -886,7 +891,8 @@ fn helper() { validate(0); }
             "fn run_mq() { post_entry_mq(1); }\n",
         )
         .unwrap();
-        let client = AnalyzeClient::new(ctx()).unwrap();
+        let data = tempdir().unwrap();
+        let client = AnalyzeClient::new(ctx(&data)).unwrap();
         let ask = |term: &str| MapQueryParams {
             term: term.to_string(),
             project_id_or_slug: None,

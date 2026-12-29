@@ -17,6 +17,7 @@ use sqlx::{Pool, Sqlite};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use tracing::info;
 use utoipa::ToSchema;
@@ -2966,6 +2967,10 @@ pub struct SessionStorage {
     pool: Pool<Sqlite>,
     initialized: tokio::sync::OnceCell<()>,
     db_path: PathBuf,
+    /// A failed migration is retried on every [`Self::pool`] call, but only the
+    /// first try still sees the file as this store found it, so only that one is
+    /// copied.
+    pre_migration_copy_tried: AtomicBool,
 }
 
 pub(crate) fn role_to_string(role: &Role) -> &'static str {
@@ -3415,6 +3420,7 @@ impl SessionStorage {
             pool: Self::create_pool(&db_path),
             initialized: tokio::sync::OnceCell::new(),
             db_path,
+            pre_migration_copy_tried: AtomicBool::new(false),
         }
     }
 
@@ -3425,6 +3431,7 @@ impl SessionStorage {
             pool: Self::create_pool(&db_path),
             initialized: tokio::sync::OnceCell::new(),
             db_path,
+            pre_migration_copy_tried: AtomicBool::new(false),
         }
     }
 
@@ -3434,6 +3441,16 @@ impl SessionStorage {
         Ok(self.pool.clone())
     }
 
+    /// Runs before the first numbered step on an existing database. Only the
+    /// daemon also copies before opening the store; every other process has just
+    /// this. One attempt per store, whatever comes of it: after a failed step,
+    /// each `pool()` call runs the steps again.
+    fn copy_before_migration(&self, stored_version: i32) {
+        if !self.pre_migration_copy_tried.swap(true, Ordering::Relaxed) {
+            crate::backup::snapshot_before_migration(&self.db_path, stored_version);
+        }
+    }
+
     pub(crate) async fn pool(&self) -> Result<&Pool<Sqlite>> {
         self.initialized
             .get_or_try_init(|| async {
@@ -3441,6 +3458,9 @@ impl SessionStorage {
 
                 if spectral_schema::is_schema_initialized(&self.pool).await? {
                     let version = spectral_schema::verify_schema_version(&self.pool).await?;
+                    if version < spectral_schema::SPECTRAL_LADDER_VERSION {
+                        self.copy_before_migration(version);
+                    }
                     // Run incremental migrations
                     if version < 3 {
                         spectral_schema::migrate_v2_to_v3(&self.pool).await?;
@@ -13460,6 +13480,232 @@ mod schedule_fire_claims_boot_tests {
             version >= 56,
             "reopening a v55 database must reach at least v56, got {version}"
         );
+    }
+}
+
+#[cfg(test)]
+mod pre_migration_snapshot_tests {
+    use super::*;
+    use crate::backup::{list_snapshot_info, snapshot_if_stale, DbTarget, SnapshotMode};
+    use crate::session::spectral_schema::{SPECTRAL_LADDER_VERSION, SPECTRAL_SCHEMA_VERSION};
+
+    /// Create a current database in `data_dir`, then make it look like v55.
+    async fn v55_database(data_dir: &Path) {
+        let manager = SessionManager::new(data_dir.to_path_buf());
+        let pool = manager.pool_clone().await.unwrap();
+        for statement in [
+            "DROP TABLE schedule_fire_claims",
+            "DELETE FROM schema_version",
+            "INSERT INTO schema_version (version) VALUES (55)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+    }
+
+    async fn open(data_dir: &Path) -> Result<i32> {
+        let manager = SessionManager::new(data_dir.to_path_buf());
+        let pool = manager.pool_clone().await?;
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await?;
+        pool.close().await;
+        Ok(version)
+    }
+
+    /// Make the v56 step fail: an index holds the name of the table it creates.
+    async fn block_v56(data_dir: &Path) {
+        let pool = SessionStorage::create_pool(&data_dir.join("permagent.db"));
+        sqlx::query("CREATE INDEX schedule_fire_claims ON schema_version(version)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    /// The copies in `dir`, without the `-shm`/`-wal` files SQLite leaves there.
+    fn copies(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "db"))
+            .collect()
+    }
+
+    fn assert_is_v55_copy(path: &Path) {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let expected = format!("-premigration-0001-v55-to-v{SPECTRAL_LADDER_VERSION}.db");
+        assert!(name.ends_with(&expected), "{name}");
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let version: i32 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 55);
+        let claims: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'schedule_fire_claims'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(claims, 0);
+    }
+
+    #[tokio::test]
+    async fn old_database_is_copied_under_its_own_root_before_migrating() {
+        let root = tempfile::tempdir().unwrap();
+        let global = tempfile::tempdir().unwrap();
+        let global_str = global.path().display().to_string();
+        let _env = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(global_str.as_str()))]);
+        let data_dir = root.path().join("spectral");
+        v55_database(&data_dir).await;
+
+        assert_eq!(open(&data_dir).await.unwrap(), SPECTRAL_LADDER_VERSION);
+
+        let found = copies(&root.path().join("backups/spectral"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_is_v55_copy(&found[0]);
+        assert!(!global.path().join("backups").exists());
+    }
+
+    #[tokio::test]
+    async fn a_folder_not_named_spectral_keeps_its_copy_inside_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        v55_database(dir.path()).await;
+
+        open(dir.path()).await.unwrap();
+
+        let found = copies(&dir.path().join("backups"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_is_v55_copy(&found[0]);
+    }
+
+    #[tokio::test]
+    async fn brand_new_database_is_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path()).await.unwrap();
+        assert!(!dir.path().join("backups").exists());
+    }
+
+    /// Also pins [`SPECTRAL_LADDER_VERSION`] to the top of the ladder: a new
+    /// database is stamped with the base version, so its second open runs every
+    /// step (and is copied once).
+    #[tokio::test]
+    async fn current_database_is_not_copied_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        open(dir.path()).await.unwrap();
+        assert_eq!(open(dir.path()).await.unwrap(), SPECTRAL_LADDER_VERSION);
+        assert_eq!(copies(&backups).len(), 1);
+        // Or the recent copy would hide a second attempt.
+        std::fs::remove_dir_all(&backups).unwrap();
+
+        open(dir.path()).await.unwrap();
+
+        assert!(!backups.exists());
+    }
+
+    #[tokio::test]
+    async fn failed_copy_does_not_stop_the_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        v55_database(dir.path()).await;
+        // A file where the folder must go.
+        std::fs::write(dir.path().join("backups"), b"").unwrap();
+
+        assert_eq!(open(dir.path()).await.unwrap(), SPECTRAL_LADDER_VERSION);
+    }
+
+    /// A failed step runs again on every `pool()` call; the copy does not.
+    #[tokio::test]
+    async fn a_failed_copy_is_tried_once_per_store() {
+        let dir = tempfile::tempdir().unwrap();
+        v55_database(dir.path()).await;
+        block_v56(dir.path()).await;
+        let backups = dir.path().join("backups");
+        std::fs::write(&backups, b"").unwrap();
+        let manager = SessionManager::new(dir.path().to_path_buf());
+
+        assert!(manager.pool_clone().await.is_err());
+        std::fs::remove_file(&backups).unwrap();
+        assert!(manager.pool_clone().await.is_err());
+
+        assert!(!backups.exists());
+    }
+
+    #[tokio::test]
+    async fn repeated_failed_migrations_leave_only_the_first_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        v55_database(dir.path()).await;
+        block_v56(dir.path()).await;
+        let backups = dir.path().join("backups");
+
+        assert!(open(dir.path()).await.is_err());
+        let first = copies(&backups);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_is_v55_copy(&first[0]);
+        for _ in 0..4 {
+            assert!(open(dir.path()).await.is_err());
+        }
+
+        assert_eq!(copies(&backups), first);
+    }
+
+    #[tokio::test]
+    async fn a_recent_daily_does_not_stop_the_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("spectral");
+        v55_database(&data_dir).await;
+        let backups = root.path().join("backups/spectral");
+        std::fs::create_dir_all(&backups).unwrap();
+        let daily = backups.join(format!(
+            "permagent-{}-daily.db",
+            (Utc::now() - chrono::Duration::hours(1)).format("%Y%m%dT%H%M%SZ")
+        ));
+        std::fs::write(&daily, b"made up").unwrap();
+
+        open(&data_dir).await.unwrap();
+
+        let (dailies, others): (Vec<_>, Vec<_>) =
+            copies(&backups).into_iter().partition(|p| *p == daily);
+        assert_eq!(dailies.len(), 1);
+        assert_eq!(others.len(), 1, "{others:?}");
+        assert_is_v55_copy(&others[0]);
+    }
+
+    /// The first process of a fresh install runs at the base version, so its
+    /// backups are pre-migration copies, which the list does not show. The next
+    /// start reuses one of them.
+    #[tokio::test]
+    async fn a_new_database_is_backed_up_as_a_pre_migration_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("spectral");
+        assert_eq!(open(&data_dir).await.unwrap(), SPECTRAL_SCHEMA_VERSION);
+        let backup_root = root.path().join("backups");
+
+        let taken = snapshot_if_stale(
+            &data_dir.join("permagent.db"),
+            &backup_root,
+            DbTarget::Spectral,
+            SnapshotMode::Compacted,
+        );
+
+        assert!(taken.unwrap());
+        let found = copies(&backup_root.join("spectral"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        let name = found[0].file_name().unwrap().to_string_lossy();
+        let expected = format!(
+            "-premigration-0001-v{SPECTRAL_SCHEMA_VERSION}-to-v{SPECTRAL_LADDER_VERSION}.db"
+        );
+        assert!(name.ends_with(&expected), "{name}");
+        assert!(list_snapshot_info(&backup_root, DbTarget::Spectral).is_empty());
+
+        open(&data_dir).await.unwrap();
+        assert_eq!(copies(&backup_root.join("spectral")), found);
     }
 }
 
