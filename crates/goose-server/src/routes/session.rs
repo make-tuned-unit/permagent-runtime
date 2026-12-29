@@ -1413,6 +1413,42 @@ mod delete_route_tests {
         ender.await.unwrap();
     }
 
+    /// The delete also waits for a cancelled turn that a newer one replaced,
+    /// and that turn is told to skip its Brain capture.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleting_a_session_waits_for_a_replaced_turn_too() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session_id = chat_session(&state).await;
+        let bus = state.get_or_create_event_bus(&session_id).await;
+        let (_, old) = bus.try_register_request("old".to_string()).await.unwrap();
+        bus.cancel_request("old").await;
+        let (token, new) = bus.try_register_request("new".to_string()).await.unwrap();
+        // The two reply tasks: the newer one ends first, and the older one
+        // reads its mark before its cleanup, as a real one does.
+        let ender = {
+            let bus = Arc::clone(&bus);
+            tokio::spawn(async move {
+                token.cancelled().await;
+                bus.cleanup_request("new", new).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let marked = bus.is_cancelled_for_delete("old").await;
+                bus.cleanup_request("old", old).await;
+                marked
+            })
+        };
+
+        let response = routes(state.clone())
+            .oneshot(delete_request(&session_id))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!bus.has_unfinished_requests().await, "it was waited for");
+        assert!(!session_exists(&state, &session_id).await);
+        assert!(ender.await.unwrap(), "the replaced turn skips its capture");
+    }
+
     /// A turn that does not stop in time makes the delete a 409 and leaves
     /// the session in place.
     #[tokio::test(flavor = "multi_thread")]

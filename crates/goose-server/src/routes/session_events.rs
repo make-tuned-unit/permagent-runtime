@@ -1801,6 +1801,22 @@ mod reply_end_tests {
         assert!(end.skip_brain_capture);
     }
 
+    /// So does a turn that had already been replaced when the delete came.
+    #[tokio::test]
+    async fn a_replaced_reply_skips_its_brain_capture_in_a_delete() {
+        let bus = SessionEventBus::new();
+        bus.try_register_request("r1".to_string()).await.unwrap();
+        bus.cancel_request("r1").await;
+        bus.try_register_request("r2".to_string()).await.unwrap();
+        bus.cancel_all_requests_for_delete().await;
+        let (_published, publish) = recorder();
+
+        let token_state = std::future::ready(TokenState::default());
+        let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
+
+        assert!(end.skip_brain_capture);
+    }
+
     /// A reply that was not cancelled publishes nothing here; its task
     /// publishes the Finish after the Brain capture.
     #[tokio::test]
