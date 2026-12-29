@@ -14,6 +14,7 @@
 //! `500` that reads as "dictation is broken".
 
 use crate::state::AppState;
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -267,27 +268,55 @@ fn transcribe_outcome(
 }
 
 async fn transcribe_request(
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
-    // One clip per request — take the first multipart field.
-    let Ok(Some(field)) = multipart.next_field().await else {
+    let data = read_audio_part(multipart, MAX_AUDIO_SIZE).await?;
+    transcribe(data.to_vec()).await
+}
+
+/// The clip in an upload: the first part that carries a file name or is named
+/// `file` or `audio`. The meeting recorder sends its text options ahead of the
+/// audio, so position alone cannot pick it. With no such part, a body of exactly
+/// one part is the clip, so a client that posts one unnamed part keeps working;
+/// several parts without audio are refused, as is a body that breaks before its
+/// audio has been read.
+async fn read_audio_part(
+    mut multipart: Multipart,
+    max_bytes: usize,
+) -> Result<Bytes, (StatusCode, String)> {
+    let read_failed = |e: axum::extract::multipart::MultipartError| {
+        (StatusCode::BAD_REQUEST, format!("read failed: {e}"))
+    };
+    // The first part, held back only while it is the sole one; later skipped
+    // parts are counted, not read.
+    let mut lone = None;
+    let mut parts = 0;
+    let mut audio = None;
+    while let Some(field) = multipart.next_field().await.map_err(read_failed)? {
+        if field.file_name().is_some() || matches!(field.name(), Some("file" | "audio")) {
+            audio = Some(field.bytes().await.map_err(read_failed)?);
+            break;
+        }
+        parts += 1;
+        lone = if parts == 1 {
+            Some(field.bytes().await.map_err(read_failed)?)
+        } else {
+            None
+        };
+    }
+    let Some(data) = audio.or(lone) else {
         return Err((StatusCode::BAD_REQUEST, "no audio field".to_string()));
     };
-    let data = field
-        .bytes()
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("read failed: {e}")))?;
     if data.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
     }
-    if data.len() > MAX_AUDIO_SIZE {
+    if data.len() > max_bytes {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!("audio exceeds the {MAX_AUDIO_SIZE}-byte limit"),
+            format!("audio exceeds the {max_bytes}-byte limit"),
         ));
     }
-
-    transcribe(data.to_vec()).await
+    Ok(data)
 }
 
 /// Transcribe raw audio bytes to text, mapping the local-model failure modes to
@@ -419,9 +448,8 @@ mod health_tests {
             health_id_for(&axum::http::HeaderMap::new()),
             permagent::agent_health::TRANSCRIPTION_ID
         );
-        // The pump posts text parts before the audio, so the route reads a
-        // text field as the clip and the real audio never arrives (a decode
-        // failure, still a `TranscriptionFailed`).
+        // Any other refusal, such as a clip the route or the decoder rejects,
+        // is a `TranscriptionFailed`.
         let bad: Result<Json<TranscribeResponse>, _> =
             Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
         assert_eq!(
@@ -437,6 +465,234 @@ mod health_tests {
             Outcome::Failed {
                 class: ErrorClass::NotConfigured
             }
+        );
+    }
+}
+
+#[cfg(test)]
+mod audio_part_tests {
+    use super::*;
+    use axum::extract::FromRequest;
+
+    const BOUNDARY: &str = "permagent-test-boundary";
+
+    /// A verbatim copy of `multipart_body` in
+    /// `ui/desktop/src-tauri/src/meeting_pump.rs` (line 88). The daemon cannot
+    /// depend on the shell crate, so this copy must be kept in step with it.
+    fn multipart_body(boundary: &str, fields: &[(&str, &str)], wav: &[u8]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(wav.len() + 256 * (fields.len() + 2));
+        for (name, value) in fields {
+            body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
+                    .as_bytes(),
+            );
+            body.extend_from_slice(value.as_bytes());
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
+             filename=\"chunk.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(wav);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        body
+    }
+
+    /// A tenth of a second of a constant value as 16 kHz mono 16-bit PCM WAV,
+    /// laid out like the recorder's `encode_wav`.
+    fn synthetic_wav() -> Vec<u8> {
+        let samples = [1_000_i16; 1_600];
+        let data_len = (samples.len() * 2) as u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1_u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&16_000_u32.to_le_bytes());
+        wav.extend_from_slice(&32_000_u32.to_le_bytes()); // bytes per second
+        wav.extend_from_slice(&2_u16.to_le_bytes()); // bytes per sample frame
+        wav.extend_from_slice(&16_u16.to_le_bytes()); // bits per sample
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    /// One part with exactly this `Content-Disposition` after `form-data`.
+    fn part(disposition: &str, data: &[u8]) -> Vec<u8> {
+        let mut part =
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data{disposition}\r\n\r\n")
+                .into_bytes();
+        part.extend_from_slice(data);
+        part.extend_from_slice(b"\r\n");
+        part
+    }
+
+    fn closed(parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = parts.concat();
+        body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+        body
+    }
+
+    async fn pick(body: Vec<u8>, max_bytes: usize) -> Result<Bytes, (StatusCode, String)> {
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let multipart = Multipart::from_request(request, &()).await.unwrap();
+        read_audio_part(multipart, max_bytes).await
+    }
+
+    async fn assert_read_failed(body: Vec<u8>) {
+        let (status, message) = pick(body, MAX_AUDIO_SIZE).await.unwrap_err();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(message.starts_with("read failed: "), "{message}");
+    }
+
+    #[tokio::test]
+    async fn the_recorder_upload_yields_exactly_its_wav() {
+        let wav = synthetic_wav();
+        // Names and order of `ChunkUpload::fields` in the recorder.
+        let fields = [
+            ("meetingId", "meeting-fixture-1"),
+            ("track", "me"),
+            ("offsetMs", "4000"),
+            ("clearMs", "3500"),
+            ("language", "auto"),
+            (
+                "vocabulary",
+                r#"{"title":"Fixture sync","names":["Robin"]}"#,
+            ),
+        ];
+        let body = multipart_body(BOUNDARY, &fields, &wav);
+        let picked = pick(body, MAX_AUDIO_SIZE).await.unwrap();
+        assert_eq!(&picked[..], &wav[..]);
+    }
+
+    #[tokio::test]
+    async fn a_single_file_part_is_the_audio() {
+        let wav = synthetic_wav();
+        // The web app sends `file`, the phone sends `audio`; both with a file name.
+        for name in ["file", "audio"] {
+            let disposition = format!("; name=\"{name}\"; filename=\"dictation.wav\"");
+            let body = closed(&[part(&disposition, &wav)]);
+            let picked = pick(body, MAX_AUDIO_SIZE).await.unwrap();
+            assert_eq!(&picked[..], &wav[..], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_name_or_an_audio_name_is_enough_to_skip_earlier_text() {
+        let wav = synthetic_wav();
+        for disposition in [
+            "; name=\"clip\"; filename=\"clip.wav\"",
+            "; name=\"file\"",
+            "; name=\"audio\"",
+        ] {
+            let body = closed(&[part("; name=\"track\"", b"them"), part(disposition, &wav)]);
+            let picked = pick(body, MAX_AUDIO_SIZE).await.unwrap();
+            assert_eq!(&picked[..], &wav[..], "{disposition}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_single_unnamed_part_is_still_the_audio() {
+        let wav = synthetic_wav();
+        let body = closed(&[part("", &wav)]);
+        let picked = pick(body, MAX_AUDIO_SIZE).await.unwrap();
+        assert_eq!(&picked[..], &wav[..]);
+    }
+
+    #[tokio::test]
+    async fn several_text_parts_are_a_missing_audio_field() {
+        let body = closed(&[
+            part("; name=\"meetingId\"", b"meeting-fixture-1"),
+            part("; name=\"track\"", b"me"),
+            part("; name=\"offsetMs\"", b"4000"),
+        ]);
+        assert_eq!(
+            pick(body, MAX_AUDIO_SIZE).await,
+            Err((StatusCode::BAD_REQUEST, "no audio field".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_broken_after_a_text_part_is_a_failed_read() {
+        // The second part's headers stop before the blank line that ends them.
+        let mut body = part("; name=\"track\"", b"me");
+        body.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"").as_bytes(),
+        );
+        assert_read_failed(body).await;
+    }
+
+    #[tokio::test]
+    async fn nothing_after_the_audio_part_is_parsed() {
+        let wav = synthetic_wav();
+        let text = [("meetingId", "meeting-fixture-1"), ("track", "me")];
+        for fields in [&text[..0], &text[..]] {
+            let mut body = multipart_body(BOUNDARY, fields, &wav);
+            // The boundary after the audio stays, but in place of its closing
+            // `--` it opens a part whose headers stop before their blank line.
+            body.truncate(body.len() - b"--\r\n".len());
+            body.extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"track\"");
+            let picked = pick(body, MAX_AUDIO_SIZE).await.unwrap();
+            assert_eq!(&picked[..], &wav[..], "{} text parts", fields.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_cut_at_the_first_parts_headers_is_a_failed_read() {
+        let headers = format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"track\"\r\n");
+        // Without and with the blank line that ends the headers.
+        for end in ["", "\r\n"] {
+            assert_read_failed(format!("{headers}{end}").into_bytes()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn no_parts_is_a_missing_audio_field() {
+        assert_eq!(
+            pick(closed(&[]), MAX_AUDIO_SIZE).await,
+            Err((StatusCode::BAD_REQUEST, "no audio field".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_audio_part_is_refused_even_after_text() {
+        let body = closed(&[
+            part("; name=\"track\"", b"me"),
+            part("; name=\"file\"; filename=\"chunk.wav\"", b""),
+        ]);
+        assert_eq!(
+            pick(body, MAX_AUDIO_SIZE).await,
+            Err((StatusCode::BAD_REQUEST, "empty audio".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_audio_part_over_the_limit_is_too_large() {
+        // A small injected limit: the rule without a 25 MB body.
+        let file = "; name=\"file\"; filename=\"chunk.wav\"";
+        let at_limit = pick(closed(&[part(file, &[7; 64])]), 64).await;
+        assert_eq!(at_limit.map(|data| data.len()), Ok(64));
+        assert_eq!(
+            pick(closed(&[part(file, &[7; 65])]), 64).await,
+            Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "audio exceeds the 64-byte limit".to_string()
+            ))
         );
     }
 }
