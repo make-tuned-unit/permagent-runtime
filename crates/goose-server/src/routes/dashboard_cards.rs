@@ -1453,6 +1453,22 @@ async fn get_henry_status(State(state): State<Arc<AppState>>) -> Json<CardData> 
 // card, reusing `job_health::collect` rather than adding a second health
 // computation.
 
+/// What the card says about one job. A job can need attention without a counted
+/// failure (it missed its time, or the app stopped during its run), and then
+/// "0 failures" would read as good news.
+fn job_health_value(job: &permagent::job_health::ExpectedJob) -> String {
+    use permagent::job_health::Outcome;
+    match (job.failure_streak, job.outcome) {
+        (0, Outcome::Ok) => "Healthy".to_string(),
+        (0, Outcome::Failed) => "Failed".to_string(),
+        (0, Outcome::Missed) => "Missed".to_string(),
+        (0, Outcome::Never) => "Never ran".to_string(),
+        (0, Outcome::Off) => "Off".to_string(),
+        (1, _) => "1 failure".to_string(),
+        (streak, _) => format!("{streak} failures"),
+    }
+}
+
 async fn get_job_health(State(state): State<Arc<AppState>>) -> Json<CardData> {
     let Ok(pool) = state.session_manager().pool_clone().await else {
         return Json(CardData::note(
@@ -1479,11 +1495,7 @@ async fn get_job_health(State(state): State<Arc<AppState>>) -> Json<CardData> {
         for job in unhealthy.iter().take(5) {
             cells.push(CardCell {
                 label: job.label.clone(),
-                value: format!(
-                    "{} failure{}",
-                    job.failure_streak,
-                    if job.failure_streak == 1 { "" } else { "s" }
-                ),
+                value: job_health_value(job),
                 sub: job.detail.clone(),
                 ..Default::default()
             });
@@ -1994,6 +2006,24 @@ mod tests {
         }
         assert_eq!(human_activity_kind("goal_state_changed"), "Goal update");
         assert_eq!(human_activity_kind("made_up_kind"), "Activity");
+    }
+
+    #[test]
+    fn an_unhealthy_job_without_a_streak_shows_its_outcome_not_zero_failures() {
+        use permagent::scheduler::{ScheduleRunStatus, ScheduledJob};
+        let value = |last_status, consecutive_failures| {
+            let job = ScheduledJob {
+                last_status,
+                consecutive_failures,
+                ..Default::default()
+            };
+            job_health_value(&permagent::job_health::scheduled_jobs(&[job])[0])
+        };
+        assert_eq!(value(Some(ScheduleRunStatus::Error), 0), "Failed");
+        assert_eq!(value(Some(ScheduleRunStatus::Missed), 0), "Missed");
+        assert_eq!(value(None, 0), "Never ran");
+        assert_eq!(value(Some(ScheduleRunStatus::Error), 1), "1 failure");
+        assert_eq!(value(Some(ScheduleRunStatus::Error), 3), "3 failures");
     }
 
     #[test]

@@ -487,6 +487,19 @@ it('A7: the detail panel consumes /schedule/{id}/inspect — next runs and what 
   expect(container.textContent).toContain('Recipe settings');
 });
 
+it('does not call a held one-time job scheduled or active', async () => {
+  jobsFixture = [{ ...okJob, cron: '', at: okJob.last_run, next_run: null, held: true }];
+  await act(async () => { root.render(<AutomateView />); });
+  await settle();
+  expect(container.querySelector('[data-testid="automation-state-chip"]')!.textContent).toBe('Not scheduled');
+  const card = container.querySelector('[aria-label="Open details for Digest mailer"]')!;
+  act(() => { card.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  await settle();
+  const fields = [...container.querySelectorAll('div')].map(field => field.textContent);
+  expect(fields).toContain('StatusNot scheduled');
+  expect(fields).not.toContain('StatusActive');
+});
+
 it('R5: "Agents at work" never says "all resting" while a schedule the daemon says is running is on screen', async () => {
   jobsFixture = [runningJob];
   await act(async () => { root.render(<AutomateView />); });

@@ -118,7 +118,7 @@ function localActions(d: Decision, agentName: string, canCancelGoal: boolean): D
     case 'unblock': {
       if (scheduledJobId(d)) {
         return [
-          primary('approve', 'Resume job', 'Turns the scheduled job back on from its next run.', APPROVE, { doneLabel: 'Resumed' }),
+          primary('approve', 'Resume job', 'Turns the scheduled job back on from its next run. If its only time has passed, it waits for Run Now or a new time.', APPROVE, { doneLabel: 'Resumed' }),
           ghost('reject', 'Keep paused', 'The job stays paused; you can resume it later.', '3', REJECT, { doneLabel: 'Kept paused' }),
         ];
       }

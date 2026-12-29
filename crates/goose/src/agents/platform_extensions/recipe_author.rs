@@ -400,6 +400,8 @@ impl RecipeAuthorClient {
                 "RUNNING"
             } else if job.paused {
                 "PAUSED"
+            } else if job.held {
+                "not scheduled (its time passed without a successful run)"
             } else {
                 "active"
             };

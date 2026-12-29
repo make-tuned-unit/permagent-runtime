@@ -345,7 +345,7 @@ pub enum UnblockContract {
 
 pub const AUTOMATION_RESUME_SCHEDULE: &str = "automation_resume_schedule";
 pub const CONSECUTIVE_FAILURE_LIMIT: &str = "consecutive_failure_limit";
-pub const AUTO_PAUSE_BODY: &str = "Scheduled runs are paused. Review the last error and failed runs, then resume when the cause is fixed. Resuming waits for the next scheduled run.";
+pub const AUTO_PAUSE_BODY: &str = "Scheduled runs are paused. Review the last error and failed runs, then resume when the cause is fixed. Resuming waits for the next scheduled run, or for Run Now if the job's only time has passed.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

@@ -98,6 +98,9 @@ interface ScheduledJob {
   at?: string | null;
   every_seconds?: number | null;
   tz?: string | null;
+  /** A one-time job whose run failed, was stopped or was cut off. It stays
+   *  listed, but it will not run again by itself. */
+  held?: boolean;
   display_name: string | null;
   description: string | null;
   starter_id: string | null;
@@ -1409,7 +1412,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
   const approvalPending = job.paused && job.requires_approval === true;
   const schedule = scheduleSummary(job);
   const cronHint = rawCronTooltip(job);
-  const statusColor = job.currently_running ? colors.success : job.paused ? colors.textDim : colors.cyan;
+  const statusColor = job.currently_running ? colors.success : job.paused || job.held ? colors.textDim : colors.cyan;
   const hasUpdate = job.starter_id && job.user_customized && job.embedded_version && job.version !== job.embedded_version;
   const runStatus = runChip(job);
   const failure = lastFailure(job);
@@ -1484,7 +1487,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
           reason ("why did it fail?") to explain. */}
       <div data-testid="automation-chips" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm, marginBottom: space.md }}>
         <Chip kind="state" tone={approvalPending ? 'warning' : 'accent'} pulse={job.currently_running} data-testid="automation-state-chip">
-          {job.currently_running ? 'Running' : approvalPending ? 'Review Needed' : job.paused ? 'Paused' : 'Scheduled'}
+          {job.currently_running ? 'Running' : approvalPending ? 'Review Needed' : job.paused ? 'Paused' : job.held ? 'Not scheduled' : 'Scheduled'}
         </Chip>
         {!job.currently_running && runStatus && (
           <Chip
@@ -1638,7 +1641,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
   const { colors } = useTheme();
   const name = job.display_name || humanizeId(job.id);
   const approvalPending = job.paused && job.requires_approval === true;
-  const statusColor = job.currently_running ? colors.success : job.paused ? colors.textDim : colors.cyan;
+  const statusColor = job.currently_running ? colors.success : job.paused || job.held ? colors.textDim : colors.cyan;
   const hasUpdate = job.starter_id && job.user_customized && job.embedded_version && job.version !== job.embedded_version;
   const detailFailure = lastFailure(job);
   // A7: /schedule/{id}/inspect — the recipe's own extensions and the next few
@@ -1672,7 +1675,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
       )}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 24px', marginBottom: detailFailure.kind !== 'none' ? 12 : 20 }}>
         <MetaField label="Schedule" value={scheduleSummary(job)} hint={rawCronTooltip(job)} />
-        <MetaField label="Status" value={job.currently_running ? 'Running' : approvalPending ? 'Needs review' : job.paused ? 'Paused' : 'Active'} />
+        <MetaField label="Status" value={job.currently_running ? 'Running' : approvalPending ? 'Needs review' : job.paused ? 'Paused' : job.held ? 'Not scheduled' : 'Active'} />
         <MetaField
           label={job.currently_running ? 'Started' : 'Last Run'}
           value={(() => {

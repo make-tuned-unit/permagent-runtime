@@ -53,6 +53,12 @@ describe('lastFailure', () => {
     expect(f.kind).toBe('current');
   });
 
+  it('is "current" for a held job even after a resume or an edit — it has no next run', () => {
+    const acted = { resumed_at: '2026-09-24T09:00:00Z', recipe_modified_at: '2026-09-24T09:00:00Z' };
+    expect(lastFailure({ ...base, ...acted, held: true }).kind).toBe('current');
+    expect(runChip({ ...base, ...acted, held: true })).toMatchObject({ label: 'Error', token: 'danger' });
+  });
+
   it('is "current" when there is no resume or edit after the failure', () => {
     const f = lastFailure(base);
     expect(f.kind).toBe('current');
