@@ -582,6 +582,12 @@ const COMPOSED: &[Composed] = &[
         "/pair/claim",
         &[("POST", "/pair/claim")],
     ),
+    // ApprovalSigning.swift sends it.
+    (
+        "ApprovalProof.swift",
+        "/api/devices/me/approval-challenge",
+        &[("POST", "/api/devices/me/approval-challenge")],
+    ),
     // revokeOldDevice: "/api/devices" + id + "revoke".
     (
         "PermagentApp.swift",
@@ -714,9 +720,9 @@ const REPEATED: &[(&str, &str, usize)] = &[
 
 const SCHEDULE_VERBS: &[&str] = &["run_now", "pause", "unpause", "kill"];
 
-/// Listed before this checkout's app calls them: the Face ID build of the phone
-/// app is on its own branch. Delete the row when that app lands here.
-const AHEAD_OF_THE_APP: &[(&str, &str)] = &[("POST", "/api/devices/me/approval-challenge")];
+/// Listed before this checkout's app calls them, because that build of the phone
+/// app is still on its own branch. Delete a row when its app lands here.
+const AHEAD_OF_THE_APP: &[(&str, &str)] = &[];
 
 /// Routes the phone calls that never reach the three middlewares, so they are
 /// not on the list: public ones, and two sockets that authenticate in-handler.
@@ -746,8 +752,9 @@ const ROOTS: &[&str] = &[
 ];
 
 /// Literals that start with `/` and are not daemon paths. `/{}` is a project
-/// slug shown on screen: no daemon route is a bare parameter.
-const NOT_PATHS: &[&str] = &["/tmp", "/media", "/{}"];
+/// slug shown on screen: no daemon route is a bare parameter. `/clear` is a chat
+/// command.
+const NOT_PATHS: &[&str] = &["/tmp", "/media", "/{}", "/clear"];
 
 /// Every string literal in a Swift source, `\(..)` written as `{}`, with the
 /// text before and after it. Comments are skipped.
