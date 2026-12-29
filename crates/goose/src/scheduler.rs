@@ -4142,19 +4142,23 @@ async fn execute_job_inner(
             .collect::<Vec<_>>()
             .join("\n");
         let tool_texts = scan_storage_tool_texts(&conversation);
-        let saved = std::env::var("HOME")
-            .map_err(anyhow::Error::from)
-            .and_then(|home| {
-                let home = std::path::PathBuf::from(home);
+        let run_id = session.id.clone();
+        let saved = match std::env::var("HOME") {
+            Ok(home) => tokio::task::spawn_blocking(move || {
                 crate::storage_health::scanner::save_declared_storage_report(
                     &full_output,
                     &tool_texts,
-                    &session.id,
-                    &crate::config::paths::Paths::in_state_dir("automation/findings"),
-                    &home,
+                    &run_id,
+                    &crate::storage_health::ledger::findings_dir(),
+                    std::path::Path::new(&home),
                     &crate::storage_health::inuse::action::ActionProbe,
                 )
-            });
+            })
+            .await
+            .map_err(anyhow::Error::from)
+            .flatten(),
+            Err(error) => Err(error.into()),
+        };
         if let Err(error) = saved {
             tracing::warn!(target: "permagentd::automation", %error, "Findings report was not saved");
             return Err(anyhow!(
@@ -4178,18 +4182,21 @@ async fn execute_job_inner(
                     .trim();
                 match serde_json::from_str::<Vec<serde_json::Value>>(json_str) {
                     Ok(findings) => {
-                        let findings_dir =
-                            crate::config::paths::Paths::in_state_dir("automation/findings");
-                        let _ = std::fs::create_dir_all(&findings_dir);
-                        let findings_path = findings_dir.join(format!("{}.json", session.id));
                         let findings_data = serde_json::json!({
                             "run_id": session.id,
                             "findings": findings,
                         });
-                        let _ = std::fs::write(
-                            &findings_path,
-                            serde_json::to_string_pretty(&findings_data).unwrap_or_default(),
-                        );
+                        let run_id = session.id.clone();
+                        let saved = tokio::task::spawn_blocking(move || {
+                            use crate::storage_health::ledger::{findings_dir, save_unverified};
+                            save_unverified(&findings_dir(), &run_id, &findings_data)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .flatten();
+                        if let Err(error) = saved {
+                            tracing::warn!(target: "permagentd::automation", %error, "Extracted findings were not saved");
+                        }
                         tracing::info!(
                             target: "permagentd::automation",
                             "Extracted {} findings from scheduled job {} (session {})",

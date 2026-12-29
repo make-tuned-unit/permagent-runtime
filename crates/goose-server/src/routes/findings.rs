@@ -6,6 +6,9 @@
 //! Files go to native macOS Trash via the `trash` crate — NOT shell rm or
 //! filesystem mv to ~/.Trash. The ledger retains the original path; native
 //! Trash receives a verified staging path, so Finder restoration uses staging.
+//!
+//! A list is changed only through `OpenList`, which holds the lock of that list
+//! from reading to saving. All of it is blocking work and runs in `blocking`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +16,7 @@ use std::sync::Arc;
 use axum::{
     extract::{Path as AxumPath, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -21,6 +25,8 @@ use permagent::storage_health::classify;
 use permagent::storage_health::inuse::action::{
     self, ActionProbe, ActivityProbe, CargoLocks, CleanupLock, LockProvider,
 };
+use permagent::storage_health::inuse::staging::{self, Stranded, Waiting};
+use permagent::storage_health::ledger::{self, Identity};
 use serde::{Deserialize, Serialize};
 
 use crate::state::AppState;
@@ -127,20 +133,45 @@ fn is_sensitive_path(path: &Path) -> bool {
 
 // ── Findings storage ───────────────────────────────────────────────
 
-fn findings_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home).join(".permagent/automation/findings")
+/// The folders one request works with, read from the environment once.
+struct Place {
+    findings: PathBuf,
+    home: PathBuf,
+    data: PathBuf,
 }
 
-fn findings_path(run_id: &str) -> PathBuf {
-    if run_id.is_empty()
-        || !run_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return findings_dir().join("invalid-run-id");
+impl Place {
+    fn current() -> Self {
+        Self {
+            findings: ledger::findings_dir(),
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            data: permagent::config::paths::Paths::state_dir(),
+        }
     }
-    findings_dir().join(format!("{}.json", run_id))
+}
+
+type Refusal = (StatusCode, Json<ErrorBody>);
+
+fn refuse(code: StatusCode, error: impl Into<String>) -> Refusal {
+    let error = error.into();
+    (code, Json(ErrorBody { error }))
+}
+
+/// Runs work that reads files, starts `lsof` or waits for the lock of a list
+/// away from the threads that serve requests. It ends even if the caller has
+/// gone, so a started clean-up is always written down.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Refusal> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| {
+        tracing::error!("Clean-up request ended early: {error}");
+        refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The clean-up ended early. Open this list again to see what was moved.",
+        )
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -180,6 +211,10 @@ pub struct Finding {
     /// path. The category is unchanged; the action path refuses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// What the scan saw at the path. The action compares it, so a new file
+    /// under an old name is never moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Identity>,
 }
 
 /// Ledgers written before categories existed carry no `category`. Nothing
@@ -237,18 +272,33 @@ fn profile_availability(
     }).collect()
 }
 
-fn eligibility(
-    f: &mut Finding,
-    include_regenerable: bool,
-    include_review: bool,
-    home: &Path,
-    probe: &dyn ActivityProbe,
-) -> Eligibility {
-    let mut result = Eligibility {
+/// Why a path stays because of what the owner decided about another row: the
+/// same path, a folder around it, or something inside it.
+fn kept_reason(findings: &[Finding], index: usize) -> Option<&'static str> {
+    let path = Path::new(&findings[index].path);
+    findings.iter().enumerate().find_map(|(i, other)| {
+        let decided = other.action_taken.as_deref()?;
+        let kept = Path::new(&other.path);
+        if i == index || decided == "trashed" {
+            None
+        } else if path == kept {
+            Some("You decided to keep this.")
+        } else if path.starts_with(kept) {
+            Some("This lies in a folder you decided to keep.")
+        } else if kept.starts_with(path) {
+            Some("This folder contains something you decided to keep.")
+        } else {
+            None
+        }
+    })
+}
+
+fn not_eligible(f: &Finding, reason: &str) -> Eligibility {
+    Eligibility {
         finding_id: f.id.clone(),
         category: f.category.clone(),
         eligible: false,
-        reason: String::new(),
+        reason: reason.into(),
         protection: if classify::is_rust_target(Path::new(&f.path)) {
             "cargo-lock-required".into()
         } else {
@@ -256,7 +306,31 @@ fn eligibility(
         },
         observed_at: Utc::now().to_rfc3339(),
         profiles: Vec::new(),
-    };
+    }
+}
+
+fn eligibility(
+    f: &mut Finding,
+    include_regenerable: bool,
+    include_review: bool,
+    home: &Path,
+    probe: &dyn ActivityProbe,
+) -> Eligibility {
+    let found = std::fs::symlink_metadata(&f.path);
+    eligibility_of(f, &found, include_regenerable, include_review, home, probe)
+}
+
+/// `found` is what lies at the path now. An action passes the reading it then
+/// moves by: checking the row against another one would leave a gap in between.
+fn eligibility_of(
+    f: &mut Finding,
+    found: &std::io::Result<std::fs::Metadata>,
+    include_regenerable: bool,
+    include_review: bool,
+    home: &Path,
+    probe: &dyn ActivityProbe,
+) -> Eligibility {
+    let mut result = not_eligible(f, "");
     if let Some(reason) = f.blocked_reason.clone() {
         result.reason = reason;
         return result;
@@ -279,6 +353,10 @@ fn eligibility(
         action::validate_path(&f.finding_type, path, home)?;
         if is_sensitive_path(path) {
             return Err("Sensitive path is excluded".into());
+        }
+        let found = found.as_ref().map_err(|e| e.to_string())?;
+        if let Some(reason) = ledger::changed_since_scan(f.identity.as_ref(), found) {
+            return Err(reason.into());
         }
         #[cfg(target_os = "macos")]
         if is_icloud_evicted_nsurl(path) {
@@ -365,22 +443,75 @@ fn eligibility(
 /// One action boundary shared by the HTTP routes and hermetic race tests.
 struct ActionChecks<'a> {
     run_id: &'a str,
+    source: &'a str,
     selected_profiles: &'a [String],
     home: &'a Path,
+    data: &'a Path,
     probe: &'a dyn ActivityProbe,
     locks: &'a dyn LockProvider,
     include_regenerable: bool,
     include_review: bool,
 }
 
+impl ActionChecks<'_> {
+    fn waiting<'a>(&'a self, id: &'a str) -> Waiting<'a> {
+        Waiting {
+            home: self.home,
+            data: self.data,
+            run: self.run_id,
+            id,
+        }
+    }
+}
+
+/// Moves what lies at the path of the row to the Trash and returns its size.
+/// The path is the waiting place, not the one in the list.
+type Trash<'a> = dyn FnMut(&Finding) -> Result<u64, String> + 'a;
+
+/// Writes the row into the list on disk.
+type Record<'a> = dyn FnMut(&Finding) -> Result<(), String> + 'a;
+
+#[derive(Debug, Default, PartialEq)]
+struct Moved {
+    bytes: u64,
+    /// Something is in the Trash and the list on disk does not say so. Nothing
+    /// more may be moved for this request.
+    unrecorded: Option<String>,
+}
+
+/// Stamps what moved, and writes it down before anything else can happen.
+fn record_move(
+    f: &mut Finding,
+    checks: &ActionChecks<'_>,
+    moved: &mut Moved,
+    path: &Path,
+    record: &mut Record<'_>,
+) {
+    f.actioned_at = Some(Utc::now().to_rfc3339());
+    f.action_source = Some(checks.source.to_string());
+    if let Err(error) = record(f) {
+        tracing::error!(
+            "Moved '{}' to the Trash but the action ledger write failed: {error}",
+            path.display()
+        );
+        moved.unrecorded = Some(format!(
+            "\"{}\" was moved to the Trash, but this could not be written down ({error}). \
+             The clean-up stopped there.",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+}
+
 fn checked_trash(
     f: &mut Finding,
     checks: &ActionChecks<'_>,
-    mut trash: impl FnMut(&mut Finding) -> Result<u64, String>,
-) -> (Eligibility, Result<u64, String>) {
-    let identity = std::fs::symlink_metadata(&f.path);
-    let mut current = eligibility(
+    trash: &mut Trash<'_>,
+    record: &mut Record<'_>,
+) -> (Eligibility, Result<Moved, String>) {
+    let found = std::fs::symlink_metadata(&f.path);
+    let mut current = eligibility_of(
         f,
+        &found,
         checks.include_regenerable,
         checks.include_review,
         checks.home,
@@ -396,38 +527,36 @@ fn checked_trash(
             return Err(current.reason.clone());
         }
         if classify::is_rust_target(Path::new(&f.path)) {
-            return clean_profiles(f, checks, &mut current.profiles, &mut trash);
+            return clean_profiles(f, checks, &mut current.profiles, trash, record);
         }
         let _guard = lock_finding(f, checks.locks)?;
-        action::validate_path(&f.finding_type, Path::new(&f.path), checks.home)?;
-        let before = identity.map_err(|e| e.to_string())?;
-        let after = std::fs::symlink_metadata(&f.path).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if before.dev() != after.dev() || before.ino() != after.ino() {
-                return Err("Path changed during availability check".into());
-            }
-        }
-        #[cfg(not(unix))]
-        if before.file_type() != after.file_type() || before.len() != after.len() {
+        let original = PathBuf::from(&f.path);
+        action::validate_path(&f.finding_type, &original, checks.home)?;
+        // The reading the row was checked against, never a newer one.
+        let before = found.map_err(|e| e.to_string())?;
+        let after = std::fs::symlink_metadata(&original).map_err(|e| e.to_string())?;
+        if !Identity::of(&before).is_some_and(|before| before.matches(&after)) {
             return Err("Path changed during availability check".into());
         }
-        let original = f.path.clone();
-        let staged_result = permagent::storage_health::inuse::staging::with_staged(
-            checks.home,
-            checks.run_id,
-            &f.id.clone(),
-            Path::new(&original),
+        let bytes = staging::with_staged(
+            &checks.waiting(&f.id),
+            &original,
             &before,
             || {},
             |staged| {
-                f.path = staged.to_string_lossy().into_owned();
-                trash(f)
+                let mut item = f.clone();
+                item.path = staged.to_string_lossy().into_owned();
+                trash(&item)
             },
-        );
-        f.path = original;
-        staged_result
+        )?;
+        f.action_taken = Some("trashed".into());
+        f.size_recovered_bytes = Some(bytes);
+        let mut moved = Moved {
+            bytes,
+            unrecorded: None,
+        };
+        record_move(f, checks, &mut moved, &original, record);
+        Ok(moved)
     })();
     if let Err(reason) = &result {
         current.eligible = false;
@@ -442,8 +571,9 @@ fn clean_profiles(
     f: &mut Finding,
     checks: &ActionChecks<'_>,
     profiles: &mut Vec<ProfileResult>,
-    trash: &mut impl FnMut(&mut Finding) -> Result<u64, String>,
-) -> Result<u64, String> {
+    trash: &mut Trash<'_>,
+    record: &mut Record<'_>,
+) -> Result<Moved, String> {
     if checks.selected_profiles.is_empty() {
         return Err("Exact profile_paths are required for Cargo cleanup".into());
     }
@@ -461,9 +591,12 @@ fn clean_profiles(
             });
         }
     }
-    let mut moved_bytes = 0;
+    let mut moved = Moved::default();
     let mut moved_items = 0;
     for profile in profiles {
+        if moved.unrecorded.is_some() {
+            break;
+        }
         if !checks.selected_profiles.contains(&profile.path) {
             continue;
         }
@@ -483,16 +616,14 @@ fn clean_profiles(
                 let bytes = action::measured_bytes(&path)?;
                 let mut item = f.clone();
                 item.size_bytes = bytes;
-                let result = permagent::storage_health::inuse::staging::with_staged(
-                    checks.home,
-                    checks.run_id,
-                    &f.id,
+                let result = staging::with_staged(
+                    &checks.waiting(&f.id),
                     &path,
                     &before,
                     || {},
                     |staged| {
                         item.path = staged.to_string_lossy().into_owned();
-                        trash(&mut item)
+                        trash(&item)
                     },
                 );
                 match result {
@@ -500,9 +631,14 @@ fn clean_profiles(
                         profile.moved += 1;
                         moved_items += 1;
                         profile.moved_bytes += actual;
-                        moved_bytes += actual;
-                        f.actioned_at = item.actioned_at;
-                        f.action_source = item.action_source;
+                        moved.bytes += actual;
+                        // The root stays open for later scans; the list counts
+                        // only the bytes that really moved.
+                        f.size_recovered_bytes = Some(f.size_recovered_bytes.unwrap_or(0) + actual);
+                        record_move(f, checks, &mut moved, &path, record);
+                        if let Some(reason) = &moved.unrecorded {
+                            return Err(reason.clone());
+                        }
                     }
                     Err(reason) => {
                         profile.failed += 1;
@@ -527,25 +663,20 @@ fn clean_profiles(
                 }
             }
             Err(reason) => {
-                profile.skipped += 1;
-                profile.status = "skipped".into();
+                if moved.unrecorded.is_some() {
+                    profile.status = "failed".into();
+                } else {
+                    profile.skipped += 1;
+                    profile.status = "skipped".into();
+                }
                 profile.reason = reason;
             }
         }
     }
-    // Root remains pending for future scans; actual partial movement is reported
-    // per profile and the action ledger accumulates only bytes actually moved.
-    f.size_recovered_bytes = Some(f.size_recovered_bytes.unwrap_or(0) + moved_bytes);
     if moved_items == 0 {
         return Err("No selected profile outputs were moved".into());
     }
-    Ok(moved_bytes)
-}
-
-fn action_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
+    Ok(moved)
 }
 
 fn lock_finding(f: &Finding, locks: &dyn LockProvider) -> Result<Box<dyn CleanupLock>, String> {
@@ -663,31 +794,70 @@ struct FindingsFile {
     findings: Vec<Finding>,
 }
 
-fn load_findings(run_id: &str) -> Option<FindingsFile> {
-    let path = findings_path(run_id);
-    let content = std::fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&content).ok()
+/// Older lists call the owner's own files "Safe to remove", which would select
+/// them without a question.
+fn correct_older_rows(findings: &mut [Finding]) {
+    for f in findings {
+        if classify::is_owner_file(&f.finding_type) && classify::bulk_trashable(&f.category) {
+            f.category = classify::CAT_REVIEW.into();
+            f.recommendation = classify::category_label(classify::CAT_REVIEW).into();
+        }
+    }
 }
 
-/// Atomically write pre-serialized JSON: temp file in the same directory, then
-/// rename into place — a crash mid-write can never leave a half-written
-/// ledger. Shared with the storage-scan route, which writes the same file
-/// shape. Errors are for the caller to surface; this is the action ledger of a
-/// DESTRUCTIVE flow (files moved to Trash) and must never be best-effort.
-pub(crate) fn atomic_write_json(dir: &Path, file_name: &str, json: &str) -> Result<(), String> {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("create findings dir {}: {}", dir.display(), e))?;
-    let path = dir.join(file_name);
-    let tmp = dir.join(format!(".{}.tmp", file_name));
-    std::fs::write(&tmp, json).map_err(|e| format!("write {}: {}", tmp.display(), e))?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        // Don't leave the temp file behind on a failed rename.
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename {} into place: {}", path.display(), e)
-    })?;
-    Ok(())
+fn load_findings(dir: &Path, run_id: &str) -> Option<FindingsFile> {
+    if !valid_automation_run_id(run_id) {
+        return None;
+    }
+    let content = std::fs::read_to_string(dir.join(format!("{run_id}.json"))).ok()?;
+    let mut data: FindingsFile = serde_json::from_str(&content).ok()?;
+    correct_older_rows(&mut data.findings);
+    (data.run_id == run_id).then_some(data)
 }
 
+/// A list open for a change. The lock is held as long as this lives, so nobody
+/// else's decision is written over by an older copy.
+struct OpenList<'a> {
+    dir: &'a Path,
+    data: FindingsFile,
+    _lock: ledger::ListLock,
+}
+
+impl<'a> OpenList<'a> {
+    fn open(dir: &'a Path, run_id: &str, action: &str) -> Result<Self, Refusal> {
+        let missing = || refuse(StatusCode::NOT_FOUND, format!("Run {run_id} not found"));
+        // Read once without the lock: a request for an unknown list must not
+        // leave a lock file behind.
+        load_findings(dir, run_id).ok_or_else(missing)?;
+        let lock = ledger::lock_list(dir, run_id).map_err(|e| not_recorded(action, &e))?;
+        let data = load_findings(dir, run_id).ok_or_else(missing)?;
+        Ok(Self {
+            dir,
+            data,
+            _lock: lock,
+        })
+    }
+
+    fn save(&self) -> Result<(), String> {
+        save_findings_to(self.dir, &self.data)
+    }
+
+    fn record(&mut self, index: usize, f: &Finding) -> Result<(), String> {
+        self.data.findings[index] = f.clone();
+        self.save()
+    }
+}
+
+/// Said only while nothing has moved.
+fn not_recorded(action: &str, error: &dyn std::fmt::Display) -> Refusal {
+    tracing::error!("Action '{action}' could not be written down: {error}");
+    refuse(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("The '{action}' action could not be written down ({error}). Nothing was changed."),
+    )
+}
+
+/// Call it with the lock of the list held.
 fn save_findings_to(dir: &Path, data: &FindingsFile) -> Result<(), String> {
     let path = dir.join(format!("{}.json", data.run_id));
     let mut ledger = std::fs::read(&path)
@@ -698,11 +868,7 @@ fn save_findings_to(dir: &Path, data: &FindingsFile) -> Result<(), String> {
     ledger["run_id"] = serde_json::json!(data.run_id);
     ledger["findings"] = serde_json::to_value(&data.findings).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&ledger).map_err(|e| e.to_string())?;
-    atomic_write_json(dir, &format!("{}.json", data.run_id), &json)
-}
-
-fn save_findings(data: &FindingsFile) -> Result<(), String> {
-    save_findings_to(&findings_dir(), data)
+    ledger::write_json(dir, &format!("{}.json", data.run_id), &json)
 }
 
 #[derive(Debug, Serialize)]
@@ -741,21 +907,40 @@ pub struct ActionResponse {
     finding_id: String,
     action_taken: String,
     size_recovered_bytes: Option<u64>,
-    trash_path: Option<String>,
     timestamp: String,
+    /// The item is in the Trash but the list on disk does not say so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
-/// Move one finding's path to the native macOS Trash and stamp the ledger
-/// entry in memory. Does NOT persist — the caller owns the ledger write, so a
-/// bulk action writes once instead of 33 times.
+/// An action that had to stop answers as a failure, with all it did in the body.
+fn answer<T: Serialize>(stopped: bool, done: T) -> Response {
+    let status = if stopped {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(done)).into_response()
+}
+
+impl IntoResponse for ActionResponse {
+    fn into_response(self) -> Response {
+        answer(self.error.is_some(), self)
+    }
+}
+
+impl IntoResponse for BulkActionResponse {
+    fn into_response(self) -> Response {
+        answer(self.error.is_some(), self)
+    }
+}
+
+/// Move what lies at the path to the native macOS Trash. Does NOT touch the
+/// list: `checked_trash` stamps and records every move.
 ///
 /// Every guard that used to live inline in `perform_action` lives here, so the
 /// bulk path cannot accidentally skip one.
-fn trash_one(
-    f: &mut Finding,
-    source: &str,
-    now: &str,
-) -> Result<u64, (StatusCode, Json<ErrorBody>)> {
+fn trash_one(f: &Finding, source: &str) -> Result<u64, (StatusCode, Json<ErrorBody>)> {
     let finding_path = f.path.clone();
     let file_path = Path::new(&finding_path);
 
@@ -825,159 +1010,121 @@ fn trash_one(
         action_source = %source,
         "trashed a storage finding"
     );
-
-    f.action_taken = Some("trashed".into());
-    f.actioned_at = Some(now.to_string());
-    f.size_recovered_bytes = Some(size);
-    f.action_source = Some(source.to_string());
     Ok(size)
+}
+
+/// Everything an action reaches beyond its list. Tests bring their own: none
+/// may touch the real Trash or the real home.
+struct Outside<'a> {
+    place: &'a Place,
+    probe: &'a dyn ActivityProbe,
+    locks: &'a dyn LockProvider,
+    trash: &'a mut Trash<'a>,
 }
 
 async fn perform_action(
     State(_state): State<Arc<AppState>>,
     AxumPath(finding_id): AxumPath<String>,
     Json(req): Json<ActionRequest>,
-) -> Result<Json<ActionResponse>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<ActionResponse, Refusal> {
     let source = normalize_source(req.action_source.as_deref());
     if let Some(refusal) = refuse_agent_source(&source) {
         return Err(refusal);
     }
+    let place = Place::current();
+    blocking(move || {
+        let mut outside = Outside {
+            place: &place,
+            probe: &ActionProbe,
+            locks: &CargoLocks,
+            trash: &mut |f| trash_one(f, &source).map_err(|(_, body)| body.0.error),
+        };
+        act_on_one(&mut outside, &finding_id, &req, &source)
+    })
+    .await?
+}
 
-    let mut data = load_findings(&req.run_id).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(ErrorBody {
-                error: format!("Run {} not found", req.run_id),
-            }),
-        )
-    })?;
-
-    let idx = data
-        .findings
+fn act_on_one(
+    outside: &mut Outside<'_>,
+    finding_id: &str,
+    req: &ActionRequest,
+    source: &str,
+) -> Result<ActionResponse, Refusal> {
+    let mut list = OpenList::open(&outside.place.findings, &req.run_id, &req.action)?;
+    let rows = &list.data.findings;
+    let idx = rows
         .iter()
         .position(|f| f.id == finding_id)
         .ok_or_else(|| {
-            (
+            refuse(
                 StatusCode::NOT_FOUND,
-                Json(ErrorBody {
-                    error: format!("Finding {} not found", finding_id),
-                }),
+                format!("Finding {finding_id} not found"),
             )
         })?;
-
-    if data.findings[idx].action_taken.is_some() {
-        return Err((
+    let mut f = rows[idx].clone();
+    if let Some(taken) = &f.action_taken {
+        return Err(refuse(
             StatusCode::CONFLICT,
-            Json(ErrorBody {
-                error: format!(
-                    "Finding {} already actioned as {:?}",
-                    finding_id, data.findings[idx].action_taken
-                ),
-            }),
+            format!("Finding {finding_id} already actioned as {taken}"),
         ));
     }
 
-    let now = Utc::now().to_rfc3339();
-
+    let mut done = ActionResponse {
+        finding_id: finding_id.into(),
+        action_taken: req.action.clone(),
+        size_recovered_bytes: None,
+        timestamp: Utc::now().to_rfc3339(),
+        error: None,
+    };
     match req.action.as_str() {
         "trash" => {
             // An in-use or macOS-managed item takes a second, informed yes.
-            if let Some(refusal) = confirmation_refusal(&data.findings[idx], req.confirmed) {
+            if let Some(refusal) = confirmation_refusal(&f, req.confirmed) {
                 return Err(refusal);
             }
-
-            let finding_path = data.findings[idx].path.clone();
-            let file_name = Path::new(&finding_path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            let home = action_home();
+            if let Some(reason) = kept_reason(rows, idx) {
+                return Err(refuse(StatusCode::CONFLICT, reason));
+            }
             let checks = ActionChecks {
-                home: &home,
+                home: &outside.place.home,
+                data: &outside.place.data,
                 run_id: &req.run_id,
+                source,
                 selected_profiles: &[],
-                probe: &ActionProbe,
-                locks: &CargoLocks,
+                probe: outside.probe,
+                locks: outside.locks,
                 include_regenerable: true,
                 include_review: true,
             };
-            let (_, result) = checked_trash(&mut data.findings[idx], &checks, |f| {
-                trash_one(f, &source, &now).map_err(|(_, body)| body.0.error)
+            let (_, result) = checked_trash(&mut f, &checks, &mut *outside.trash, &mut |f| {
+                list.record(idx, f)
             });
-            let size = result.map_err(|error| (StatusCode::CONFLICT, Json(ErrorBody { error })))?;
-
-            // The destructive step already happened — if recording it fails,
-            // tell the truth (file IS in the Trash, ledger was not updated)
-            // instead of returning a fake 200 that forgets the action.
-            if let Err(e) = save_findings(&data) {
-                tracing::error!(
-                    "Finding {} moved '{}' to Trash but the action ledger write failed: {}",
-                    finding_id,
-                    finding_path,
-                    e
-                );
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorBody {
-                        error: format!(
-                            "The file WAS moved to the Trash, but recording the action failed: {}. \
-                             The finding may reappear as un-actioned; the file is recoverable \
-                             from the Trash.",
-                            e
-                        ),
-                    }),
-                ));
-            }
-
-            Ok(Json(ActionResponse {
-                finding_id,
-                action_taken: "trashed".into(),
-                size_recovered_bytes: Some(size),
-                trash_path: Some(format!(
-                    "{}/.Trash/{}",
-                    std::env::var("HOME").unwrap_or_default(),
-                    file_name
-                )),
-                timestamp: now,
-            }))
+            let moved = result.map_err(|error| refuse(StatusCode::CONFLICT, error))?;
+            done.action_taken = "trashed".into();
+            done.size_recovered_bytes = Some(moved.bytes);
+            done.error = moved.unrecorded;
         }
         "keep" | "skip" => {
-            data.findings[idx].action_taken = Some(req.action.clone());
-            data.findings[idx].actioned_at = Some(now.clone());
-            data.findings[idx].action_source = Some(source.clone());
+            decide(&mut f, &req.action, source);
             // Persist BEFORE responding — a 200 must mean the action stuck.
-            if let Err(e) = save_findings(&data) {
-                tracing::error!(
-                    "Finding {} action '{}' could not be persisted: {}",
-                    finding_id,
-                    req.action,
-                    e
-                );
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorBody {
-                        error: format!("Failed to record the '{}' action: {}", req.action, e),
-                    }),
-                ));
-            }
-
-            Ok(Json(ActionResponse {
-                finding_id,
-                action_taken: req.action,
-                size_recovered_bytes: None,
-                trash_path: None,
-                timestamp: now,
-            }))
+            list.record(idx, &f)
+                .map_err(|e| not_recorded(&req.action, &e))?;
         }
-        other => Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorBody {
-                error: format!("Invalid action: {}. Must be trash, keep, or skip.", other),
-            }),
-        )),
+        other => {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid action: {other}. Must be trash, keep, or skip."),
+            ))
+        }
     }
+    Ok(done)
+}
+
+/// Keep or skip: a decision that moves nothing.
+fn decide(f: &mut Finding, action: &str, source: &str) {
+    f.action_taken = Some(action.into());
+    f.actioned_at = Some(Utc::now().to_rfc3339());
+    f.action_source = Some(source.into());
 }
 
 // ── POST /automation/run/:run_id/bulk-action ───────────────────────
@@ -992,7 +1139,8 @@ async fn perform_action(
 //     showing the total size and the per-category counts;
 //   * it rechecks exact identities and reports skipped items with reasons;
 //     no newly eligible finding silently joins a confirmed selection;
-//   * it writes the ledger once, stamped with `action_source`.
+//   * it writes the ledger after every moved item, stamped with
+//     `action_source`, and stops when that fails.
 
 #[derive(Deserialize)]
 pub struct BulkActionRequest {
@@ -1032,6 +1180,9 @@ pub struct BulkActionResponse {
     pub results: Vec<BulkItemResult>,
     /// Skipped items, each with the current reason; other selections proceed.
     pub blocked: Vec<BlockedItem>,
+    /// Why the clean-up stopped before its end. `results` holds what was done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Resolve the request's target set: the named findings, or every un-actioned
@@ -1074,172 +1225,191 @@ async fn perform_bulk_action(
     State(_state): State<Arc<AppState>>,
     AxumPath(run_id): AxumPath<String>,
     Json(req): Json<BulkActionRequest>,
-) -> Result<Json<BulkActionResponse>, (StatusCode, axum::Json<serde_json::Value>)> {
-    let err_plain = |code: StatusCode, body: Json<ErrorBody>| {
-        (
-            code,
-            axum::Json(serde_json::json!({ "error": body.0.error })),
-        )
-    };
-
+) -> Result<BulkActionResponse, Refusal> {
     let source = normalize_source(req.action_source.as_deref());
-    if let Some((code, body)) = refuse_agent_source(&source) {
-        return Err(err_plain(code, body));
+    if let Some(refusal) = refuse_agent_source(&source) {
+        return Err(refusal);
     }
+    let place = Place::current();
+    blocking(move || {
+        let mut outside = Outside {
+            place: &place,
+            probe: &ActionProbe,
+            locks: &CargoLocks,
+            trash: &mut |f| trash_one(f, &source).map_err(|(_, body)| body.0.error),
+        };
+        act_on_many(&mut outside, &run_id, &req, &source)
+    })
+    .await?
+}
 
-    let mut data = load_findings(&run_id).ok_or_else(|| {
-        err_plain(
-            StatusCode::NOT_FOUND,
-            Json(ErrorBody {
-                error: format!("Run {} not found", run_id),
-            }),
-        )
-    })?;
-
-    let targets = resolve_bulk_targets(&data, &req.finding_ids)
-        .map_err(|(code, body)| err_plain(code, body))?;
-
-    let is_trash = req.action == "trash";
-    if !matches!(req.action.as_str(), "trash" | "keep" | "skip") {
-        return Err(err_plain(
+fn act_on_many(
+    outside: &mut Outside<'_>,
+    run_id: &str,
+    req: &BulkActionRequest,
+    source: &str,
+) -> Result<BulkActionResponse, Refusal> {
+    let dir = &outside.place.findings;
+    let data = load_findings(dir, run_id)
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, format!("Run {run_id} not found")))?;
+    let targets = resolve_bulk_targets(&data, &req.finding_ids)?;
+    let mut done = BulkActionResponse {
+        run_id: run_id.into(),
+        action_source: source.into(),
+        total_recovered_bytes: 0,
+        results: Vec::with_capacity(targets.len()),
+        blocked: Vec::new(),
+        availability: Vec::new(),
+        error: None,
+    };
+    match req.action.as_str() {
+        "trash" => {}
+        "keep" | "skip" => {
+            decide_many(dir, req, source, &mut done)?;
+            return Ok(done);
+        }
+        other => {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid action: {other}. Must be trash, keep, or skip."),
+            ))
+        }
+    }
+    if !req.confirmed {
+        return Err(refuse(
             StatusCode::BAD_REQUEST,
-            Json(ErrorBody {
-                error: format!(
-                    "Invalid action: {}. Must be trash, keep, or skip.",
-                    req.action
-                ),
-            }),
+            "A bulk trash requires confirmed=true — the caller must show the \
+             total size and the count per category first.",
+        ));
+    }
+    if req.finding_ids.is_empty() {
+        return Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "Bulk trash requires exact finding_ids",
         ));
     }
 
-    if is_trash {
-        if !req.confirmed {
-            return Err(err_plain(
-                StatusCode::BAD_REQUEST,
-                Json(ErrorBody {
-                    error: "A bulk trash requires confirmed=true — the caller must show the \
-                            total size and the count per category first."
-                        .to_string(),
-                }),
-            ));
+    let ids: Vec<String> = targets
+        .iter()
+        .map(|&i| data.findings[i].id.clone())
+        .collect();
+    for (n, id) in ids.iter().enumerate() {
+        // The lock is taken for each item and the list read again, so a "Keep"
+        // pressed while this runs still counts. The pause lets it in.
+        if n > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-
-        if req.finding_ids.is_empty() {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "Bulk trash requires exact finding_ids"
-                })),
-            ));
-        }
-    }
-
-    let now = Utc::now().to_rfc3339();
-    let mut results = Vec::with_capacity(targets.len());
-    let mut total = 0u64;
-    let mut availability = Vec::new();
-    let mut blocked = Vec::new();
-
-    for i in targets {
-        let id = data.findings[i].id.clone();
-        if data.findings[i].action_taken.is_some() {
-            availability.push(eligibility(
-                &mut data.findings[i],
-                req.include_regenerable,
-                req.include_review,
-                &action_home(),
-                &ActionProbe,
-            ));
-            results.push(BulkItemResult {
-                finding_id: id,
-                action_taken: data.findings[i].action_taken.clone(),
-                size_recovered_bytes: data.findings[i].size_recovered_bytes,
-                error: Some("already actioned".to_string()),
+        let mut list = match OpenList::open(dir, run_id, &req.action) {
+            Ok(list) => list,
+            Err(refusal) if n == 0 => return Err(refusal),
+            Err(_) => {
+                done.error =
+                    Some("The clean-up stopped because its list could not be opened again.".into());
+                break;
+            }
+        };
+        let rows = &list.data.findings;
+        let Some(i) = rows.iter().position(|f| &f.id == id) else {
+            done.results.push(BulkItemResult {
+                finding_id: id.clone(),
+                action_taken: None,
+                size_recovered_bytes: None,
+                error: Some("This row is no longer in the list. Nothing was moved.".into()),
             });
             continue;
+        };
+        let mut f = rows[i].clone();
+        if f.action_taken.is_some() {
+            done.already_actioned(&f);
+            continue;
         }
-        if is_trash {
-            let home = action_home();
-            let checks = ActionChecks {
-                home: &home,
-                run_id: &run_id,
-                selected_profiles: req.profile_paths.get(&id).map(Vec::as_slice).unwrap_or(&[]),
-                probe: &ActionProbe,
-                locks: &CargoLocks,
-                include_regenerable: req.include_regenerable,
-                include_review: req.include_review,
-            };
-            let (current, result) = checked_trash(&mut data.findings[i], &checks, |f| {
-                trash_one(f, &source, &now).map_err(|(_, body)| body.0.error)
-            });
-            if !current.eligible {
-                blocked.push(BlockedItem {
-                    finding_id: id.clone(),
-                    path: data.findings[i].path.clone(),
-                    category: current.category.clone(),
-                    consequence: Some(current.reason.clone()),
-                });
-            }
-            availability.push(current);
-            match result {
-                Ok(size) => {
-                    total += size;
-                    results.push(BulkItemResult {
-                        finding_id: id,
-                        action_taken: data.findings[i].action_taken.clone(),
-                        size_recovered_bytes: Some(size),
-                        error: None,
-                    });
-                }
-                // One failure does not abort the rest — but it IS reported.
-                Err(error) => results.push(BulkItemResult {
-                    finding_id: id,
-                    action_taken: None,
-                    size_recovered_bytes: None,
-                    error: Some(error),
-                }),
-            }
-        } else {
-            data.findings[i].action_taken = Some(req.action.clone());
-            data.findings[i].actioned_at = Some(now.clone());
-            data.findings[i].action_source = Some(source.clone());
-            results.push(BulkItemResult {
-                finding_id: id,
-                action_taken: Some(req.action.clone()),
-                size_recovered_bytes: None,
-                error: None,
-            });
-        }
-    }
-
-    // One ledger write for the whole sweep, and it must stick.
-    if let Err(e) = save_findings(&data) {
-        tracing::error!(
-            "Bulk '{}' on run {} completed but the action ledger write failed: {}",
-            req.action,
+        let checks = ActionChecks {
+            home: &outside.place.home,
+            data: &outside.place.data,
             run_id,
-            e
-        );
-        return Err(err_plain(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorBody {
-                error: format!(
-                    "The actions WERE taken, but recording them failed: {}. Trashed files are \
-                     recoverable from the Trash.",
-                    e
-                ),
+            source,
+            selected_profiles: req.profile_paths.get(id).map(Vec::as_slice).unwrap_or(&[]),
+            probe: outside.probe,
+            locks: outside.locks,
+            include_regenerable: req.include_regenerable,
+            include_review: req.include_review,
+        };
+        let (current, result) = match kept_reason(rows, i) {
+            Some(reason) => (not_eligible(&f, reason), Err(reason.to_string())),
+            None => checked_trash(&mut f, &checks, &mut *outside.trash, &mut |f| {
+                list.record(i, f)
             }),
-        ));
+        };
+        if !current.eligible {
+            done.blocked.push(BlockedItem {
+                finding_id: id.clone(),
+                path: f.path.clone(),
+                category: current.category.clone(),
+                consequence: Some(current.reason.clone()),
+            });
+        }
+        done.availability.push(current);
+        match result {
+            Ok(moved) => {
+                done.total_recovered_bytes += moved.bytes;
+                done.results.push(BulkItemResult {
+                    finding_id: id.clone(),
+                    action_taken: f.action_taken.clone(),
+                    size_recovered_bytes: Some(moved.bytes),
+                    error: moved.unrecorded.clone(),
+                });
+                if moved.unrecorded.is_some() {
+                    done.error = moved.unrecorded;
+                    break;
+                }
+            }
+            // One failure does not abort the rest — but it IS reported.
+            Err(error) => done.results.push(BulkItemResult {
+                finding_id: id.clone(),
+                action_taken: None,
+                size_recovered_bytes: None,
+                error: Some(error),
+            }),
+        }
     }
+    Ok(done)
+}
 
-    Ok(Json(BulkActionResponse {
-        run_id,
-        action_source: source,
-        total_recovered_bytes: total,
-        results,
-        blocked,
-        availability,
-    }))
+/// Nothing moves here, so the whole selection is one change and one write.
+fn decide_many(
+    dir: &Path,
+    req: &BulkActionRequest,
+    source: &str,
+    done: &mut BulkActionResponse,
+) -> Result<(), Refusal> {
+    let mut list = OpenList::open(dir, &done.run_id, &req.action)?;
+    for i in resolve_bulk_targets(&list.data, &req.finding_ids)? {
+        let f = &mut list.data.findings[i];
+        if f.action_taken.is_some() {
+            done.already_actioned(f);
+            continue;
+        }
+        decide(f, &req.action, source);
+        done.results.push(BulkItemResult {
+            finding_id: f.id.clone(),
+            action_taken: f.action_taken.clone(),
+            size_recovered_bytes: None,
+            error: None,
+        });
+    }
+    list.save().map_err(|e| not_recorded(&req.action, &e))
+}
+
+impl BulkActionResponse {
+    fn already_actioned(&mut self, f: &Finding) {
+        self.availability.push(not_eligible(f, "Already actioned"));
+        self.results.push(BulkItemResult {
+            finding_id: f.id.clone(),
+            action_taken: f.action_taken.clone(),
+            size_recovered_bytes: f.size_recovered_bytes,
+            error: Some("already actioned".to_string()),
+        });
+    }
 }
 
 // ── GET /automation/run/:run_id/bulk-preview ───────────────────────
@@ -1343,15 +1513,21 @@ async fn get_bulk_preview(
     State(_state): State<Arc<AppState>>,
     AxumPath(run_id): AxumPath<String>,
     axum::extract::Query(options): axum::extract::Query<PreviewOptions>,
-) -> Result<Json<BulkPreviewResponse>, (StatusCode, Json<ErrorBody>)> {
-    let mut data = load_findings(&run_id).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(ErrorBody {
-                error: format!("Run {} not found", run_id),
-            }),
-        )
-    })?;
+) -> Result<Json<BulkPreviewResponse>, Refusal> {
+    let place = Place::current();
+    blocking(move || preview(&place, &run_id, &options, &ActionProbe))
+        .await?
+        .map(Json)
+}
+
+fn preview(
+    place: &Place,
+    run_id: &str,
+    options: &PreviewOptions,
+    probe: &dyn ActivityProbe,
+) -> Result<BulkPreviewResponse, Refusal> {
+    let mut data = load_findings(&place.findings, run_id)
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, format!("Run {run_id} not found")))?;
     let ids: Vec<String> = options
         .finding_ids
         .as_deref()
@@ -1363,14 +1539,16 @@ async fn get_bulk_preview(
         if data.findings[i].action_taken.is_some() {
             continue;
         }
-        let current = eligibility(
-            &mut data.findings[i],
-            options.include_regenerable,
-            options.include_review,
-            &action_home(),
-            &ActionProbe,
-        );
-        availability.push(current);
+        availability.push(match kept_reason(&data.findings, i) {
+            Some(reason) => not_eligible(&data.findings[i], reason),
+            None => eligibility(
+                &mut data.findings[i],
+                options.include_regenerable,
+                options.include_review,
+                &place.home,
+                probe,
+            ),
+        });
     }
     let mut response = bulk_preview(&data);
     response.default_selected_count = availability
@@ -1422,7 +1600,7 @@ async fn get_bulk_preview(
         })
         .collect();
     response.availability = availability;
-    Ok(Json(response))
+    Ok(response)
 }
 
 // ── GET /automation/recovery/total ──────────────────────────────────
@@ -1459,8 +1637,7 @@ fn sum_recovery(dir: &Path) -> RecoveryTotalResponse {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        // Only real ledgers: skip atomic-write temp files (".<run>.json.tmp")
-        // and anything that isn't .json.
+        // Only real ledgers: lock files and temporary files start with a dot.
         if name.starts_with('.') || !name.ends_with(".json") {
             continue;
         }
@@ -1489,7 +1666,7 @@ fn sum_recovery(dir: &Path) -> RecoveryTotalResponse {
 }
 
 async fn recovery_total(State(_state): State<Arc<AppState>>) -> Json<RecoveryTotalResponse> {
-    Json(sum_recovery(&findings_dir()))
+    Json(sum_recovery(&ledger::findings_dir()))
 }
 
 // ── GET /automation/run/:run_id/findings ────────────────────────────
@@ -1517,6 +1694,24 @@ pub struct FindingsResponse {
     /// Distinct from `created_at`, which stays the original scan time.
     #[serde(skip_serializing_if = "Option::is_none")]
     recovered_at: Option<String>,
+    /// What an interrupted clean-up took from its place and could not return.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<Stranded>,
+}
+
+/// Opens a list for reading. An item that an interrupted clean-up left in the
+/// waiting folder goes back first, unless a clean-up of this list runs now.
+fn read_list(place: &Place, run_id: &str) -> FindingsResponse {
+    let mut waiting = Vec::new();
+    if valid_automation_run_id(run_id) && staging::may_be_waiting(&place.data, run_id) {
+        if let Some(_lock) = ledger::try_lock_list(&place.findings, run_id) {
+            waiting = staging::put_back(&place.data, run_id);
+        }
+    }
+    FindingsResponse {
+        waiting,
+        ..findings_response(&place.findings, run_id)
+    }
 }
 
 fn findings_response(dir: &Path, run_id: &str) -> FindingsResponse {
@@ -1527,12 +1722,9 @@ fn findings_response(dir: &Path, run_id: &str) -> FindingsResponse {
         ledger_state: "missing",
         created_at: None,
         recovered_at: None,
+        waiting: Vec::new(),
     };
-    if run_id.is_empty()
-        || !run_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
+    if !valid_automation_run_id(run_id) {
         return missing();
     }
     let Some(value) = std::fs::read(dir.join(format!("{run_id}.json")))
@@ -1541,12 +1733,13 @@ fn findings_response(dir: &Path, run_id: &str) -> FindingsResponse {
     else {
         return missing();
     };
-    let Ok(data) = serde_json::from_value::<FindingsFile>(value.clone()) else {
+    let Ok(mut data) = serde_json::from_value::<FindingsFile>(value.clone()) else {
         return missing();
     };
     if data.run_id != run_id {
         return missing();
     }
+    correct_older_rows(&mut data.findings);
     FindingsResponse {
         run_id: data.run_id,
         findings: data.findings,
@@ -1567,14 +1760,16 @@ fn findings_response(dir: &Path, run_id: &str) -> FindingsResponse {
             .get("recovered_at")
             .and_then(|v| v.as_str())
             .map(str::to_owned),
+        waiting: Vec::new(),
     }
 }
 
 async fn get_findings(
     State(_state): State<Arc<AppState>>,
     AxumPath(run_id): AxumPath<String>,
-) -> Result<Json<FindingsResponse>, (StatusCode, Json<ErrorBody>)> {
-    Ok(Json(findings_response(&findings_dir(), &run_id)))
+) -> Result<Json<FindingsResponse>, Refusal> {
+    let place = Place::current();
+    blocking(move || read_list(&place, &run_id)).await.map(Json)
 }
 
 fn valid_automation_run_id(run_id: &str) -> bool {
@@ -1629,13 +1824,19 @@ async fn recover_findings(
             }),
         )
     })?;
-    if let Err(error) = permagent::storage_health::scanner::recover_saved_scan(
-        &conversation,
-        &run_id,
-        &findings_dir(),
-        &home,
-        &ActionProbe,
-    ) {
+    let (recovered, response) = blocking(move || {
+        let dir = ledger::findings_dir();
+        let recovered = permagent::storage_health::scanner::recover_saved_scan(
+            &conversation,
+            &run_id,
+            &dir,
+            &home,
+            &ActionProbe,
+        );
+        (recovered, findings_response(&dir, &run_id))
+    })
+    .await?;
+    if let Err(error) = recovered {
         let message = error.to_string();
         let status = if message.contains("not a validated scan") {
             StatusCode::CONFLICT
@@ -1649,7 +1850,7 @@ async fn recover_findings(
             }),
         ));
     }
-    Ok(Json(findings_response(&findings_dir(), &run_id)))
+    Ok(Json(response))
 }
 
 // ── POST /automation/run/:run_id/findings (create/update findings) ──
@@ -1659,37 +1860,30 @@ async fn save_findings_endpoint(
     AxumPath(run_id): AxumPath<String>,
     Json(findings): Json<Vec<Finding>>,
 ) -> Result<Json<FindingsResponse>, (StatusCode, Json<ErrorBody>)> {
-    if run_id.is_empty()
-        || !run_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorBody {
-                error: "Invalid run id".into(),
-            }),
-        ));
+    if !valid_automation_run_id(&run_id) {
+        return Err(refuse(StatusCode::BAD_REQUEST, "Invalid run id"));
     }
     // No auth for localhost daemon
-    let data = FindingsFile {
-        run_id: run_id.clone(),
-        findings,
-    };
-    let saved = serde_json::to_string_pretty(&data)
-        .map_err(|e| e.to_string())
-        .and_then(|json| atomic_write_json(&findings_dir(), &format!("{run_id}.json"), &json));
-    if let Err(e) = saved {
-        tracing::error!("Failed to persist findings for run {}: {}", run_id, e);
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorBody {
-                error: format!("Failed to persist findings for run {}: {}", run_id, e),
-            }),
-        ));
-    }
-
-    Ok(Json(findings_response(&findings_dir(), &run_id)))
+    blocking(move || -> Result<_, Refusal> {
+        let dir = ledger::findings_dir();
+        let list = serde_json::to_value(FindingsFile {
+            run_id: run_id.clone(),
+            findings,
+        })
+        .map_err(|e| e.to_string());
+        // A list of the scanner stays, so the answer is what is stored now and
+        // not what was sent.
+        let saved = list.and_then(|list| ledger::save_unverified(&dir, &run_id, &list));
+        saved.map_err(|e| {
+            tracing::error!("Failed to persist findings for run {run_id}: {e}");
+            refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to persist findings for run {run_id}: {e}"),
+            )
+        })?;
+        Ok(Json(findings_response(&dir, &run_id)))
+    })
+    .await?
 }
 
 // ── Routes ─────────────────────────────────────────────────────────
@@ -1785,6 +1979,7 @@ mod tests {
                 action_source: None,
                 contained_in: None,
                 blocked_reason: None,
+                identity: None,
             }],
         }
     }
@@ -1827,14 +2022,12 @@ mod tests {
     }
 
     #[test]
-    fn atomic_write_json_cleans_up_temp_on_failed_rename() {
-        // Renaming onto a path whose parent vanished mid-flight is hard to
-        // stage portably; instead verify the temp-file naming can't collide
-        // with a real findings file and that a plain write leaves no temp.
+    fn a_list_write_that_fails_leaves_no_temporary_file() {
         let tmp = tempfile::tempdir().unwrap();
-        atomic_write_json(tmp.path(), "a.json", "{}").unwrap();
-        assert!(tmp.path().join("a.json").exists());
-        assert!(!tmp.path().join(".a.json.tmp").exists());
+        // A folder in the place of the list makes the final rename fail.
+        std::fs::create_dir(tmp.path().join("a.json")).unwrap();
+        assert!(ledger::write_json(tmp.path(), "a.json", "{}").is_err());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     // ── Cumulative recovery total (issue #242) ─────────────────────────────
@@ -1862,6 +2055,7 @@ mod tests {
                 action_source: Some(SOURCE_UI_CLICK.to_string()),
                 contained_in: None,
                 blocked_reason: None,
+                identity: None,
             })
             .collect();
         for i in 0..pending {
@@ -1881,6 +2075,7 @@ mod tests {
                 action_source: None,
                 contained_in: None,
                 blocked_reason: None,
+                identity: None,
             });
         }
         save_findings_to(
@@ -1973,6 +2168,7 @@ mod tests {
             action_source: None,
             contained_in: None,
             blocked_reason: None,
+            identity: None,
         }
     }
 
@@ -2173,8 +2369,13 @@ mod tests {
         use crate::state::AppState;
         use axum::body::Body;
         use axum::http::Request;
+        use permagent::storage_health::ledger::findings_dir;
         use serial_test::serial;
         use tower::ServiceExt;
+
+        fn load_findings(run_id: &str) -> Option<FindingsFile> {
+            super::load_findings(&findings_dir(), run_id)
+        }
 
         async fn action_request(
             app: &axum::Router,
@@ -2199,11 +2400,10 @@ mod tests {
         #[tokio::test(flavor = "multi_thread")]
         #[serial]
         async fn keep_action_persists_and_round_trips() {
-            // HOME stays a throwaway — findings_dir()/the ledger are keyed off
-            // HOME and the cumulative-total assertion needs per-test isolation.
-            // Only PERMAGENT_PATH_ROOT (the global session-pool DB root) resolves
-            // to the shared, process-lifetime root so it never outlives a
-            // per-test tempdir (#858).
+            // HOME stays a throwaway. The lists lie under PERMAGENT_PATH_ROOT,
+            // which is also the root of the global session-pool DB and
+            // therefore shared by the whole test process (#858): every test
+            // uses a run id of its own.
             let root = crate::test_support::test_root();
             let home = tempfile::tempdir().unwrap();
             let _guard = env_lock::lock_env([
@@ -2225,16 +2425,57 @@ mod tests {
             assert!(persisted.findings[0].actioned_at.is_some());
         }
 
+        /// Rows sent from outside never replace what a scan found and the owner
+        /// decided; the answer shows the list that is stored.
+        #[tokio::test(flavor = "multi_thread")]
+        #[serial]
+        async fn sent_rows_do_not_replace_a_list_of_the_scanner() {
+            let root = crate::test_support::test_root();
+            let home = tempfile::tempdir().unwrap();
+            let _guard = env_lock::lock_env([
+                ("HOME", Some(home.path().to_str().unwrap())),
+                ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+            ]);
+            let mut scanned = sample_findings("run-sent");
+            scanned.findings[0].action_taken = Some("keep".into());
+            let mut list = serde_json::to_value(&scanned).unwrap();
+            list["validated"] = serde_json::json!(true);
+            ledger::write_json(&findings_dir(), "run-sent.json", &list.to_string()).unwrap();
+
+            let state = AppState::new(true).await.unwrap();
+            let app = routes(state);
+            let mut sent = sample_findings("run-sent").findings;
+            sent[0].id = "sent".into();
+            for (run, stored) in [("run-sent", "f-1"), ("run-sent-new", "sent")] {
+                let request = Request::builder()
+                    .uri(format!("/automation/run/{run}/findings"))
+                    .method("POST")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_string(&sent).unwrap()))
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["findings"][0]["id"], stored);
+            }
+            let kept = load_findings("run-sent").unwrap().findings;
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].id, "f-1");
+            assert_eq!(kept[0].action_taken.as_deref(), Some("keep"));
+        }
+
         /// The mounted /automation/recovery/total endpoint reads the real
         /// findings dir and reports the cross-run cumulative total (#242).
         #[tokio::test(flavor = "multi_thread")]
         #[serial]
         async fn recovery_total_route_reports_cumulative() {
-            // HOME stays a throwaway — findings_dir()/the ledger are keyed off
-            // HOME and the cumulative-total assertion needs per-test isolation.
-            // Only PERMAGENT_PATH_ROOT (the global session-pool DB root) resolves
-            // to the shared, process-lifetime root so it never outlives a
-            // per-test tempdir (#858).
+            // HOME stays a throwaway. The lists lie under PERMAGENT_PATH_ROOT,
+            // which is also the root of the global session-pool DB and
+            // therefore shared by the whole test process (#858): every test
+            // uses a run id of its own.
             let root = crate::test_support::test_root();
             let home = tempfile::tempdir().unwrap();
             let _guard = env_lock::lock_env([
@@ -2242,6 +2483,10 @@ mod tests {
                 ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
             ]);
             let dir = findings_dir();
+            // This total counts every list there is; start without the lists of
+            // other tests, and only ever inside the root of the tests.
+            assert!(dir.starts_with(&root));
+            let _ = std::fs::remove_dir_all(&dir);
             write_run_with_recovery(&dir, "run-1", &[10], 0);
             write_run_with_recovery(&dir, "run-2", &[20, 30], 0);
 
@@ -2485,11 +2730,10 @@ mod tests {
         #[cfg(unix)]
         async fn keep_action_ledger_write_failure_is_500() {
             use std::os::unix::fs::PermissionsExt;
-            // HOME stays a throwaway — findings_dir()/the ledger are keyed off
-            // HOME and the cumulative-total assertion needs per-test isolation.
-            // Only PERMAGENT_PATH_ROOT (the global session-pool DB root) resolves
-            // to the shared, process-lifetime root so it never outlives a
-            // per-test tempdir (#858).
+            // HOME stays a throwaway. The lists lie under PERMAGENT_PATH_ROOT,
+            // which is also the root of the global session-pool DB and
+            // therefore shared by the whole test process (#858): every test
+            // uses a run id of its own.
             let root = crate::test_support::test_root();
             let home = tempfile::tempdir().unwrap();
             let _guard = env_lock::lock_env([
@@ -2538,6 +2782,10 @@ mod st1_acceptance {
             Ok(Box::new(Vec::<std::fs::File>::new()))
         }
     }
+    /// What a scan would have stored for this path now.
+    fn seen(path: impl AsRef<Path>) -> Option<Identity> {
+        Identity::of(&std::fs::symlink_metadata(path).unwrap())
+    }
     fn fixture(home: &Path, relative: &str, kind: &str, category: &str) -> Finding {
         let path = home.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2570,6 +2818,7 @@ mod st1_acceptance {
             action_source: None,
             contained_in: None,
             blocked_reason: None,
+            identity: seen(&path),
         }
     }
     fn idle() -> Probe {
@@ -2604,6 +2853,8 @@ mod st1_acceptance {
         let expected: u64 = profiles.iter().map(|p| p.bytes).sum();
         let checks = ActionChecks {
             home: &home,
+            data: &home.join(".permagent"),
+            source: SOURCE_UI_CLICK,
             run_id: "profiles",
             selected_profiles: &selected,
             probe: &idle(),
@@ -2611,14 +2862,27 @@ mod st1_acceptance {
             include_regenerable: true,
             include_review: false,
         };
-        let moved = clean_profiles(&mut f, &checks, &mut profiles, &mut |item| {
-            let size = permagent::storage_health::size::dir_size(Path::new(&item.path));
-            std::fs::remove_dir_all(&item.path).map_err(|e| e.to_string())?;
-            Ok(size)
-        })
+        let mut written = Vec::new();
+        let moved = clean_profiles(
+            &mut f,
+            &checks,
+            &mut profiles,
+            &mut |item| {
+                let size = permagent::storage_health::size::dir_size(Path::new(&item.path));
+                std::fs::remove_dir_all(&item.path).map_err(|e| e.to_string())?;
+                Ok(size)
+            },
+            &mut |f| {
+                written.push(f.size_recovered_bytes);
+                Ok(())
+            },
+        )
         .unwrap();
-        assert_eq!(moved, expected);
+        assert_eq!(moved.bytes, expected);
+        assert_eq!(moved.unrecorded, None);
         assert_eq!(f.size_recovered_bytes, Some(expected));
+        assert_eq!(written.len(), 4, "every moved output is written down");
+        assert_eq!(written.last(), Some(&Some(expected)));
         assert!(f.action_taken.is_none());
         assert_eq!(profiles.len(), 4);
         for p in profiles {
@@ -2646,6 +2910,8 @@ mod st1_acceptance {
         let selected = vec![profiles[0].path.clone()];
         let checks = ActionChecks {
             home: &home,
+            data: &home.join(".permagent"),
+            source: SOURCE_UI_CLICK,
             run_id: "busy",
             selected_profiles: &selected,
             probe: &busy(),
@@ -2653,12 +2919,14 @@ mod st1_acceptance {
             include_regenerable: true,
             include_review: false,
         };
-        assert!(
-            clean_profiles(&mut f, &checks, &mut profiles, &mut |_| panic!(
-                "busy outputs must survive"
-            ))
-            .is_err()
-        );
+        assert!(clean_profiles(
+            &mut f,
+            &checks,
+            &mut profiles,
+            &mut |_| panic!("busy outputs must survive"),
+            &mut |_| panic!("nothing moved"),
+        )
+        .is_err());
         assert_eq!(profiles[0].skipped, 1);
         assert_eq!(profiles[0].reason, "Profile in use: active process");
         assert!(Path::new(&selected[0]).join("deps/artifact").is_file());
@@ -2674,6 +2942,8 @@ mod st1_acceptance {
         let selected = vec![profiles[0].path.clone()];
         let checks = ActionChecks {
             home: &home,
+            data: &home.join(".permagent"),
+            source: SOURCE_UI_CLICK,
             run_id: "failed",
             selected_profiles: &selected,
             probe: &idle(),
@@ -2681,9 +2951,13 @@ mod st1_acceptance {
             include_regenerable: true,
             include_review: false,
         };
-        assert!(clean_profiles(&mut f, &checks, &mut profiles, &mut |_| Err(
-            "Native Trash failed".into()
-        ))
+        assert!(clean_profiles(
+            &mut f,
+            &checks,
+            &mut profiles,
+            &mut |_| Err("Native Trash failed".into()),
+            &mut |_| panic!("nothing moved"),
+        )
         .is_err());
         assert_eq!(
             (profiles[0].moved, profiles[0].skipped, profiles[0].failed),
@@ -2781,9 +3055,12 @@ mod st1_acceptance {
             action_source: None,
             contained_in: None,
             blocked_reason: None,
+            identity: None,
         };
         let checks = ActionChecks {
             home: &home,
+            data: &home.join(".permagent"),
+            source: SOURCE_UI_CLICK,
             run_id: "action",
             selected_profiles: &[],
             probe: &busy(),
@@ -2791,8 +3068,12 @@ mod st1_acceptance {
             include_regenerable: true,
             include_review: true,
         };
-        let (current, result) =
-            checked_trash(&mut f, &checks, |_| panic!("live build must survive"));
+        let (current, result) = checked_trash(
+            &mut f,
+            &checks,
+            &mut |_| panic!("live build must survive"),
+            &mut |_| panic!("nothing moved"),
+        );
         assert!(result.is_err());
         assert_eq!(
             current.reason,
@@ -2835,18 +3116,25 @@ mod st1_acceptance {
             action_source: None,
             contained_in: None,
             blocked_reason: None,
+            identity: None,
         };
         let checks = ActionChecks {
             run_id: "fixture",
             home: &home,
+            data: &home.join(".permagent"),
+            source: SOURCE_UI_CLICK,
             selected_profiles: &[],
             probe: &idle(),
             locks: &IdleLock,
             include_regenerable: true,
             include_review: true,
         };
-        let (current, result) =
-            checked_trash(&mut f, &checks, |_| panic!("whole target must survive"));
+        let (current, result) = checked_trash(
+            &mut f,
+            &checks,
+            &mut |_| panic!("whole target must survive"),
+            &mut |_| panic!("nothing moved"),
+        );
         assert!(result.is_err());
         assert_eq!(current.category, classify::CAT_REGENERABLE);
         if action::CARGO_PROFILE_RELEASE_VERIFIED {
@@ -2887,9 +3175,12 @@ mod st1_acceptance {
                 action_source: None,
                 contained_in: None,
                 blocked_reason: None,
+                identity: seen(&path),
             };
             let checks = ActionChecks {
                 home: &home,
+                data: &home.join(".permagent"),
+                source: SOURCE_UI_CLICK,
                 run_id: "action",
                 selected_profiles: &[],
                 probe: &Probe(Err(reason.into())),
@@ -2897,8 +3188,12 @@ mod st1_acceptance {
                 include_regenerable: true,
                 include_review: true,
             };
-            let (_, result) =
-                checked_trash(&mut f, &checks, |_| panic!("failed probe must exclude"));
+            let (_, result) = checked_trash(
+                &mut f,
+                &checks,
+                &mut |_| panic!("failed probe must exclude"),
+                &mut |_| panic!("nothing moved"),
+            );
             assert_eq!(result.unwrap_err(), reason);
             assert!(Path::new(&f.path).exists());
         }
@@ -2913,8 +3208,16 @@ mod st1_acceptance {
                 "Downloads/old.zip",
                 "stale_file",
                 classify::CAT_SAFE,
+                true,
                 false,
                 false,
+            ),
+            (
+                "Downloads/old.zip",
+                "stale_file",
+                classify::CAT_SAFE,
+                false,
+                true,
                 true,
             ),
             (".npm", "app_cache", classify::CAT_SAFE, false, false, false),
@@ -2999,6 +3302,7 @@ mod st1_acceptance {
                 action_source: None,
                 contained_in: None,
                 blocked_reason: None,
+                identity: seen(&path),
             };
             let current = eligibility(&mut f, regen, review, &home, &idle());
             assert_eq!(current.eligible, eligible, "{relative}: {}", current.reason);
@@ -3036,6 +3340,7 @@ mod st1_acceptance {
             action_source: None,
             contained_in: None,
             blocked_reason: None,
+            identity: seen(&path),
         };
         struct Replace;
         impl ActivityProbe for Replace {
@@ -3047,6 +3352,8 @@ mod st1_acceptance {
         }
         let checks = ActionChecks {
             home: &home,
+            data: &home.join(".permagent"),
+            source: SOURCE_UI_CLICK,
             run_id: "action",
             selected_profiles: &[],
             probe: &Replace,
@@ -3054,13 +3361,356 @@ mod st1_acceptance {
             include_regenerable: true,
             include_review: true,
         };
-        let (_, result) =
-            checked_trash(&mut f, &checks, |_| panic!("substituted path must survive"));
+        let (_, result) = checked_trash(
+            &mut f,
+            &checks,
+            &mut |_| panic!("substituted path must survive"),
+            &mut |_| panic!("nothing moved"),
+        );
         assert_eq!(
             result.unwrap_err(),
             "Path changed during availability check"
         );
         assert!(Path::new(&f.path).exists());
+    }
+
+    /// A home and a data folder that end with the test.
+    fn desk() -> (tempfile::TempDir, Place) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let place = Place {
+            findings: home.join("lists"),
+            data: home.join(".permagent"),
+            home,
+        };
+        (dir, place)
+    }
+    fn write_list(place: &Place, findings: Vec<Finding>) {
+        let data = FindingsFile {
+            run_id: "run".into(),
+            findings,
+        };
+        save_findings_to(&place.findings, &data).unwrap();
+    }
+    fn saved_actions(place: &Place) -> Vec<Option<String>> {
+        let data = load_findings(&place.findings, "run").unwrap();
+        data.findings.into_iter().map(|f| f.action_taken).collect()
+    }
+    fn act(
+        place: &Place,
+        trash: &mut Trash<'_>,
+        id: &str,
+        action: &str,
+    ) -> Result<ActionResponse, Refusal> {
+        let probe = idle();
+        let mut outside = Outside {
+            place,
+            probe: &probe,
+            locks: &IdleLock,
+            trash,
+        };
+        let req = ActionRequest {
+            action: action.into(),
+            run_id: "run".into(),
+            action_source: None,
+            confirmed: true,
+        };
+        act_on_one(&mut outside, id, &req, SOURCE_UI_CLICK)
+    }
+    fn sweep(
+        place: &Place,
+        trash: &mut Trash<'_>,
+        ids: &[&str],
+    ) -> Result<BulkActionResponse, Refusal> {
+        let probe = idle();
+        let mut outside = Outside {
+            place,
+            probe: &probe,
+            locks: &IdleLock,
+            trash,
+        };
+        let req = BulkActionRequest {
+            include_regenerable: true,
+            include_review: true,
+            action: "trash".into(),
+            finding_ids: ids.iter().map(|id| id.to_string()).collect(),
+            profile_paths: Default::default(),
+            confirmed: true,
+            action_source: None,
+        };
+        act_on_many(&mut outside, "run", &req, SOURCE_UI_BULK)
+    }
+    fn refused<T>(result: Result<T, Refusal>) -> (StatusCode, String) {
+        match result {
+            Ok(_) => panic!("must be refused"),
+            Err((code, body)) => (code, body.0.error),
+        }
+    }
+    fn untouched(_: &Finding) -> Result<u64, String> {
+        panic!("nothing may reach the Trash")
+    }
+
+    #[test]
+    fn a_kept_path_protects_itself_what_is_in_it_and_what_is_around_it() {
+        let (folder, inside) = ("Library/Caches/App", "Library/Caches/App/inside");
+        for (kept, wanted, reason) in [
+            (folder, folder, "You decided to keep this."),
+            (folder, inside, "This lies in a folder you decided to keep."),
+            (
+                inside,
+                folder,
+                "This folder contains something you decided to keep.",
+            ),
+        ] {
+            let (_dir, place) = desk();
+            let mut rows = Vec::new();
+            for (id, relative) in [("kept", kept), ("wanted", wanted)] {
+                let mut f = fixture(&place.home, relative, "app_cache", classify::CAT_SAFE);
+                f.id = id.into();
+                rows.push(f);
+            }
+            write_list(&place, rows);
+            act(&place, &mut untouched, "kept", "keep").unwrap();
+
+            assert_eq!(
+                refused(act(&place, &mut untouched, "wanted", "trash")),
+                (StatusCode::CONFLICT, reason.to_string())
+            );
+            let swept = sweep(&place, &mut untouched, &["wanted"]).unwrap();
+            assert_eq!(swept.results[0].error.as_deref(), Some(reason));
+            assert_eq!(swept.blocked[0].consequence.as_deref(), Some(reason));
+            let shown = preview(&place, "run", &PreviewOptions::default(), &idle()).unwrap();
+            assert_eq!(shown.availability[0].reason, reason);
+            assert_eq!(shown.eligible_count, 0);
+            assert_eq!(saved_actions(&place), [Some("keep".to_string()), None]);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_the_one_of_the_scan_never_moves() {
+        let id = "Downloads/film.mov";
+        let changes: [fn(&Path); 2] = [
+            |path| {
+                std::fs::rename(path, path.with_extension("old")).unwrap();
+                std::fs::write(path, "fixture").unwrap();
+            },
+            |path| std::fs::write(path, "rewritten in place").unwrap(),
+        ];
+        let expected = (StatusCode::CONFLICT, ledger::FILE_CHANGED.to_string());
+        for change in changes {
+            let (_dir, place) = desk();
+            let f = fixture(&place.home, id, "stale_file", classify::CAT_REVIEW);
+            let path = PathBuf::from(&f.path);
+            write_list(&place, vec![f]);
+            change(&path);
+            assert_eq!(refused(act(&place, &mut untouched, id, "trash")), expected);
+            let swept = sweep(&place, &mut untouched, &[id]).unwrap();
+            assert_eq!(swept.results[0].error.as_ref(), Some(&expected.1));
+            assert!(path.is_file());
+            assert_eq!(saved_actions(&place), [None], "no decision was made");
+        }
+
+        // A list from before identities were stored.
+        let (_dir, place) = desk();
+        let mut f = fixture(&place.home, id, "stale_file", classify::CAT_SAFE);
+        f.identity = None;
+        write_list(&place, vec![f]);
+        assert_eq!(
+            refused(act(&place, &mut untouched, id, "trash")),
+            (StatusCode::CONFLICT, ledger::OLD_LIST.to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_clean_up_answers_with_an_error_and_what_it_did() {
+        let id = "Downloads/film.mov";
+        for bulk in [false, true] {
+            let (_dir, place) = desk();
+            let f = fixture(&place.home, id, "stale_file", classify::CAT_REVIEW);
+            write_list(&place, vec![f]);
+            let list = place.findings.join("run.json");
+            let mut trash = |f: &Finding| -> Result<u64, String> {
+                // A folder in the place of the list: it cannot be replaced.
+                std::fs::remove_file(&list).unwrap();
+                std::fs::create_dir(&list).unwrap();
+                std::fs::remove_file(&f.path).map_err(|e| e.to_string())?;
+                Ok(7)
+            };
+            let response = if bulk {
+                sweep(&place, &mut trash, &[id]).into_response()
+            } else {
+                act(&place, &mut trash, id, "trash").into_response()
+            };
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let error = body["error"].as_str().unwrap();
+            assert!(error.contains("could not be written down"), "{error}");
+            let row = if bulk { &body["results"][0] } else { &body };
+            assert_eq!(row["finding_id"], id);
+            assert_eq!(row["action_taken"], "trashed");
+            assert_eq!(row["size_recovered_bytes"], 7);
+        }
+        let (_dir, place) = desk();
+        let f = fixture(&place.home, id, "stale_file", classify::CAT_REVIEW);
+        write_list(&place, vec![f]);
+        let response = act(&place, &mut untouched, id, "keep").into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn older_lists_show_the_owners_own_files_for_review() {
+        let (_dir, place) = desk();
+        let kinds = [("Downloads/film.mov", "stale_file"), (".npm", "app_cache")];
+        let rows = kinds.map(|(id, kind)| fixture(&place.home, id, kind, classify::CAT_SAFE));
+        write_list(&place, rows.into());
+        let read = read_list(&place, "run").findings;
+        assert_eq!(read[0].category, classify::CAT_REVIEW);
+        assert_eq!(read[0].recommendation, "Review before removing");
+        assert_eq!(read[1].category, classify::CAT_SAFE);
+    }
+
+    #[test]
+    fn a_decision_made_while_another_item_moves_is_not_lost() {
+        let (_dir, place) = desk();
+        let ids = ["Downloads/film.mov", "Downloads/letter.zip"];
+        let rows = ids.map(|id| fixture(&place.home, id, "stale_file", classify::CAT_REVIEW));
+        write_list(&place, rows.into());
+        let place = &place;
+        std::thread::scope(|scope| {
+            let mut keep = None;
+            let mut trash = |f: &Finding| -> Result<u64, String> {
+                // This request has read the list and not written it yet.
+                keep = Some(scope.spawn(move || act(place, &mut untouched, ids[1], "keep")));
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                std::fs::remove_file(&f.path).map_err(|e| e.to_string())?;
+                Ok(7)
+            };
+            act(place, &mut trash, ids[0], "trash").unwrap();
+            keep.unwrap().join().unwrap().unwrap();
+        });
+        assert_eq!(
+            saved_actions(place),
+            [Some("trashed".to_string()), Some("keep".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_clean_up_stops_at_the_first_move_it_cannot_write_down() {
+        let (_dir, place) = desk();
+        let ids = ["Downloads/a.mov", "Downloads/b.mov", "Downloads/c.mov"];
+        let rows = ids.map(|id| fixture(&place.home, id, "stale_file", classify::CAT_REVIEW));
+        write_list(&place, rows.into());
+        let list = place.findings.join("run.json");
+        let saved = place.findings.join("saved");
+        let mut names = Vec::new();
+        let mut trash = |f: &Finding| -> Result<u64, String> {
+            let path = Path::new(&f.path);
+            names.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            if names.len() == 2 {
+                // A folder in the place of the list: it cannot be replaced.
+                std::fs::rename(&list, &saved).unwrap();
+                std::fs::create_dir(&list).unwrap();
+            }
+            std::fs::remove_file(path).map_err(|e| e.to_string())?;
+            Ok(7)
+        };
+        let done = sweep(&place, &mut trash, &ids).unwrap();
+        assert_eq!(names, ["a.mov", "b.mov"], "real names, and no third move");
+        assert!(place.home.join(ids[2]).is_file());
+        let error = done.error.unwrap();
+        assert!(error.starts_with("\"b.mov\" was moved to the Trash, but"));
+        assert_eq!(done.total_recovered_bytes, 14);
+        assert_eq!(done.results.len(), 2);
+        assert_eq!(done.results[0].error, None);
+        assert_eq!(done.results[1].action_taken.as_deref(), Some("trashed"));
+        assert_eq!(done.results[1].error, Some(error));
+        let on_disk = std::fs::read_to_string(&saved).unwrap();
+        let on_disk: FindingsFile = serde_json::from_str(&on_disk).unwrap();
+        let first = &on_disk.findings[0];
+        assert_eq!(first.action_taken.as_deref(), Some("trashed"));
+        assert_eq!(first.action_source.as_deref(), Some(SOURCE_UI_BULK));
+    }
+
+    #[test]
+    fn a_profile_clean_up_stops_at_the_first_move_it_cannot_write_down() {
+        let (_dir, place) = desk();
+        let home = &place.home;
+        let mut f = fixture(home, "repo/target", "dev_cache", classify::CAT_REGENERABLE);
+        std::fs::create_dir_all(Path::new(&f.path).join("debug/build/one")).unwrap();
+        let mut profiles =
+            profile_availability(Path::new(&f.path), &idle(), &IdleLock, true).unwrap();
+        let selected = vec![profiles[0].path.clone()];
+        let checks = ActionChecks {
+            home,
+            data: &place.data,
+            source: SOURCE_UI_BULK,
+            run_id: "run",
+            selected_profiles: &selected,
+            probe: &idle(),
+            locks: &IdleLock,
+            include_regenerable: true,
+            include_review: false,
+        };
+        let mut calls = 0;
+        let moved = clean_profiles(
+            &mut f,
+            &checks,
+            &mut profiles,
+            &mut |item| {
+                calls += 1;
+                std::fs::remove_dir_all(&item.path).map_err(|e| e.to_string())?;
+                Ok(7)
+            },
+            &mut |_| Err("disk full".into()),
+        )
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(moved.bytes, 7);
+        assert!(moved.unrecorded.unwrap().contains("disk full"));
+        assert_eq!((profiles[0].moved, profiles[0].skipped), (1, 0));
+        assert_eq!(profiles[0].status, "failed");
+    }
+
+    #[test]
+    fn opening_a_list_returns_what_an_interrupted_clean_up_left() {
+        let id = "Downloads/film.mov";
+        for taken in [false, true] {
+            let (_dir, place) = desk();
+            let f = fixture(&place.home, id, "stale_file", classify::CAT_REVIEW);
+            let path = PathBuf::from(&f.path);
+            write_list(&place, vec![f]);
+            // The process ends after the file has left its place.
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                act(&place, &mut untouched, id, "trash").is_ok()
+            }));
+            assert!(ended.is_err());
+            assert!(!path.exists());
+
+            let running = ledger::lock_list(&place.findings, "run").unwrap();
+            assert!(read_list(&place, "run").waiting.is_empty());
+            assert!(!path.exists(), "a running clean-up is left alone");
+            drop(running);
+
+            if taken {
+                std::fs::write(&path, "a new file").unwrap();
+            }
+            let opened = read_list(&place, "run");
+            assert_eq!(opened.findings[0].action_taken, None);
+            let text = std::fs::read_to_string(&path).unwrap();
+            if taken {
+                assert_eq!(text, "a new file");
+                assert_eq!(opened.waiting.len(), 1);
+                assert_eq!(opened.waiting[0].original_path.as_deref(), path.to_str());
+                let waiting = std::fs::read_to_string(&opened.waiting[0].waiting_path);
+                assert_eq!(waiting.unwrap(), "fixture");
+            } else {
+                assert_eq!(text, "fixture");
+                assert!(opened.waiting.is_empty());
+            }
+        }
     }
 
     #[test]
@@ -3212,9 +3862,15 @@ mod saved_scan_recovery_http_tests {
         assert_eq!(recovered["findings"][0]["id"], "cache-1");
         assert_eq!(recovered["created_at"], "2024-09-10T20:26:40+00:00");
         assert_ne!(recovered["created_at"], recovered["recovered_at"]);
-        let ledger = canonical_home
-            .join(".permagent/automation/findings")
+        let ledger = root
+            .join("automation/findings")
             .join(format!("{}.json", session.id));
+        assert!(
+            !canonical_home
+                .join(".permagent/automation/findings")
+                .exists(),
+            "every part of the app uses the configured data folder"
+        );
         let bytes = std::fs::read(&ledger).unwrap();
         let (status, repeated) = request(&app, "POST", &format!("{base}/recover-findings")).await;
         assert_eq!(status, StatusCode::OK, "{repeated}");

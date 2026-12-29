@@ -66,14 +66,19 @@ impl StorageHealthClient {
         let result = crate::storage_health::run_scan().await;
         let home =
             std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
-        let findings_dir = home.join(".permagent/automation/findings");
-        let persisted = crate::storage_health::scanner::persist_structured_findings(
-            &result.findings,
-            session_id,
-            &findings_dir,
-            &home,
-            &crate::storage_health::inuse::action::ActionProbe,
-        );
+        let session_id = session_id.to_string();
+        let (result, persisted) = tokio::task::spawn_blocking(move || {
+            let persisted = crate::storage_health::scanner::persist_structured_findings(
+                &result.findings,
+                &session_id,
+                &crate::storage_health::ledger::findings_dir(),
+                &home,
+                &crate::storage_health::inuse::action::ActionProbe,
+            );
+            (result, persisted)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
 
         // The model narrates this summary. The structured rows are already in
         // the run ledger (or, if that write failed, in the sentinel payload

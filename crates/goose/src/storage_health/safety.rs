@@ -103,7 +103,7 @@ pub fn is_icloud_evicted(_path: &Path) -> bool {
 /// Determine the recommendation for a finding based on its type.
 pub fn recommendation_for(finding_type: &str) -> &'static str {
     match finding_type {
-        "dev_cache" | "app_cache" | "build_artifact" | "stale_file" => "Safe to remove",
+        "dev_cache" | "app_cache" | "build_artifact" => "Safe to remove",
         _ => "Review before removing",
     }
 }
@@ -159,11 +159,11 @@ mod tests {
         assert_eq!(recommendation_for("dev_cache"), "Safe to remove");
         assert_eq!(recommendation_for("app_cache"), "Safe to remove");
         assert_eq!(recommendation_for("build_artifact"), "Safe to remove");
-        assert_eq!(recommendation_for("stale_file"), "Safe to remove");
     }
 
     #[test]
     fn test_recommendation_review_types() {
+        assert_eq!(recommendation_for("stale_file"), "Review before removing");
         assert_eq!(recommendation_for("large_file"), "Review before removing");
         assert_eq!(recommendation_for("unknown"), "Review before removing");
     }

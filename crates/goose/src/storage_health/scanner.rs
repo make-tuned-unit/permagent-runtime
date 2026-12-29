@@ -5,6 +5,7 @@
 
 use super::classify::{self, Classification};
 use super::inuse::{InUseConfig, LsofProbe, NoProcessProbe, ProcessProbe};
+use super::ledger::Identity;
 use super::safety;
 use super::size;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,9 @@ pub struct ScanFinding {
     /// compiling here", "re-downloads 1.2 GB the next time cargo builds".
     #[serde(default)]
     pub consequence: Option<String>,
+    /// What lay at the path when it was scanned. Absent in older lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Identity>,
 }
 
 /// Ledgers written before categories existed have no `category` field. They
@@ -40,8 +44,8 @@ fn default_category() -> String {
     classify::CAT_REVIEW.to_string()
 }
 
-/// Everything a scan needs beyond the filesystem: the in-use window and the
-/// process probe.
+/// Everything a scan needs beyond the filesystem: the in-use window, the
+/// process probe and the time ages are counted to.
 ///
 /// Constructed at the impure entry point (`storage_health::run_scan`) and
 /// passed down, so no scan body reads process-global state and every test can
@@ -49,6 +53,7 @@ fn default_category() -> String {
 pub struct ScanContext {
     pub in_use: InUseConfig,
     pub probe: Box<dyn ProcessProbe>,
+    pub now: std::time::SystemTime,
 }
 
 impl ScanContext {
@@ -57,6 +62,7 @@ impl ScanContext {
         Self {
             in_use: InUseConfig::from_config(),
             probe: Box::new(LsofProbe),
+            now: std::time::SystemTime::now(),
         }
     }
 
@@ -70,6 +76,7 @@ impl ScanContext {
                 ..InUseConfig::default()
             },
             probe: Box::new(NoProcessProbe),
+            now: std::time::SystemTime::now(),
         }
     }
 
@@ -115,7 +122,64 @@ fn make_finding(
         recommendation: c.recommendation,
         category: c.category.to_string(),
         consequence: c.consequence,
+        // The scanners of single files put in the reading they took size and
+        // age from, so that the row describes one file.
+        identity: fs::symlink_metadata(path)
+            .ok()
+            .as_ref()
+            .and_then(Identity::of),
     }
+}
+
+/// How careful the owner has to be with a category; a higher number wins.
+/// `None` for keys this version does not know.
+fn strictness(category: &str) -> Option<u8> {
+    Some(match category {
+        classify::CAT_SAFE => 0,
+        classify::CAT_REGENERABLE => 1,
+        classify::CAT_REVIEW => 2,
+        classify::CAT_MACOS => 3,
+        classify::CAT_IN_USE => 4,
+        _ => return None,
+    })
+}
+
+/// One row per path. Two scanners can find the same file, for example an old
+/// and large download, and two rows for it could be decided differently. The
+/// stricter row stays, at the place of the first; of equal ones the first.
+/// Rows without a path are never merged.
+fn one_per_path<T>(
+    found: impl IntoIterator<Item = T>,
+    path: impl Fn(&T) -> String,
+    category: impl Fn(&T) -> String,
+) -> Vec<T> {
+    use std::collections::hash_map::Entry;
+    let mut rows: Vec<T> = Vec::new();
+    let mut places = std::collections::HashMap::new();
+    for row in found {
+        let path = path(&row);
+        if path.is_empty() {
+            rows.push(row);
+            continue;
+        }
+        match places.entry(path) {
+            Entry::Vacant(place) => {
+                place.insert(rows.len());
+                rows.push(row);
+            }
+            Entry::Occupied(place) => {
+                let kept = &mut rows[*place.get()];
+                if strictness(&category(&row)) > strictness(&category(kept)) {
+                    *kept = row;
+                }
+            }
+        }
+    }
+    rows
+}
+
+pub(super) fn one_row_per_path(findings: Vec<ScanFinding>) -> Vec<ScanFinding> {
+    one_per_path(findings, |f| f.path.clone(), |f| f.category.clone())
 }
 
 /// Summary stats for a scan category.
@@ -586,20 +650,15 @@ fn scan_stale_downloads_in(home: &Path, ctx: &ScanContext, counter: &mut u32) ->
             Err(_) => continue,
         };
 
-        let age = match meta.modified().ok().and_then(|m| m.elapsed().ok()) {
-            Some(d) => d.as_secs() / 86400,
-            None => continue,
+        let Some(age) = size::days_untouched(&meta, ctx.now) else {
+            continue;
         };
 
         if age >= 30 && meta.len() > 10_000_000 {
-            findings.push(make_finding(
-                ctx,
-                counter,
-                "stale_file",
-                path,
-                meta.len(),
-                Some(age),
-            ));
+            findings.push(ScanFinding {
+                identity: Identity::of(&meta),
+                ..make_finding(ctx, counter, "stale_file", path, meta.len(), Some(age))
+            });
         }
     }
 
@@ -649,14 +708,11 @@ fn scan_large_user_files_in(home: &Path, ctx: &ScanContext, counter: &mut u32) -
             };
 
             if meta.len() > 100_000_000 {
-                findings.push(make_finding(
-                    ctx,
-                    counter,
-                    "large_file",
-                    path,
-                    meta.len(),
-                    size::age_days(path),
-                ));
+                let age = size::days_untouched(&meta, ctx.now);
+                findings.push(ScanFinding {
+                    identity: Identity::of(&meta),
+                    ..make_finding(ctx, counter, "large_file", path, meta.len(), age)
+                });
             }
         }
     }
@@ -879,6 +935,60 @@ mod tests {
         assert!(findings.is_empty(), "fresh file should not be flagged");
     }
 
+    /// The time the file came to this Mac counts, not the time inside the archive.
+    #[test]
+    fn a_download_unpacked_today_is_not_old() {
+        let tmp = TempDir::new().unwrap();
+        let downloads = tmp.path().join("Downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let path = downloads.join("unpacked.mov");
+        fs::write(&path, vec![1u8; 11_000_000]).unwrap();
+        let day = std::time::Duration::from_secs(86_400);
+        let today = std::time::SystemTime::now();
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(today - day * 400).unwrap();
+
+        let mut counter = 0;
+        let found = scan_stale_downloads_in(tmp.path(), &ScanContext::idle(), &mut counter);
+        assert!(found.is_empty(), "{found:?}");
+
+        let later = ScanContext {
+            now: today + day * 40,
+            ..ScanContext::idle()
+        };
+        let found = scan_stale_downloads_in(tmp.path(), &later, &mut counter);
+        assert_eq!(found.len(), 1);
+        assert!(matches!(found[0].age_days, Some(39..=40)), "{found:?}");
+    }
+
+    #[test]
+    fn an_old_and_large_download_is_one_row_for_review() {
+        let tmp = TempDir::new().unwrap();
+        let downloads = tmp.path().join("Downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let path = downloads.join("film.mov");
+        // Some real content: a file without any blocks counts as not downloaded.
+        fs::write(&path, vec![1u8; 100_000]).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(101_000_000).unwrap();
+
+        let later = ScanContext {
+            now: std::time::SystemTime::now() + std::time::Duration::from_secs(40 * 86_400),
+            ..ScanContext::idle()
+        };
+        let mut counter = 0;
+        let mut found = scan_stale_downloads_in(tmp.path(), &later, &mut counter);
+        found.extend(scan_large_user_files_in(tmp.path(), &later, &mut counter));
+        assert_eq!(found.len(), 2, "both scanners find it");
+        let rows = one_row_per_path(found);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category, classify::CAT_REVIEW);
+        assert_eq!(
+            rows[0].identity,
+            Identity::of(&fs::symlink_metadata(&path).unwrap())
+        );
+    }
+
     #[test]
     fn test_large_user_files() {
         let tmp = TempDir::new().unwrap();
@@ -1051,7 +1161,7 @@ fn trusted_saved_scan_rows(
     selected.ok_or_else(|| anyhow::anyhow!("saved scan tool result did not include scanner rows"))
 }
 
-fn valid_run_id(run_id: &str) -> bool {
+pub(super) fn valid_run_id(run_id: &str) -> bool {
     !run_id.is_empty()
         && run_id
             .chars()
@@ -1242,7 +1352,7 @@ fn create_ledger(
     run_id: &str,
     ledger: &serde_json::Value,
 ) -> anyhow::Result<CreateLedger> {
-    fs::create_dir_all(dir)?;
+    let _lock = super::ledger::lock_list(dir, run_id)?;
     let dest = ledger_path(dir, run_id);
     let mut pending = tempfile::NamedTempFile::new_in(dir)?;
     use std::io::Write;
@@ -1348,7 +1458,12 @@ fn persist_structured_values_meta(
     let mut kept: Vec<serde_json::Value> = Vec::new();
     let mut rejected = Vec::new();
     let mut ids = std::collections::HashSet::new();
-    for row in findings {
+    let text = |row: &serde_json::Value, key: &str| row[key].as_str().unwrap_or("").to_string();
+    for row in one_per_path(
+        findings,
+        |row| text(row, "path"),
+        |row| text(row, "category"),
+    ) {
         let id = row
             .get("id")
             .and_then(|v| v.as_str())
@@ -1648,6 +1763,7 @@ mod structured_report_tests {
             recommendation: classify::category_label(category).into(),
             category: category.into(),
             consequence: Some(format!("{id} consequence")),
+            identity: None,
         }
     }
 
@@ -1820,6 +1936,26 @@ mod structured_report_tests {
         assert_eq!(by_id("parent")["category"], classify::CAT_SAFE);
         assert_eq!(by_id("target")["category"], classify::CAT_IN_USE);
         let _ = temp;
+    }
+
+    #[test]
+    fn a_path_is_stored_once_and_the_stricter_row_wins_in_both_orders() {
+        let (_temp, home) = home_with(&[("Library/Caches/App", "dir")]);
+        let dir = home.join("findings");
+        let path = home.join("Library/Caches/App");
+        let loose = finding("loose", "app_cache", &path, classify::CAT_SAFE);
+        let strict = finding("strict", "app_cache", &path, classify::CAT_IN_USE);
+        let nowhere = |id: &str| finding(id, "app_cache", Path::new(""), classify::CAT_SAFE);
+        for (run, first, second) in [("a", &loose, &strict), ("b", &strict, &loose)] {
+            let rows = [first.clone(), second.clone(), nowhere("x"), nowhere("y")];
+            let saved = persist_structured_findings(&rows, run, &dir, &home, &Idle).unwrap();
+            assert_eq!(saved.saved, 1);
+            assert_eq!(saved.rejected.len(), 2, "rows without a path stay visible");
+            let list = fs::read(dir.join(format!("{run}.json"))).unwrap();
+            let list: serde_json::Value = serde_json::from_slice(&list).unwrap();
+            assert_eq!(list["findings"][0]["id"], "strict");
+            assert_eq!(list["findings"][0]["category"], classify::CAT_IN_USE);
+        }
     }
 
     #[test]
