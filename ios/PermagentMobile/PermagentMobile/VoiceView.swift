@@ -255,6 +255,13 @@ final class VoiceEngine: ObservableObject {
 
     @Published private(set) var state: ConvState = .idle {
         didSet {
+            if oldValue == .listening && state != .listening {
+                captureCapTask?.cancel()
+                captureCapTask = nil
+            }
+            if oldValue == .thinking && state != .thinking && notice == Self.slowReplyNotice {
+                notice = nil
+            }
             // A turn in progress defers the suite's current-chat switch.
             let turn: Bool
             switch state {
@@ -300,7 +307,14 @@ final class VoiceEngine: ObservableObject {
     /// conversation with the agent already listening, not into a screen you
     /// have to hold a button on to be heard. Push-to-talk is still one tap
     /// away. Turning it off mid-turn ends that turn rather than stranding it.
-    @Published var handsFree = true { didSet { if !handsFree && state == .listening { endTurn(reason: .userTap) } } }
+    @Published var handsFree = true {
+        didSet {
+            if !handsFree {
+                preRoll.removeAll(keepingCapacity: true)
+                if state == .listening { endTurn(reason: .userTap) }
+            }
+        }
+    }
 
     /// Hands-free turn-taking. The state machine (thresholds, silence window,
     /// 60 s turn cap) lives in VoiceVAD.swift, pure and unit-tested — this
@@ -478,8 +492,7 @@ final class VoiceEngine: ObservableObject {
         followCurrentChat = nil
         CurrentChatMonitor.shared.setBusy("voice", false)
         active = false
-        captureCapTask?.cancel()
-        captureCapTask = nil
+        clearCapture()
         automaticQuietTask?.cancel()
         automaticQuietTask = nil
         connectEpoch += 1
@@ -715,14 +728,18 @@ final class VoiceEngine: ObservableObject {
         // the main actor: `pipe` is @unchecked Sendable and confined to this
         // thread, and the only main-actor work hops explicitly via Task.
         if !micless {
-        input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { @Sendable [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { @Sendable [weak self] buffer, time in
             guard let self else { return }
+            // Timestamp the start of the buffer before conversion or the main-actor hop.
+            let capturedAt = time.isHostTimeValid
+                ? AVAudioTime.seconds(forHostTime: time.hostTime)
+                : CACurrentMediaTime() - Double(buffer.frameLength) / buffer.format.sampleRate
             let (data, rms, voiceLike) = pipe.convert(buffer)
             guard !data.isEmpty else {
                 Task { @MainActor in self.noteDroppedTap() }
                 return
             }
-            Task { @MainActor in self.handleMicFrame(data, rms: rms, voiceLike: voiceLike) }
+            Task { @MainActor in self.handleMicFrame(data, rms: rms, voiceLike: voiceLike, capturedAt: capturedAt) }
         }
         }
         // Playback tap — the orb's TRUTH while the agent speaks. The level used
@@ -941,8 +958,11 @@ final class VoiceEngine: ObservableObject {
         // scheduled-buffer completion. Drop the old playback timeline first,
         // otherwise a highlight task and pending-buffer count can survive with
         // no node left to drain them.
+        let wasDraining = replyEnded && (state == .speaking || state == .feedback || state == .thinking)
         resetReplyPlayback()
         teardownGraph()
+        // A completed reply cannot send another end frame after its buffers are discarded.
+        defer { if wasDraining { finishPlayback() } }
         try buildGraph()
     }
 
@@ -990,8 +1010,7 @@ final class VoiceEngine: ObservableObject {
         return CACurrentMediaTime() - playbackTapAt < 0.35
     }
 
-    /// Rolling pre-roll of the most recent mic frames, kept while NOT
-    /// streaming. Speech is only detected once it crosses the VAD's onset
+    /// Rolling lead-in for hands-free capture only. Speech is only detected once it crosses the VAD's onset
     /// threshold — by which point the first syllable is already spoken and,
     /// before this buffer, thrown away ("it misses the first words I say").
     /// When a turn opens these frames are flushed ahead of the live audio, so
@@ -1018,7 +1037,8 @@ final class VoiceEngine: ObservableObject {
         }
     }
 
-    private func handleMicFrame(_ data: Data, rms: Float, voiceLike: Bool, injected: Bool = false) {
+    private func handleMicFrame(_ data: Data, rms: Float, voiceLike: Bool,
+                                capturedAt: TimeInterval = CACurrentMediaTime(), injected: Bool = false) {
         #if DEBUG
         if injectFeeding && !injected { return }
         #endif
@@ -1031,8 +1051,17 @@ final class VoiceEngine: ObservableObject {
             level = min(1, rms * 12)
         }
         if state == .listening {
-            sendAudioFrame(data)
-        } else if state == .ready {
+            if activeTurnTrigger == .userTap {
+                guard let pressedAt = activeTurnStartedAt else { return }
+                let frame = VoiceCapturePolicy.manualFrame(
+                    data, capturedAt: capturedAt, pressedAt: pressedAt, sampleRate: wireSampleRateHz
+                )
+                guard !frame.isEmpty else { return }
+                sendAudioFrame(frame)
+            } else {
+                sendAudioFrame(data)
+            }
+        } else if state == .ready && handsFree {
             preRoll.append(data)
             if preRoll.count > Self.preRollFrames { preRoll.removeFirst() }
         }
@@ -1167,7 +1196,6 @@ final class VoiceEngine: ObservableObject {
     private func enterListening(trigger: VoiceTurnTrigger = .unknown) {
         guard state == .ready, wsTask != nil else { return }
         activeCaptureCapMS = VoiceCapturePolicy.maxTurnMS(trigger: trigger)
-        armCaptureCapTimer()
         transcriptBuffer.reset()
         transcript = ""
         transcriptPartial = ""
@@ -1193,7 +1221,7 @@ final class VoiceEngine: ObservableObject {
         // from its beginning rather than from the moment it got loud enough
         // to notice. Ordering matters: these are older than everything the
         // tap will deliver next.
-        let lead = preRoll
+        let lead = VoiceCapturePolicy.leadIn(preRoll, trigger: trigger)
         preRoll.removeAll(keepingCapacity: true)
         let preRollSamples = lead.reduce(0) { partialResult, frame in
             partialResult + (frame.count / MemoryLayout<Float>.size)
@@ -1207,6 +1235,7 @@ final class VoiceEngine: ObservableObject {
             sendAudioFrame(frame)
         }
         state = .listening
+        armCaptureCapTimer()
         beginCaptureMetrics()
     }
 
@@ -1276,6 +1305,11 @@ final class VoiceEngine: ObservableObject {
                 self.state = .ready
             }
         }
+        clearCapture()
+    }
+
+    private func clearCapture() {
+        preRoll.removeAll(keepingCapacity: true)
         activeTurnID = nil
         activeTurnTrigger = nil
         activeTurnAudioRevision = nil
@@ -1287,10 +1321,12 @@ final class VoiceEngine: ObservableObject {
 
     private func armCaptureCapTimer() {
         captureCapTask?.cancel()
+        guard let turnID = activeTurnID else { return }
         let capMS = max(0, activeCaptureCapMS)
         captureCapTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(Int(capMS.rounded())))
-            guard let self, self.state == .listening else { return }
+            guard !Task.isCancelled, let self, self.state == .listening,
+                  self.activeTurnID == turnID else { return }
             self.endTurn(reason: .maxTurn)
         }
     }
@@ -1328,11 +1364,8 @@ final class VoiceEngine: ObservableObject {
         state = .ready
     }
 
-    /// `.thinking` has no natural exit if the daemon parks (tool approval
-    /// waits indefinitely) or an early server return skips reply_end — the
-    /// orb sat in THINKING forever with the mic dead. Epoch-guarded: any real
-    /// transition (first audio chunk, reply_end, error, disconnect) advances
-    /// state, and the stale watchdog fires harmlessly against the guard.
+    // The hub still owns this turn and will ignore fresh audio until it finishes.
+    private static let slowReplyNotice = "Still working. Check for an approval request or tap the orb to cancel."
     private var thinkingEpoch = 0
     private func armThinkingWatchdog() {
         thinkingEpoch += 1
@@ -1340,8 +1373,7 @@ final class VoiceEngine: ObservableObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 30_000_000_000)
             guard let self, self.thinkingEpoch == epoch, self.state == .thinking else { return }
-            self.notice = "Still working — if I asked for approval, tap Approve below or say yes."
-            self.state = .ready
+            self.notice = Self.slowReplyNotice
         }
     }
 
@@ -1391,6 +1423,7 @@ final class VoiceEngine: ObservableObject {
             "voice_socket_reconnect reason=\(reason, privacy: .public) reply_ended=\(self.replyEnded, privacy: .public) pending_buffers=\(self.pendingBuffers, privacy: .public) playback_generation=\(self.playbackGeneration.value, privacy: .public)"
         )
         connectEpoch += 1
+        clearCapture()
         replyLifecycle.invalidate()
         resetReplyPlayback()
         wsTask?.cancel(with: .goingAway, reason: nil)
@@ -1456,6 +1489,7 @@ final class VoiceEngine: ObservableObject {
         )
         wsTask = nil
         serverReady = false
+        clearCapture()
         replyLifecycle.invalidate()
         resetReplyPlayback()
         playerNode?.stop()
@@ -1545,6 +1579,24 @@ final class VoiceEngine: ObservableObject {
                 durationMS: duration_ms ?? 0,
                 words: words ?? word_timings ?? timings ?? []
             )
+        }
+    }
+
+    private func endWithoutReply(reason: String, message: String) {
+        replyLifecycle.receiveTerminalWithoutReply()
+        endCaptureMetrics(reason: reason)
+        clearCapture()
+        vad.noteTurnEnded()
+        feedbackPlaybackActive = false
+        activeFeedbackTurnID = nil
+        expectedFeedbackTurnID = nil
+        resetReplyPlayback()
+        playerNode?.stop()
+        level = 0
+        turnFeedback = VoiceIdle.isTransientEmptyTurn(message) ? .emptyCapture : .error(message)
+        notice = turnFeedback.message
+        if state == .thinking || state == .listening || state == .speaking || state == .feedback {
+            state = .ready
         }
     }
 
@@ -1691,18 +1743,9 @@ final class VoiceEngine: ObservableObject {
                 printEnrolled = false
                 enrollHave = 0
             case "speaker_rejected":
-                // The server's learned identity check rejected this capture.
-                // Require actual quiet before hands-free re-arms or the same
-                // ambient talker immediately opens another recording.
-                endCaptureMetrics(reason: "speaker_rejected")
-                vad.noteTurnEnded()
+                guard state == .thinking || state == .listening else { break }
                 identityQuietGate.lock()
-                preRoll.removeAll(keepingCapacity: true)
-                level = 0
-                notice = nil
-                if state == .thinking || state == .listening || state == .speaking || state == .feedback {
-                    state = .ready
-                }
+                endWithoutReply(reason: "speaker_rejected", message: voiceRejectionNotice(reason: msg.reason))
             case "reply_end":
                 replyEnded = true
                 replyLifecycle.receiveReplyEnd()
@@ -1746,29 +1789,7 @@ final class VoiceEngine: ObservableObject {
                     state = .ready
                 }
             case "error":
-                replyLifecycle.receiveTerminalWithoutReply()
-                if VoiceIdle.isTransientEmptyTurn(msg.message) {
-                    turnFeedback = .emptyCapture
-                    notice = turnFeedback.message
-                    if state == .thinking || state == .listening || state == .speaking || state == .feedback {
-                        state = .ready
-                    }
-                    break
-                }
-                turnFeedback = .error(msg.message ?? "Voice stopped — try again.")
-                notice = turnFeedback.message
-                // Transient recovery on a live socket, like the web hook: return
-                // to ready after a beat so a too-short press can't wedge a turn.
-                if state == .thinking || state == .listening || state == .speaking || state == .feedback {
-                    let epoch = connectEpoch
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        guard epoch == self.connectEpoch, self.wsTask != nil else { return }
-                        if self.state == .thinking || self.state == .listening {
-                            self.state = .ready
-                        }
-                    }
-                }
+                endWithoutReply(reason: "error", message: msg.message ?? "Voice stopped — try again.")
             default:
                 break // "navigate" is desktop-only speak-then-act; nothing to do here
             }

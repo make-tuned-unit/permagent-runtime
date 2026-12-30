@@ -165,14 +165,62 @@ struct WatchEndpoint: Equatable, Sendable {
     /// Hard cap. Chat is short; notes may run to two minutes.
     var maxDuration: TimeInterval
 
-    static let chat = WatchEndpoint(silence: 1.1, minSpeech: 0.35, maxDuration: 45)
+    /// A one-word chat answer can finish below minSpeech. Notes keep the full threshold.
+    var shortSpeechSilence: TimeInterval? = nil
+
+    static let chat = WatchEndpoint(silence: 1.1, minSpeech: 0.35, maxDuration: 45, shortSpeechSilence: 2)
     static let note = WatchEndpoint(silence: 1.8, minSpeech: 0.45, maxDuration: 120)
 
     func shouldStop(heardSpeech: Bool, spokenFor: TimeInterval, silentFor: TimeInterval,
                     elapsed: TimeInterval) -> Bool {
         if elapsed >= maxDuration { return true }
-        guard heardSpeech, spokenFor >= minSpeech else { return false }
-        return silentFor >= silence
+        guard heardSpeech else { return false }
+        if spokenFor >= minSpeech { return silentFor >= silence }
+        guard let shortSpeechSilence else { return false }
+        return silentFor >= shortSpeechSilence
     }
 }
 
+/// Older hubs sent speaker_rejected without a reason. Never assume a mismatch.
+func voiceRejectionNotice(reason: String?) -> String {
+    switch reason {
+    case "mismatch": "Your voice didn’t match. Please try again."
+    case "unavailable": "Voice verification is unavailable. Try again shortly."
+    default: "I couldn’t verify your voice. Please try again."
+    }
+}
+
+/// Listening can resume immediately after a text-only answer. Retain the
+/// exchange until new speech or server text actually arrives.
+struct WatchTurnText: Equatable, Sendable {
+    private(set) var transcript = ""
+    private(set) var reply = ""
+    private var waitingForSpeech = false
+    private var finalReply = false
+
+    mutating func beginListening() {
+        waitingForSpeech = true
+    }
+
+    mutating func heardSpeech() {
+        guard waitingForSpeech else { return }
+        self = WatchTurnText()
+    }
+
+    mutating func receiveTranscript(_ text: String) {
+        guard !text.isEmpty else { return }
+        heardSpeech()
+        transcript = text
+    }
+
+    mutating func receiveReply(_ text: String, final: Bool) {
+        guard !text.isEmpty else { return }
+        heardSpeech()
+        if final {
+            reply = text
+            finalReply = true
+        } else if !finalReply {
+            reply = reply.isEmpty ? text : reply + " " + text
+        }
+    }
+}

@@ -160,9 +160,11 @@ export function orbLabel({
   errorText?: string | null;
   spotterDeaf?: boolean;
 }): string {
+  // The engine recovers immediately from a rejected or empty turn. Its
+  // short-lived notice must still reach both the main and mirrored orb.
+  if ((state === 'ready' || state === 'error') && errorText) return errorText;
   if (state === 'ready' && spotterDeaf) return WAKE_DEAF_HINT;
   if (state === 'ready' && wakeHint) return wakeHint;
-  if (state === 'error' && errorText) return errorText;
   return voiceStateLabel(state);
 }
 

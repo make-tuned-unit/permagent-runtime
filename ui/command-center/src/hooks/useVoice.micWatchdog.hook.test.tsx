@@ -358,6 +358,43 @@ describe('useVoice — mic-input watchdog', () => {
       expect(hook.current!.wakeWord.notice).toBeNull();
     });
 
+    it('ends an early speaker rejection and requires continuous quiet before another onset', async () => {
+      const ws = await armHandsFree();
+      act(() => hook.current!.wakeWord.setEnabled(false));
+      act(() => { pump(VOICE); pump(VOICE); });
+      expect(hook.current!.state).toBe('recording');
+      act(() => ws.frame({ type: 'speaker_rejected', reason: 'mismatch' }));
+      expect(hook.current!.state).toBe('ready');
+      expect(hook.current!.error).toMatch(/match/i);
+      const sent = ws.sent.length;
+      act(() => {
+        pump(VOICE); pump(VOICE);
+        pump(); pump(); pump();
+        pump(VOICE); pump(VOICE);
+        pump(); pump(); pump();
+        pump(VOICE); pump(VOICE);
+      });
+      expect(ws.sent).toHaveLength(sent);
+      expect(ws.jsonSent().some(m => m.type === 'stop')).toBe(false);
+      act(() => { pump(); pump(); pump(); pump(); pump(VOICE); pump(VOICE); });
+      expect(hook.current!.state).toBe('recording');
+      expect(ws.jsonSent().filter(m => m.type === 'start')).toHaveLength(2);
+    });
+
+    it.each(['unavailable', undefined])('recovers from a rejected submission (%s) without retrying', async reason => {
+      const ws = await armHandsFree();
+      act(() => hook.current!.wakeWord.setEnabled(false));
+      act(() => { pump(VOICE); pump(VOICE); });
+      act(() => hook.current!.stopRecording());
+      expect(hook.current!.state).toBe('processing');
+      act(() => ws.frame({ type: 'speaker_rejected', reason }));
+      expect(hook.current!.state).toBe('ready');
+      expect(hook.current!.error).toMatch(reason ? /unavailable/i : /verify/i);
+      act(() => hook.current!.startRecording());
+      expect(hook.current!.state).toBe('recording');
+      expect(ws.jsonSent().filter(m => m.type === 'stop')).toHaveLength(1);
+    });
+
     it('resets silence on continued speech and ignores a retired monitor after hands-free is turned off', async () => {
       const ws = await armHandsFree();
       act(() => hook.current!.wakeWord.setEnabled(false));

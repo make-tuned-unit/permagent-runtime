@@ -2125,9 +2125,9 @@ fn frame_bytes_within_budget(samples: usize, incoming_bytes: usize, max_samples:
 
 /// Tail appended to the transcript the model sees when the capture was cut at
 /// the cap, so the reply says so instead of silently answering half a thought.
-const CAPTURE_CUT_NOTE: &str = "[Voice system note: the recording reached the 60 second limit \
-and was cut, so the words above are only the first minute. Answer what you heard, then say in \
-one short sentence that you were cut off at a minute and they can carry on.]";
+const CAPTURE_CUT_NOTE: &str = "[Voice system note: the recording reached its time limit \
+and was cut off. Answer what you heard, then briefly say the recording was cut off and \
+they can carry on.]";
 
 /// Whether the turn the owner spoke was cut short. The sample budget tripping is
 /// one way; far more often the hub's 60 s wall clock or the client's own 60 s
@@ -2323,6 +2323,13 @@ fn native_stt_workers_are_available(
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SpeakerRejection {
+    Mismatch,
+    Unavailable,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum ServerMessage {
     #[serde(rename = "transcript")]
@@ -2421,7 +2428,10 @@ enum ServerMessage {
     /// Learned identity rejected this talker. Unlike generic idle, clients use
     /// this to require a short quiet interval before VAD can open again.
     #[serde(rename = "speaker_rejected")]
-    SpeakerRejected,
+    SpeakerRejected {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<SpeakerRejection>,
+    },
     #[serde(rename = "enroll_status")]
     EnrollStatus {
         have: usize,
@@ -2956,55 +2966,103 @@ enum StreamFinalResult {
     Final(String),
     Fallback,
     Disconnected,
-    Deferred(Message),
+    Deferred(SttEnd),
 }
 
 enum SttWaitDisposition {
     KeepWaiting,
-    Deferred(Message),
+    Deferred(SttEnd),
     Disconnected,
-    /// An in-band interrupt while STT runs: nothing of a reply is in flight
-    /// yet, so the caller only acknowledges it (`interrupted`) and keeps
-    /// waiting. The capture being transcribed is the user's NEW turn.
-    Interrupt(VoiceClientInterrupt),
+    /// A late interrupt for an earlier turn still needs an acknowledgement.
+    StaleInterrupt(VoiceClientInterrupt),
 }
 
-/// Controls which arrive while native STT is running must not turn into a
-/// cancellation. A replacement/setup command is deferred for the outer loop;
-/// duplicate stop, late PCM, pong, and unknown text are harmlessly consumed.
-/// This keeps one in-flight native call per socket without dropping a valid
-/// stream merely because a peer sent a late frame.
-fn classify_stt_wait_message(message: Message) -> SttWaitDisposition {
-    match message {
-        Message::Close(_) => SttWaitDisposition::Disconnected,
-        Message::Text(text) => {
-            let parsed = serde_json::from_str::<ClientMessage>(&text).ok();
-            if let Some(ClientMessage::Interrupt { payload }) = parsed {
-                return SttWaitDisposition::Interrupt(sanitize_interrupt(payload));
+enum SttEnd {
+    Replacement(Message),
+    Interrupted(VoiceClientInterrupt),
+}
+
+impl SttEnd {
+    /// Resolve an interrupted capture outside the streaming timeout. A slow
+    /// acknowledgement must never fall through to batch STT or start a reply.
+    async fn finish(
+        self,
+        socket: &mut WebSocket,
+        telemetry: &mut VoiceTurnTelemetry,
+    ) -> Option<Message> {
+        match self {
+            Self::Replacement(message) => {
+                telemetry.log_outcome("capture_replaced");
+                Some(message)
             }
-            if parsed.as_ref().is_some_and(record_playback_frame) {
-                return SttWaitDisposition::KeepWaiting;
-            }
-            let replacement = parsed.is_some_and(|message| {
-                matches!(
-                    message,
-                    ClientMessage::Start { .. }
-                        | ClientMessage::Hello { .. }
-                        | ClientMessage::FeedbackCancel { .. }
-                        | ClientMessage::WakeStart { .. }
-                        | ClientMessage::WakeStop
-                        | ClientMessage::EnrollStart
-                        | ClientMessage::EnrollDone
-                        | ClientMessage::EnrollSkip
-                        | ClientMessage::EnrollClear
-                )
-            });
-            if replacement {
-                SttWaitDisposition::Deferred(Message::Text(text))
-            } else {
-                SttWaitDisposition::KeepWaiting
+            Self::Interrupted(interrupt) => {
+                log_interrupt(
+                    &interrupt,
+                    "stt_wait",
+                    Some(telemetry.turn_id),
+                    Some(telemetry.socket_epoch),
+                );
+                telemetry.log_outcome("stt_interrupted");
+                let _ = socket
+                    .send(send_json(&ServerMessage::Interrupted {
+                        turn_id: interrupt.turn_id,
+                    }))
+                    .await;
+                None
             }
         }
+    }
+}
+
+// These are small setup frames, never audio or a new capture. Bound both
+// dimensions so a slow native transcription cannot accumulate an unbounded queue.
+const MAX_PENDING_SETUP: usize = 16;
+type PendingSetup = std::collections::VecDeque<Message>;
+
+fn classify_stt_wait_message(
+    message: Message,
+    current_turn: Option<&str>,
+    setup: &mut PendingSetup,
+) -> SttWaitDisposition {
+    match message {
+        Message::Close(_) => SttWaitDisposition::Disconnected,
+        Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
+            Ok(ClientMessage::Interrupt { payload }) => {
+                let interrupt = sanitize_interrupt(payload);
+                if interrupt.turn_id.is_none() || interrupt.turn_id.as_deref() == current_turn {
+                    SttWaitDisposition::Deferred(SttEnd::Interrupted(interrupt))
+                } else {
+                    SttWaitDisposition::StaleInterrupt(interrupt)
+                }
+            }
+            Ok(
+                ClientMessage::Hello { .. }
+                | ClientMessage::WakeStart { .. }
+                | ClientMessage::WakeStop,
+            ) => {
+                if text.len() <= 16 * 1024 {
+                    if setup.len() == MAX_PENDING_SETUP {
+                        setup.pop_front();
+                    }
+                    setup.push_back(Message::Text(text));
+                }
+                SttWaitDisposition::KeepWaiting
+            }
+            Ok(
+                ClientMessage::Start { .. }
+                | ClientMessage::EnrollStart
+                | ClientMessage::EnrollDone
+                | ClientMessage::EnrollSkip
+                | ClientMessage::EnrollClear,
+            ) => SttWaitDisposition::Deferred(SttEnd::Replacement(Message::Text(text))),
+            Ok(other) => {
+                // Playback acks, late feedback_cancel and duplicate stop never
+                // cancel the current question.
+                record_playback_frame(&other);
+                SttWaitDisposition::KeepWaiting
+            }
+            Err(_) => SttWaitDisposition::KeepWaiting,
+        },
         Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => SttWaitDisposition::KeepWaiting,
     }
 }
@@ -3062,6 +3120,8 @@ async fn finish_streaming_stt(
     gate: &mut StreamingSttGate,
     pending_partial: &mut Option<String>,
     socket: &mut WebSocket,
+    client_turn_id: Option<&str>,
+    setup: &mut PendingSetup,
 ) -> StreamFinalResult {
     if command_tx.try_send(StreamingSttCommand::Finish).is_err() {
         let _ = command_tx.try_send(StreamingSttCommand::Cancel);
@@ -3093,9 +3153,9 @@ async fn finish_streaming_stt(
                             }
                         }
                         Some(Ok(message)) => {
-                            match classify_stt_wait_message(message) {
+                            match classify_stt_wait_message(message, client_turn_id, setup) {
                                 SttWaitDisposition::KeepWaiting => {}
-                                SttWaitDisposition::Interrupt(interrupt) => {
+                                SttWaitDisposition::StaleInterrupt(interrupt) => {
                                     log_interrupt(&interrupt, "stt_wait", None, None);
                                     let _ = socket
                                         .send(send_json(&ServerMessage::Interrupted {
@@ -3131,7 +3191,7 @@ async fn finish_streaming_stt(
 enum BatchTranscribeResult {
     Completed(Result<anyhow::Result<String>, tokio::task::JoinError>),
     Disconnected,
-    Deferred(Message, BatchSttTask),
+    Deferred(SttEnd, BatchSttTask),
 }
 
 async fn transcribe_batch_with_socket(
@@ -3139,6 +3199,8 @@ async fn transcribe_batch_with_socket(
     samples: Vec<f32>,
     sample_rate: u32,
     socket: &mut WebSocket,
+    client_turn_id: Option<&str>,
+    setup: &mut PendingSetup,
 ) -> BatchTranscribeResult {
     let mut stt_task: BatchSttTask = tokio::task::spawn_blocking(move || {
         stt.transcribe(&samples, sample_rate, &SttConfig::default())
@@ -3159,9 +3221,9 @@ async fn transcribe_batch_with_socket(
                         }
                     }
                     Some(Ok(message)) => {
-                        match classify_stt_wait_message(message) {
+                        match classify_stt_wait_message(message, client_turn_id, setup) {
                             SttWaitDisposition::KeepWaiting => {}
-                            SttWaitDisposition::Interrupt(interrupt) => {
+                            SttWaitDisposition::StaleInterrupt(interrupt) => {
                                 log_interrupt(&interrupt, "stt_wait", None, None);
                                 let _ = socket
                                     .send(send_json(&ServerMessage::Interrupted {
@@ -3493,9 +3555,8 @@ async fn handle_voice_socket(
     let mut pending_stream_partial: Option<String> = None;
     let mut streaming_output_closed = false;
     let mut streaming_failed = false;
-    // At most one actionable control is deferred while native STT runs. A
-    // queue would let a peer build an unbounded backlog and obscure which
-    // replacement generation actually supersedes the turn.
+    // Preserve setup order, then process at most one replacement capture.
+    let mut pending_setup = PendingSetup::new();
     let mut deferred_message: Option<Message> = None;
     let mut batch_worker: Option<BatchSttTask> = None;
     let mut turn_generation = 0u64;
@@ -3543,7 +3604,10 @@ async fn handle_voice_socket(
 
     let mut socket_close_reason = "peer_eof";
     tracing::info!(target: "permagentd::voice", "Entering message loop");
-    'voice_loop: while let Some(result) = if let Some(message) = deferred_message.take() {
+    'voice_loop: while let Some(result) = if let Some(message) = pending_setup
+        .pop_front()
+        .or_else(|| deferred_message.take())
+    {
         Some(Ok(message))
     } else if let Some(event_rx) = streaming_event_rx
         .as_mut()
@@ -4176,7 +4240,9 @@ async fn handle_voice_socket(
                                     &mut pending_stream_partial,
                                 );
                                 let _ = socket
-                                    .send(send_json(&ServerMessage::SpeakerRejected))
+                                    .send(send_json(&ServerMessage::SpeakerRejected {
+                                        reason: Some(SpeakerRejection::Mismatch),
+                                    }))
                                     .await;
                                 continue;
                             }
@@ -4205,7 +4271,9 @@ async fn handle_voice_socket(
                                     &mut pending_stream_partial,
                                 );
                                 let _ = socket
-                                    .send(send_json(&ServerMessage::SpeakerRejected))
+                                    .send(send_json(&ServerMessage::SpeakerRejected {
+                                        reason: Some(SpeakerRejection::Unavailable),
+                                    }))
                                     .await;
                                 continue;
                             }
@@ -4236,6 +4304,8 @@ async fn handle_voice_socket(
                                         gate,
                                         &mut pending_stream_partial,
                                         &mut socket,
+                                        telemetry.client_turn_id.as_deref(),
+                                        &mut pending_setup,
                                     )
                                     .await
                                     {
@@ -4248,14 +4318,7 @@ async fn handle_voice_socket(
                                             socket_close_reason = "stream_final_disconnected";
                                             break 'voice_loop;
                                         }
-                                        StreamFinalResult::Deferred(message) => {
-                                            // A replacement/setup control must
-                                            // reach Start/Wake/Enroll before
-                                            // this turn can fall through to
-                                            // batch STT or reply. Do not let an
-                                            // old stream answer after a new
-                                            // generation has been requested.
-                                            deferred_message = Some(message);
+                                        StreamFinalResult::Deferred(end) => {
                                             cancel_streaming_stt_worker(
                                                 &mut streaming_command_tx,
                                                 &mut streaming_event_rx,
@@ -4263,7 +4326,8 @@ async fn handle_voice_socket(
                                                 &mut pending_stream_partial,
                                             );
                                             streaming_failed = true;
-                                            telemetry.log_outcome("capture_replaced");
+                                            deferred_message =
+                                                end.finish(&mut socket, &mut telemetry).await;
                                             continue 'voice_loop;
                                         }
                                     }
@@ -4314,6 +4378,8 @@ async fn handle_voice_socket(
                                 samples,
                                 sr,
                                 &mut socket,
+                                telemetry.client_turn_id.as_deref(),
+                                &mut pending_setup,
                             )
                             .await
                             {
@@ -4322,10 +4388,10 @@ async fn handle_voice_socket(
                                     socket_close_reason = "batch_stt_disconnected";
                                     break 'voice_loop;
                                 }
-                                BatchTranscribeResult::Deferred(message, task) => {
-                                    deferred_message = Some(message);
+                                BatchTranscribeResult::Deferred(end, task) => {
                                     batch_worker = Some(task);
-                                    telemetry.log_outcome("stt_interrupted_control");
+                                    deferred_message =
+                                        end.finish(&mut socket, &mut telemetry).await;
                                     continue 'voice_loop;
                                 }
                             }
@@ -4538,14 +4604,18 @@ async fn handle_voice_socket(
                                     break 'voice_loop;
                                 }
                             }
-                            Some(Some(Ok(message))) => match classify_stt_wait_message(message) {
-                                SttWaitDisposition::Deferred(message) => {
-                                    deferred_message = Some(message);
-                                    telemetry.log_outcome("capture_replaced");
+                            Some(Some(Ok(message))) => match classify_stt_wait_message(
+                                message,
+                                telemetry.client_turn_id.as_deref(),
+                                &mut pending_setup,
+                            ) {
+                                SttWaitDisposition::Deferred(end) => {
+                                    deferred_message =
+                                        end.finish(&mut socket, &mut telemetry).await;
                                     continue 'voice_loop;
                                 }
                                 SttWaitDisposition::KeepWaiting => {}
-                                SttWaitDisposition::Interrupt(interrupt) => {
+                                SttWaitDisposition::StaleInterrupt(interrupt) => {
                                     log_interrupt(
                                         &interrupt,
                                         "reply_setup",
@@ -5153,7 +5223,9 @@ async fn handle_voice_socket(
                             );
                             audio_buffer.clear();
                             let _ = socket
-                                .send(send_json(&ServerMessage::SpeakerRejected))
+                                .send(send_json(&ServerMessage::SpeakerRejected {
+                                    reason: Some(SpeakerRejection::Mismatch),
+                                }))
                                 .await;
                         }
                         crate::voice::speaker_print::Gate::Unavailable => {
@@ -5177,7 +5249,9 @@ async fn handle_voice_socket(
                             );
                             audio_buffer.clear();
                             let _ = socket
-                                .send(send_json(&ServerMessage::SpeakerRejected))
+                                .send(send_json(&ServerMessage::SpeakerRejected {
+                                    reason: Some(SpeakerRejection::Unavailable),
+                                }))
                                 .await;
                         }
                         crate::voice::speaker_print::Gate::Open => {
@@ -8104,34 +8178,52 @@ mod tests {
 
     #[test]
     fn stt_wait_controls_do_not_abort_a_live_provider() {
+        let mut setup = PendingSetup::new();
+        let mut classify = |message| classify_stt_wait_message(message, Some("ios-4"), &mut setup);
+        for message in [
+            Message::Pong(Vec::new().into()),
+            Message::Binary(Vec::new().into()),
+            Message::Text(r#"{"type":"stop"}"#.into()),
+            Message::Text(r#"{"type":"feedback_cancel","turn_id":"ios-3"}"#.into()),
+        ] {
+            assert!(matches!(classify(message), SttWaitDisposition::KeepWaiting));
+        }
+        for raw in [
+            r#"{"type":"start","sample_rate":16000}"#,
+            r#"{"type":"enroll_start"}"#,
+        ] {
+            assert!(matches!(
+                classify(Message::Text(raw.into())),
+                SttWaitDisposition::Deferred(SttEnd::Replacement(Message::Text(_)))
+            ));
+        }
         assert!(matches!(
-            super::classify_stt_wait_message(Message::Pong(Vec::new().into())),
-            super::SttWaitDisposition::KeepWaiting
+            classify(Message::Close(None)),
+            SttWaitDisposition::Disconnected
         ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Binary(Vec::new().into())),
-            super::SttWaitDisposition::KeepWaiting
-        ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Text(r#"{"type":"stop"}"#.into())),
-            super::SttWaitDisposition::KeepWaiting
-        ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Text(
-                r#"{"type":"start","sample_rate":16000}"#.into()
-            )),
-            super::SttWaitDisposition::Deferred(Message::Text(_))
-        ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Text(
-                r#"{"type":"feedback_cancel","turn_id":"ios-3"}"#.into()
-            )),
-            super::SttWaitDisposition::Deferred(Message::Text(_))
-        ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Close(None)),
-            super::SttWaitDisposition::Disconnected
-        ));
+    }
+
+    #[test]
+    fn route_and_wake_updates_wait_in_order_without_replacing_speech() {
+        let mut setup = PendingSetup::new();
+        let updates = [
+            r#"{"type":"hello","audio_revision":2}"#,
+            r#"{"type":"wake_start","sample_rate":16000}"#,
+            r#"{"type":"wake_stop"}"#,
+        ];
+        for raw in updates {
+            assert!(matches!(
+                classify_stt_wait_message(Message::Text(raw.into()), None, &mut setup),
+                SttWaitDisposition::KeepWaiting
+            ));
+        }
+        for raw in updates {
+            assert_eq!(setup.pop_front(), Some(Message::Text(raw.into())));
+        }
+        for _ in 0..MAX_PENDING_SETUP + 3 {
+            classify_stt_wait_message(Message::Text(updates[0].into()), None, &mut setup);
+        }
+        assert_eq!(setup.len(), MAX_PENDING_SETUP);
     }
 
     #[tokio::test]
@@ -8454,7 +8546,8 @@ mod tests {
         );
         let cut = super::transcript_for_model("hello there", true);
         assert!(cut.starts_with("hello there\n\n"));
-        assert!(cut.contains("60 second limit") && cut.contains("cut off"));
+        assert!(cut.contains("time limit") && cut.contains("cut off"));
+        assert!(!cut.contains("60 second") && !cut.contains("minute"));
     }
 
     fn finite_signal_health() -> super::CaptureHealth {
@@ -9656,9 +9749,21 @@ mod tests {
         assert_eq!(print["enrolled"], serde_json::json!(false));
         assert_eq!(print["available"], serde_json::json!(true));
         assert_eq!(print["downloading"], serde_json::json!(false));
-        let rejected = serde_json::to_value(ServerMessage::SpeakerRejected).unwrap();
-        assert_eq!(rejected["type"], "speaker_rejected");
-        assert!(rejected.get("message").is_none());
+        for (reason, label) in [
+            (SpeakerRejection::Mismatch, "mismatch"),
+            (SpeakerRejection::Unavailable, "unavailable"),
+        ] {
+            let rejected = serde_json::to_value(ServerMessage::SpeakerRejected {
+                reason: Some(reason),
+            })
+            .unwrap();
+            assert_eq!(rejected["type"], "speaker_rejected");
+            assert_eq!(rejected["reason"], label);
+            assert!(rejected.get("message").is_none());
+        }
+        let legacy = r#"{"type":"speaker_rejected"}"#;
+        let decoded = serde_json::from_str::<ServerMessage>(legacy).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), legacy);
     }
 
     #[test]
@@ -10463,20 +10568,30 @@ mod tests {
         assert_eq!(clean.turn_id.as_deref(), Some("web-3x"));
     }
 
-    /// An interrupt while STT runs is acknowledged, not treated as a new
-    /// capture (that would cancel the user's next turn); acks keep waiting.
     #[test]
-    fn stt_wait_acknowledges_interrupt_and_records_acks() {
+    fn stt_wait_only_cancels_the_current_turn_and_keeps_playback_acks() {
+        let classify = |raw: &str| {
+            classify_stt_wait_message(
+                Message::Text(raw.to_string().into()),
+                Some("web-9"),
+                &mut PendingSetup::new(),
+            )
+        };
+        for raw in [
+            r#"{"type":"interrupt","turn_id":"web-9","reason":"user_tap"}"#,
+            r#"{"type":"interrupt"}"#,
+        ] {
+            assert!(matches!(
+                classify(raw),
+                SttWaitDisposition::Deferred(SttEnd::Interrupted(_))
+            ));
+        }
         assert!(matches!(
-            classify_stt_wait_message(Message::Text(
-                r#"{"type":"interrupt","turn_id":"web-9","reason":"user_tap"}"#.into()
-            )),
-            SttWaitDisposition::Interrupt(VoiceClientInterrupt { turn_id: Some(ref t), .. }) if t == "web-9"
+            classify(r#"{"type":"interrupt","turn_id":"web-8"}"#),
+            SttWaitDisposition::StaleInterrupt(VoiceClientInterrupt { turn_id: Some(ref t), .. }) if t == "web-8"
         ));
         assert!(matches!(
-            classify_stt_wait_message(Message::Text(
-                r#"{"type":"segment_started","segment_id":0,"turn_id":"stt-wait-ack"}"#.into()
-            )),
+            classify(r#"{"type":"segment_started","segment_id":0,"turn_id":"stt-wait-ack"}"#),
             SttWaitDisposition::KeepWaiting
         ));
     }

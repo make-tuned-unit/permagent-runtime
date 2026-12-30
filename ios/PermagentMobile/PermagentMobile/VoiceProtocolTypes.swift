@@ -227,9 +227,28 @@ enum VoiceServerWireMessage: Codable, Equatable {
 }
 
 enum VoiceCapturePolicy {
-    static let automaticMaxTurnMS: Double = 15_000
+    static let automaticMaxTurnMS: Double = 45_000
     static let userMaxTurnMS: Double = 60_000
     static let automaticRearmQuietMS: Double = 500
+
+    static func leadIn(_ frames: [Data], trigger: VoiceTurnTrigger) -> [Data] {
+        switch trigger {
+        case .vad, .barge: frames
+        case .userTap, .unknown: []
+        }
+    }
+
+    /// A tap callback can be queued on the main actor across a button press.
+    /// Keep only complete Float32 samples captured at or after the press.
+    static func manualFrame(_ data: Data, capturedAt: TimeInterval,
+                            pressedAt: TimeInterval, sampleRate: Int) -> Data {
+        guard sampleRate > 0, capturedAt.isFinite, pressedAt.isFinite else { return Data() }
+        guard capturedAt < pressedAt else { return data }
+        let skip = ((pressedAt - capturedAt) * Double(sampleRate)).rounded(.up)
+        let stride = MemoryLayout<Float>.stride
+        guard skip < Double(data.count / stride) else { return Data() }
+        return Data(data.dropFirst(Int(skip) * stride))
+    }
 
     static func maxTurnMS(trigger: VoiceTurnTrigger?) -> Double {
         switch trigger {

@@ -30,8 +30,9 @@ private let watchVoiceLog = Logger(subsystem: "ai.permagent.watch", category: "v
 @MainActor
 final class WatchVoiceClient: ObservableObject {
     @Published private(set) var phase: WatchVoicePhase = .idle
-    @Published private(set) var transcript = ""
-    @Published private(set) var reply = ""
+    @Published private var exchange = WatchTurnText()
+    var transcript: String { exchange.transcript }
+    var reply: String { exchange.reply }
     @Published private(set) var toast: String?
     @Published private(set) var level: Double = 0
     /// Direct voice gave up (timeouts / refused). The view offers the relay.
@@ -69,7 +70,6 @@ final class WatchVoiceClient: ObservableObject {
     private var turnSeq = 0
     private var listeningTurnID: String?
     private var submittedTurnID: String?
-    private var replyAuthoritative = false
     private var heardSpeech = false
     private var spokenFor: TimeInterval = 0
     private var silentFor: TimeInterval = 0
@@ -95,8 +95,7 @@ final class WatchVoiceClient: ObservableObject {
         directUnavailable = false
         reconnects = 0
         toast = nil
-        transcript = ""
-        reply = ""
+        exchange = WatchTurnText()
         autoListenOnReady = true
         phase = .connecting
         Task { await self.prepareAudioThenConnect() }
@@ -431,11 +430,11 @@ final class WatchVoiceClient: ObservableObject {
             }
         case "transcript_partial":
             if phase == .listening || phase == .transcribing, let t = frame.text, !t.isEmpty {
-                transcript = t
+                exchange.receiveTranscript(t)
             }
         case "transcript":
             guard submittedTurnID != nil else { return }
-            transcript = frame.text ?? ""
+            exchange.receiveTranscript(frame.text ?? "")
             progressed()
             if phase == .transcribing { setPhase(.thinking) }
         case "reply_start":
@@ -445,20 +444,20 @@ final class WatchVoiceClient: ObservableObject {
         case "audio_segment", "reply_segment":
             guard submittedTurnID != nil else { return }
             progressed()
-            if !replyAuthoritative, let t = frame.text, !t.isEmpty {
-                reply = reply.isEmpty ? t : reply + " " + t
-            }
+            exchange.receiveReply(frame.text ?? "", final: false)
         case "reply_text":
             guard submittedTurnID != nil else { return }
             progressed()
-            reply = frame.text ?? reply
-            replyAuthoritative = true
+            exchange.receiveReply(frame.text ?? "", final: true)
         case "reply_end":
             guard submittedTurnID != nil else { return }
             progressed()
             gate.endReceived()
             watchVoiceLog.info("watch_voice_reply_end pending=\(self.gate.pendingBuffers, privacy: .public)")
             maybeFinishTurn()
+        case "speaker_rejected":
+            guard phase == .listening || phase == .transcribing else { return }
+            endWithoutReply(voiceRejectionNotice(reason: frame.reason))
         case "turn_outcome":
             guard submittedTurnID != nil || phase == .listening else { return }
             let outcome = (frame.outcome ?? "").lowercased()
@@ -494,10 +493,8 @@ final class WatchVoiceClient: ObservableObject {
         turnSeq &+= 1
         let id = "watch-\(turnSeq)"
         listeningTurnID = id
-        transcript = ""
-        reply = ""
+        exchange.beginListening()
         toast = nil
-        replyAuthoritative = false
         replyMuted = false
         gate.reset()
         heardSpeech = false
@@ -566,6 +563,7 @@ final class WatchVoiceClient: ObservableObject {
         let db = rms > 0 ? 20 * log10(rms) : -120
         level = Double(min(1, max(0, (db + 55) / 40)))
         if db > Self.voicedDB {
+            if !heardSpeech { exchange.heardSpeech() }
             heardSpeech = true
             spokenFor += dt
             silentFor = 0

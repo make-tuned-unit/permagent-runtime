@@ -913,6 +913,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const readyRejectRef = useRef<((err: Error) => void) | null>(null);
   const stateRef = useRef<VoiceState>('idle');
   const keepNoticeUntilRef = useRef(0);
+  // Only actual quiet microphone samples can rearm hands-free after a rejection.
+  const rejectionQuietMsRef = useRef<number | null>(null);
   // Empty-turn notice gate: last time Henry was playing, the last capture's
   // facts, and when a notice was last shown (30 s rate limit).
   const lastPlayingAtRef = useRef(0);
@@ -1191,6 +1193,14 @@ export function useVoice(options: UseVoiceOptions = {}) {
     }
   }, [setStateAndEmit]);
 
+  const showTurnNotice = useCallback((notice: string) => {
+    keepNoticeUntilRef.current = Date.now() + EMPTY_TURN_NOTICE_MS;
+    setError(notice);
+    setTimeout(() => {
+      if (Date.now() >= keepNoticeUntilRef.current) setError(value => value === notice ? null : value);
+    }, EMPTY_TURN_NOTICE_MS + 50);
+  }, []);
+
   // --- WebSocket message handler ---
   const handleWsMessage = useCallback((event: MessageEvent) => {
     // Any inbound message proves the daemon is alive — reset the watchdog.
@@ -1291,7 +1301,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
               setWakeDeaf(false);
             }
             const action = routeWakeEvent(msg.kind ?? '', stateRef.current);
-            if (action === 'start-turn' && (!handsFreeRef.current || !wakeEnabledRef.current)) break;
+            if (action === 'start-turn' &&
+                (!handsFreeRef.current || !wakeEnabledRef.current || rejectionQuietMsRef.current !== null)) break;
             if (action === 'start-turn') {
               wakeGatedRef.current = false;
               setWakeGated(false);
@@ -1362,6 +1373,20 @@ export function useVoice(options: UseVoiceOptions = {}) {
               if (!ok) console.warn('[useVoice] clipboard write failed');
             });
             break;
+          case 'speaker_rejected': {
+            // The hub can reject a live capture before we send stop, or a submitted turn.
+            if (stateRef.current !== 'recording' && stateRef.current !== 'processing') break;
+            if (stateRef.current === 'recording') teardownCaptureRef.current?.();
+            rejectionQuietMsRef.current = 0;
+            const notice = msg.reason === 'unavailable'
+              ? 'Voice verification is unavailable. Try again shortly.'
+              : msg.reason === 'mismatch'
+                ? 'Your voice didn’t match. Please try again.'
+                : 'I couldn’t verify your voice. Please try again.';
+            showTurnNotice(notice);
+            setStateAndEmit('ready');
+            break;
+          }
           case 'turn_outcome': {
             // Empty STT: a short visible notice, only after a REAL failed
             // attempt (voiced audio, not Henry's echo, once per 30 s). Never
@@ -1378,11 +1403,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
               endReason: captureEndReasonRef.current,
             }, lastEmptyNoticeAtRef.current, nowMs)) {
               lastEmptyNoticeAtRef.current = nowMs;
-              keepNoticeUntilRef.current = nowMs + EMPTY_TURN_NOTICE_MS;
-              setError(notice);
-              setTimeout(() => {
-                if (Date.now() >= keepNoticeUntilRef.current) setError(value => value === notice ? null : value);
-              }, EMPTY_TURN_NOTICE_MS + 50);
+              showTurnNotice(notice);
             }
             break;
           }
@@ -1438,7 +1459,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
         emit({ type: 'reply_audio', audio: { samples, sampleRate: 24000 } });
       }
     }
-  }, [setStateAndEmit, emit, playNextChunk, flushNavIfIdle, haltPlayback, sessionId, sampleRate, sendJson]);
+  }, [setStateAndEmit, emit, playNextChunk, flushNavIfIdle, haltPlayback, sessionId, sampleRate, sendJson, showTurnNotice]);
 
   // Monotonic connect epoch. Each connectSocket call claims a new epoch; a
   // call that gets superseded while awaiting the daemon token (e.g. the
@@ -1841,6 +1862,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
 
   /** Deactivate voice: release mic + disconnect socket. */
   const deactivate = useCallback((opts?: { keepError?: boolean }) => {
+    rejectionQuietMsRef.current = null;
     // Ending voice cancels a navigation still waiting out the float-off.
     navTimerRef.current.cancel();
     activationAttemptRef.current++;
@@ -1961,6 +1983,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
     }
 
     const now = Date.now();
+    if (trigger === 'user_tap') rejectionQuietMsRef.current = null;
+    setError(null);
     const onsetMs = onset ? (onset[0].length + onset[1].length) * 1000 / sampleRate : 0;
     recordingStartedAtRef.current = now - onsetMs;
     const timing = beginVadTurn(now, !!onset);
@@ -2279,6 +2303,14 @@ export function useVoice(options: UseVoiceOptions = {}) {
       const rms = Math.sqrt(sum / input.length);
       const now = Date.now();
       const s = stateRef.current;
+
+      if (s === 'ready' && rejectionQuietMsRef.current !== null) {
+        rejectionQuietMsRef.current = rms > VAD_KEEPALIVE
+          ? 0
+          : rejectionQuietMsRef.current + input.length * 1000 / sampleRate;
+        if (rejectionQuietMsRef.current >= 500) rejectionQuietMsRef.current = null;
+        return;
+      }
 
       // Wake mode: stream monitor frames to the daemon's on-device keyword
       // spotter whenever the recording processor isn't already sending audio.
