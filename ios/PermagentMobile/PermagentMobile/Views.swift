@@ -387,7 +387,8 @@ struct QRScannerView: UIViewRepresentable {
 private final class MobileDecisionInbox: ObservableObject {
     @Published var items: [OpenDecision] = []
     @Published var review: OpenDecision?
-    /// Asking whether this decision's goal shall be cancelled for good.
+    /// Asking whether this decision's goal shall be cancelled, or its security
+    /// fix declined, for good.
     @Published var cancelling: OpenDecision?
     @Published var busy = Set<String>()
     @Published var notice: Notice?
@@ -719,11 +720,11 @@ private struct DecisionPresentation: ViewModifier {
             .alert(item: alertsWait ? .constant(nil) : $inbox.notice) { notice in
                 Alert(title: Text(verbatim: notice.title), message: Text(verbatim: notice.message))
             }
-            .confirmationDialog("Cancel this goal?",
+            .confirmationDialog(Text(verbatim: inbox.cancelling?.endQuestion ?? "Cancel this goal?"),
                                 isPresented: Binding(get: { !presentingReview && inbox.cancelling != nil },
                                                      set: { if !$0 { inbox.cancelling = nil } }),
                                 titleVisibility: .visible, presenting: inbox.cancelling) { decision in
-                Button("Cancel goal", role: .destructive) {
+                Button(decision.endLabel, role: .destructive) {
                     inbox.answer(decision, .endGoal, onAnswered: onAnswered)
                 }
                 Button("Keep it", role: .cancel) {}

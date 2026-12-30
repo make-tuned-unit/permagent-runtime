@@ -149,7 +149,9 @@ actor APIClient {
         case .reject: nil
         case .approveAfterReview: try await unlockIfEnrolled()
         case .endGoal:
-            try await ApprovalKey.$reason.withValue("Cancel this goal.") { try await unlockIfEnrolled() }
+            try await ApprovalKey.$reason.withValue(
+                preview.declinesFix ? "Decline this security fix." : "Cancel this goal."
+            ) { try await unlockIfEnrolled() }
         }
         let fresh = try await openDecisions()
         guard currentConfig() == config,
@@ -165,7 +167,8 @@ actor APIClient {
         try Self.check(response)
         guard currentConfig() == config else { throw APIError.notPaired }
         return try JSONDecoder().decode(MobileDecisionReceipt.self, from: data)
-            .result(for: preview.id, choice: choice, status: (response as? HTTPURLResponse)?.statusCode)
+            .result(for: preview.id, choice: choice, status: (response as? HTTPURLResponse)?.statusCode,
+                    declinesFix: preview.declinesFix)
     }
 
     // ── Face ID approvals ──────────────────────────────────────────────────

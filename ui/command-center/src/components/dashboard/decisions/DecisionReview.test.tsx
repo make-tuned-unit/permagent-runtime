@@ -414,6 +414,48 @@ describe('fields and irreversible actions', () => {
     expect(mocks.answer).toHaveBeenCalledWith('dec-001', { answer: 'reject', note: 'Missing tests' });
   });
 
+  it('Return after a spoken no cannot approve a security fix, even after the undo period', async () => {
+    render([{ ...fixture('dec-001'), reject_ends_goal: true,
+      staged_answer: { answer: 'reject', note: null, staged_at: new Date().toISOString(), staged_via: 'voice' } }]);
+    key('Enter');
+    await elapse(UNDO_MS + 1);
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(current()).toBe('decision-dec-001');
+  });
+
+  it.each([
+    [null, null, 'Answer recorded'],
+    ['goal already advanced out of Review', null, 'Answer recorded'],
+    [null, 'Could not apply the answer', 'Answer recorded — but the follow-through failed'],
+    ['security fix declined: archived, and it will not be offered again', null, 'Fix declined'],
+  ])('reports the actual outcome of declining a fix (%s, %s)', async (effect, effect_error, title) => {
+    const d = { ...fixture('dec-001'), reject_ends_goal: true };
+    mocks.answer.mockResolvedValueOnce({ ...ok(d), effect, effect_error });
+    render([d]);
+    await click('Decline fix…');
+    await click('Decline fix');
+    expect(mocks.toast.mock.calls[mocks.toast.mock.calls.length - 1]?.[0]).toBe(title);
+    expect(live().includes('Fix declined')).toBe(title === 'Fix declined');
+  });
+
+  it('Decline fix… asks first, sends the agreement at once, and has no key', async () => {
+    render([{ ...fixture('dec-001'), reject_ends_goal: true }]);
+    expect(buttons().some(b => b.textContent?.includes('Send back'))).toBe(false);
+    key('3');
+    expect(document.body.querySelector('textarea[id^="field-"]')).toBeNull();
+    await click('Decline fix…');
+    expect(document.body.textContent).toContain('Decline this security fix?');
+    expect(document.body.textContent).toContain("It won't be offered again. The branch stays on your Mac.");
+    await click('Keep it');
+    await elapse(UNDO_MS);
+    expect(document.body.textContent).not.toContain('Decline this security fix?');
+    expect(mocks.answer).not.toHaveBeenCalled();
+    await click('Decline fix…');
+    await click('Decline fix');
+    expect(mocks.answer).toHaveBeenCalledTimes(1);
+    expect(mocks.answer).toHaveBeenCalledWith('dec-001', { answer: 'reject', end_goal: true });
+  });
+
   it('Cancel goal… asks through ConfirmDialog, and Escape closes only the confirm', async () => {
     const d = fixture('dec-004a-wallclock');
     render([d]);

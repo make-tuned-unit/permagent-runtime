@@ -20,7 +20,8 @@ import Foundation
 enum MobileDecisionChoice: Sendable {
     case reject
     case approveAfterReview
-    /// A "no" that cancels a stuck goal for good. Only after the owner agreed.
+    /// A "no" that cancels a stuck goal, or declines a security fix, for good.
+    /// Only after the owner agreed.
     case endGoal
 
     /// The answer as the Mac takes it, stores it and gives it back.
@@ -110,18 +111,28 @@ struct OpenDecision: Decodable, Identifiable, Equatable, Sendable {
         return existing && headline.hasPrefix("Update ") && detail.hasPrefix("Update project “")
     }
 
-    /// Whether a "no" cancels a stuck goal for good. An older Mac doesn't say,
-    /// and cancels on a plain "no": there, any goal's unblock counts.
+    /// Whether a "no" cancels a stuck goal, or declines a security fix, for
+    /// good. An older Mac doesn't say, and cancels on a plain "no": there, any
+    /// goal's unblock counts.
     var rejectEndsGoal: Bool { reject_ends_goal?.value ?? (kind == "unblock" && goal_id != nil) }
 
+    /// A security fix in review: it is never sent back, only declined.
+    var declinesFix: Bool { rejectEndsGoal && kind == "approve_review" }
+
     var declineLabel: String {
-        if rejectEndsGoal { return "Cancel goal…" }
+        if rejectEndsGoal { return "\(endLabel)…" }
         return kind == "approve_review" ? "Send back" : "Decline"
     }
 
-    /// Shown under "Cancel this goal?".
+    /// What is asked before a "no" that `rejectEndsGoal`, and its button.
+    var endQuestion: String { declinesFix ? "Decline this security fix?" : "Cancel this goal?" }
+    var endLabel: String { declinesFix ? "Decline fix" : "Cancel goal" }
+
+    /// Shown under `endQuestion`.
     var cancelGoalWarning: String {
-        let warning = "It stops for good and can't be resumed. Its branch and history stay on your Mac."
+        let warning = declinesFix
+            ? "It won't be offered again. The branch stays on your Mac."
+            : "It stops for good and can't be resumed. Its branch and history stay on your Mac."
         guard let title = goal_title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty
         else { return warning }
         return "“\(title)”\n\(warning)"
@@ -520,7 +531,9 @@ struct MobileDecisionReceipt: Decodable {
         return shown.isEmpty ? nil : .failed(shown)
     }
 
-    func result(for id: String, choice: MobileDecisionChoice, status: Int?) -> MobileDecisionResult {
+    /// `declinesFix`: the answered decision's `OpenDecision.declinesFix`.
+    func result(for id: String, choice: MobileDecisionChoice, status: Int?,
+                declinesFix: Bool = false) -> MobileDecisionResult {
         if let effectError {
             let message = effectError.isEmpty ? "The hub reported a problem applying your answer." : effectError
             return .failed([effect, message].compactMap { $0 }.joined(separator: "\n"))
@@ -536,15 +549,19 @@ struct MobileDecisionReceipt: Decodable {
             return .failed("The hub hasn't confirmed this answer. Check Decisions.")
         }
         // The answer counts, but another one may have sent the goal back to work.
-        if choice == .endGoal, !Self.cancelled.contains(effect ?? "") {
-            return .failed(effect.map { "The goal was not cancelled: \($0)." }
-                ?? "Your Mac hasn’t confirmed that the goal is cancelled. Check Decisions.")
+        let ended = declinesFix ? Self.declined : Self.cancelled
+        if choice == .endGoal, !ended.contains(effect ?? "") {
+            let (what, done) = declinesFix ? ("fix", "declined") : ("goal", "cancelled")
+            return .failed(effect.map { "The \(what) was not \(done): \($0)." }
+                ?? "Your Mac hasn’t confirmed that the \(what) is \(done). Check Decisions.")
         }
         return .answered(effect)
     }
 
-    /// What the Mac says of a goal that is cancelled (`decisions_effects.rs`).
+    /// What the Mac says of a goal that is cancelled, and of a security fix
+    /// that is declined (`decisions_effects.rs`).
     private static let cancelled: Set = ["goal cancelled at your request", "goal was already cancelled"]
+    private static let declined: Set = ["security fix declined: archived, and it will not be offered again"]
 }
 
 // ── The transcript's atoms ───────────────────────────────────────────────────

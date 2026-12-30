@@ -1766,6 +1766,26 @@ final class MobileDecisionPreviewTests: XCTestCase {
         // The goal went on while the question was up.
         let moved = try unblock(["reject_ends_goal": false])
         XCTAssertNil(try stuck.request(for: .endGoal, matching: [moved], baseURL: hub))
+
+        // A security fix in review is declined for good, never sent back.
+        let fix = try unblock(["kind": "approve_review", "reject_ends_goal": true])
+        XCTAssertEqual(fix.declineLabel, "Decline fix…")
+        XCTAssertNil(try sent(fix, .reject), "never without the question")
+        XCTAssertEqual(try sent(fix, .endGoal), ["answer": "reject", "endGoal": true] as NSDictionary)
+    }
+
+    func testTheQuestionSaysWhatTheNoDoes() throws {
+        let fix = try unblock(["kind": "approve_review", "reject_ends_goal": true])
+        XCTAssertTrue(fix.declinesFix)
+        XCTAssertEqual(fix.endQuestion, "Decline this security fix?")
+        XCTAssertEqual(fix.endLabel, "Decline fix")
+        XCTAssertEqual(fix.cancelGoalWarning, "It won't be offered again. The branch stays on your Mac.")
+        let stuck = try unblock(["reject_ends_goal": true])
+        XCTAssertFalse(stuck.declinesFix)
+        XCTAssertEqual(stuck.endQuestion, "Cancel this goal?")
+        XCTAssertEqual(stuck.endLabel, "Cancel goal")
+        XCTAssertFalse(try unblock(["kind": "approve_review", "reject_ends_goal": false]).declinesFix)
+        XCTAssertFalse(try unblock(["kind": "approve_review"]).declinesFix)
     }
 
     func testTheQuestionNamesTheGoalWhenItHasATitle() throws {
@@ -1776,11 +1796,12 @@ final class MobileDecisionPreviewTests: XCTestCase {
     }
 
     func testOnlyACancelledGoalCountsAsCancelled() throws {
-        func result(_ choice: MobileDecisionChoice, effect: String?) throws -> MobileDecisionResult {
+        func result(_ choice: MobileDecisionChoice, effect: String?,
+                    declinesFix: Bool = false) throws -> MobileDecisionResult {
             let answer = ["id": "d", "status": "answered", "answer": "reject"]
             let wire = try JSONSerialization.data(withJSONObject: ["decision": answer, "effect": effect as Any? ?? NSNull()])
             return try JSONDecoder().decode(MobileDecisionReceipt.self, from: wire)
-                .result(for: "d", choice: choice, status: 200)
+                .result(for: "d", choice: choice, status: 200, declinesFix: declinesFix)
         }
         for cancelled in ["goal cancelled at your request", "goal was already cancelled"] {
             XCTAssertEqual(try result(.endGoal, effect: cancelled), .answered(cancelled))
@@ -1795,6 +1816,14 @@ final class MobileDecisionPreviewTests: XCTestCase {
                        .failed("Your Mac hasn’t confirmed that the goal is cancelled. Check Decisions."))
         // A plain no promises nothing about the goal.
         XCTAssertEqual(try result(.reject, effect: "answer recorded"), .answered("answer recorded"))
+
+        // A security fix counts as declined only by the Mac's sentence for it.
+        let declined = "security fix declined: archived, and it will not be offered again"
+        XCTAssertEqual(try result(.endGoal, effect: declined, declinesFix: true), .answered(declined))
+        XCTAssertEqual(try result(.endGoal, effect: "goal already advanced out of Review", declinesFix: true),
+                       .failed("The fix was not declined: goal already advanced out of Review."))
+        XCTAssertEqual(try result(.endGoal, effect: nil, declinesFix: true),
+                       .failed("Your Mac hasn’t confirmed that the fix is declined. Check Decisions."))
     }
 }
 
@@ -3232,10 +3261,16 @@ final class OwnerPresenceTests: XCTestCase {
         XCTAssertEqual(Array(tap.prefix(3)), ["if decision.rejectEndsGoal {", "inbox.cancelling = decision", "} else {"])
         // Sent from one place: the question's destructive button.
         let sent = views.indices.filter { views[$0].contains(".endGoal") }
-        XCTAssertEqual(sent.map { views[$0 - 1] }, [#"Button("Cancel goal", role: .destructive) {"#])
-        // And the Face ID prompt says so.
-        let ask = try block(try appLines("APIClient.swift"), from: "case .endGoal:", to: "let fresh = try await openDecisions()")
-        XCTAssertTrue(ask.contains { $0.contains(#"ApprovalKey.$reason.withValue("Cancel this goal.")"#) })
+        XCTAssertEqual(sent.map { views[$0 - 1] }, ["Button(decision.endLabel, role: .destructive) {"])
+        XCTAssertTrue(views.contains { $0.contains("inbox.cancelling?.endQuestion") })
+        // And the Face ID prompt says so, for a goal and for a security fix.
+        let api = try appLines("APIClient.swift")
+        let ask = try block(api, from: "case .endGoal:", to: "let fresh = try await openDecisions()")
+        XCTAssertEqual(Array(ask.dropFirst().prefix(2)), [
+            "try await ApprovalKey.$reason.withValue(",
+            #"preview.declinesFix ? "Decline this security fix." : "Cancel this goal.""#,
+        ])
+        XCTAssertTrue(api.contains("declinesFix: preview.declinesFix)"))
     }
 
     func testTheCardIsPlacedFromCallbacksThatAlwaysArrive() throws {

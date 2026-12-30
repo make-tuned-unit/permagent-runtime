@@ -132,6 +132,47 @@ describe('choice', () => {
   });
 });
 
+describe('the review of a security fix (reject_ends_goal)', () => {
+  const reject = (patch: Partial<Decision>) => decisionPlan({ ...byId('dec-001'), ...patch }, 'Nova').actions.find(a => a.id === 'reject')!;
+
+  it('declines for good: asks first, no field, no key, and the answer carries the agreement', () => {
+    const decline = reject({ reject_ends_goal: true });
+    expect(decline).toMatchObject({
+      label: 'Decline fix…', role: 'danger', key: null, returnDefault: false, body: { answer: 'reject', end_goal: true },
+      effect: "Declines this security fix for good. It won't be offered again. The branch stays on your Mac.",
+      confirm: {
+        title: 'Decline this security fix?',
+        consequence: "It won't be offered again. The branch stays on your Mac.",
+        confirmLabel: 'Decline fix',
+      },
+    });
+    expect(decline.field).toBeUndefined();
+  });
+
+  it.each([false, null, undefined])('every other review keeps Send back word for word (%s)', reject_ends_goal => {
+    const back = reject({ reject_ends_goal });
+    expect(back).toMatchObject({
+      label: 'Send back', role: 'ghost', key: '3', body: { answer: 'reject' }, field: 'reason', fieldSubmitLabel: 'Send back',
+      effect: 'Sends the work back for another attempt with your reason.', doneLabel: 'Sent back',
+    });
+    expect(back.confirm).toBeUndefined();
+    expect(back.body).not.toHaveProperty('end_goal');
+  });
+
+  it('a staged (spoken) no is committed by the same question, never by Return', () => {
+    const d: Decision = {
+      ...byId('dec-001'), reject_ends_goal: true,
+      staged_answer: { answer: 'reject', note: null, staged_at: new Date().toISOString(), staged_via: 'voice' },
+    };
+    const plan = decisionPlan(d);
+    const commit = stagedCommit(d, plan)!;
+    expect(commit.barAction).toMatchObject({ label: 'Decline fix…', role: 'danger', body: { answer: 'reject', end_goal: true } });
+    expect(commit.barAction!.confirm!.title).toBe('Decline this security fix?');
+    expect(commit.rowAction).toBeNull();
+    expect(returnTarget(plan, null)).toBeNull();
+  });
+});
+
 describe('voice-staged verdict (D29)', () => {
   const staged = (answer: string) => ({ answer, note: 'said so', staged_at: new Date().toISOString(), staged_via: 'voice' });
 
@@ -151,6 +192,7 @@ describe('voice-staged verdict (D29)', () => {
 
   it('a staged reject on a goal unblock gets its own confirmed commit', () => {
     const d: Decision = { ...goalUnblock(), staged_answer: staged('reject') };
+    expect(returnTarget(decisionPlan(d), null)).toBeNull();
     const commit = stagedCommit(d, decisionPlan(d))!;
     expect(commit.barAction).toBeNull();
     expect(commit.rowAction).toMatchObject({ label: 'Commit reject…', role: 'danger', body: { answer: 'reject' } });

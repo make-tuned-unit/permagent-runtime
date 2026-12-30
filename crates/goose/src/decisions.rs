@@ -2784,7 +2784,8 @@ pub async fn list_open_decisions(pool: &Pool<Sqlite>) -> Result<Vec<OpenDecision
                 d.payload_json, d.rank, d.status, d.answer, d.answer_note, \
                 d.answer_choice_id, d.answer_input, d.acted_by, d.created_at, d.resolved_at, \
                 d.staged_answer_json, c.title AS goal_title, \
-                gc.state_binding AS goal_state_binding \
+                gc.state_binding AS goal_state_binding, \
+                CASE WHEN d.kind = 'approve_review' THEN c.metadata_json END AS review_metadata \
          FROM decisions d LEFT JOIN cards c ON d.goal_id = c.id \
          LEFT JOIN board_columns gc ON c.column_id = gc.id \
          WHERE d.status = 'open' \
@@ -2819,12 +2820,25 @@ pub async fn list_open_decisions(pool: &Pool<Sqlite>) -> Result<Vec<OpenDecision
             .map(|_| crate::decisions_effects::goal_state_is_parked(goal_state.as_deref()));
         let mut presentation = present_decision_for_goal(&decision, goal_parked);
         let open = decision.goal_id.as_ref().and_then(|g| open_unblocks.get(g));
+        let security_goal = r
+            .try_get::<Option<String>, _>("review_metadata")
+            .ok()
+            .flatten()
+            .and_then(|metadata| serde_json::from_str::<serde_json::Value>(&metadata).ok())
+            .is_some_and(|metadata| crate::security_autopatch::is_security_goal(&metadata));
         let ends_goal = crate::decisions_effects::reject_ends_goal_in(
             &decision.kind,
             &decision.payload,
             goal_state.as_deref(),
             open.is_some_and(|count| *count > 1),
+            security_goal,
         );
+        if ends_goal && security_goal {
+            presentation.effects.insert(
+                "reject".to_string(),
+                crate::decisions_effects::DECLINE_FIX_EFFECT.to_string(),
+            );
+        }
         if goal_parked == Some(true) && !ends_goal {
             // The goal waits on another open unblock, so a reject of this one
             // is only recorded, as for a goal that is not parked.
@@ -2991,7 +3005,8 @@ pub struct DecisionPresentation {
     /// Allowed answer id → one sentence saying what that answer does. Built
     /// by `decisions_effects::answer_effects`, next to the effect arms.
     pub effects: std::collections::BTreeMap<String, String>,
-    /// Whether `reject` cancels the decision's goal for good
+    /// Whether `reject` cancels the decision's goal for good, which for the
+    /// review of a security fix declines the fix
     /// (`decisions_effects::reject_ends_goal`). `None` when the goal's state
     /// was not read, which only the list of open decisions does.
     pub reject_ends_goal: Option<bool>,
@@ -3611,10 +3626,11 @@ impl DecisionProof {
 }
 
 /// The `choice_id` stored with a `reject` when the user agreed that it cancels
-/// the goal for good. The reject arm cancels nothing without it, however late
-/// it runs. Whoever answers for the user sets it, only after asking them and
-/// only where `decisions_effects::reject_ends_goal` holds; never copy it from a
-/// request. Stored rows carry this value, so it must not change.
+/// the goal, or declines the security fix, for good. The reject arms do neither
+/// without it, however late they run. Whoever answers for the user sets it, only
+/// after asking them and only where `decisions_effects::reject_ends_goal`
+/// holds; never copy it from a request. Stored rows carry this value, so it
+/// must not change.
 pub const END_GOAL_CONSENT: &str = "end_goal";
 
 /// The answer body for a decision.
@@ -8191,6 +8207,73 @@ mod tests {
         }
         // Nothing read the goal here, so nothing is claimed about it.
         assert_eq!(present_decision(&items[0].decision).reject_ends_goal, None);
+    }
+
+    /// A security fix is never reworked, so a reject of its review declines it
+    /// for good. Every other review is sent back, in the words it always had.
+    #[tokio::test]
+    async fn a_reject_of_a_security_fixs_review_ends_it_and_the_list_says_so() {
+        const SENT_BACK: &str = "Sends the work back for another attempt, with your note as the \
+                                 reason. If it has no attempts left, the goal is paused for you \
+                                 instead.";
+        const DECLINED: &str = "Declines this security fix for good. It won't be offered again. \
+                                The branch stays on your Mac.";
+        let pool = test_pool().await;
+        let by_tag = serde_json::json!({"tags": ["security_fix"]});
+        let by_record = serde_json::json!({"security_fix": {"short_id": "abcd1234"}});
+        let mut expected = std::collections::HashMap::new();
+        for (state, metadata, sentence) in [
+            ("review", serde_json::json!({}), SENT_BACK),
+            ("review", serde_json::json!({"tags": ["other"]}), SENT_BACK),
+            ("review", by_tag.clone(), DECLINED),
+            ("review", by_record, DECLINED),
+            // The goal left Review: the answer is only recorded.
+            ("in_progress", by_tag.clone(), SENT_BACK),
+            ("complete", by_tag.clone(), SENT_BACK),
+        ] {
+            let goal = goal_card_in(&pool, state, "Escape the title").await;
+            sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+                .bind(metadata.to_string())
+                .bind(&goal.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let review = NewDecision {
+                kind: "approve_review".to_string(),
+                payload: serde_json::json!({}),
+                ..unblock_of(&goal)
+            };
+            let review = create_decision(&pool, review).await.unwrap();
+            assert_eq!(review.kind, "approve_review", "{state} {metadata}");
+            expected.insert(review.id, (format!("{state} {metadata}"), sentence));
+        }
+        // An unblock of a security goal cancels it like any other goal.
+        let parked = goal_card_in(&pool, "failed", "Escape the title").await;
+        sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+            .bind(by_tag.to_string())
+            .bind(&parked.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let unblock = create_decision(&pool, unblock_of(&parked)).await.unwrap();
+
+        let items = list_open_decisions(&pool).await.unwrap();
+        assert_eq!(items.len(), expected.len() + 1);
+        for item in &items {
+            let ends = crate::decisions_effects::reject_ends_goal(&pool, &item.decision)
+                .await
+                .unwrap();
+            assert_eq!(item.presentation.reject_ends_goal, Some(ends));
+            let said = item.presentation.effects["reject"].as_str();
+            if item.decision.id == unblock.id {
+                assert!(ends);
+                assert!(said.starts_with("Cancels this goal"), "{said}");
+                continue;
+            }
+            let (case, sentence) = &expected[&item.decision.id];
+            assert_eq!(said, *sentence, "{case}");
+            assert_eq!(ends, *sentence == DECLINED, "{case}");
+        }
     }
 
     /// Goal headlines are title-free (D1); every consumer that carries the

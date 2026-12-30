@@ -1491,12 +1491,14 @@ pub(crate) async fn claim_landing_tx(
     .await
 }
 
-/// Cancel the goal's pending or running job (the owner sent the work back).
+/// Cancel only the answered decision's job. An outbox retry can arrive after
+/// the owner started a review on a replacement decision for the same goal.
 /// The in-flight reviewer call is dropped; spend already made is not
 /// refunded. `Ok(true)` when a job was cancelled.
 pub async fn cancel_active(
     pool: &Pool<Sqlite>,
     goal_id: &str,
+    decision_id: &str,
     outcome: &str,
     reason: &str,
 ) -> Result<bool, String> {
@@ -1507,11 +1509,12 @@ pub async fn cancel_active(
         "UPDATE native_owner_review_jobs
          SET state = 'cancelled', outcome = ?, reason = ?,
              finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-         WHERE job_id = ? AND state IN ('pending', 'running')",
+         WHERE job_id = ? AND decision_id = ? AND state IN ('pending', 'running')",
     )
     .bind(outcome)
     .bind(reason)
     .bind(&job.job_id)
+    .bind(decision_id)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?

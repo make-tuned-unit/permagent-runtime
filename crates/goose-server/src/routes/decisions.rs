@@ -104,8 +104,9 @@ pub struct AnswerRequest {
     note: Option<String>,
     choice_id: Option<String>,
     input_text: Option<String>,
-    /// The owner agreed that this `reject` cancels the goal for good. Without
-    /// it such a reject is refused; on any other answer it changes nothing.
+    /// The owner agreed that this `reject` cancels the goal, or declines the
+    /// security fix, for good. Without it such a reject is refused; on any
+    /// other answer it changes nothing.
     end_goal: Option<bool>,
 }
 
@@ -139,6 +140,10 @@ pub(crate) struct AnswerResponse {
 /// Decisions on your Mac before trying again."
 const ENDS_GOAL_REFUSAL: &str = "This goal is stuck, not finished. Saying no would cancel it for \
      good, so nothing was changed. Cancel it on your Mac, or update the phone app.";
+
+/// The same for the review of a security fix, which a `reject` declines.
+const DECLINES_FIX_REFUSAL: &str = "Saying no would decline this security fix for good, so \
+     nothing was changed. Decline it on your Mac, or update the phone app.";
 
 /// An answer refused with a reason; the decision is still open (422).
 fn refused_answer(decision: decisions::Decision, reason: String) -> AnswerResponse {
@@ -419,8 +424,9 @@ async fn answer_decision_handler(
     }
     let agreed = req.end_goal == Some(true);
     let cancels = agreed && ends_goal.is_some();
-    // Saying no never needs Face ID; cancelling a goal does. Checked before
-    // what follows, which can change the pending decision.
+    // Saying no never needs Face ID; cancelling a goal or declining a security
+    // fix does. Checked before what follows, which can change the pending
+    // decision.
     // A rejected review goes back to the working agent with what came with
     // it, so a note, a choice or typed text is an instruction.
     let only_refuses = req.answer == "reject"
@@ -432,7 +438,12 @@ async fn answer_decision_handler(
         return Ok(face_id_required());
     }
     if let Some(pending) = ends_goal.filter(|_| !agreed) {
-        let refused = refused_answer(pending, ENDS_GOAL_REFUSAL.to_string());
+        let reason = if pending.kind == "approve_review" {
+            DECLINES_FIX_REFUSAL
+        } else {
+            ENDS_GOAL_REFUSAL
+        };
+        let refused = refused_answer(pending, reason.to_string());
         return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(refused)).into_response());
     }
     // The identifier marks a client that presented the full scope, never

@@ -125,9 +125,9 @@ struct AnswerDecisionsParams {
     /// Optional note recorded on each decision (e.g. the user's reason).
     note: Option<String>,
     /// Those of the `decision_ids` whose goal the user has said shall be
-    /// cancelled; a general no ("no to all of them") is not that. A reject that
-    /// would cancel a stuck goal for good is refused unless its id is listed
-    /// here too.
+    /// cancelled, or whose security fix they have said shall be declined for
+    /// good; a general no ("no to all of them") is not that. A reject that
+    /// would do either is refused unless its id is listed here too.
     end_goals: Option<Vec<String>>,
 }
 
@@ -298,8 +298,13 @@ impl InboxClient {
             // Refuse the human-only tier explicitly, so the reason is legible
             // rather than surfacing as an opaque Forbidden from the tier gate.
             if tier > MAX_TIER_FROM_CHAT {
+                let instruction = if params.answer == "reject" {
+                    "open Decisions to review what declining will do and confirm it there"
+                } else {
+                    "tap Approve in this chat or say yes on voice"
+                };
                 refused.push(format!(
-                    "{id}: tier {tier} needs your own hand — tap Approve in this chat or say yes on voice"
+                    "{id}: tier {tier} needs your own hand — {instruction}"
                 ));
                 continue;
             }
@@ -309,18 +314,29 @@ impl InboxClient {
                 ));
                 continue;
             }
-            // A general no must not cancel a goal for good.
+            // A general no must not cancel a goal or decline a security fix for
+            // good.
             let ends_goal = params.answer == "reject"
                 && pending.status == "open"
                 && crate::decisions_effects::reject_ends_goal(&pool, &pending).await?;
             if ends_goal && !end_goals.contains(id) {
                 let subject = decisions::decision_subject(&pool, &pending).await;
-                refused.push(format!(
-                    "{id}: {subject} — this goal is stuck, not finished. A reject would cancel \
-                     it for good, so nothing was changed. Ask the user whether this goal shall \
-                     be cancelled. Only if they say so, call again with this id in both \
-                     `decision_ids` and `end_goals`."
-                ));
+                refused.push(if kind == "approve_review" {
+                    format!(
+                        "{id}: {subject} — this is a security fix, and a reject does not send it \
+                         back. It would decline the fix for good, so nothing was changed. Ask \
+                         the user whether this fix shall be declined and never offered again. \
+                         Only if they say so, call again with this id in both `decision_ids` \
+                         and `end_goals`."
+                    )
+                } else {
+                    format!(
+                        "{id}: {subject} — this goal is stuck, not finished. A reject would \
+                         cancel it for good, so nothing was changed. Ask the user whether this \
+                         goal shall be cancelled. Only if they say so, call again with this id \
+                         in both `decision_ids` and `end_goals`."
+                    )
+                });
                 continue;
             }
             // Landing rule: an approval the effect would refuse (a native
@@ -1002,11 +1018,22 @@ mod tests {
                 "unblock",
                 serde_json::json!({"reason": "stuck"}),
             ),
+            (
+                "review",
+                "Escape the title",
+                "approve_review",
+                serde_json::json!({}),
+            ),
         ] {
             let column = crate::cards::get_goal_column(&pool, project, state)
                 .await
                 .unwrap()
                 .unwrap();
+            let tags: &[&str] = if title == "Escape the title" {
+                &[crate::security_autopatch::GOAL_TAG]
+            } else {
+                &[]
+            };
             let card = crate::cards::create_card(
                 &pool,
                 crate::cards::CreateCard {
@@ -1016,7 +1043,7 @@ mod tests {
                     card_type: Some("goal".to_string()),
                     column_id: Some(column.id),
                     created_by: None,
-                    metadata_json: Some(serde_json::json!({"goal_state": state})),
+                    metadata_json: Some(serde_json::json!({"goal_state": state, "tags": tags})),
                 },
             )
             .await
@@ -1106,5 +1133,30 @@ mod tests {
         assert_eq!(state_of(other_goal.clone()).await, "failed");
         let other = decisions::get_decision(&pool, other).await.unwrap();
         assert_eq!(other.unwrap().status, "open");
+
+        // A reject declines a security fix for good, so it is asked about too,
+        // in words of its own.
+        let (fix_goal, fix) = &filed[3];
+        let text = answer(serde_json::json!({"decision_ids": [fix], "answer": "reject"})).await;
+        let (_, left) = text.split_once("Not applied:").expect("a refusal");
+        for part in [
+            fix.as_str(),
+            "Escape the title",
+            "a reject does not send it back",
+            "Ask the user whether this fix shall be declined and never offered again",
+            "`end_goals`",
+        ] {
+            assert!(left.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("stuck"), "{text}");
+        let asked = decisions::get_decision(&pool, fix).await.unwrap().unwrap();
+        assert_eq!(asked.status, "open");
+        assert_eq!(state_of(fix_goal.clone()).await, "review");
+        let named = serde_json::json!({
+            "decision_ids": [fix], "answer": "reject", "end_goals": [fix],
+        });
+        let text = answer(named).await;
+        assert!(!text.contains("Not applied:"), "{text}");
+        assert_eq!(state_of(fix_goal.clone()).await, "cancelled");
     }
 }

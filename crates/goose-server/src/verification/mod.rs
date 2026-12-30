@@ -684,7 +684,11 @@ pub async fn run_for_goal_with_review(
     // effect arm lives in decisions_effects). The verdict record above stands
     // regardless — this block is failure-tolerant but logs loudly, because it
     // runs on a spawned task where a swallowed error simply vanishes.
-    if record.status == VerdictStatus::Fail {
+    // A security fix has its own repair cycle. A debugger proposal would
+    // consume its ship decision instead of sending ordinary work back.
+    if record.status == VerdictStatus::Fail
+        && !permagent::security_autopatch::is_security_goal(&card.metadata_json)
+    {
         let meta_value = serde_json::Value::Object(meta.clone());
         // A review reject carries its own corrective plan — the grounded lens
         // findings, each citing where it was found. That is strictly better
