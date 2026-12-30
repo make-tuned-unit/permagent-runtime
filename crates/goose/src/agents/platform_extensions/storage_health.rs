@@ -124,6 +124,16 @@ impl StorageHealthClient {
                     blocked = saved.blocked,
                     rejected = saved.rejected.len(),
                 );
+                if !saved.kept.is_empty() {
+                    line.push_str(&format!(
+                        " The owner decided earlier to keep {} of the saved items: {}. They are not open; do not suggest them.",
+                        saved.kept.len(),
+                        crate::storage_health::listed(&saved.kept, 10),
+                    ));
+                }
+                if let Some(notice) = &saved.notice {
+                    line.push_str(&format!(" Tell the owner: {notice}."));
+                }
                 if saved.saved == 0 && !saved.rejected.is_empty() {
                     line.push_str(
                         " No selectable findings were saved. Report the rejection reasons. This is not an empty scan and there are no Trash targets.",

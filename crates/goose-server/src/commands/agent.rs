@@ -239,6 +239,10 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // serves `/voice` + `/voice/health` only. See `voice_gateway.rs`.
     crate::voice_gateway::spawn(app_state.clone(), settings.voice_gateway.clone());
 
+    // Files that an interrupted storage clean-up had taken go back to their
+    // places. Nothing waits for it.
+    crate::routes::findings::put_back_at_start();
+
     let tunnel_manager = app_state.tunnel_manager.clone();
     tokio::spawn(async move {
         tunnel_manager.check_auto_start().await;

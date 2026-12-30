@@ -23,6 +23,10 @@ pub fn findings_dir() -> PathBuf {
 /// the list, so the daemon and the command line exclude each other, and the
 /// system releases it when a process dies. The lock file is never removed:
 /// two holders could otherwise lock two different files.
+///
+/// This is the first lock. Whoever also needs what the owner kept takes that
+/// lock second (`kept::open`), never the other way round: two requests could
+/// otherwise wait for each other for ever. Nobody may take one of them twice.
 pub struct ListLock {
     _file: File,
 }
@@ -34,19 +38,31 @@ fn open_lock(dir: &Path, run_id: &str) -> std::io::Result<File> {
             "invalid run id",
         ));
     }
+    open_lock_file(dir, &format!(".{run_id}.lock"))
+}
+
+fn open_lock_file(dir: &Path, name: &str) -> std::io::Result<File> {
     std::fs::create_dir_all(dir)?;
     OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(dir.join(format!(".{run_id}.lock")))
+        .open(dir.join(name))
 }
 
 /// Waits until the list is free. Call it on a blocking thread only: a clean-up
 /// can hold a list for seconds.
 pub fn lock_list(dir: &Path, run_id: &str) -> std::io::Result<ListLock> {
-    let file = open_lock(dir, run_id)?;
+    lock(open_lock(dir, run_id)?)
+}
+
+/// The same for a file in this folder that is not a list.
+pub(super) fn lock_beside_lists(dir: &Path, name: &str) -> std::io::Result<ListLock> {
+    lock(open_lock_file(dir, name)?)
+}
+
+fn lock(file: File) -> std::io::Result<ListLock> {
     fs2::FileExt::lock_exclusive(&file)?;
     Ok(ListLock { _file: file })
 }
@@ -56,6 +72,14 @@ pub fn try_lock_list(dir: &Path, run_id: &str) -> Option<ListLock> {
     let file = open_lock(dir, run_id).ok()?;
     fs2::FileExt::try_lock_exclusive(&file).ok()?;
     Some(ListLock { _file: file })
+}
+
+/// True when there is a list of this run and it can be read.
+pub fn is_list(dir: &Path, run_id: &str) -> bool {
+    std::fs::read(dir.join(format!("{run_id}.json")))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|list| list["run_id"] == run_id)
 }
 
 /// Writes the whole file or leaves the old one: a temporary file of its own in
@@ -118,14 +142,16 @@ impl Identity {
         None
     }
 
+    pub fn matches(&self, now: &Metadata) -> bool {
+        Self::of(now).is_some_and(|now| self.same_as(&now))
+    }
+
     /// A folder is the same folder while its contents change; a file is the
     /// same only while its size and time are.
-    pub fn matches(&self, now: &Metadata) -> bool {
-        Self::of(now).is_some_and(|now| {
-            self.folder == now.folder
-                && self.inode == now.inode
-                && (self.folder || (self.size == now.size && self.modified_ns == now.modified_ns))
-        })
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.folder == other.folder
+            && self.inode == other.inode
+            && (self.folder || (self.size == other.size && self.modified_ns == other.modified_ns))
     }
 }
 

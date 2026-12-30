@@ -71,11 +71,13 @@ fn resolved(data: &Path) -> Result<PathBuf, String> {
     Ok(above.canonicalize().map_err(|e| e.to_string())?.join(name))
 }
 
+/// Inside the data folder: one folder for each list with waiting items.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const WAITING_PLACE: &str = "automation/trash-staging";
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn waiting_folder(data: &Path, run: &str) -> Result<PathBuf, String> {
-    Ok(resolved(data)?
-        .join("automation/trash-staging")
-        .join(safe_name(run)))
+    Ok(resolved(data)?.join(WAITING_PLACE).join(safe_name(run)))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -281,14 +283,79 @@ pub fn may_be_waiting(data: &Path, run: &str) -> bool {
 /// lock of the list.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn put_back(data: &Path, run: &str) -> Vec<Stranded> {
-    let entries = |folder: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(folder)
-            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default()
-    };
+    put_back_and_count(data, run).1
+}
+
+/// Does `put_back` for every list, for the start of the daemon: otherwise an
+/// item would wait until somebody opens the very list it was taken from. What
+/// belongs to no list that can be read stays as it is. It waits for the lock of
+/// each list, so it needs a thread of its own.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn put_back_all(data: &Path, lists: &Path) {
+    use crate::storage_health::ledger;
+    let folders = resolved(data)
+        .ok()
+        .and_then(|data| std::fs::read_dir(data.join(WAITING_PLACE)).ok());
+    for folder in folders.into_iter().flatten().flatten() {
+        if !folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let name = folder.file_name();
+        let Some(run) = name.to_str().filter(|run| ledger::is_list(lists, run)) else {
+            log_without_list(&folder.path());
+            continue;
+        };
+        match ledger::lock_list(lists, run) {
+            // It can have been deleted while this waited for the lock.
+            Ok(_lock) if !ledger::is_list(lists, run) => log_without_list(&folder.path()),
+            Ok(_lock) => {
+                let (returned, stranded) = put_back_and_count(data, run);
+                tracing::info!(
+                    target: "storage_cleanup",
+                    run,
+                    returned,
+                    still_waiting = stranded.len(),
+                    "put back what an interrupted clean-up had taken"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(target: "storage_cleanup", run, %error, "waiting items were left")
+            }
+        }
+    }
+}
+
+/// Nobody can open the list these items came from, but they are the owner's.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn log_without_list(folder: &Path) {
+    let items: usize = entries(folder).iter().map(|item| entries(item).len()).sum();
+    if items > 0 {
+        tracing::warn!(
+            target: "storage_cleanup",
+            folder = %folder.display(),
+            items,
+            "items of a clean-up wait here, and their list cannot be read"
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn entries(folder: &Path) -> Vec<PathBuf> {
+    let found = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    found
+        .map(|entry| entry.path())
+        // Finder leaves this file in every folder somebody looks into.
+        .filter(|path| !path.ends_with(".DS_Store"))
+        .collect()
+}
+
+/// How many items went back, and those that did not.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn put_back_and_count(data: &Path, run: &str) -> (usize, Vec<Stranded>) {
+    let mut returned_items = 0;
     let mut stranded = Vec::new();
     let Ok(base) = waiting_folder(data, run) else {
-        return stranded;
+        return (returned_items, stranded);
     };
     for folder in entries(&base) {
         if !std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
@@ -299,14 +366,12 @@ pub fn put_back(data: &Path, run: &str) -> Vec<Stranded> {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Origin>(&bytes).ok());
         for item in entries(&folder) {
-            // Finder leaves this file in every folder somebody looks into.
-            if item.file_name().is_some_and(|name| name == ".DS_Store") {
-                continue;
-            }
             let returned = origin
                 .as_ref()
                 .is_some_and(|origin| return_item(&folder, &item, origin).is_ok());
-            if !returned {
+            if returned {
+                returned_items += 1;
+            } else {
                 stranded.push(Stranded {
                     waiting_path: item.to_string_lossy().into_owned(),
                     original_path: origin
@@ -321,7 +386,7 @@ pub fn put_back(data: &Path, run: &str) -> Vec<Stranded> {
         }
     }
     let _ = std::fs::remove_dir(&base);
-    stranded
+    (returned_items, stranded)
 }
 
 /// The device number is not compared: it can change when the Mac restarts, and
@@ -362,6 +427,9 @@ pub fn may_be_waiting(_: &Path, _: &str) -> bool {
 pub fn put_back(_: &Path, _: &str) -> Vec<Stranded> {
     Vec::new()
 }
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn put_back_all(_: &Path, _: &Path) {}
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
@@ -451,10 +519,17 @@ mod tests {
 
     /// The process ends while the item is in the waiting folder.
     fn interrupt(home: &Path, data: &Path, source: &Path) {
+        interrupt_run("run", home, data, source);
+    }
+
+    fn interrupt_run(run: &str, home: &Path, data: &Path, source: &Path) {
         let expected = std::fs::symlink_metadata(source).unwrap();
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             with_staged(
-                &waiting(home, data),
+                &Waiting {
+                    run,
+                    ..waiting(home, data)
+                },
                 source,
                 &expected,
                 || {},
@@ -605,5 +680,75 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].original_path, None);
         assert!(Path::new(&left[0].waiting_path).is_file());
+    }
+
+    fn write_lists(lists: &Path, runs: &[&str]) {
+        std::fs::create_dir_all(lists).unwrap();
+        for run in runs {
+            let list = format!(r#"{{"run_id":"{run}","findings":[]}}"#);
+            std::fs::write(lists.join(format!("{run}.json")), list).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_start_returns_the_items_of_every_list_and_touches_nothing_else() {
+        let (_dir, home, data, film) = download("film.mov");
+        let lists = home.join("lists");
+        put_back_all(&data, &lists);
+        assert!(!data.exists() && !lists.exists(), "a look, and no more");
+
+        write_lists(&lists, &["a", "b"]);
+        std::fs::write(lists.join("damaged.json"), "{").unwrap();
+        let [letter, taken, listless, damaged] =
+            ["letter.zip", "notes.pdf", "listless.iso", "damaged.iso"].map(|name| {
+                let path = home.join("Downloads").join(name);
+                std::fs::write(&path, "the owner's").unwrap();
+                path
+            });
+        for (run, source) in [
+            ("a", &film),
+            ("b", &letter),
+            ("b", &taken),
+            ("gone", &listless),
+            ("damaged", &damaged),
+        ] {
+            interrupt_run(run, &home, &data, source);
+        }
+        std::fs::write(&taken, "a new file").unwrap();
+        let odd = data.join(WAITING_PLACE).join("a/odd-1");
+        std::fs::create_dir(&odd).unwrap();
+        std::fs::write(odd.join("item"), "whose is it").unwrap();
+        std::fs::write(odd.with_extension("json"), "{").unwrap();
+
+        put_back_all(&data, &lists);
+        for source in [&film, &letter] {
+            assert_eq!(std::fs::read_to_string(source).unwrap(), "the owner's");
+        }
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "a new file");
+        let left = put_back(&data, "b");
+        assert_eq!(left.len(), 1, "shown when its list is opened");
+        assert_eq!(left[0].original_path.as_deref(), taken.to_str());
+        assert!(odd.join("item").is_file() && odd.with_extension("json").is_file());
+        for (run, source) in [("gone", &listless), ("damaged", &damaged)] {
+            assert!(!source.exists());
+            assert!(may_be_waiting(&data, run));
+        }
+    }
+
+    #[test]
+    fn the_start_waits_for_a_clean_up_that_still_runs() {
+        let (_dir, home, data, film) = download("film.mov");
+        let lists = home.join("lists");
+        write_lists(&lists, &["run"]);
+        interrupt(&home, &data, &film);
+        let running = crate::storage_health::ledger::lock_list(&lists, "run").unwrap();
+        std::thread::scope(|scope| {
+            let start = scope.spawn(|| put_back_all(&data, &lists));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!film.exists());
+            drop(running);
+            start.join().unwrap();
+        });
+        assert!(film.is_file());
     }
 }

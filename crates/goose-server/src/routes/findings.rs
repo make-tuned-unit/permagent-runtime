@@ -10,8 +10,9 @@
 //! A list is changed only through `OpenList`, which holds the lock of that list
 //! from reading to saving. All of it is blocking work and runs in `blocking`.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::{
     extract::{Path as AxumPath, State},
@@ -23,9 +24,10 @@ use axum::{
 use chrono::Utc;
 use permagent::storage_health::classify;
 use permagent::storage_health::inuse::action::{
-    self, ActionProbe, ActivityProbe, CargoLocks, CleanupLock, LockProvider,
+    self, ActionProbe, ActivityProbe, CargoLocks, CleanupLock, LockProvider, NOTHING_TO_CLEAN,
 };
 use permagent::storage_health::inuse::staging::{self, Stranded, Waiting};
+use permagent::storage_health::kept::{self, Kept, KeptItem};
 use permagent::storage_health::ledger::{self, Identity};
 use serde::{Deserialize, Serialize};
 
@@ -272,25 +274,29 @@ fn profile_availability(
     }).collect()
 }
 
-/// Why a path stays because of what the owner decided about another row: the
-/// same path, a folder around it, or something inside it.
-fn kept_reason(findings: &[Finding], index: usize) -> Option<&'static str> {
+/// Why a path stays because of what the owner decided about another row or, in
+/// `kept`, in any list: the same path, a folder around it, or something in it.
+/// If nobody can say what was kept, everything stays.
+fn kept_reason(
+    findings: &[Finding],
+    index: usize,
+    kept: Result<&[KeptItem], &String>,
+) -> Option<String> {
+    let kept = match kept {
+        Ok(kept) => kept,
+        Err(error) => return Some(format!("Nothing was moved, because {error}")),
+    };
     let path = Path::new(&findings[index].path);
-    findings.iter().enumerate().find_map(|(i, other)| {
+    let in_this_list = findings.iter().enumerate().find_map(|(i, other)| {
         let decided = other.action_taken.as_deref()?;
-        let kept = Path::new(&other.path);
         if i == index || decided == "trashed" {
-            None
-        } else if path == kept {
-            Some("You decided to keep this.")
-        } else if path.starts_with(kept) {
-            Some("This lies in a folder you decided to keep.")
-        } else if kept.starts_with(path) {
-            Some("This folder contains something you decided to keep.")
-        } else {
-            None
+            return None;
         }
-    })
+        kept::relation(path, Path::new(&other.path))
+    });
+    in_this_list
+        .or_else(|| kept::reason(kept, path))
+        .map(str::to_owned)
 }
 
 fn not_eligible(f: &Finding, reason: &str) -> Eligibility {
@@ -426,8 +432,13 @@ fn eligibility_of(
                         "Profiles in use are skipped; other unsupported profiles remain excluded"
                             .into();
                 } else if !profiles.iter().any(|p| p.status == "eligible") {
-                    result.reason =
-                        "Unsupported layout: no verified eligible Cargo profiles".into();
+                    let nothing = |p: &ProfileResult| p.reason.starts_with(NOTHING_TO_CLEAN);
+                    result.reason = if !profiles.is_empty() && profiles.iter().all(nothing) {
+                        NOTHING_TO_CLEAN
+                    } else {
+                        "Unsupported layout: no verified eligible Cargo profiles"
+                    }
+                    .into();
                 }
                 result.profiles = profiles;
             }
@@ -447,6 +458,8 @@ struct ActionChecks<'a> {
     selected_profiles: &'a [String],
     home: &'a Path,
     data: &'a Path,
+    /// The folder of the lists, and of what the owner kept.
+    lists: &'a Path,
     probe: &'a dyn ActivityProbe,
     locks: &'a dyn LockProvider,
     include_regenerable: bool,
@@ -454,6 +467,21 @@ struct ActionChecks<'a> {
 }
 
 impl ActionChecks<'_> {
+    /// Asks once more, right before something leaves its place, and nobody can
+    /// add a "Keep" while the answer is open. Close it before the Trash is
+    /// called: that can wait for the owner, and nobody else shall wait with it.
+    fn open_unless_kept(&self, paths: &[&Path]) -> Result<Kept, String> {
+        let kept =
+            kept::open(self.lists).map_err(|e| format!("The clean-up stopped, because {e}"))?;
+        let reason = paths
+            .iter()
+            .find_map(|path| kept::reason(&kept.items, path));
+        match reason {
+            Some(reason) => Err(reason.into()),
+            None => Ok(kept),
+        }
+    }
+
     fn waiting<'a>(&'a self, id: &'a str) -> Waiting<'a> {
         Waiting {
             home: self.home,
@@ -477,6 +505,9 @@ struct Moved {
     /// Something is in the Trash and the list on disk does not say so. Nothing
     /// more may be moved for this request.
     unrecorded: Option<String>,
+    /// Why the rest of a build output stays: the owner decided to keep it while
+    /// the first part moved, or nobody can say any more.
+    kept: Option<String>,
 }
 
 /// Stamps what moved, and writes it down before anything else can happen.
@@ -538,12 +569,14 @@ fn checked_trash(
         if !Identity::of(&before).is_some_and(|before| before.matches(&after)) {
             return Err("Path changed during availability check".into());
         }
+        let kept = checks.open_unless_kept(&[&original])?;
         let bytes = staging::with_staged(
             &checks.waiting(&f.id),
             &original,
             &before,
             || {},
             |staged| {
+                drop(kept);
                 let mut item = f.clone();
                 item.path = staged.to_string_lossy().into_owned();
                 trash(&item)
@@ -553,7 +586,7 @@ fn checked_trash(
         f.size_recovered_bytes = Some(bytes);
         let mut moved = Moved {
             bytes,
-            unrecorded: None,
+            ..Moved::default()
         };
         record_move(f, checks, &mut moved, &original, record);
         Ok(moved)
@@ -563,6 +596,23 @@ fn checked_trash(
         current.reason = reason.clone();
     }
     (current, result)
+}
+
+/// The one way from a row of an open list to the Trash.
+fn move_row(
+    list: &mut OpenList<'_>,
+    index: usize,
+    f: &mut Finding,
+    checks: &ActionChecks<'_>,
+    trash: &mut Trash<'_>,
+) -> (Eligibility, Result<Moved, String>) {
+    // Nobody else can decide in this list now. What is kept in other lists can
+    // still change, so `open_unless_kept` asks again before anything moves.
+    let kept = kept::read(list.dir);
+    if let Some(reason) = kept_reason(&list.data.findings, index, kept.as_deref()) {
+        return (not_eligible(f, &reason), Err(reason));
+    }
+    checked_trash(f, checks, trash, &mut |f| list.record(index, f))
 }
 
 /// Selection is the exact profile snapshot confirmed by the user. Newly
@@ -604,6 +654,12 @@ fn clean_profiles(
             profile.skipped += 1;
             continue;
         }
+        if let Some(reason) = &moved.kept {
+            profile.skipped += 1;
+            profile.status = "skipped".into();
+            profile.reason = reason.clone();
+            continue;
+        }
         let outcome = (|| {
             action::validate_path(&f.finding_type, Path::new(&f.path), checks.home)?;
             if !checks.probe.check(Path::new(&profile.path))?.is_empty() {
@@ -611,17 +667,24 @@ fn clean_profiles(
             }
             let _guard = checks.locks.acquire(Path::new(&profile.path))?;
             let contents = action::profile_contents(Path::new(&profile.path))?;
-            for path in contents {
-                let before = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-                let bytes = action::measured_bytes(&path)?;
+            for output in contents.outputs {
+                // What could not be moved needs its proof at the next clean-up.
+                if output.is_proof && profile.failed > 0 {
+                    break;
+                }
+                let bytes = action::measured_bytes(&output.path)?;
                 let mut item = f.clone();
                 item.size_bytes = bytes;
+                let kept = checks
+                    .open_unless_kept(&[Path::new(&f.path), &output.path])
+                    .inspect_err(|reason| moved.kept = Some(reason.clone()))?;
                 let result = staging::with_staged(
                     &checks.waiting(&f.id),
-                    &path,
-                    &before,
+                    &output.path,
+                    &output.meta,
                     || {},
                     |staged| {
+                        drop(kept);
                         item.path = staged.to_string_lossy().into_owned();
                         trash(&item)
                     },
@@ -635,7 +698,7 @@ fn clean_profiles(
                         // The root stays open for later scans; the list counts
                         // only the bytes that really moved.
                         f.size_recovered_bytes = Some(f.size_recovered_bytes.unwrap_or(0) + actual);
-                        record_move(f, checks, &mut moved, &path, record);
+                        record_move(f, checks, &mut moved, &output.path, record);
                         if let Some(reason) = &moved.unrecorded {
                             return Err(reason.clone());
                         }
@@ -646,10 +709,10 @@ fn clean_profiles(
                     }
                 }
             }
-            Ok(())
+            Ok(contents.left)
         })();
         match outcome {
-            Ok(()) => {
+            Ok(left) => {
                 profile.status = if profile.failed == 0 {
                     "moved"
                 } else {
@@ -661,6 +724,7 @@ fn clean_profiles(
                         "Selected profile outputs moved; profile and coordination files remain"
                             .into();
                 }
+                profile.reason.push_str(&action::left_in_place(&left));
             }
             Err(reason) => {
                 if moved.unrecorded.is_some() {
@@ -674,7 +738,8 @@ fn clean_profiles(
         }
     }
     if moved_items == 0 {
-        return Err("No selected profile outputs were moved".into());
+        let nothing = || "No selected profile outputs were moved".into();
+        return Err(moved.kept.unwrap_or_else(nothing));
     }
     Ok(moved)
 }
@@ -848,6 +913,10 @@ impl<'a> OpenList<'a> {
     }
 }
 
+/// A new scan has replaced the rows since the page read them.
+const ROW_GONE: &str =
+    "This row is no longer in the list. Nothing was changed. Open the list again.";
+
 /// Said only while nothing has moved.
 fn not_recorded(action: &str, error: &dyn std::fmt::Display) -> Refusal {
     tracing::error!("Action '{action}' could not be written down: {error}");
@@ -880,7 +949,8 @@ struct ErrorBody {
 
 #[derive(Deserialize)]
 pub struct ActionRequest {
-    action: String, // "trash" | "keep" | "skip"
+    /// "trash" | "keep" | "skip" | "reopen". The last one takes back a keep.
+    action: String,
     run_id: String,
     /// Which route is taking this action — see the `SOURCE_*` constants.
     /// Absent means a raw API call.
@@ -905,7 +975,8 @@ pub struct BlockedItem {
 #[derive(Serialize)]
 pub struct ActionResponse {
     finding_id: String,
-    action_taken: String,
+    /// What the row says now. Nothing after a "reopen".
+    action_taken: Option<String>,
     size_recovered_bytes: Option<u64>,
     timestamp: String,
     /// The item is in the Trash but the list on disk does not say so.
@@ -1050,19 +1121,22 @@ fn act_on_one(
     req: &ActionRequest,
     source: &str,
 ) -> Result<ActionResponse, Refusal> {
+    let reopen = req.action == "reopen";
+    if reopen && source != SOURCE_UI_CLICK {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "Only the owner can take back a decision, in the Permagent app.",
+        ));
+    }
     let mut list = OpenList::open(&outside.place.findings, &req.run_id, &req.action)?;
     let rows = &list.data.findings;
     let idx = rows
         .iter()
         .position(|f| f.id == finding_id)
-        .ok_or_else(|| {
-            refuse(
-                StatusCode::NOT_FOUND,
-                format!("Finding {finding_id} not found"),
-            )
-        })?;
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, ROW_GONE))?;
     let mut f = rows[idx].clone();
-    if let Some(taken) = &f.action_taken {
+    let taken = f.action_taken.as_deref();
+    if let Some(taken) = taken.filter(|taken| !reopen || *taken == "trashed") {
         return Err(refuse(
             StatusCode::CONFLICT,
             format!("Finding {finding_id} already actioned as {taken}"),
@@ -1071,7 +1145,7 @@ fn act_on_one(
 
     let mut done = ActionResponse {
         finding_id: finding_id.into(),
-        action_taken: req.action.clone(),
+        action_taken: Some(req.action.clone()),
         size_recovered_bytes: None,
         timestamp: Utc::now().to_rfc3339(),
         error: None,
@@ -1082,12 +1156,10 @@ fn act_on_one(
             if let Some(refusal) = confirmation_refusal(&f, req.confirmed) {
                 return Err(refusal);
             }
-            if let Some(reason) = kept_reason(rows, idx) {
-                return Err(refuse(StatusCode::CONFLICT, reason));
-            }
             let checks = ActionChecks {
                 home: &outside.place.home,
                 data: &outside.place.data,
+                lists: &outside.place.findings,
                 run_id: &req.run_id,
                 source,
                 selected_profiles: &[],
@@ -1096,24 +1168,29 @@ fn act_on_one(
                 include_regenerable: true,
                 include_review: true,
             };
-            let (_, result) = checked_trash(&mut f, &checks, &mut *outside.trash, &mut |f| {
-                list.record(idx, f)
-            });
+            let (_, result) = move_row(&mut list, idx, &mut f, &checks, &mut *outside.trash);
             let moved = result.map_err(|error| refuse(StatusCode::CONFLICT, error))?;
-            done.action_taken = "trashed".into();
+            done.action_taken = Some("trashed".into());
             done.size_recovered_bytes = Some(moved.bytes);
             done.error = moved.unrecorded;
         }
         "keep" | "skip" => {
-            decide(&mut f, &req.action, source);
+            decide(&mut list.data.findings[idx], &req.action, source);
             // Persist BEFORE responding — a 200 must mean the action stuck.
-            list.record(idx, &f)
+            save_decisions(&list, &req.action, &[idx])?;
+        }
+        "reopen" => {
+            let f = &mut list.data.findings[idx];
+            (f.action_taken, f.actioned_at, f.action_source) = (None, None, None);
+            let path = f.path.clone();
+            kept::change(list.dir, |kept| kept::forget(kept, &path), || list.save())
                 .map_err(|e| not_recorded(&req.action, &e))?;
+            done.action_taken = None;
         }
         other => {
             return Err(refuse(
                 StatusCode::BAD_REQUEST,
-                format!("Invalid action: {other}. Must be trash, keep, or skip."),
+                format!("Invalid action: {other}. Must be trash, keep, skip, or reopen."),
             ))
         }
     }
@@ -1125,6 +1202,27 @@ fn decide(f: &mut Finding, action: &str, source: &str) {
     f.action_taken = Some(action.into());
     f.actioned_at = Some(Utc::now().to_rfc3339());
     f.action_source = Some(source.into());
+}
+
+/// Saves a list with new decisions. A "Keep" also holds for other lists and for
+/// later scans; a "skip" is about this list only.
+fn save_decisions(list: &OpenList<'_>, action: &str, rows: &[usize]) -> Result<(), Refusal> {
+    let remember = |kept: &mut Vec<KeptItem>| {
+        for f in rows.iter().map(|&row| &list.data.findings[row]) {
+            let since = f.actioned_at.as_deref().unwrap_or_default();
+            if let Some(item) = KeptItem::new(&f.path, &f.finding_type, f.identity.as_ref(), since)
+            {
+                kept.retain(|other| other.path != item.path);
+                kept.push(item);
+            }
+        }
+    };
+    let saved = if action == "keep" {
+        kept::change(list.dir, remember, || list.save())
+    } else {
+        list.save()
+    };
+    saved.map_err(|e| not_recorded(action, &e))
 }
 
 // ── POST /automation/run/:run_id/bulk-action ───────────────────────
@@ -1154,7 +1252,7 @@ pub struct BulkActionRequest {
     #[serde(default)]
     finding_ids: Vec<String>,
     #[serde(default)]
-    profile_paths: std::collections::HashMap<String, Vec<String>>,
+    profile_paths: HashMap<String, Vec<String>>,
     /// Must be true for a bulk trash. The UI sets it from the confirmation
     /// dialog, never by default.
     #[serde(default)]
@@ -1200,22 +1298,23 @@ fn resolve_bulk_targets(
             .map(|(i, _)| i)
             .collect());
     }
+    // Backwards, so that the first of two rows with one id wins, as it does for
+    // a single action.
+    let rows: HashMap<&str, usize> = data
+        .findings
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, f)| (f.id.as_str(), i))
+        .collect();
+    let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        match data.findings.iter().position(|f| &f.id == id) {
-            Some(i) => {
-                if !out.contains(&i) {
-                    out.push(i);
-                }
-            }
-            None => {
-                return Err((
-                    StatusCode::NOT_FOUND,
-                    Json(ErrorBody {
-                        error: format!("Finding {} not found", id),
-                    }),
-                ))
-            }
+        let &i = rows
+            .get(id.as_str())
+            .ok_or_else(|| refuse(StatusCode::NOT_FOUND, ROW_GONE))?;
+        if seen.insert(i) {
+            out.push(i);
         }
     }
     Ok(out)
@@ -1314,7 +1413,7 @@ fn act_on_many(
                 finding_id: id.clone(),
                 action_taken: None,
                 size_recovered_bytes: None,
-                error: Some("This row is no longer in the list. Nothing was moved.".into()),
+                error: Some(ROW_GONE.into()),
             });
             continue;
         };
@@ -1326,6 +1425,7 @@ fn act_on_many(
         let checks = ActionChecks {
             home: &outside.place.home,
             data: &outside.place.data,
+            lists: dir,
             run_id,
             source,
             selected_profiles: req.profile_paths.get(id).map(Vec::as_slice).unwrap_or(&[]),
@@ -1334,12 +1434,7 @@ fn act_on_many(
             include_regenerable: req.include_regenerable,
             include_review: req.include_review,
         };
-        let (current, result) = match kept_reason(rows, i) {
-            Some(reason) => (not_eligible(&f, reason), Err(reason.to_string())),
-            None => checked_trash(&mut f, &checks, &mut *outside.trash, &mut |f| {
-                list.record(i, f)
-            }),
-        };
+        let (current, result) = move_row(&mut list, i, &mut f, &checks, &mut *outside.trash);
         if !current.eligible {
             done.blocked.push(BlockedItem {
                 finding_id: id.clone(),
@@ -1356,7 +1451,7 @@ fn act_on_many(
                     finding_id: id.clone(),
                     action_taken: f.action_taken.clone(),
                     size_recovered_bytes: Some(moved.bytes),
-                    error: moved.unrecorded.clone(),
+                    error: moved.unrecorded.clone().or(moved.kept),
                 });
                 if moved.unrecorded.is_some() {
                     done.error = moved.unrecorded;
@@ -1383,6 +1478,7 @@ fn decide_many(
     done: &mut BulkActionResponse,
 ) -> Result<(), Refusal> {
     let mut list = OpenList::open(dir, &done.run_id, &req.action)?;
+    let mut decided = Vec::new();
     for i in resolve_bulk_targets(&list.data, &req.finding_ids)? {
         let f = &mut list.data.findings[i];
         if f.action_taken.is_some() {
@@ -1390,6 +1486,7 @@ fn decide_many(
             continue;
         }
         decide(f, &req.action, source);
+        decided.push(i);
         done.results.push(BulkItemResult {
             finding_id: f.id.clone(),
             action_taken: f.action_taken.clone(),
@@ -1397,7 +1494,7 @@ fn decide_many(
             error: None,
         });
     }
-    list.save().map_err(|e| not_recorded(&req.action, &e))
+    save_decisions(&list, &req.action, &decided)
 }
 
 impl BulkActionResponse {
@@ -1533,74 +1630,88 @@ fn preview(
         .as_deref()
         .map(|s| s.split(',').map(str::to_owned).collect())
         .unwrap_or_default();
-    let targets = resolve_bulk_targets(&data, &ids)?;
-    let mut availability = Vec::new();
-    for i in targets {
-        if data.findings[i].action_taken.is_some() {
-            continue;
-        }
-        availability.push(match kept_reason(&data.findings, i) {
-            Some(reason) => not_eligible(&data.findings[i], reason),
-            None => eligibility(
-                &mut data.findings[i],
-                options.include_regenerable,
-                options.include_review,
-                &place.home,
-                probe,
-            ),
-        });
-    }
-    let mut response = bulk_preview(&data);
-    response.default_selected_count = availability
+    let mut targets = resolve_bulk_targets(&data, &ids)?;
+    targets.retain(|&i| data.findings[i].action_taken.is_none());
+    let kept = kept::read(&place.findings);
+    let mut rows: Vec<RowCheck> = targets
         .iter()
-        .filter(|e| e.eligible && e.category == classify::CAT_SAFE)
-        .count();
-    response.default_selected_bytes = data
-        .findings
-        .iter()
-        .filter(|f| {
-            availability
-                .iter()
-                .any(|e| e.finding_id == f.id && e.eligible && e.category == classify::CAT_SAFE)
-        })
-        .map(|f| f.size_bytes)
-        .sum();
-    response.eligible_count = availability.iter().filter(|e| e.eligible).count();
-    response.eligible_bytes = availability
-        .iter()
-        .filter(|e| e.eligible)
-        .map(|e| {
-            if e.protection == "cargo-profile-locks" {
-                e.profiles
-                    .iter()
-                    .filter(|p| p.status == "eligible")
-                    .map(|p| p.bytes)
-                    .sum()
-            } else {
-                data.findings
-                    .iter()
-                    .find(|f| f.id == e.finding_id)
-                    .map_or(0, |f| f.size_bytes)
-            }
-        })
-        .sum();
-    response.blocked = availability
-        .iter()
-        .filter(|e| !e.eligible)
-        .filter_map(|e| {
-            data.findings
-                .iter()
-                .find(|f| f.id == e.finding_id)
-                .map(|f| BlockedItem {
-                    finding_id: f.id.clone(),
-                    path: f.path.clone(),
-                    category: e.category.clone(),
-                    consequence: Some(e.reason.clone()),
-                })
+        .map(|&i| {
+            let f = data.findings[i].clone();
+            let kept = kept_reason(&data.findings, i, kept.as_deref());
+            let result = kept.map(|reason| not_eligible(&f, &reason));
+            (f, result)
         })
         .collect();
-    response.availability = availability;
+    check_rows(&mut rows, |f| {
+        eligibility(
+            f,
+            options.include_regenerable,
+            options.include_review,
+            &place.home,
+            probe,
+        )
+    });
+    let mut checked = Vec::with_capacity(rows.len());
+    for (&i, (f, result)) in targets.iter().zip(rows) {
+        data.findings[i] = f;
+        checked.extend(result.map(|result| (i, result)));
+    }
+
+    let mut response = bulk_preview(&data);
+    (
+        response.default_selected_count,
+        response.default_selected_bytes,
+    ) = (0, 0);
+    (response.eligible_count, response.eligible_bytes) = (0, 0);
+    response.blocked.clear();
+    for (i, e) in &checked {
+        let f = &data.findings[*i];
+        if !e.eligible {
+            response.blocked.push(BlockedItem {
+                finding_id: f.id.clone(),
+                path: f.path.clone(),
+                category: e.category.clone(),
+                consequence: Some(e.reason.clone()),
+            });
+            continue;
+        }
+        if e.category == classify::CAT_SAFE {
+            response.default_selected_count += 1;
+            response.default_selected_bytes += f.size_bytes;
+        }
+        response.eligible_count += 1;
+        response.eligible_bytes += if e.protection == "cargo-profile-locks" {
+            let profiles = e.profiles.iter().filter(|p| p.status == "eligible");
+            profiles.map(|p| p.bytes).sum()
+        } else {
+            f.size_bytes
+        };
+    }
+    response.availability = checked.into_iter().map(|(_, e)| e).collect();
     Ok(response)
+}
+
+/// Each check starts an `lsof` that reads a whole folder. More of them at once
+/// would only wait for the disk.
+const CHECKS_AT_ONCE: usize = 4;
+
+/// A row and what is known about it. `None` until it is checked.
+type RowCheck = (Finding, Option<Eligibility>);
+
+/// Checks the rows nothing is known about yet, on threads of its own.
+fn check_rows(rows: &mut [RowCheck], check: impl Fn(&mut Finding) -> Eligibility + Sync) {
+    let threads = CHECKS_AT_ONCE.min(rows.len());
+    let open = Mutex::new(rows.iter_mut().filter(|row| row.1.is_none()));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                // The queue is free again before the check starts.
+                let next = open.lock().unwrap().next();
+                let Some((f, result)) = next else { break };
+                *result = Some(check(f));
+            });
+        }
+    });
 }
 
 // ── GET /automation/recovery/total ──────────────────────────────────
@@ -1694,6 +1805,9 @@ pub struct FindingsResponse {
     /// Distinct from `created_at`, which stays the original scan time.
     #[serde(skip_serializing_if = "Option::is_none")]
     recovered_at: Option<String>,
+    /// What the scan could not find out, as a sentence for the owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
     /// What an interrupted clean-up took from its place and could not return.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<Stranded>,
@@ -1714,6 +1828,14 @@ fn read_list(place: &Place, run_id: &str) -> FindingsResponse {
     }
 }
 
+/// Called once when the daemon starts. It has a thread of its own: it may wait
+/// for the lock of a list, and neither the start nor the end of the daemon may
+/// wait for it.
+pub fn put_back_at_start() {
+    let place = Place::current();
+    std::thread::spawn(move || staging::put_back_all(&place.data, &place.findings));
+}
+
 fn findings_response(dir: &Path, run_id: &str) -> FindingsResponse {
     let missing = || FindingsResponse {
         run_id: run_id.into(),
@@ -1722,6 +1844,7 @@ fn findings_response(dir: &Path, run_id: &str) -> FindingsResponse {
         ledger_state: "missing",
         created_at: None,
         recovered_at: None,
+        notice: None,
         waiting: Vec::new(),
     };
     if !valid_automation_run_id(run_id) {
@@ -1740,6 +1863,7 @@ fn findings_response(dir: &Path, run_id: &str) -> FindingsResponse {
         return missing();
     }
     correct_older_rows(&mut data.findings);
+    let text = |field: &str| value[field].as_str().map(str::to_owned);
     FindingsResponse {
         run_id: data.run_id,
         findings: data.findings,
@@ -1752,14 +1876,9 @@ fn findings_response(dir: &Path, run_id: &str) -> FindingsResponse {
         } else {
             "unverified"
         },
-        created_at: value
-            .get("created_at")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned),
-        recovered_at: value
-            .get("recovered_at")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned),
+        created_at: text("created_at"),
+        recovered_at: text("recovered_at"),
+        notice: text("notice"),
         waiting: Vec::new(),
     }
 }
@@ -2770,6 +2889,9 @@ mod st1_acceptance {
     use super::*;
     use permagent::storage_health::inuse::ProcessRef;
 
+    /// The id of a row for Cargo's build output.
+    const BUILD: &str = "repo/target";
+
     struct Probe(Result<Vec<ProcessRef>, String>);
     impl ActivityProbe for Probe {
         fn check(&self, _: &Path) -> Result<Vec<ProcessRef>, String> {
@@ -2786,6 +2908,13 @@ mod st1_acceptance {
     fn seen(path: impl AsRef<Path>) -> Option<Identity> {
         Identity::of(&std::fs::symlink_metadata(path).unwrap())
     }
+    fn add_profile(profile: &Path) {
+        std::fs::create_dir_all(profile.join("deps")).unwrap();
+        for lock in action::CARGO_COORDINATION_FILES {
+            std::fs::write(profile.join(lock), "").unwrap();
+        }
+        std::fs::write(profile.join("deps/artifact"), "output").unwrap();
+    }
     fn fixture(home: &Path, relative: &str, kind: &str, category: &str) -> Finding {
         let path = home.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2796,11 +2925,7 @@ mod st1_acceptance {
         }
         if path.file_name().is_some_and(|n| n == "target") {
             std::fs::write(path.parent().unwrap().join("Cargo.toml"), "[package]").unwrap();
-            std::fs::create_dir_all(path.join("debug/deps")).unwrap();
-            for name in action::CARGO_COORDINATION_FILES {
-                std::fs::write(path.join("debug").join(name), "").unwrap();
-            }
-            std::fs::write(path.join("debug/deps/artifact"), "fixture").unwrap();
+            add_profile(&path.join("debug"));
         }
         Finding {
             observed_at: None,
@@ -2838,14 +2963,11 @@ mod st1_acceptance {
         let mut f = fixture(&home, "repo/target", "dev_cache", classify::CAT_REGENERABLE);
         let target = PathBuf::from(&f.path);
         for name in ["release", "custom", "aarch64-apple-darwin/custom"] {
-            let profile = target.join(name);
-            std::fs::create_dir_all(profile.join("deps")).unwrap();
-            for lock in action::CARGO_COORDINATION_FILES {
-                std::fs::write(profile.join(lock), "").unwrap();
-            }
-            std::fs::write(profile.join("deps/artifact"), "output").unwrap();
+            add_profile(&target.join(name));
         }
         std::fs::write(target.join(".rustc_info.json"), "root metadata").unwrap();
+        let notes = target.join("release/notes.txt");
+        std::fs::write(&notes, "the owner's").unwrap();
         // Bypass only the release gate in this hermetic unit of execution.
         // This is not evidence that the production Cargo release gate can open.
         let mut profiles = profile_availability(&target, &idle(), &IdleLock, true).unwrap();
@@ -2854,6 +2976,7 @@ mod st1_acceptance {
         let checks = ActionChecks {
             home: &home,
             data: &home.join(".permagent"),
+            lists: &home.join("lists"),
             source: SOURCE_UI_CLICK,
             run_id: "profiles",
             selected_profiles: &selected,
@@ -2885,6 +3008,10 @@ mod st1_acceptance {
         assert_eq!(written.last(), Some(&Some(expected)));
         assert!(f.action_taken.is_none());
         assert_eq!(profiles.len(), 4);
+        assert!(notes.is_file());
+        let named = |p: &&ProfileResult| p.reason.ends_with(" remain. Left in place: notes.txt");
+        let named: Vec<_> = profiles.iter().filter(named).map(|p| &p.path).collect();
+        assert_eq!(named, [target.join("release").to_str().unwrap()]);
         for p in profiles {
             assert_eq!((p.moved, p.skipped, p.failed), (1, 0, 0));
             assert_eq!(p.status, "moved");
@@ -2911,6 +3038,7 @@ mod st1_acceptance {
         let checks = ActionChecks {
             home: &home,
             data: &home.join(".permagent"),
+            lists: &home.join("lists"),
             source: SOURCE_UI_CLICK,
             run_id: "busy",
             selected_profiles: &selected,
@@ -2943,6 +3071,7 @@ mod st1_acceptance {
         let checks = ActionChecks {
             home: &home,
             data: &home.join(".permagent"),
+            lists: &home.join("lists"),
             source: SOURCE_UI_CLICK,
             run_id: "failed",
             selected_profiles: &selected,
@@ -3060,6 +3189,7 @@ mod st1_acceptance {
         let checks = ActionChecks {
             home: &home,
             data: &home.join(".permagent"),
+            lists: &home.join("lists"),
             source: SOURCE_UI_CLICK,
             run_id: "action",
             selected_profiles: &[],
@@ -3122,6 +3252,7 @@ mod st1_acceptance {
             run_id: "fixture",
             home: &home,
             data: &home.join(".permagent"),
+            lists: &home.join("lists"),
             source: SOURCE_UI_CLICK,
             selected_profiles: &[],
             probe: &idle(),
@@ -3180,6 +3311,7 @@ mod st1_acceptance {
             let checks = ActionChecks {
                 home: &home,
                 data: &home.join(".permagent"),
+                lists: &home.join("lists"),
                 source: SOURCE_UI_CLICK,
                 run_id: "action",
                 selected_profiles: &[],
@@ -3353,6 +3485,7 @@ mod st1_acceptance {
         let checks = ActionChecks {
             home: &home,
             data: &home.join(".permagent"),
+            lists: &home.join("lists"),
             source: SOURCE_UI_CLICK,
             run_id: "action",
             selected_profiles: &[],
@@ -3386,8 +3519,11 @@ mod st1_acceptance {
         (dir, place)
     }
     fn write_list(place: &Place, findings: Vec<Finding>) {
+        write_run(place, "run", findings);
+    }
+    fn write_run(place: &Place, run: &str, findings: Vec<Finding>) {
         let data = FindingsFile {
-            run_id: "run".into(),
+            run_id: run.into(),
             findings,
         };
         save_findings_to(&place.findings, &data).unwrap();
@@ -3402,6 +3538,16 @@ mod st1_acceptance {
         id: &str,
         action: &str,
     ) -> Result<ActionResponse, Refusal> {
+        act_as(place, trash, "run", id, action, SOURCE_UI_CLICK)
+    }
+    fn act_as(
+        place: &Place,
+        trash: &mut Trash<'_>,
+        run: &str,
+        id: &str,
+        action: &str,
+        source: &str,
+    ) -> Result<ActionResponse, Refusal> {
         let probe = idle();
         let mut outside = Outside {
             place,
@@ -3411,16 +3557,30 @@ mod st1_acceptance {
         };
         let req = ActionRequest {
             action: action.into(),
-            run_id: "run".into(),
+            run_id: run.into(),
             action_source: None,
             confirmed: true,
         };
-        act_on_one(&mut outside, id, &req, SOURCE_UI_CLICK)
+        act_on_one(&mut outside, id, &req, source)
     }
     fn sweep(
         place: &Place,
         trash: &mut Trash<'_>,
         ids: &[&str],
+    ) -> Result<BulkActionResponse, Refusal> {
+        sweep_with(place, trash, ids, HashMap::new())
+    }
+    /// Cleans these profiles of `BUILD`.
+    fn clean(place: &Place, trash: &mut Trash<'_>, profiles: &[&Path]) -> BulkActionResponse {
+        let paths = profiles.iter().map(|p| p.to_str().unwrap().to_string());
+        let profile_paths = HashMap::from([(BUILD.to_string(), paths.collect())]);
+        sweep_with(place, trash, &[BUILD], profile_paths).unwrap()
+    }
+    fn sweep_with(
+        place: &Place,
+        trash: &mut Trash<'_>,
+        ids: &[&str],
+        profile_paths: HashMap<String, Vec<String>>,
     ) -> Result<BulkActionResponse, Refusal> {
         let probe = idle();
         let mut outside = Outside {
@@ -3434,7 +3594,7 @@ mod st1_acceptance {
             include_review: true,
             action: "trash".into(),
             finding_ids: ids.iter().map(|id| id.to_string()).collect(),
-            profile_paths: Default::default(),
+            profile_paths,
             confirmed: true,
             action_source: None,
         };
@@ -3484,6 +3644,409 @@ mod st1_acceptance {
             assert_eq!(shown.eligible_count, 0);
             assert_eq!(saved_actions(&place), [Some("keep".to_string()), None]);
         }
+    }
+
+    fn remove(f: &Finding) -> Result<u64, String> {
+        std::fs::remove_file(&f.path).map_err(|e| e.to_string())?;
+        Ok(7)
+    }
+
+    #[test]
+    fn what_was_kept_in_one_list_stays_in_every_list() {
+        let film = "Downloads/film.mov";
+        let (folder, inside) = ("Library/Caches/App", "Library/Caches/App/inside");
+        for (kept, wanted, kind, reason) in [
+            (film, film, "stale_file", "You decided to keep this."),
+            (
+                folder,
+                inside,
+                "app_cache",
+                "This lies in a folder you decided to keep.",
+            ),
+            (
+                inside,
+                folder,
+                "app_cache",
+                "This folder contains something you decided to keep.",
+            ),
+        ] {
+            let (_dir, place) = desk();
+            let row = |path| fixture(&place.home, path, kind, classify::CAT_REVIEW);
+            write_list(&place, vec![row(wanted)]);
+            write_run(&place, "other", vec![row(kept)]);
+            let source = SOURCE_UI_CLICK;
+            act_as(&place, &mut untouched, "other", kept, "keep", source).unwrap();
+
+            assert_eq!(
+                refused(act(&place, &mut untouched, wanted, "trash")),
+                (StatusCode::CONFLICT, reason.to_string())
+            );
+            let swept = sweep(&place, &mut untouched, &[wanted]).unwrap();
+            assert_eq!(swept.results[0].error.as_deref(), Some(reason));
+            let shown = preview(&place, "run", &PreviewOptions::default(), &idle()).unwrap();
+            assert_eq!(shown.availability[0].reason, reason);
+        }
+
+        // Another content is another file, once a new scan has seen it.
+        let (_dir, place) = desk();
+        let mut row = fixture(&place.home, film, "stale_file", classify::CAT_REVIEW);
+        write_list(&place, vec![row.clone()]);
+        act(&place, &mut untouched, film, "keep").unwrap();
+        std::fs::write(place.home.join(film), "another film").unwrap();
+        row.identity = seen(place.home.join(film));
+        write_list(&place, vec![row]);
+        act(&place, &mut remove, film, "trash").unwrap();
+        assert!(!place.home.join(film).exists());
+    }
+
+    /// The check of a row can take seconds, and another window can decide then.
+    #[test]
+    fn a_keep_while_the_row_is_being_checked_counts() {
+        const FILM: &str = "Downloads/film.mov";
+        struct KeepsMeanwhile<'a>(&'a Place);
+        impl ActivityProbe for KeepsMeanwhile<'_> {
+            fn check(&self, _: &Path) -> Result<Vec<ProcessRef>, String> {
+                let (place, source) = (self.0, SOURCE_UI_CLICK);
+                // A second check finds the row already kept.
+                let _ = act_as(place, &mut untouched, "other", FILM, "keep", source);
+                Ok(Vec::new())
+            }
+        }
+        let (_dir, place) = desk();
+        let row = fixture(&place.home, FILM, "stale_file", classify::CAT_REVIEW);
+        write_list(&place, vec![row.clone()]);
+        write_run(&place, "other", vec![row]);
+        let mut outside = Outside {
+            place: &place,
+            probe: &KeepsMeanwhile(&place),
+            locks: &IdleLock,
+            trash: &mut untouched,
+        };
+        let req = ActionRequest {
+            action: "trash".into(),
+            run_id: "run".into(),
+            action_source: None,
+            confirmed: true,
+        };
+        assert_eq!(
+            refused(act_on_one(&mut outside, FILM, &req, SOURCE_UI_CLICK)),
+            (
+                StatusCode::CONFLICT,
+                "You decided to keep this.".to_string()
+            )
+        );
+        let other = load_findings(&place.findings, "other").unwrap().findings;
+        assert_eq!(other[0].action_taken.as_deref(), Some("keep"));
+        assert_eq!(saved_actions(&place), [None]);
+        assert!(place.home.join(FILM).is_file());
+    }
+
+    /// Build output in the list `run`. Returns its row and its `debug` folder.
+    fn build_output(place: &Place) -> (Finding, PathBuf) {
+        let row = fixture(&place.home, BUILD, "dev_cache", classify::CAT_REGENERABLE);
+        write_list(place, vec![row.clone()]);
+        let debug = Path::new(&row.path).join("debug");
+        std::fs::create_dir(debug.join("build")).unwrap();
+        (row, debug)
+    }
+    fn remove_all(f: &Finding) -> Result<u64, String> {
+        if Path::new(&f.path).is_file() {
+            return remove(f);
+        }
+        std::fs::remove_dir_all(&f.path).map_err(|e| e.to_string())?;
+        Ok(7)
+    }
+
+    #[test]
+    fn a_keep_in_another_list_stops_the_rest_of_a_build_output() {
+        let (_dir, place) = desk();
+        let (row, debug) = build_output(&place);
+        let release = debug.with_file_name("release");
+        add_profile(&release);
+        write_run(&place, "other", vec![row]);
+        let mut calls = 0;
+        // Another window, while the Trash works. This would wait for ever if
+        // the clean-up still held the lock of the kept items.
+        let mut trash = |f: &Finding| {
+            calls += 1;
+            let source = SOURCE_UI_CLICK;
+            act_as(&place, &mut untouched, "other", BUILD, "keep", source).unwrap();
+            remove_all(f)
+        };
+        let done = clean(&place, &mut trash, &[&debug, &release]);
+        assert_eq!(calls, 1);
+        assert!(!debug.join("build").exists());
+        assert!(debug.join("deps/artifact").is_file());
+        assert!(release.join("deps/artifact").is_file());
+
+        let reason = "You decided to keep this.";
+        assert_eq!(done.results[0].error.as_deref(), Some(reason));
+        assert_eq!(done.results[0].size_recovered_bytes, Some(7));
+        assert_eq!((done.total_recovered_bytes, done.error), (7, None));
+        let rows = load_findings(&place.findings, "run").unwrap().findings;
+        assert_eq!(rows[0].size_recovered_bytes, Some(7), "written down");
+        let profiles = &done.availability[0].profiles;
+        let moved: Vec<_> = profiles.iter().map(|p| p.moved).collect();
+        assert_eq!(moved, [1, 0]);
+        for profile in profiles {
+            assert_eq!(profile.status, "skipped");
+            assert_eq!(profile.reason, reason);
+        }
+    }
+
+    #[test]
+    fn a_program_that_could_not_be_moved_keeps_its_proof_for_the_next_clean_up() {
+        let (_dir, place) = desk();
+        let (_, debug) = build_output(&place);
+        for name in ["libapp.a", "libapp.d"] {
+            std::fs::write(debug.join(name), name).unwrap();
+        }
+        let mut trash = |f: &Finding| {
+            if f.path.ends_with("libapp.a") {
+                return Err("Native Trash failed".into());
+            }
+            remove_all(f)
+        };
+        let done = clean(&place, &mut trash, &[&debug]);
+        let profile = &done.availability[0].profiles[0];
+        assert_eq!((profile.moved, profile.failed), (1, 1));
+        assert_eq!(profile.reason, "Native Trash failed");
+        for name in ["libapp.a", "libapp.d", "deps/artifact"] {
+            assert!(debug.join(name).is_file(), "{name}");
+        }
+
+        std::fs::write(debug.join("libcopied.dylib"), "from a build script").unwrap();
+        clean(&place, &mut remove_all, &[&debug]);
+        for name in ["libapp.a", "libapp.d", "deps"] {
+            assert!(!debug.join(name).exists(), "{name}");
+        }
+
+        // Only the owner can say whose the library is, so nothing is offered.
+        let options = PreviewOptions {
+            include_regenerable: true,
+            ..Default::default()
+        };
+        let shown = preview(&place, "run", &options, &idle()).unwrap();
+        let row = &shown.availability[0];
+        assert_eq!(
+            (row.eligible, row.reason.as_str()),
+            (false, "Nothing to clean")
+        );
+        assert_eq!(
+            row.profiles[0].reason,
+            "Nothing to clean. Left in place: libcopied.dylib"
+        );
+        assert_eq!(row.profiles[0].status, "unsupported");
+    }
+
+    #[test]
+    fn a_program_exchanged_while_the_clean_up_runs_stays() {
+        let (_dir, place) = desk();
+        let (_, debug) = build_output(&place);
+        let library = debug.join("libapp.a");
+        std::fs::write(&library, "library").unwrap();
+        std::fs::write(debug.join("libapp.d"), "").unwrap();
+        let mut trash = |f: &Finding| {
+            std::fs::write(&library, "the owner's own text").unwrap();
+            remove_all(f)
+        };
+        let done = clean(&place, &mut trash, &[&debug]);
+        let profile = &done.availability[0].profiles[0];
+        assert_eq!((profile.moved, profile.failed), (1, 1));
+        assert_eq!(
+            std::fs::read_to_string(&library).unwrap(),
+            "the owner's own text"
+        );
+    }
+
+    #[test]
+    fn two_items_kept_at_the_same_time_are_both_remembered() {
+        let (_dir, place) = desk();
+        let runs = ["a", "b", "c", "d"];
+        for run in runs {
+            let id = format!("Downloads/{run}.mov");
+            let row = fixture(&place.home, &id, "stale_file", classify::CAT_REVIEW);
+            write_run(&place, run, vec![row]);
+        }
+        std::thread::scope(|scope| {
+            for run in runs {
+                let place = &place;
+                scope.spawn(move || {
+                    let id = format!("Downloads/{run}.mov");
+                    act_as(place, &mut untouched, run, &id, "keep", SOURCE_UI_CLICK).unwrap();
+                });
+            }
+        });
+        let mut kept: Vec<_> = kept::read(&place.findings)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.path)
+            .collect();
+        kept.sort();
+        let paths = runs.map(|run| place.home.join(format!("Downloads/{run}.mov")));
+        assert_eq!(kept, paths.map(|path| path.to_str().unwrap().to_string()));
+    }
+
+    #[test]
+    fn nothing_moves_while_nobody_can_say_what_was_kept() {
+        let (_dir, place) = desk();
+        let id = "Downloads/film.mov";
+        let f = fixture(&place.home, id, "stale_file", classify::CAT_REVIEW);
+        write_list(&place, vec![f]);
+        let file = place.findings.join(".kept.json");
+        std::fs::write(&file, "{").unwrap();
+        let reason = format!(
+            "Nothing was moved, because the file with what you decided to keep cannot be read: {}",
+            file.display()
+        );
+        assert_eq!(
+            refused(act(&place, &mut untouched, id, "trash")),
+            (StatusCode::CONFLICT, reason.clone())
+        );
+        let swept = sweep(&place, &mut untouched, &[id]).unwrap();
+        assert_eq!(swept.results[0].error.as_ref(), Some(&reason));
+        let shown = preview(&place, "run", &PreviewOptions::default(), &idle()).unwrap();
+        assert_eq!(shown.availability[0].reason, reason);
+
+        // A decision that could not be remembered was not made.
+        let (code, error) = refused(act(&place, &mut untouched, id, "keep"));
+        assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.ends_with("Nothing was changed."), "{error}");
+        assert_eq!(saved_actions(&place), [None]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"{", "left as it is");
+    }
+
+    #[test]
+    fn the_owner_can_take_back_a_keep_and_nobody_else_can() {
+        let (_dir, place) = desk();
+        let id = "Downloads/film.mov";
+        let f = fixture(&place.home, id, "stale_file", classify::CAT_REVIEW);
+        write_list(&place, vec![f]);
+        act(&place, &mut untouched, id, "keep").unwrap();
+        for source in [SOURCE_API, SOURCE_UI_BULK] {
+            let result = act_as(&place, &mut untouched, "run", id, "reopen", source);
+            assert_eq!(refused(result).0, StatusCode::FORBIDDEN);
+        }
+        let (code, _) = refuse_agent_source(SOURCE_AGENT_TOOL).unwrap();
+        assert_eq!(code, StatusCode::FORBIDDEN);
+        assert_eq!(saved_actions(&place), [Some("keep".to_string())]);
+
+        let answer = act(&place, &mut untouched, id, "reopen").unwrap();
+        assert_eq!(answer.action_taken, None);
+        let row = load_findings(&place.findings, "run").unwrap().findings;
+        assert_eq!((&row[0].action_taken, &row[0].actioned_at), (&None, &None));
+        assert_eq!(kept::read(&place.findings), Ok(Vec::new()));
+
+        act(&place, &mut remove, id, "trash").unwrap();
+        let (code, _) = refused(act(&place, &mut untouched, id, "reopen"));
+        assert_eq!(code, StatusCode::CONFLICT, "the Trash is not a decision");
+        assert_eq!(saved_actions(&place), [Some("trashed".to_string())]);
+    }
+
+    /// A scan of files in Downloads, saved the way the scan tool saves it.
+    fn scan(place: &Place, names: &[&str]) {
+        use permagent::storage_health::scanner::{persist_structured_findings, ScanFinding};
+        let mut rows = Vec::new();
+        for (n, name) in names.iter().enumerate() {
+            let path = place.home.join("Downloads").join(name);
+            rows.push(ScanFinding {
+                id: format!("finding-{:03}", n + 1),
+                finding_type: "stale_file".into(),
+                path: path.to_str().unwrap().into(),
+                size_bytes: 7,
+                age_days: None,
+                recommendation: "Review before removing".into(),
+                category: classify::CAT_REVIEW.into(),
+                consequence: None,
+                identity: seen(&path),
+            });
+        }
+        persist_structured_findings(&rows, "run", &place.findings, &place.home, &idle()).unwrap();
+    }
+
+    #[test]
+    fn a_late_click_after_a_new_scan_never_hits_another_file() {
+        let (_dir, place) = desk();
+        let downloads = place.home.join("Downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        for name in ["old.mov", "moved.mov", "new.mov"] {
+            std::fs::write(downloads.join(name), name).unwrap();
+        }
+        scan(&place, &["old.mov", "moved.mov"]);
+        act(&place, &mut remove, "finding-002", "trash").unwrap();
+        scan(&place, &["new.mov", "old.mov"]);
+
+        let gone = (StatusCode::NOT_FOUND, ROW_GONE.to_string());
+        for action in ["trash", "keep"] {
+            let click = act(&place, &mut untouched, "finding-001", action);
+            assert_eq!(refused(click), gone);
+        }
+        let ids = ["finding-001", "scan2-finding-001"];
+        assert_eq!(refused(sweep(&place, &mut untouched, &ids)), gone);
+        let (code, _) = refused(act(&place, &mut untouched, "finding-002", "trash"));
+        assert_eq!(code, StatusCode::CONFLICT, "still the row that was moved");
+        let expected = [None, None, Some("trashed".to_string())];
+        assert_eq!(saved_actions(&place), expected);
+
+        act(&place, &mut remove, "scan2-finding-001", "trash").unwrap();
+        assert!(!downloads.join("new.mov").exists());
+        assert!(downloads.join("old.mov").is_file());
+    }
+
+    #[test]
+    fn a_preview_checks_the_rows_it_was_asked_for_and_four_at_a_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        #[derive(Default)]
+        struct Counting {
+            wait_for: usize,
+            now: AtomicUsize,
+            most: AtomicUsize,
+            all: AtomicUsize,
+        }
+        impl ActivityProbe for Counting {
+            fn check(&self, _: &Path) -> Result<Vec<ProcessRef>, String> {
+                let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+                self.most.fetch_max(now, Ordering::SeqCst);
+                self.all.fetch_add(1, Ordering::SeqCst);
+                // On a busy Mac the others can take a while to come.
+                let limit = Instant::now() + Duration::from_secs(10);
+                while self.all.load(Ordering::SeqCst) < self.wait_for && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // Time for one too many to show itself.
+                std::thread::sleep(Duration::from_millis(20));
+                self.now.fetch_sub(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            }
+        }
+        let (_dir, place) = desk();
+        let ids: Vec<_> = (0..12).map(|n| format!("Downloads/{n}.mov")).collect();
+        let row = |id: &String| fixture(&place.home, id, "stale_file", classify::CAT_REVIEW);
+        write_list(&place, ids.iter().map(row).collect());
+
+        let probe = Counting {
+            wait_for: CHECKS_AT_ONCE,
+            ..Default::default()
+        };
+        let options = PreviewOptions {
+            finding_ids: Some(ids[..9].join(",")),
+            include_review: true,
+            ..Default::default()
+        };
+        let shown = preview(&place, "run", &options, &probe).unwrap();
+        let checked: Vec<_> = shown.availability.iter().map(|e| &e.finding_id).collect();
+        assert_eq!(checked, ids[..9].iter().collect::<Vec<_>>());
+        assert_eq!((shown.eligible_count, shown.eligible_bytes), (9, 900));
+        assert_eq!(probe.most.into_inner(), CHECKS_AT_ONCE);
+        let all = probe.all.into_inner();
+        let one = Counting::default();
+        let options = PreviewOptions {
+            finding_ids: Some(ids[0].clone()),
+            ..Default::default()
+        };
+        preview(&place, "run", &options, &one).unwrap();
+        assert_eq!(all, 9 * one.all.into_inner(), "no other row was checked");
     }
 
     #[test]
@@ -3646,6 +4209,7 @@ mod st1_acceptance {
         let checks = ActionChecks {
             home,
             data: &place.data,
+            lists: &place.findings,
             source: SOURCE_UI_BULK,
             run_id: "run",
             selected_profiles: &selected,

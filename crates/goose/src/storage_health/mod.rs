@@ -6,6 +6,7 @@
 
 pub mod classify;
 pub mod inuse;
+pub mod kept;
 pub mod ledger;
 pub mod safety;
 pub mod scanner;
@@ -16,6 +17,16 @@ use scanner::{CategoryStats, ScanContext, ScanFinding, ScanResult};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// The first names of a list, and how many more there are.
+pub fn listed(names: &[String], most: usize) -> String {
+    let shown = names.iter().take(most).map(String::as_str);
+    let shown = shown.collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(most) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
 
 /// Run a full storage scan across all categories.
 /// Emits progress events on the event bus for each category.

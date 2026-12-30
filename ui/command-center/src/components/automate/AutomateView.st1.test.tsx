@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { DetailPanel, RunDetail, findingsReportNotice, FindingsPanel, FindingRow, BulkConfirmDialog, type Finding, type BulkSweepSummary } from './AutomateView';
 import { idleJob } from '../../hooks/useLongRunningJob';
+import { MIN_PENDING_MS } from '../common/Button';
 import { apiFetch } from '../../lib/api';
 import { REGENERABLE_ACK, REVIEW_ACK } from './findingCategories';
 
@@ -470,6 +471,121 @@ it('a late answer for one run does not change the rows of the next one', async (
 it('an item an interrupted clean-up could not return is shown with its place', async () => {
   await openRun([film], () => ({}), { waiting: [{ waiting_path: '/fixture/waiting/film.mov', original_path: '/fixture/Downloads/film.mov' }] });
   expect(container.textContent).toContain('A clean-up was interrupted. /fixture/Downloads/film.mov could not go back to its place. It lies in /fixture/waiting/film.mov');
+});
+
+it('a kept row can be decided again, and a failed try leaves it kept', async () => {
+  const sent: string[] = [];
+  await openRun([{ ...film, action_taken: 'keep' }], action => {
+    sent.push(action);
+    if (sent.length === 1) throw new Error('disk full');
+    return { action_taken: null, timestamp: '2026-09-27T13:00:00Z' };
+  });
+  // The same button stays mounted and disabled through its pending animation.
+  vi.useFakeTimers();
+  try {
+    await press('Decide again');
+    expect(container.textContent).toContain('Could not take this decision back: disk full');
+    expect(container.textContent).toContain('Kept');
+    await act(async () => { await vi.advanceTimersByTimeAsync(MIN_PENDING_MS); });
+  } finally {
+    vi.useRealTimers();
+  }
+  await press('Decide again');
+  expect(sent).toEqual(['reopen', 'reopen']);
+  expect(container.textContent).not.toContain('Kept');
+  expect([...container.querySelectorAll('button')].some(b => b.textContent === 'Trash' && !b.disabled)).toBe(true);
+});
+
+it('says when the scan could not tell what was kept', async () => {
+  const notice = 'Items you decided to keep may be listed as open, because the file with what you decided to keep cannot be read: /fixture/kept';
+  await openRun([film], () => ({}), { notice });
+  expect(container.textContent).toContain(notice);
+});
+
+it('a review window asks only for its own open rows', async () => {
+  const caches = rows('regenerable_costly', 2, gb);
+  await openRun([film, { ...film, id: 'kept', action_taken: 'keep' }, ...caches], () => ({}));
+  const review = (n: number) => act(async () => {
+    [...container.querySelectorAll('button')].filter(b => b.textContent === 'Review cleanup options')[n].click();
+  });
+  const asked = () => vi.mocked(apiFetch).mock.calls.map(([path]) => new URL(String(path), 'http://localhost'))
+    .filter(url => url.pathname.endsWith('/bulk-preview')).map(url => url.searchParams.get('finding_ids'));
+  await review(1);
+  await press('Recheck availability');
+  expect(asked()).toEqual(['film', 'film']);
+  expect(container.textContent).not.toContain(caches[0].path);
+  await review(2);
+  expect(asked()[2]).toBe(caches.map(f => f.id).join(','));
+  expect(container.textContent).toContain(caches[0].path);
+  // The first button is the one for everything.
+  await review(0);
+  expect(asked()[3]).toBe(['film', ...caches.map(f => f.id)].join(','));
+});
+
+it('"Trash" on build output opens the window with that row only', async () => {
+  const sent: string[] = [];
+  const target = { ...film, id: 'target', path: '/fixture/app/target', type: 'build_artifact' };
+  const other = { ...target, id: 'other', path: '/fixture/lib/ci-cargo-target' };
+  await openRun([target, other], action => { sent.push(action); return {}; });
+  await press('Trash');
+  const asked = vi.mocked(apiFetch).mock.calls.map(([path]) => String(path)).filter(path => path.includes('bulk-preview'));
+  expect(asked.map(path => new URL(path, 'http://localhost').searchParams.get('finding_ids'))).toEqual(['target']);
+  expect(container.textContent).toContain(target.path);
+  expect(container.textContent).not.toContain(other.path);
+  expect(sent).toEqual([]);
+});
+
+it.each([
+  [['trashed', 'trashed'], 'Moved to Trash — 2.0 GB estimated'],
+  [['trashed', 'keep'], '1 moved to Trash, 1 kept — 1.0 GB estimated'],
+  [['keep', 'skip'], '2 kept'],
+])('a finished group says what happened: %j', async (decided, line) => {
+  await openRun(decided.map((action_taken, i) => ({
+    ...film, id: `film-${i}`, action_taken, size_recovered_bytes: action_taken === 'trashed' ? gb : null,
+  })), () => ({}));
+  const name = [...container.querySelectorAll('div')].find(div => div.textContent === 'Large User Files')!;
+  expect(name.nextElementSibling?.textContent).toBe(line);
+});
+
+it('a build output that is kept or decided again does not lose the bytes that moved earlier', async () => {
+  const target = { ...film, path: '/fixture/app/target', type: 'build_artifact', size_recovered_bytes: gb };
+  await openRun([target], action => ({
+    action_taken: action === 'keep' ? 'keep' : null, timestamp: '2026-09-27T13:00:00Z', size_recovered_bytes: null,
+  }));
+  await press('Keep');
+  expect(container.textContent).toContain('1.0 GB moved to Trash (estimate)');
+  await press('Decide again');
+  await press('Keep');
+  expect(container.textContent).toContain('1.0 GB moved to Trash (estimate)');
+});
+
+it('a report in which everything was kept does not speak of the Trash', async () => {
+  await openRun([{ ...film, action_taken: 'keep' }], () => ({}));
+  expect(container.textContent).toContain('Everything was kept');
+  expect(container.textContent).not.toContain('0 B moved to Trash (estimate)');
+});
+
+it('a build output in the history does not read as if its folder were gone', async () => {
+  const target = { ...film, path: '/fixture/app/target', action_taken: 'trashed' };
+  await act(async () => root.render(<FindingRow finding={target} loading={false} onAction={vi.fn()} />));
+  expect(container.textContent).toContain('Build output moved to the Trash from /fixture/app/target');
+});
+
+it('a row that is missing in the new answer is no longer eligible', async () => {
+  const files = ['a', 'b'].map(name => ({ ...savedRun[0], id: name, path: `/fixture/${name}` }));
+  let known = files;
+  vi.mocked(apiFetch).mockImplementation(async () => ({ findings: known, availability: known.map(f => ({
+    finding_id: f.id, category: f.category, eligible: true, reason: 'Available', protection: 'probe-only',
+  })) }));
+  await act(async () => root.render(<FindingsPanel runId="missing" findings={files} actionInFlight={null}
+    onAction={vi.fn()} onBulkAction={vi.fn()} totalRecovered={0} allActioned={false} lifetime={null} />));
+  await press('Review cleanup options');
+  expect(container.textContent).toContain('Selected — 2 items');
+  known = files.slice(1);
+  await press('Recheck availability');
+  expect(container.textContent).toContain('Selected — 1 items');
+  expect(container.textContent).toContain('Excluded — will not be removed — 1 items');
+  expect(container.textContent).toContain('Availability was not returned');
 });
 
 it('a failed sweep stays on screen and can be tried again without dropping blocked items', async () => {

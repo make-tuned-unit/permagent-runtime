@@ -1045,7 +1045,28 @@ pub struct StructuredPersist {
     pub saved: usize,
     pub contained: usize,
     pub blocked: usize,
+    /// The paths the owner decided to keep, now or after an earlier scan.
+    pub kept: Vec<String>,
     pub rejected: Vec<RejectedFinding>,
+    /// A sentence for the owner when it is not known what they kept before.
+    pub notice: Option<String>,
+}
+
+impl StructuredPersist {
+    fn of(rows: &[serde_json::Value]) -> Self {
+        let count = |test: fn(&serde_json::Value) -> bool| rows.iter().filter(|r| test(r)).count();
+        let kept = rows.iter().filter(|row| row["action_taken"] == "keep");
+        Self {
+            saved: rows.len(),
+            contained: count(|row| row.get("contained_in").is_some()),
+            blocked: count(|row| row.get("blocked_reason").is_some()),
+            kept: kept
+                .filter_map(|row| row["path"].as_str().map(str::to_owned))
+                .collect(),
+            rejected: Vec::new(),
+            notice: None,
+        }
+    }
 }
 
 pub fn embed_scan_findings_payload(findings_json: &str) -> String {
@@ -1180,34 +1201,22 @@ pub fn validated_ledger_count(dir: &Path, run_id: &str) -> Option<usize> {
 
 /// Read a validated ledger without writing. Corrupt, foreign, and unverified
 /// files are `None` so a later create refuses to replace them.
-fn existing_validated_persist(dir: &Path, run_id: &str) -> Option<StructuredPersist> {
+fn validated_ledger(dir: &Path, run_id: &str) -> Option<serde_json::Value> {
     if !valid_run_id(run_id) {
         return None;
     }
     let value: serde_json::Value =
         serde_json::from_slice(&fs::read(ledger_path(dir, run_id)).ok()?).ok()?;
-    if value.get("run_id").and_then(|v| v.as_str()) != Some(run_id) {
-        return None;
-    }
-    if value.get("validated").and_then(|v| v.as_bool()) != Some(true) {
-        return None;
-    }
-    let findings = value.get("findings").and_then(|v| v.as_array())?;
-    let rejected = value
-        .get("rejected")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+    let trusted =
+        value["run_id"] == run_id && value["validated"] == true && value["findings"].is_array();
+    trusted.then_some(value)
+}
+
+fn existing_validated_persist(dir: &Path, run_id: &str) -> Option<StructuredPersist> {
+    let value = validated_ledger(dir, run_id)?;
     Some(StructuredPersist {
-        saved: findings.len(),
-        contained: findings
-            .iter()
-            .filter(|row| row.get("contained_in").is_some())
-            .count(),
-        blocked: findings
-            .iter()
-            .filter(|row| row.get("blocked_reason").is_some())
-            .count(),
-        rejected,
+        rejected: serde_json::from_value(value["rejected"].clone()).unwrap_or_default(),
+        ..StructuredPersist::of(value["findings"].as_array()?)
     })
 }
 
@@ -1337,34 +1346,104 @@ fn relate_overlaps(rows: &mut [serde_json::Value]) {
     }
 }
 
-enum CreateLedger {
-    Created,
-    /// The destination was already there. The temp file is dropped, so the
-    /// existing bytes — actioned, validated, or corrupt — stay as they are.
-    Present,
-}
-
-/// Create the ledger exactly once. There is no check-then-replace window:
-/// a Trash/Keep recorded after the first create cannot be overwritten by a
-/// later scan of the same run. A new scan uses a new session id.
-fn create_ledger(
-    dir: &Path,
-    run_id: &str,
-    ledger: &serde_json::Value,
-) -> anyhow::Result<CreateLedger> {
-    let _lock = super::ledger::lock_list(dir, run_id)?;
+/// Create a ledger that is not there yet. An existing file — actioned,
+/// validated, or corrupt — is an error and stays as it is. The caller holds the
+/// lock of the list.
+fn create_ledger(dir: &Path, run_id: &str, ledger: &serde_json::Value) -> anyhow::Result<()> {
     let dest = ledger_path(dir, run_id);
     let mut pending = tempfile::NamedTempFile::new_in(dir)?;
     use std::io::Write;
     pending.write_all(&serde_json::to_vec_pretty(ledger)?)?;
     pending.as_file().sync_all()?;
     match pending.persist_noclobber(dest) {
-        Ok(_) => Ok(CreateLedger::Created),
+        Ok(_) => Ok(()),
         Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(CreateLedger::Present)
+            anyhow::bail!("ledger already exists and is not a validated scan for this run")
         }
         Err(err) => Err(anyhow::Error::from(err.error)),
     }
+}
+
+/// Decides what stays of an earlier scan of the same list, and returns it. What
+/// moved to the Trash is history. A decision goes to the new row of the same
+/// item, and stays by itself when the new scan did not find the item. An open
+/// row goes: the new scan either found the item again or did not.
+fn keep_history(
+    earlier: &[serde_json::Value],
+    fresh: &mut Vec<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    // Something may have moved to the Trash while the scan was still running.
+    fresh.retain(|row| fs::symlink_metadata(row_path(row)).is_ok());
+    let identity =
+        |row: &serde_json::Value| serde_json::from_value::<Identity>(row["identity"].clone()).ok();
+    let mut history = Vec::new();
+    for row in earlier {
+        let open = row["action_taken"].is_null();
+        // Build output that was cleaned in part is open, but counts.
+        let counts = row["size_recovered_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0);
+        if row["action_taken"] != "trashed" {
+            if let Some(again) = fresh.iter_mut().find(|new| new["path"] == row["path"]) {
+                let changed = matches!(
+                    (identity(row), identity(again)),
+                    (Some(then), Some(now)) if !then.same_as(&now)
+                );
+                let mut hand_over = |field: &str| again[field] = row[field].clone();
+                if counts {
+                    hand_over("size_recovered_bytes");
+                }
+                if !open && !changed {
+                    hand_over("action_taken");
+                }
+                if counts || (!open && !changed) {
+                    hand_over("actioned_at");
+                    hand_over("action_source");
+                }
+                continue;
+            }
+            if open && !counts {
+                continue;
+            }
+        }
+        let mut row = row.clone();
+        if open {
+            row["action_taken"] = serde_json::json!("trashed");
+        }
+        if let Some(fields) = row.as_object_mut() {
+            // It may name a row that is gone.
+            fields.remove("contained_in");
+        }
+        history.push(row);
+    }
+    history
+}
+
+/// Marks what the owner decided to keep in any list. If nobody can say what
+/// that was, the rows stay open and the sentence for the owner is returned;
+/// the clean-up then refuses every row.
+fn mark_kept(dir: &Path, rows: &mut [serde_json::Value]) -> Option<String> {
+    let kept = match super::kept::for_scan(dir) {
+        Ok(kept) => kept,
+        Err(error) => {
+            return Some(format!(
+                "Items you decided to keep may be listed as open, because {error}"
+            ))
+        }
+    };
+    for row in rows {
+        if !row["action_taken"].is_null() {
+            continue;
+        }
+        let same = kept
+            .iter()
+            .find(|item| row["path"] == item.path.as_str() && item.holds());
+        if let Some(item) = same {
+            row["action_taken"] = serde_json::json!("keep");
+            row["actioned_at"] = serde_json::json!(item.kept_at);
+        }
+    }
+    None
 }
 
 /// Empty input: nothing was found. Distinct from a scan whose rows all failed
@@ -1374,7 +1453,20 @@ const EMPTY_SCAN_MESSAGE: &str = "Scan complete — no cleanup candidates found"
 /// and not a set of Trash targets.
 const ALL_REJECTED_MESSAGE: &str = "No actionable cleanup findings — scanned items were rejected.";
 
-/// Save the scanner's structured rows for this run, once.
+/// What a save does when this run already has a validated list.
+enum Save<'a> {
+    /// A scan: its rows take the place of the open ones.
+    Scan,
+    /// Rows that were stored or sent earlier: the list stays as it is.
+    Once,
+    /// The same, for rows from the saved answer of a scan.
+    Recovered {
+        created_at: &'a str,
+        recovered_at: &'a str,
+    },
+}
+
+/// Save the scanner's structured rows for this run.
 ///
 /// Invalid rows are recorded in `rejected` and the rest are still saved.
 /// When every row is rejected, the ledger is still written: `findings` is
@@ -1382,8 +1474,8 @@ const ALL_REJECTED_MESSAGE: &str = "No actionable cleanup findings — scanned i
 /// subset was accepted (it may be empty). Rejected paths are not findings and
 /// are not safe to trash. A scan with no rows uses `EMPTY_SCAN_MESSAGE`
 /// instead, so the two outcomes stay distinct.
-/// A validated ledger for this run is reused and not rewritten, including
-/// when it already records Trash/Keep. A corrupt or unverified file is left
+/// A second scan in the same chat puts its rows in place of the open ones; see
+/// `keep_history` for what stays. A corrupt or unverified file is left
 /// untouched. Overlaps stay in the ledger and are marked so the action path
 /// cannot delete a parent that contains a protected child, or delete the
 /// same bytes twice.
@@ -1398,9 +1490,11 @@ pub fn persist_structured_findings(
         .iter()
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()?;
-    persist_structured_values(&rows, run_id, dir, home, probe)
+    persist_structured_values_meta(&rows, run_id, dir, home, probe, Save::Scan)
 }
 
+/// The same for rows that did not come straight from the scanner. A validated
+/// ledger for this run is reused and not rewritten.
 pub fn persist_structured_values(
     findings: &[serde_json::Value],
     run_id: &str,
@@ -1408,7 +1502,7 @@ pub fn persist_structured_values(
     home: &Path,
     probe: &dyn super::inuse::action::ActivityProbe,
 ) -> anyhow::Result<StructuredPersist> {
-    persist_structured_values_meta(findings, run_id, dir, home, probe, None, None)
+    persist_structured_values_meta(findings, run_id, dir, home, probe, Save::Once)
 }
 
 /// Rebuild a ledger from rows already stored in a matched scan-tool response.
@@ -1436,8 +1530,10 @@ pub fn recover_saved_scan(
         dir,
         home,
         probe,
-        Some(created_at.as_str()),
-        Some(recovered_at.as_str()),
+        Save::Recovered {
+            created_at: &created_at,
+            recovered_at: &recovered_at,
+        },
     )
 }
 
@@ -1447,15 +1543,17 @@ fn persist_structured_values_meta(
     dir: &Path,
     home: &Path,
     probe: &dyn super::inuse::action::ActivityProbe,
-    original_created_at: Option<&str>,
-    recovered_at: Option<&str>,
+    save: Save<'_>,
 ) -> anyhow::Result<StructuredPersist> {
     anyhow::ensure!(valid_run_id(run_id), "invalid run id");
-    if let Some(existing) = existing_validated_persist(dir, run_id) {
-        return Ok(existing);
+    let is_scan = matches!(save, Save::Scan);
+    if !is_scan {
+        if let Some(existing) = existing_validated_persist(dir, run_id) {
+            return Ok(existing);
+        }
     }
     let observed_at = chrono::Utc::now().to_rfc3339();
-    let mut kept: Vec<serde_json::Value> = Vec::new();
+    let mut rows: Vec<serde_json::Value> = Vec::new();
     let mut rejected = Vec::new();
     let mut ids = std::collections::HashSet::new();
     let text = |row: &serde_json::Value, key: &str| row[key].as_str().unwrap_or("").to_string();
@@ -1480,25 +1578,63 @@ fn persist_structured_values_meta(
         }
         let mut stamped = row.clone();
         match stamp_row(&mut stamped, home, probe, &observed_at) {
-            Ok(()) => kept.push(stamped),
+            Ok(()) => rows.push(stamped),
             Err(reason) => rejected.push(RejectedFinding { id, path, reason }),
         }
     }
-    relate_overlaps(&mut kept);
-    let contained = kept
-        .iter()
-        .filter(|row| row.get("contained_in").is_some())
-        .count();
-    let blocked = kept
-        .iter()
-        .filter(|row| row.get("blocked_reason").is_some())
-        .count();
-    let saved = kept.len();
-    let created_at = original_created_at.unwrap_or(observed_at.as_str());
+
+    // The checks above took a while. From here on nobody else changes the list.
+    let _lock = super::ledger::lock_list(dir, run_id)?;
+    if !is_scan {
+        if let Some(existing) = existing_validated_persist(dir, run_id) {
+            return Ok(existing);
+        }
+    }
+    let earlier = validated_ledger(dir, run_id);
+    let mut scans = 1;
+    let mut history = Vec::new();
+    if let Some(list) = &earlier {
+        let earlier_rows = list["findings"].as_array().map(Vec::as_slice);
+        let earlier_rows = earlier_rows.unwrap_or_default();
+        // The scanner counts from one each time. An id a page still shows may
+        // never mean another file, and a report can have brought any id.
+        let is_taken = |scan: u64| {
+            let start = format!("scan{scan}-");
+            let mut ids = earlier_rows.iter().map(|row| text(row, "id"));
+            ids.any(|id| id.starts_with(&start))
+        };
+        scans = list["scans"].as_u64().unwrap_or(1) + 1;
+        while is_taken(scans) {
+            scans += 1;
+        }
+        let new_id = |id: &str| format!("scan{scans}-{id}");
+        for row in &mut rows {
+            row["id"] = serde_json::json!(new_id(&text(row, "id")));
+        }
+        for row in &mut rejected {
+            row.id = new_id(&row.id);
+        }
+        history = keep_history(earlier_rows, &mut rows);
+    }
+    relate_overlaps(&mut rows);
+    let notice = mark_kept(dir, &mut rows);
+    let result = StructuredPersist {
+        rejected,
+        notice,
+        ..StructuredPersist::of(&rows)
+    };
+    rows.append(&mut history);
+
+    let (saved, rejected) = (result.saved, &result.rejected);
+    let created_at = match save {
+        Save::Recovered { created_at, .. } => created_at,
+        Save::Scan | Save::Once => observed_at.as_str(),
+    };
     let mut ledger = serde_json::json!({
         "run_id": run_id,
         "created_at": created_at,
-        "findings": kept,
+        "scans": scans,
+        "findings": rows,
         "rejected": rejected.iter().map(|row| serde_json::json!({
             "id": row.id, "path": row.path, "reason": row.reason,
         })).collect::<Vec<_>>(),
@@ -1511,21 +1647,20 @@ fn persist_structured_values_meta(
             "Scan complete"
         },
     });
-    if let Some(recovered_at) = recovered_at {
+    if let Save::Recovered { recovered_at, .. } = save {
         ledger["recovered_at"] = serde_json::json!(recovered_at);
     }
-    let created = StructuredPersist {
-        saved,
-        contained,
-        blocked,
-        rejected,
-    };
-    match create_ledger(dir, run_id, &ledger)? {
-        CreateLedger::Created => Ok(created),
-        CreateLedger::Present => existing_validated_persist(dir, run_id).ok_or_else(|| {
-            anyhow::anyhow!("ledger already exists and is not a validated scan for this run")
-        }),
+    if let Some(notice) = &result.notice {
+        ledger["notice"] = serde_json::json!(notice);
     }
+    if earlier.is_some() {
+        let json = serde_json::to_string_pretty(&ledger)?;
+        super::ledger::write_json(dir, &format!("{run_id}.json"), &json)
+            .map_err(anyhow::Error::msg)?;
+    } else {
+        create_ledger(dir, run_id, &ledger)?;
+    }
+    Ok(result)
 }
 
 /// Phase 5 save for a `produces_findings` recipe.
@@ -1599,10 +1734,9 @@ pub fn persist_report(
         "run_id": run_id, "created_at": observed_at, "findings": rows, "validated": true,
         "message": if count == 0 { EMPTY_SCAN_MESSAGE } else { "Scan complete" },
     });
-    match create_ledger(dir, run_id, &ledger)? {
-        CreateLedger::Created => Ok(count),
-        CreateLedger::Present => anyhow::bail!("ledger already exists"),
-    }
+    let _lock = super::ledger::lock_list(dir, run_id)?;
+    create_ledger(dir, run_id, &ledger)?;
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -1988,20 +2122,29 @@ mod structured_report_tests {
         assert_eq!(ledger["validated"], true);
         assert_eq!(ledger["message"], "Scan complete");
         let bytes = fs::read(home.join("findings/partial.json")).unwrap();
-        persist_structured_findings(
-            &[finding(
-                "other",
-                "app_cache",
-                &home.join("Library/Caches/App"),
-                classify::CAT_SAFE,
-            )],
-            "partial",
-            &home.join("findings"),
-            &home,
-            &Idle,
-        )
-        .unwrap();
+        let other = finding(
+            "other",
+            "app_cache",
+            &home.join("Library/Caches/App"),
+            classify::CAT_SAFE,
+        );
+        let dir = home.join("findings");
+        // Replaying stored rows must preserve the rejection and validated list.
+        let replay = [serde_json::to_value(&other).unwrap()];
+        let original = persist_structured_values(&replay, "partial", &dir, &home, &Idle).unwrap();
+        assert_eq!(original.saved, 1);
+        assert_eq!(original.rejected[0].id, "home");
         assert_eq!(fs::read(home.join("findings/partial.json")).unwrap(), bytes);
+
+        // A new scan replaces open rows and reports its own validation results.
+        let fresh = persist_structured_findings(&[other], "partial", &dir, &home, &Idle).unwrap();
+        assert_eq!(fresh.saved, 1);
+        assert!(fresh.rejected.is_empty());
+        let updated: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("partial.json")).unwrap()).unwrap();
+        assert_eq!(updated["scans"], 2);
+        assert_eq!(updated["findings"][0]["id"], "scan2-other");
+        assert_eq!(updated["rejected"], serde_json::json!([]));
         let _ = temp;
     }
 
@@ -2057,7 +2200,6 @@ mod structured_report_tests {
                 && row.get("category").is_none()
                 && row.get("recommendation").is_none()
         }));
-        let bytes = fs::read(dir.join("all-rejected.json")).unwrap();
         let again = persist_structured_findings(
             &[finding(
                 "other",
@@ -2072,8 +2214,8 @@ mod structured_report_tests {
         )
         .unwrap();
         assert_eq!(again.saved, 0);
-        assert_eq!(again.rejected.len(), 2);
-        assert_eq!(fs::read(dir.join("all-rejected.json")).unwrap(), bytes);
+        assert_eq!(again.rejected.len(), 1, "only what this scan refused");
+        assert_eq!(again.rejected[0].id, "scan2-other");
 
         let empty = persist_structured_findings(&[], "empty-scan", &dir, &home, &Idle).unwrap();
         assert_eq!(empty.saved, 0);
@@ -2091,59 +2233,192 @@ mod structured_report_tests {
         let _ = temp;
     }
 
+    /// A scan that found these files in Downloads, with the ids of the scanner.
+    fn scan(home: &Path, names: &[&str]) -> StructuredPersist {
+        let mut rows = Vec::new();
+        for (n, name) in names.iter().enumerate() {
+            let path = home.join("Downloads").join(name);
+            let id = format!("finding-{:03}", n + 1);
+            let mut row = finding(&id, "stale_file", &path, classify::CAT_REVIEW);
+            row.identity = Identity::of(&fs::symlink_metadata(&path).unwrap());
+            rows.push(row);
+        }
+        persist_structured_findings(&rows, "run-1", &home.join("lists"), home, &Idle).unwrap()
+    }
+    fn stored_list(home: &Path) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(home.join("lists/run-1.json")).unwrap()).unwrap()
+    }
+    /// Id, file name and decision of each stored row.
+    fn stored_rows(home: &Path) -> Vec<(String, String, Option<String>)> {
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+        let list = stored_list(home);
+        let rows = list["findings"].as_array().unwrap().iter();
+        rows.map(|row| {
+            let name = row_path(row).file_name().unwrap().to_owned();
+            (
+                text(&row["id"]).unwrap(),
+                name.into_string().unwrap(),
+                text(&row["action_taken"]),
+            )
+        })
+        .collect()
+    }
+    fn expected_rows(rows: &[(&str, &str, Option<&str>)]) -> Vec<(String, String, Option<String>)> {
+        rows.iter()
+            .map(|(id, name, action)| (id.to_string(), name.to_string(), action.map(str::to_owned)))
+            .collect()
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn an_actioned_ledger_is_not_replaced_by_a_later_scan() {
-        let (temp, home) = home_with(&[
-            ("Library/Caches/App", "dir"),
-            ("Library/Caches/Other", "dir"),
-        ]);
-        let dir = home.join("findings");
-        persist_structured_findings(
-            &[finding(
-                "app",
-                "app_cache",
-                &home.join("Library/Caches/App"),
-                classify::CAT_SAFE,
-            )],
-            "run-1",
-            &dir,
-            &home,
-            &Idle,
-        )
-        .unwrap();
-        let mut ledger: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("run-1.json")).unwrap()).unwrap();
-        ledger["findings"][0]["action_taken"] = serde_json::json!("trashed");
-        ledger["findings"][0]["size_recovered_bytes"] = serde_json::json!(100);
-        fs::write(
-            dir.join("run-1.json"),
-            serde_json::to_vec_pretty(&ledger).unwrap(),
-        )
-        .unwrap();
-        let before = fs::read(dir.join("run-1.json")).unwrap();
-        let again = persist_structured_findings(
-            &[finding(
-                "other",
-                "app_cache",
-                &home.join("Library/Caches/Other"),
-                classify::CAT_SAFE,
-            )],
-            "run-1",
-            &dir,
-            &home,
-            &Idle,
-        )
-        .unwrap();
-        assert_eq!(again.saved, 1);
-        assert_eq!(fs::read(dir.join("run-1.json")).unwrap(), before);
-        let ledger: serde_json::Value = serde_json::from_slice(&before).unwrap();
-        assert_eq!(ledger["findings"][0]["id"], "app");
-        assert_eq!(ledger["findings"][0]["action_taken"], "trashed");
-        let _ = temp;
+    fn a_new_scan_replaces_the_open_rows_and_keeps_what_was_decided() {
+        let names = [
+            "moved.mov",
+            "kept.mov",
+            "away.mov",
+            "changed.mov",
+            "again.mov",
+            "gone.mov",
+            "new.mov",
+        ];
+        let files = names.map(|name| format!("Downloads/{name}"));
+        let files = files.each_ref().map(|path| (path.as_str(), "file"));
+        let (_temp, home) = home_with(&files);
+        assert_eq!(scan(&home, &names[..6]).saved, 6);
+        let mut list = stored_list(&home);
+        for (row, action) in ["trashed", "keep", "keep", "keep"].iter().enumerate() {
+            list["findings"][row]["action_taken"] = serde_json::json!(action);
+            list["findings"][row]["actioned_at"] = serde_json::json!("earlier");
+        }
+        list["findings"][0]["size_recovered_bytes"] = serde_json::json!(100);
+        let bytes = serde_json::to_vec(&list).unwrap();
+        fs::write(home.join("lists/run-1.json"), bytes).unwrap();
+        // A new file with the name of the one that moved, and a changed file.
+        fs::write(home.join("Downloads/moved.mov"), "another film").unwrap();
+        fs::write(home.join("Downloads/changed.mov"), "longer than before").unwrap();
+
+        let found = [
+            "new.mov",
+            "again.mov",
+            "changed.mov",
+            "kept.mov",
+            "moved.mov",
+        ];
+        let again = scan(&home, &found);
+        assert_eq!(again.saved, 5, "history is not counted");
+        assert_eq!(again.kept, [home.join(files[1].0).to_str().unwrap()]);
+        assert_eq!(
+            stored_rows(&home),
+            expected_rows(&[
+                ("scan2-finding-001", "new.mov", None),
+                ("scan2-finding-002", "again.mov", None),
+                ("scan2-finding-003", "changed.mov", None),
+                ("scan2-finding-004", "kept.mov", Some("keep")),
+                ("scan2-finding-005", "moved.mov", None),
+                ("finding-001", "moved.mov", Some("trashed")),
+                ("finding-003", "away.mov", Some("keep")),
+            ])
+        );
+        let list = stored_list(&home);
+        assert_eq!(list["findings"][3]["actioned_at"], "earlier");
+        assert_eq!(list["findings"][5]["size_recovered_bytes"], 100);
+        assert_eq!(list["validated"], true);
+
+        scan(&home, &["again.mov"]);
+        assert_eq!(
+            stored_rows(&home),
+            expected_rows(&[
+                ("scan3-finding-001", "again.mov", None),
+                ("scan2-finding-004", "kept.mov", Some("keep")),
+                ("finding-001", "moved.mov", Some("trashed")),
+                ("finding-003", "away.mov", Some("keep")),
+            ])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_scan_takes_no_id_that_a_report_has_brought() {
+        let (_temp, home) =
+            home_with(&[("Downloads/old.mov", "file"), ("Downloads/new.mov", "file")]);
+        let old = home.join("Downloads/old.mov");
+        let row = finding(
+            "scan2-finding-001",
+            "stale_file",
+            &old,
+            classify::CAT_REVIEW,
+        );
+        let rows = [serde_json::to_value(&row).unwrap()];
+        persist_structured_values(&rows, "run-1", &home.join("lists"), &home, &Idle).unwrap();
+
+        for id in ["scan3-finding-001", "scan4-finding-001"] {
+            scan(&home, &["new.mov"]);
+            assert_eq!(stored_rows(&home), expected_rows(&[(id, "new.mov", None)]));
+        }
     }
 
     #[test]
-    fn a_second_scan_of_the_same_run_keeps_the_first_validated_ledger() {
+    fn build_output_that_was_cleaned_in_part_keeps_its_bytes() {
+        let (_temp, home) = home_with(&[("repo/target", "dir")]);
+        let row = |id: &str| serde_json::json!({ "id": id, "path": home.join("repo/target") });
+        let mut earlier = row("finding-001");
+        earlier["size_recovered_bytes"] = serde_json::json!(70);
+        let mut fresh = vec![row("scan2-finding-001")];
+        assert!(keep_history(std::slice::from_ref(&earlier), &mut fresh).is_empty());
+        assert_eq!(fresh[0]["size_recovered_bytes"], 70);
+        assert!(fresh[0]["action_taken"].is_null(), "still open");
+
+        let history = keep_history(&[earlier], &mut Vec::new());
+        assert_eq!(history[0]["action_taken"], "trashed");
+        assert_eq!(history[0]["size_recovered_bytes"], 70);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scan_marks_what_was_kept_in_another_list_and_says_when_nobody_can_tell() {
+        use crate::storage_health::kept::{self, KeptItem};
+        let (_temp, home) = home_with(&[
+            ("Downloads/film.mov", "file"),
+            ("Downloads/letter.zip", "file"),
+        ]);
+        let names = ["film.mov", "letter.zip"];
+        let film = home.join("Downloads/film.mov");
+        let lists = home.join("lists");
+        let item = KeptItem::new(film.to_str().unwrap(), "stale_file", None, "yesterday");
+        kept::change(&lists, |kept| kept.extend(item), || Ok(())).unwrap();
+
+        let saved = scan(&home, &names);
+        assert_eq!((saved.saved, saved.notice), (2, None));
+        assert_eq!(saved.kept, [film.to_str().unwrap()]);
+        assert_eq!(
+            stored_rows(&home),
+            expected_rows(&[
+                ("finding-001", "film.mov", Some("keep")),
+                ("finding-002", "letter.zip", None),
+            ])
+        );
+        assert_eq!(
+            stored_list(&home)["findings"][0]["actioned_at"],
+            "yesterday"
+        );
+
+        fs::write(&film, "another film").unwrap();
+        assert!(scan(&home, &names).kept.is_empty(), "offered again");
+
+        let file = lists.join(".kept.json");
+        let good = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        let saved = scan(&home, &names);
+        assert_eq!((saved.saved, saved.kept.len()), (2, 0));
+        assert!(saved.notice.unwrap().contains("cannot be read"));
+        assert!(stored_list(&home)["notice"].is_string());
+        fs::write(&file, good).unwrap();
+        assert_eq!(scan(&home, &names).notice, None);
+        assert!(stored_list(&home)["notice"].is_null());
+    }
+
+    #[test]
+    fn rows_that_do_not_come_from_a_new_scan_leave_the_list_as_it_is() {
         let (temp, home) = home_with(&[
             ("Library/Caches/App", "dir"),
             ("Library/Caches/Other", "dir"),
@@ -2163,20 +2438,13 @@ mod structured_report_tests {
         )
         .unwrap();
         let before = fs::read(dir.join("run-1.json")).unwrap();
-        let again = persist_structured_findings(
-            &[finding(
-                "other",
-                "app_cache",
-                &home.join("Library/Caches/Other"),
-                classify::CAT_SAFE,
-            )],
-            "run-1",
-            &dir,
-            &home,
-            &Idle,
-        )
-        .unwrap();
+        let other = home.join("Library/Caches/Other");
+        let other = finding("other", "app_cache", &other, classify::CAT_SAFE);
+        let sent = [serde_json::to_value(&other).unwrap()];
+        let again = persist_structured_values(&sent, "run-1", &dir, &home, &Idle).unwrap();
         assert_eq!(again, first);
+        let output = format!("<findings>{}</findings>", serde_json::json!(sent));
+        assert!(persist_report(&output, "run-1", &dir, &home, &Idle).is_err());
         assert_eq!(fs::read(dir.join("run-1.json")).unwrap(), before);
         let _ = temp;
     }
@@ -2232,7 +2500,6 @@ mod structured_report_tests {
         ledger["findings"][0]["action_taken"] = serde_json::json!("trashed");
         ledger["findings"][0]["size_recovered_bytes"] = serde_json::json!(100);
         fs::write(&actioned, serde_json::to_vec_pretty(&ledger).unwrap()).unwrap();
-        let before = fs::read(&actioned).unwrap();
 
         let mut joins = Vec::new();
         for n in 0..8 {
@@ -2257,7 +2524,14 @@ mod structured_report_tests {
         for join in joins {
             assert!(join.join().unwrap().is_ok());
         }
-        assert_eq!(fs::read(&actioned).unwrap(), before);
+        let after: serde_json::Value =
+            serde_json::from_slice(&fs::read(&actioned).unwrap()).unwrap();
+        let rows = after["findings"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "the last scan, and what was moved");
+        assert!(rows[0]["id"].as_str().unwrap().starts_with("scan9-other-"));
+        assert_eq!(rows[1]["id"], "app");
+        assert_eq!(rows[1]["action_taken"], "trashed");
+        assert_eq!(rows[1]["size_recovered_bytes"], 100);
 
         let fresh_dir = dir.clone();
         let fresh_home = home.clone();
@@ -2290,7 +2564,7 @@ mod structured_report_tests {
         let rows = created["findings"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
         let id = rows[0]["id"].as_str().unwrap();
-        assert!(id.starts_with("app-"), "{id}");
+        assert!(id.starts_with("scan8-app-"), "{id}");
         let _ = temp;
     }
 
