@@ -3033,6 +3033,7 @@ async fn verify_native_landing_integrity<'e>(
         .is_some_and(|ir| {
             ir.get("decision").and_then(Value::as_str) == Some("passed")
                 && ir.get("cross_family").and_then(Value::as_bool) == Some(true)
+                && sa::source_files_not_shown(ir) == 0
         });
     if dispatch_head != Some(candidate_head)
         || dispatch_worktree
@@ -11069,6 +11070,12 @@ mod native_landing_transaction_tests {
                 "independent_review_not_cross_family",
                 "UPDATE cards SET metadata_json = json_set(metadata_json, \
                  '$.dispatch_evidence.verdict.independent_review.cross_family', json('false')) \
+                 WHERE id = ?",
+            ),
+            (
+                "independent_review_saw_a_part",
+                "UPDATE cards SET metadata_json = json_set(metadata_json, \
+                 '$.dispatch_evidence.verdict.independent_review.source_files_not_shown', 2) \
                  WHERE id = ?",
             ),
             (

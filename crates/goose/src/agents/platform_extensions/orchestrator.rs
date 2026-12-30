@@ -24805,6 +24805,17 @@ pub(crate) fn auto_land_review_requirement(
         };
     }
     match crate::cost_router::review_required(&facts.changed_files, facts.changed_lines) {
+        // `ReviewFacts` takes its names from the `---`/`+++` lines, and a pure
+        // rename, a mode change and a binary file have none.
+        crate::cost_router::review_gate::ReviewTrigger::Review
+            if facts.changed_files.is_empty() =>
+        {
+            AutoLandReviewRequirement::Required {
+                reason: "the change could not be sized: its diff has no text (a rename, a mode \
+                         change or a binary file)"
+                    .to_string(),
+            }
+        }
         crate::cost_router::review_gate::ReviewTrigger::Review => {
             AutoLandReviewRequirement::Required {
                 reason: format!(
@@ -24823,11 +24834,21 @@ pub(crate) fn auto_land_review_requirement(
 fn auto_land_review_requirement_for_goal(
     facts: &crate::cost_router::recommend::ReviewFacts,
     metadata: &serde_json::Value,
+    diff: &str,
 ) -> AutoLandReviewRequirement {
     if metadata.get(TASK_CONTRACT_METADATA_KEY).is_some() {
         AutoLandReviewRequirement::Required {
             reason: "the goal carries an original task contract that needs independent review"
                 .to_string(),
+        }
+    } else if diff
+        .split("\ndiff --git ")
+        .any(|file| !file.lines().any(|line| line.starts_with("+++ ")))
+    {
+        // A text file elsewhere in the patch cannot account for an unmeasured
+        // binary file, permission change or rename in this section.
+        AutoLandReviewRequirement::Required {
+            reason: "a file in the change has no text diff".to_string(),
         }
     } else {
         auto_land_review_requirement(facts)
@@ -25306,7 +25327,7 @@ async fn independent_review_before_auto_land(
                     .map(|e| e.call_sites.len())
                     .sum();
             let facts = crate::cost_router::recommend::ReviewFacts::from_diff(&diff, call_sites);
-            match auto_land_review_requirement_for_goal(&facts, &card.metadata_json) {
+            match auto_land_review_requirement_for_goal(&facts, &card.metadata_json, &diff) {
                 AutoLandReviewRequirement::Skip { reason } => (
                     AutoLandReview::NotRequired {
                         reason: reason.clone(),
@@ -79022,6 +79043,32 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     #[test]
+    fn a_text_edit_cannot_hide_a_file_without_a_text_diff() {
+        use crate::cost_router::recommend::ReviewFacts;
+        let docs = "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1 +1 @@\n-old\n+new\n";
+        let requirement = |diff: &str| {
+            auto_land_review_requirement_for_goal(
+                &ReviewFacts::from_diff(diff, 0),
+                &serde_json::Value::Null,
+                diff,
+            )
+        };
+        assert!(matches!(
+            requirement(docs),
+            AutoLandReviewRequirement::Skip { .. }
+        ));
+        for other in [
+            "diff --git a/b.bin b/b.bin\nBinary files a/b.bin and b/b.bin differ\n",
+            "diff --git a/old.md b/new.rs\nsimilarity index 100%\nrename from old.md\nrename to new.rs\n",
+            "diff --git a/run b/run\nold mode 100644\nnew mode 100755\n",
+        ] {
+            for diff in [format!("{docs}{other}"), format!("{other}{docs}")] {
+                assert!(matches!(requirement(&diff), AutoLandReviewRequirement::Required { .. }));
+            }
+        }
+    }
+
+    #[test]
     fn n4_auto_land_review_requirement_follows_the_mandate_and_review_complexity() {
         use crate::cost_router::recommend::ReviewFacts;
         let file_diff = |path: &str, removed: &[&str], added: &[&str]| {
@@ -79084,6 +79131,20 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 AutoLandReviewRequirement::Required { .. }
             ),
             "{ten:?}"
+        );
+        // A diff without a text line names no file: that is not "only documents".
+        let binary = ReviewFacts::from_diff(
+            "diff --git a/src/core.wasm b/src/core.wasm\nindex 1..2 100644\n\
+             Binary files a/src/core.wasm and b/src/core.wasm differ\n",
+            0,
+        );
+        assert!(binary.changed_files.is_empty());
+        assert!(
+            matches!(
+                auto_land_review_requirement(&binary),
+                AutoLandReviewRequirement::Required { reason } if reason.contains("binary file")
+            ),
+            "{binary:?}"
         );
     }
 

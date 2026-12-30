@@ -507,6 +507,7 @@ pub async fn run_for_goal_with_review(
             project.as_ref(),
             &cfg,
             &record,
+            &git_analysis,
             &review_deps,
         )
         .await;
@@ -665,9 +666,24 @@ pub async fn run_for_goal_with_review(
     // blanket auto-approval. When enabled, Henry answers the goal's open
     // approve_review decision as 'henry-policy' through L1's tier-gated answer
     // path. Failure-tolerant: the verification record stands regardless.
+    //
+    // A review that did not see all of the source keeps its Pass, so the owner's
+    // own Approve still lands the work, but nobody else approves on it.
+    let source_files_not_shown = record
+        .independent_review
+        .as_ref()
+        .map_or(0, |r| r.source_files_not_shown);
     if record.status == VerdictStatus::Pass {
-        if auto_approve_allowed(&cfg, &meta) {
+        if auto_approve_allowed(&cfg, &meta) && source_files_not_shown == 0 {
             henry_approve_after_pass(pool, goal_id, &record).await;
+        } else if source_files_not_shown > 0 {
+            tracing::info!(
+                target: "permagentd::verification",
+                goal_id = %goal_id,
+                source_files_not_shown,
+                "The independent review did not see all of the change; the review card \
+                 stays open for manual approval"
+            );
         } else {
             tracing::info!(
                 target: "permagentd::verification",
@@ -1043,6 +1059,9 @@ fn call_site_enumerations_for_review(
 /// Everything here is failure-tolerant by construction: [`review::run_review`]
 /// answers with an outcome for every path, and every degraded path answers
 /// "not confirmed", never "done".
+///
+/// Use [`GitAnalysis::changed_paths`] directly. The file list of the
+/// digest in `record` is shortened for display and can miss a source file.
 #[allow(clippy::too_many_arguments)]
 async fn run_independent_review(
     pool: &Pool<Sqlite>,
@@ -1052,6 +1071,7 @@ async fn run_independent_review(
     project: Option<&permagent::projects::Project>,
     cfg: &verifier::VerifierConfig,
     record: &VerificationRecord,
+    analysis: &GitAnalysis,
     deps: &review::ReviewDeps<'_>,
 ) -> Option<review::IndependentReview> {
     if !review::gate_enabled(
@@ -1067,9 +1087,8 @@ async fn run_independent_review(
         return None;
     }
 
-    let diff = &record.evidence_digest.diff;
+    let diff = &analysis.diff_summary;
     let changed_lines = (diff.insertions + diff.deletions) as usize;
-    let changed_paths: Vec<String> = diff.per_file.iter().map(|f| f.path.clone()).collect();
 
     // The worktree the verifier just diffed — the same tree, so the patch the
     // reviewer reads is the patch the checks ran against.
@@ -1091,6 +1110,11 @@ async fn run_independent_review(
         .and_then(|v| v.as_str())
         .map(String::from);
     let mode = review::mode_for_goal(goal_type.as_deref());
+    if mode == review::ReviewMode::Code && analysis.missing_source > 0 {
+        return Some(review::IndependentReview::missing_patch(
+            analysis.missing_source,
+        ));
+    }
 
     // Code goals are reviewed on their patch. A prose goal's product IS its
     // text, and the patch is that text, so the same read serves both; the
@@ -1157,7 +1181,7 @@ async fn run_independent_review(
         description: card.description.clone(),
         acceptance_criteria,
         goal_type,
-        changed_paths,
+        changed_paths: analysis.changed_paths.clone(),
         changed_lines,
         body,
         verify_output: passing_evidence_summary(record),
@@ -1880,6 +1904,12 @@ pub struct GitAnalysis {
     /// Carried so a follow-up pass (the placeholder scan) can re-read exactly
     /// the same range instead of re-deriving it and risking a different answer.
     pub diff_range_args: Vec<String>,
+    /// Every name the change touches, not shortened like the list for display in
+    /// `diff_summary`: untracked files too, and both names of a rename (a source
+    /// file moved into `docs/` is a source change). Empty when the diff degraded.
+    pub changed_paths: Vec<String>,
+    /// Untracked and binary product files have names but no text in the patch.
+    pub missing_source: usize,
 }
 
 fn uncertain_analysis(note: &str) -> GitAnalysis {
@@ -1890,6 +1920,8 @@ fn uncertain_analysis(note: &str) -> GitAnalysis {
         path_discipline: Grade::Uncertain,
         degraded_note: Some(note.to_string()),
         diff_range_args: Vec::new(),
+        changed_paths: Vec::new(),
+        missing_source: 0,
     }
 }
 
@@ -2000,7 +2032,7 @@ pub async fn analyze_diff(
     // it because the head lacks work of the run. We do NOT silently fall back to the
     // stale dispatch baseline (the silent-wrongness that is this whole bug class) —
     // we record Uncertain and surface it loudly.
-    let (names, numstat, porcelain, effective_baseline, diff_range_args) = match head_commit {
+    let (numstat, porcelain, effective_baseline, diff_range_args) = match head_commit {
         Some(head) => {
             let Some(base) = work_base else {
                 tracing::error!(
@@ -2057,11 +2089,7 @@ pub async fn analyze_diff(
                     }
                 }
             }
-            let names = match run_or_error(wd, &["diff", "--name-only", base, head]).await {
-                Ok(o) => o,
-                Err(a) => return a,
-            };
-            let numstat = match run_or_error(wd, &["diff", "--numstat", base, head]).await {
+            let numstat = match run_or_error(wd, &["diff", "--numstat", "-z", base, head]).await {
                 Ok(o) => o,
                 Err(a) => return a,
             };
@@ -2079,7 +2107,6 @@ pub async fn analyze_diff(
                 "verifier diff anchored to work_base..head (durable range)"
             );
             (
-                names,
                 numstat,
                 String::new(),
                 base.to_string(),
@@ -2090,15 +2117,16 @@ pub async fn analyze_diff(
             // Committed + uncommitted tracked changes since the dispatch baseline
             // (live worktree). No durable head ⇒ the dispatch baseline is the only
             // anchor available.
-            let names = match run_or_error(wd, &["diff", "--name-only", baseline]).await {
+            let numstat = match run_or_error(wd, &["diff", "--numstat", "-z", baseline]).await {
                 Ok(o) => o,
                 Err(a) => return a,
             };
-            let numstat = match run_or_error(wd, &["diff", "--numstat", baseline]).await {
-                Ok(o) => o,
-                Err(a) => return a,
-            };
-            let porcelain = match run_or_error(wd, &["status", "--porcelain"]).await {
+            let porcelain = match run_or_error(
+                wd,
+                &["status", "--porcelain", "-z", "--untracked-files=all"],
+            )
+            .await
+            {
                 Ok(o) => o,
                 Err(a) => return a,
             };
@@ -2109,7 +2137,6 @@ pub async fn analyze_diff(
                  — legacy working-tree diff)"
             );
             (
-                names,
                 numstat,
                 porcelain,
                 baseline.to_string(),
@@ -2119,38 +2146,41 @@ pub async fn analyze_diff(
     };
 
     let mut changed: Vec<String> = Vec::new();
-    for line in names.lines() {
-        let f = line.trim();
-        if !f.is_empty() && !changed.iter().any(|c| c == f) {
-            changed.push(f.to_string());
-        }
-    }
-    for line in porcelain.lines() {
-        // Porcelain v1: "XY path" (rename: "XY old -> new").
-        let path_part = line.get(3..).unwrap_or("").trim();
-        let f = path_part
-            .rsplit(" -> ")
-            .next()
-            .unwrap_or(path_part)
-            .trim_matches('"');
-        if !f.is_empty() && !changed.iter().any(|c| c == f) {
-            changed.push(f.to_string());
-        }
-    }
-
+    let mut renamed_from: Vec<String> = Vec::new();
+    use permagent::cost_router::{classify_path, FileClass};
+    let product = |path: &str| classify_path(path) == FileClass::ProductSource;
+    let mut missing_source = 0;
     let mut insertions = 0u64;
     let mut deletions = 0u64;
     let mut per_file: Vec<PerFileDiff> = Vec::new();
-    for line in numstat.lines() {
-        let mut parts = line.split('\t');
-        let ins = parts.next().unwrap_or("0").trim();
-        let del = parts.next().unwrap_or("0").trim();
-        let path = parts.next().unwrap_or("").trim();
+    // Read counts and names from one Git invocation. With -z, rename/copy
+    // records have an empty path followed by the old and new names. Tabs,
+    // newlines and " -> " in a name are never delimiters inside that name.
+    let mut fields = numstat.split_terminator('\0');
+    while let Some(line) = fields.next() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(ins), Some(del), Some(mut path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return uncertain_analysis("incomplete git numstat record");
+        };
+        let mut was_source = false;
         if path.is_empty() {
-            continue;
+            let (Some(old), Some(new)) = (fields.next(), fields.next()) else {
+                return uncertain_analysis("incomplete git rename record");
+            };
+            was_source = product(old);
+            renamed_from.push(old.to_owned());
+            path = new;
         }
-        let ins_n = ins.parse::<u64>().unwrap_or(0); // "-" for binary
-        let del_n = del.parse::<u64>().unwrap_or(0);
+        let (ins_n, del_n) = match (ins.parse::<u64>(), del.parse::<u64>()) {
+            (Ok(added), Ok(removed)) => (added, removed),
+            _ if ins == "-" && del == "-" => {
+                missing_source += usize::from(was_source || product(path));
+                (0, 0)
+            }
+            _ => return uncertain_analysis("invalid git numstat counts"),
+        };
+        changed.push(path.to_owned());
         insertions += ins_n;
         deletions += del_n;
         per_file.push(PerFileDiff {
@@ -2158,6 +2188,31 @@ pub async fn analyze_diff(
             insertions: ins_n,
             deletions: del_n,
         });
+    }
+    // In porcelain -z the destination is first. Keep the path-discipline
+    // list separate from the old names used for deciding on a review.
+    let mut entries = porcelain.split_terminator('\0');
+    while let Some(entry) = entries.next() {
+        let Some((status, rest)) = entry.split_at_checked(2) else {
+            return uncertain_analysis("incomplete git status record");
+        };
+        let Some(path) = rest.strip_prefix(' ').filter(|path| !path.is_empty()) else {
+            return uncertain_analysis("missing git status path");
+        };
+        if status.contains(['R', 'C']) {
+            let Some(old) = entries.next() else {
+                return uncertain_analysis("incomplete git status rename");
+            };
+            if !renamed_from.iter().any(|f| f == old) {
+                renamed_from.push(old.to_owned());
+            }
+        }
+        if entry.starts_with("?? ") && product(path) {
+            missing_source += 1;
+        }
+        if !changed.iter().any(|f| f == path) {
+            changed.push(path.to_owned());
+        }
     }
 
     let diff_summary = DiffSummary {
@@ -2201,6 +2256,8 @@ pub async fn analyze_diff(
         file_lines.join("\n")
     );
 
+    let changed_paths = [changed.as_slice(), renamed_from.as_slice()].concat();
+
     // Path discipline.
     if declared_paths.is_empty() {
         return GitAnalysis {
@@ -2212,6 +2269,8 @@ pub async fn analyze_diff(
                 "no declared_paths on goal — path discipline unverifiable".to_string(),
             ),
             diff_range_args,
+            changed_paths,
+            missing_source,
         };
     }
 
@@ -2250,6 +2309,8 @@ pub async fn analyze_diff(
         path_discipline,
         degraded_note: None,
         diff_range_args,
+        changed_paths,
+        missing_source,
     }
 }
 
@@ -4740,6 +4801,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The clean pass must include the command itself in the reviewed diff.
+        sh(repo.path(), "git add src/ok.sh");
 
         let pool = test_pool().await;
         // Unknown first token, nothing denied — Tier 1, and the project has no
@@ -5371,6 +5434,308 @@ mod tests {
             record.independent_review.as_ref().unwrap().decision,
             review::ReviewDecision::Unavailable
         );
+    }
+
+    /// A goal whose worker committed `work` on top of `before`, through the whole
+    /// pipeline with a reviewer that approves.
+    async fn verdict_on_commit(
+        title: &str,
+        before: impl Fn(&Path),
+        work: impl Fn(&Path),
+    ) -> VerificationRecord {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        init_repo(dir);
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        let commit = |change: &dyn Fn(&Path)| {
+            change(dir);
+            sh(dir, "git add -A");
+            sh(
+                dir,
+                "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m change",
+            );
+            sh(dir, "git rev-parse HEAD")
+        };
+        let base = commit(&before);
+        let head = commit(&work);
+
+        let pool = test_pool().await;
+        let card = make_goal(
+            &pool,
+            dir.to_str().unwrap(),
+            serde_json::json!({
+                "baseline_commit": base,
+                "declared_paths": ["**"],
+                "dispatch_evidence": {
+                    "worktree_path": dir.to_str().unwrap(),
+                    "head_commit": head,
+                    "work_base_commit": base,
+                },
+                "completion_checks": [
+                    {"type": "command_exit_zero", "cmd": "true", "timeout_secs": 30},
+                    {"type": "file_exists", "path": "README.md"}
+                ],
+                "independent_review": true,
+                "worker_session_id": "sess-none"
+            }),
+        )
+        .await;
+        sqlx::query("UPDATE cards SET title = ? WHERE id = ?")
+            .bind(title)
+            .bind(&card.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (base_url, _h) = spawn_mock_ollama(MockMode::Respond(GOOD_PASS.to_string())).await;
+        let approve = CannedReviewer("VERDICT: APPROVE\nCHECKED: the diff");
+        let record = run_gated(&pool, &card.id, &base_url, &approve, None, None).await;
+        assert_eq!(record.status, VerdictStatus::Pass, "{}", record.rationale);
+        record
+    }
+
+    fn review_decision(record: &VerificationRecord) -> review::ReviewDecision {
+        record
+            .independent_review
+            .as_ref()
+            .expect("the gate is on")
+            .decision
+    }
+
+    fn write_60_documents(dir: &Path) {
+        for i in 0..60 {
+            std::fs::write(dir.join(format!("docs/{i:02}.md")), "text\n").unwrap();
+        }
+    }
+
+    fn forty_lines() -> String {
+        (0..40).map(|i| format!("// line {i}\n")).collect()
+    }
+
+    /// The digest lists the first 50 files. The one source file comes later.
+    #[tokio::test]
+    async fn a_source_file_behind_the_digests_list_is_reviewed() {
+        let record = verdict_on_commit(
+            "Toy goal",
+            |_| {},
+            |dir| {
+                write_60_documents(dir);
+                std::fs::write(dir.join("src/new.rs"), forty_lines()).unwrap();
+            },
+        )
+        .await;
+        let listed = &record.evidence_digest.diff.per_file;
+        assert!(listed.iter().all(|f| f.path != "src/new.rs"), "{listed:?}");
+        assert_eq!(review_decision(&record), review::ReviewDecision::Passed);
+
+        // The control: the same documents alone still need no review.
+        let record = verdict_on_commit("Toy goal", |_| {}, write_60_documents).await;
+        assert_eq!(review_decision(&record), review::ReviewDecision::Skipped);
+    }
+
+    /// A digest over its size cap lists no file at all.
+    #[tokio::test]
+    async fn a_digest_without_a_file_list_does_not_skip_the_review() {
+        let record = verdict_on_commit(
+            &"T".repeat(digest::MAX_DIGEST_BYTES),
+            |_| {},
+            |dir| std::fs::write(dir.join("src/new.rs"), forty_lines()).unwrap(),
+        )
+        .await;
+        assert!(record.evidence_digest.diff.per_file.is_empty());
+        assert_eq!(review_decision(&record), review::ReviewDecision::Passed);
+    }
+
+    /// A rename is a source change when either of its names is source.
+    #[tokio::test]
+    async fn a_rename_from_or_to_source_is_reviewed() {
+        for (from, to) in [
+            ("docs/notes.md", "src/notes.rs"),
+            ("src/notes.rs", "docs/notes.rs"),
+        ] {
+            let record = verdict_on_commit(
+                "Toy goal",
+                |dir| std::fs::write(dir.join(from), forty_lines()).unwrap(),
+                |dir| {
+                    std::fs::remove_file(dir.join(from)).unwrap();
+                    let text = format!("{}// 1\n// 2\n// 3\n// 4\n", forty_lines());
+                    std::fs::write(dir.join(to), text).unwrap();
+                },
+            )
+            .await;
+            assert_eq!(
+                record.evidence_digest.diff.files_changed, 1,
+                "Git sees a rename"
+            );
+            assert_eq!(
+                review_decision(&record),
+                review::ReviewDecision::Passed,
+                "{from} -> {to}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_binary_moved_out_of_source_is_still_missing_from_the_patch() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        init_repo(dir);
+        std::fs::write(dir.join("src/old.bin"), b"binary\0file").unwrap();
+        sh(dir, "git add src/old.bin");
+        sh(
+            dir,
+            "git -c user.email=t@t -c user.name=t commit -q -m binary",
+        );
+        let before = sh(dir, "git rev-parse HEAD");
+        sh(dir, "git mv src/old.bin moved.md");
+        let analysis = analyze_diff(Some(dir), Some(&before), None, None, &["**".into()]).await;
+        assert_eq!(analysis.missing_source, 1);
+        assert!(analysis.changed_paths.iter().any(|p| p == "src/old.bin"));
+    }
+
+    #[tokio::test]
+    async fn the_analysis_names_untracked_files_and_nothing_when_degraded() {
+        let repo = tempfile::tempdir().unwrap();
+        let baseline = init_repo(repo.path());
+        std::fs::write(repo.path().join("src/new.rs"), forty_lines()).unwrap();
+        let everything = ["**".to_string()];
+        let analysis =
+            analyze_diff(Some(repo.path()), Some(&baseline), None, None, &everything).await;
+        assert_eq!(analysis.changed_paths, ["src/new.rs"]);
+        assert_eq!(analysis.missing_source, 1);
+        let blocked = review::IndependentReview::missing_patch(analysis.missing_source);
+        assert_eq!(blocked.decision, review::ReviewDecision::Unavailable);
+        assert_eq!(blocked.source_files_not_shown, 1);
+
+        std::fs::create_dir_all(repo.path().join("new")).unwrap();
+        std::fs::write(repo.path().join("new/x -> README.md"), "notes").unwrap();
+        std::fs::write(repo.path().join("new/a.md -> x.rs"), "code").unwrap();
+        std::fs::write(repo.path().join("src/lib.rs"), b"binary\0change").unwrap();
+        let pending =
+            analyze_diff(Some(repo.path()), Some(&baseline), None, None, &everything).await;
+        assert!(pending
+            .changed_paths
+            .iter()
+            .any(|f| f == "new/a.md -> x.rs"));
+        assert_eq!(pending.missing_source, 3);
+
+        let analysis = analyze_diff(Some(repo.path()), None, None, None, &everything).await;
+        assert!(analysis.degraded_note.is_some());
+        assert!(analysis.changed_paths.is_empty());
+    }
+
+    /// The goal opted into automatic approval. A review that read all of the
+    /// change completes it; one that did not leaves the card to the owner, whose
+    /// own Approve still completes it.
+    #[tokio::test]
+    async fn a_review_of_a_part_is_left_to_the_owner() {
+        use permagent::decisions::{self, NewDecision};
+        for (lines, read_all) in [(40, true), (5_000, false)] {
+            // The owner's approval actually lands the proposed commit. Give
+            // it a worker branch and the same evidence a real dispatch leaves.
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = tempfile::tempdir_in(tmp.path()).unwrap();
+            let baseline = init_repo(repo.path());
+            sh(
+                repo.path(),
+                "git worktree add -q -b goal/partial ../partial",
+            );
+            let worker = tmp.path().join("partial");
+            std::fs::write(
+                worker.join("src/lib.rs"),
+                format!("pub fn a() {{}}\n{}", "// filler line\n".repeat(lines)),
+            )
+            .unwrap();
+            sh(&worker, "git add src/lib.rs");
+            sh(
+                &worker,
+                "git -c user.email=t@t -c user.name=t commit -q -m work",
+            );
+            let head = sh(&worker, "git rev-parse HEAD");
+            let pool = test_pool().await;
+            let goal = make_review_goal_in_columns(
+                &pool,
+                repo.path().to_str().unwrap(),
+                serde_json::json!({
+                    "baseline_commit": baseline,
+                    "dispatch_evidence": {
+                        "worktree_path": worker,
+                        "work_base_commit": baseline,
+                        "head_commit": head,
+                        "commits": [head],
+                    },
+                    "declared_paths": ["src/**"],
+                    "auto_approve": true,
+                    "independent_review": true,
+                    "completion_checks": [
+                        {"type": "command_exit_zero", "cmd": "grep -q filler src/lib.rs", "timeout_secs": 30}
+                    ]
+                }),
+            )
+            .await;
+            let card = decisions::create_decision(
+                &pool,
+                NewDecision {
+                    kind: "approve_review".to_string(),
+                    goal_id: Some(goal.id.clone()),
+                    project_id: Some(goal.project_id.clone()),
+                    headline: Some("Review the finished work".to_string()),
+                    detail: Some("worker reported success".to_string()),
+                    payload: serde_json::json!({}),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let (base_url, _h) = spawn_mock_ollama(MockMode::Respond(GOOD_PASS.to_string())).await;
+            let approve = CannedReviewer("VERDICT: APPROVE\nCHECKED: the diff");
+            let record = run_gated(&pool, &goal.id, &base_url, &approve, None, None).await;
+
+            assert_eq!(record.status, VerdictStatus::Pass);
+            assert_eq!(review_decision(&record), review::ReviewDecision::Passed);
+            let after = decisions::get_decision(&pool, &card.id)
+                .await
+                .unwrap()
+                .unwrap();
+            if read_all {
+                assert_eq!(after.acted_by.as_deref(), Some(decisions::ACTOR_HENRY));
+                assert_eq!(state_of(&pool, &goal.id).await, "complete");
+                continue;
+            }
+            assert_eq!(after.status, "open");
+            assert_eq!(state_of(&pool, &goal.id).await, "review");
+            assert_eq!(sh(repo.path(), "git rev-parse main"), baseline);
+            let shown = record.evidence_digest.independent_review.unwrap().one_line;
+            assert!(
+                shown.ends_with(
+                    ". It could not read all of it: 1 source file did not fit into the review."
+                ),
+                "{shown}"
+            );
+
+            let (answered, proof) = decisions::answer_decision(
+                &pool,
+                &card.id,
+                &decisions::DecisionAnswer {
+                    answer: "approve".to_string(),
+                    note: None,
+                    choice_id: None,
+                    input_text: None,
+                },
+                decisions::ACTOR_JESSE,
+            )
+            .await
+            .unwrap();
+            permagent::decisions_effects::apply_decision_effect(
+                &pool,
+                &answered,
+                proof,
+                "approve_review",
+            )
+            .await
+            .expect("the owner can approve it");
+            assert_eq!(state_of(&pool, &goal.id).await, "complete");
+            assert_eq!(sh(repo.path(), "git rev-parse main"), head);
+        }
     }
 
     #[tokio::test]

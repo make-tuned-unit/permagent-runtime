@@ -1097,9 +1097,9 @@ const REVIEW_ASK_OPENING: &str =
 /// happened.
 ///
 /// Mirrors [`PrematureDoneGuard`]'s split: the live async half
-/// ([`ReviewerMandate::assess`]) does the one database read and the one
-/// best-effort `git diff --shortstat` needed to pick a reviewer and price it;
-/// the actual decision ([`decide`]) is a pure function of already-resolved
+/// ([`ReviewerMandate::assess`]) does the one database read and the
+/// best-effort line count ([`changed_lines`]) needed to pick a reviewer and
+/// price it; the actual decision ([`decide`]) is a pure function of already-resolved
 /// inputs, exercised directly by the unit tests below so they never touch a
 /// database — `ReviewerAvailability` there is built from the SAME pure
 /// `cost_router::select_reviewer` / `reviewer_spend_gate` the live path calls.
@@ -1131,7 +1131,8 @@ impl ReviewerMandate {
         }
         let manager = crate::session::SessionManager::instance();
         let session = manager.get_session(session_id, false).await.ok()?;
-        trivial_skip_reason_for_dir_cached(session_id, &session.working_dir).await
+        trivial_skip_reason_for_dir_cached(session_id, &session.working_dir, session.created_at)
+            .await
     }
 
     /// The live half: read this session's record for its author (provider,
@@ -1340,43 +1341,103 @@ fn actual_reviewer_route(
 }
 
 /// Best-effort "how big is the pending change" signal for `select_reviewer`'s
-/// capability floor: `git diff --shortstat HEAD` in the session's working dir,
-/// summed insertions+deletions. Mirrors `orchestrator::capture_worktree_diff`'s
-/// discipline (bounded, best-effort, a non-repo or git error is never fatal) —
-/// a failure here yields `0`, the SMALL-diff floor, which is the LENIENT
-/// default: worst case the mandate asks for a slightly weaker reviewer than an
-/// exact count would, never a reason to block the review outright.
+/// capability floor: the lines of [`pending_change`], as far as they could be
+/// counted. A failure here yields `0`, the SMALL-diff floor, which is the
+/// LENIENT default: worst case the mandate asks for a slightly weaker reviewer
+/// than an exact count would, never a reason to block the review outright.
 pub(crate) async fn changed_lines(working_dir: &std::path::Path) -> usize {
-    let output = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(working_dir)
-        .args(["diff", "--shortstat", "HEAD"])
-        .output()
-        .await;
-    match output {
-        Ok(o) if o.status.success() => parse_shortstat(&String::from_utf8_lossy(&o.stdout)),
-        _ => 0,
-    }
+    pending_change(working_dir).await.map_or(0, |c| c.lines)
 }
 
-/// Parse `git diff --shortstat`'s one-line summary (e.g. "3 files changed, 12
-/// insertions(+), 4 deletions(-)") into a total changed-line count. A clause
-/// that does not parse (or a rename-only diff missing one clause entirely)
-/// simply contributes 0 rather than failing the whole parse.
-fn parse_shortstat(text: &str) -> usize {
-    let mut total = 0usize;
-    for clause in text.split(',') {
-        let clause = clause.trim();
-        let number_part = clause
-            .strip_suffix("insertions(+)")
-            .or_else(|| clause.strip_suffix("insertion(+)"))
-            .or_else(|| clause.strip_suffix("deletions(-)"))
-            .or_else(|| clause.strip_suffix("deletion(-)"));
-        if let Some(n) = number_part.and_then(|n| n.trim().parse::<usize>().ok()) {
-            total += n;
+/// What a working tree holds beyond `HEAD`, new files included.
+struct PendingChange {
+    /// Every name, relative to the repository; a rename gives both of its names.
+    paths: Vec<String>,
+    lines: usize,
+    /// False when a file could not be counted (binary, over the read bound, a
+    /// link or a folder); `lines` is then too low.
+    counted: bool,
+}
+
+/// How much of the untracked files is read to count their lines, all together.
+const UNTRACKED_COUNT_MAX_BYTES: u64 = 1024 * 1024;
+
+/// `None` means Git did not answer (no repository, no commit yet, an error), so
+/// nobody can say what changed. That is different from an empty change.
+async fn pending_change(working_dir: &std::path::Path) -> Option<PendingChange> {
+    use crate::check_cache::run_git;
+
+    // `ls-files` lists only what lies below the folder it runs in.
+    let root = String::from_utf8(run_git(working_dir, &["rev-parse", "--show-toplevel"]).await?);
+    let root = std::path::PathBuf::from(root.ok()?.strip_suffix('\n')?);
+    let tracked = run_git(&root, &["diff", "--numstat", "-z", "HEAD"]).await?;
+    let untracked = run_git(&root, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
+
+    let mut change = parse_numstat(&String::from_utf8_lossy(&tracked))?;
+    let names = untracked.split(|b| *b == 0).filter(|name| !name.is_empty());
+    change
+        .paths
+        .extend(names.map(|name| String::from_utf8_lossy(name).into_owned()));
+    let (lines, counted) =
+        tokio::task::spawn_blocking(move || count_untracked_lines(&root, &untracked))
+            .await
+            .ok()?;
+    change.lines += lines;
+    change.counted &= counted;
+    Some(change)
+}
+
+/// Parse `git diff --numstat -z`: `insertions TAB deletions TAB name NUL`. A
+/// binary file has `-` for both numbers; a rename has an empty name, and its old
+/// and its new name follow as fields of their own.
+fn parse_numstat(text: &str) -> Option<PendingChange> {
+    let mut change = PendingChange {
+        paths: Vec::new(),
+        lines: 0,
+        counted: true,
+    };
+    let mut fields = text.split('\0');
+    while let Some(entry) = fields.next().filter(|entry| !entry.is_empty()) {
+        let mut columns = entry.splitn(3, '\t');
+        for _ in 0..2 {
+            match columns.next()?.parse::<usize>() {
+                Ok(n) => change.lines += n,
+                Err(_) => change.counted = false,
+            }
+        }
+        match columns.next()? {
+            "" => {
+                change.paths.push(fields.next()?.to_string());
+                change.paths.push(fields.next()?.to_string());
+            }
+            name => change.paths.push(name.to_string()),
         }
     }
-    total
+    Some(change)
+}
+
+/// The lines of the untracked files in `names` (NUL-separated, relative to
+/// `root`), and whether every one of them could be counted.
+fn count_untracked_lines(root: &std::path::Path, names: &[u8]) -> (usize, bool) {
+    use std::io::Read;
+
+    let (mut lines, mut counted) = (0, true);
+    let mut left = UNTRACKED_COUNT_MAX_BYTES;
+    for name in names.split(|b| *b == 0).filter(|name| !name.is_empty()) {
+        let mut bytes = Vec::new();
+        let read = crate::check_cache::open_untracked(root, name)
+            .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
+            .is_some_and(|file| file.take(left + 1).read_to_end(&mut bytes).is_ok());
+        lines += bytes.iter().filter(|b| **b == b'\n').count();
+        lines += usize::from(bytes.last().is_some_and(|b| *b != b'\n'));
+        // Git's own mark of a binary file is a NUL byte.
+        counted &= read && !bytes.contains(&0);
+        match left.checked_sub(bytes.len() as u64) {
+            Some(rest) => left = rest,
+            None => return (lines, false),
+        }
+    }
+    (lines, counted)
 }
 
 /// E1 knob: whether the recipe's own trivial/docs-only/test-only/format-only
@@ -1398,61 +1459,34 @@ fn trivial_skip_enabled_by_env() -> bool {
     }
 }
 
-/// Tracked + untracked paths changed relative to `HEAD` in `working_dir`'s
-/// repository — mirrors [`changed_lines`]'s discipline exactly: a git failure
-/// yields an empty list, which makes [`crate::cost_router::review_required`]
-/// answer `Review` (an empty path list looks like "no product source
-/// touched," which is also a skip — but an empty list only ever happens on a
-/// git error here, since a real trivial-or-skippable diff still names its own
-/// paths, so this never manufactures a false skip in practice; the
-/// leniency mirrors `changed_lines`' own worst-case of a weaker reviewer
-/// rather than a blocked one).
-async fn changed_paths(working_dir: &std::path::Path) -> Vec<String> {
-    let tracked = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(working_dir)
-        .args(["diff", "--name-only", "HEAD"])
-        .output()
-        .await;
-    let untracked = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(working_dir)
-        .args(["ls-files", "--others", "--exclude-standard"])
-        .output()
-        .await;
-    let mut paths = Vec::new();
-    if let Ok(o) = &tracked {
-        if o.status.success() {
-            paths.extend(
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .map(str::to_string),
-            );
-        }
-    }
-    if let Ok(o) = &untracked {
-        if o.status.success() {
-            paths.extend(
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .map(str::to_string),
-            );
-        }
-    }
-    paths.retain(|p| !p.trim().is_empty());
-    paths
-}
-
 /// E1: the actual skip decision for a working directory — split out from
 /// [`ReviewerMandate::trivial_skip_reason`] so a unit test can drive it with a
 /// real scratch git repo instead of a live, database-backed session record.
-async fn trivial_skip_reason_for_dir(working_dir: &std::path::Path) -> Option<String> {
+///
+/// A skip needs the whole change to be known and small. No skip when Git did not
+/// answer, when a file could not be counted, or when `HEAD` was committed since
+/// `session_started`: committed work differs from `HEAD` in nothing. Git keeps
+/// whole seconds, so a commit in the second the session began counts as later.
+async fn trivial_skip_reason_for_dir(
+    working_dir: &std::path::Path,
+    session_started: chrono::DateTime<chrono::Utc>,
+) -> Option<String> {
     if !trivial_skip_enabled_by_env() {
         return None;
     }
-    let paths = changed_paths(working_dir).await;
-    let lines = changed_lines(working_dir).await;
-    match crate::cost_router::review_required(&paths, lines) {
+    // Prints "<committer time> <commit>".
+    let head = crate::check_cache::run_git(working_dir, &["rev-list", "-1", "--timestamp", "HEAD"])
+        .await?;
+    let head = String::from_utf8(head).ok()?;
+    let head_time: i64 = head.split_whitespace().next()?.parse().ok()?;
+    if head_time >= session_started.timestamp() {
+        return None;
+    }
+    let change = pending_change(working_dir).await?;
+    if !change.counted {
+        return None;
+    }
+    match crate::cost_router::review_required(&change.paths, change.lines) {
         crate::cost_router::ReviewTrigger::Skip { reason } => Some(reason),
         crate::cost_router::ReviewTrigger::Review => None,
     }
@@ -1460,15 +1494,19 @@ async fn trivial_skip_reason_for_dir(working_dir: &std::path::Path) -> Option<St
 
 /// E2a: the "hold-recheck" caching wrapper around [`trivial_skip_reason_for_dir`].
 ///
-/// `ReviewerMandate::after_turn` re-runs `trivial_skip_reason` (three `git`
-/// subprocess calls: one `--shortstat` diff, one `--name-only` diff, one
-/// `ls-files --others`) on EVERY turn it is consulted while a hold is
+/// `ReviewerMandate::after_turn` re-runs `trivial_skip_reason` (four `git`
+/// subprocess calls and a read of the untracked files) on EVERY turn it is
+/// consulted while a hold is
 /// pending — the mandate's own "hold-recheck loop", the same repeated-
 /// recheck shape G7's review flagged for the goal-dispatch credit path. A
 /// worker can be held/re-prompted several times in a row with no new commit
 /// in between (waiting on a reviewer, retrying an unrelated tool call), and
-/// each of those turns pays for the same three `git` calls against content
+/// each of those turns pays for the same `git` calls against content
 /// that has not moved.
+///
+/// The key covers everything the answer depends on: the fingerprint holds the
+/// `HEAD` commit and the names and contents of untracked files, and a session
+/// has one start.
 ///
 /// `AfterTurnContext` carries no `goal_id` (this guard is session-scoped, not
 /// goal-scoped) — `session_id` is used as the cache-key dimension instead.
@@ -1490,6 +1528,7 @@ async fn trivial_skip_reason_for_dir(working_dir: &std::path::Path) -> Option<St
 async fn trivial_skip_reason_for_dir_cached(
     session_id: &str,
     working_dir: &std::path::Path,
+    session_started: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
     // I1 (harness loop, 2026-09-10, gate fix): `RefCell` is not `Sync`, so a
     // `&RefCell<_>` captured across the `async move` block below is not
@@ -1507,7 +1546,7 @@ async fn trivial_skip_reason_for_dir_cached(
         "after_turn::reviewer_mandate::trivial_skip",
         working_dir,
         move || async move {
-            let reason = trivial_skip_reason_for_dir(working_dir).await;
+            let reason = trivial_skip_reason_for_dir(working_dir, session_started).await;
             *captured_reason_ref
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = reason.clone();
@@ -7444,13 +7483,14 @@ mod tests {
     /// A real scratch git repo, one commit deep — mirrors
     /// `tool_monitor::inspector_flags_a_test_gaming_pass`'s pattern, since
     /// [`trivial_skip_reason_for_dir`] shells out to `git` and cannot be
-    /// exercised without one.
+    /// exercised without one. Its commit is older than [`session_start`].
     fn scratch_git_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             assert!(std::process::Command::new("git")
                 .args(args)
                 .current_dir(dir.path())
+                .env("GIT_COMMITTER_DATE", "1577836800 +0000")
                 .status()
                 .unwrap()
                 .success());
@@ -7462,6 +7502,116 @@ mod tests {
         git(&["add", "lib.rs"]);
         git(&["commit", "--no-gpg-sign", "-qm", "init"]);
         dir
+    }
+
+    /// One minute after the commit of [`scratch_git_repo`], so a commit a test
+    /// makes with today's clock is one the session made.
+    fn session_start() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp(1_577_836_860, 0).unwrap()
+    }
+
+    fn commit_everything(repo: &std::path::Path) {
+        for args in [
+            &["add", "-A"][..],
+            &["commit", "--no-gpg-sign", "-qm", "work"][..],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .status()
+                .unwrap()
+                .success());
+        }
+    }
+
+    fn source_lines(count: usize) -> String {
+        (0..count).map(|i| format!("// line {i}\n")).collect()
+    }
+
+    /// `git diff HEAD` says nothing about an untracked file, so its lines have
+    /// to be counted. The session may sit in a folder beside the new file.
+    #[tokio::test]
+    async fn trivial_skip_requires_review_for_a_new_source_file() {
+        let _g = env_lock::lock_env([(REVIEWER_MANDATE_SKIP_TRIVIAL_ENV, None::<&str>)]);
+        let repo = scratch_git_repo();
+        let below = repo.path().join("app");
+        std::fs::create_dir(&below).unwrap();
+        std::fs::write(repo.path().join("new.rs"), source_lines(40)).unwrap();
+        for dir in [repo.path(), below.as_path()] {
+            let reason = trivial_skip_reason_for_dir(dir, session_start()).await;
+            assert!(reason.is_none(), "{}: {reason:?}", dir.display());
+            assert_eq!(changed_lines(dir).await, 40);
+        }
+
+        std::fs::write(repo.path().join("new.rs"), source_lines(3)).unwrap();
+        let reason = trivial_skip_reason_for_dir(repo.path(), session_start()).await;
+        assert!(reason.is_some(), "a new file of three lines is trivial");
+    }
+
+    /// A file that can not be counted is not small: one long line over the read
+    /// bound, and a binary file, new or tracked.
+    #[tokio::test]
+    async fn trivial_skip_requires_review_when_a_file_cannot_be_counted() {
+        let _g = env_lock::lock_env([(REVIEWER_MANDATE_SKIP_TRIVIAL_ENV, None::<&str>)]);
+        let over_the_bound = vec![b'x'; UNTRACKED_COUNT_MAX_BYTES as usize + 1];
+        for (name, content) in [
+            ("bundle.js", over_the_bound.as_slice()),
+            ("core.wasm", b"\0asm".as_slice()),
+            ("lib.rs", b"\0asm".as_slice()),
+        ] {
+            let repo = scratch_git_repo();
+            std::fs::write(repo.path().join(name), content).unwrap();
+            let reason = trivial_skip_reason_for_dir(repo.path(), session_start()).await;
+            assert!(reason.is_none(), "{name}: {reason:?}");
+        }
+    }
+
+    /// Committed work differs from `HEAD` in nothing: neither a clean tree nor
+    /// one small edit on top says that the session changed little.
+    #[tokio::test]
+    async fn trivial_skip_requires_review_after_a_commit_of_the_session() {
+        let _g = env_lock::lock_env([(REVIEWER_MANDATE_SKIP_TRIVIAL_ENV, None::<&str>)]);
+        let repo = scratch_git_repo();
+        std::fs::write(repo.path().join("new.rs"), source_lines(40)).unwrap();
+        commit_everything(repo.path());
+        let reason = trivial_skip_reason_for_dir(repo.path(), session_start()).await;
+        assert!(reason.is_none(), "clean tree after a commit: {reason:?}");
+
+        std::fs::write(repo.path().join("lib.rs"), "fn main() {}\n// tiny\n").unwrap();
+        let reason = trivial_skip_reason_for_dir(repo.path(), session_start()).await;
+        assert!(reason.is_none(), "one line on top of a commit: {reason:?}");
+
+        // The same tree in a session that began after the commit.
+        let later = chrono::Utc::now() + chrono::Duration::hours(1);
+        let reason = trivial_skip_reason_for_dir(repo.path(), later).await;
+        assert!(reason.is_some(), "an older commit is not the session's");
+    }
+
+    /// Git can not answer in a folder without a repository.
+    #[tokio::test]
+    async fn trivial_skip_requires_review_without_git() {
+        let _g = env_lock::lock_env([(REVIEWER_MANDATE_SKIP_TRIVIAL_ENV, None::<&str>)]);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), source_lines(40)).unwrap();
+        let reason = trivial_skip_reason_for_dir(dir.path(), session_start()).await;
+        assert!(reason.is_none(), "{reason:?}");
+        assert_eq!(changed_lines(dir.path()).await, 0);
+    }
+
+    /// Both names of a rename count, and the name that follows it is not lost.
+    #[test]
+    fn numstat_gives_every_name_and_the_lines() {
+        let change =
+            parse_numstat("2\t1\t\0src/a.rs\0docs/a.rs\09\t0\tdocs/b.md\0-\t-\tlogo.png\0")
+                .unwrap();
+        assert_eq!(
+            change.paths,
+            ["src/a.rs", "docs/a.rs", "docs/b.md", "logo.png"]
+        );
+        assert_eq!(change.lines, 12);
+        assert!(!change.counted, "a binary file has no line count");
+        assert!(parse_numstat("").unwrap().counted);
+        assert!(parse_numstat("not numstat\0").is_none());
     }
 
     /// Docs-only mutation + passing verify → the mandate must be skippable —
@@ -7481,7 +7631,7 @@ mod tests {
             "one\ntwo\nthree\nfour\nfive\n",
         )
         .unwrap();
-        let reason = trivial_skip_reason_for_dir(repo.path()).await;
+        let reason = trivial_skip_reason_for_dir(repo.path(), session_start()).await;
         assert!(reason.is_some(), "a docs-only diff must be skippable");
     }
 
@@ -7491,7 +7641,7 @@ mod tests {
         let _g = env_lock::lock_env([(REVIEWER_MANDATE_SKIP_TRIVIAL_ENV, None::<&str>)]);
         let repo = scratch_git_repo();
         std::fs::write(repo.path().join("lib.rs"), "fn main() {}\n// tiny\n").unwrap();
-        let reason = trivial_skip_reason_for_dir(repo.path()).await;
+        let reason = trivial_skip_reason_for_dir(repo.path(), session_start()).await;
         assert!(reason.is_some(), "a <=3-line rust diff must be skippable");
     }
 
@@ -7503,7 +7653,7 @@ mod tests {
         let repo = scratch_git_repo();
         let big: String = (0..20).map(|i| format!("// line {i}\n")).collect();
         std::fs::write(repo.path().join("lib.rs"), format!("fn main() {{}}\n{big}")).unwrap();
-        let reason = trivial_skip_reason_for_dir(repo.path()).await;
+        let reason = trivial_skip_reason_for_dir(repo.path(), session_start()).await;
         assert!(
             reason.is_none(),
             "a substantive product-source diff must still require review, got {reason:?}"
@@ -7521,7 +7671,7 @@ mod tests {
             "one\ntwo\nthree\nfour\nfive\n",
         )
         .unwrap();
-        let reason = trivial_skip_reason_for_dir(repo.path()).await;
+        let reason = trivial_skip_reason_for_dir(repo.path(), session_start()).await;
         assert!(
             reason.is_none(),
             "the knob off must restore always-review behaviour, got {reason:?}"
@@ -7545,7 +7695,8 @@ mod tests {
         let session_id = "session-trivial-skip-cache";
         crate::check_cache::clear_goal(session_id);
 
-        let first = trivial_skip_reason_for_dir_cached(session_id, repo.path()).await;
+        let first =
+            trivial_skip_reason_for_dir_cached(session_id, repo.path(), session_start()).await;
         assert!(first.is_some(), "a docs-only diff must be skippable");
 
         let hash = crate::check_cache::content_fingerprint(repo.path())
@@ -7564,7 +7715,8 @@ mod tests {
 
         // A second call over the SAME, unedited content must still resolve
         // "eligible" — this time served from the cache.
-        let second = trivial_skip_reason_for_dir_cached(session_id, repo.path()).await;
+        let second =
+            trivial_skip_reason_for_dir_cached(session_id, repo.path(), session_start()).await;
         assert!(second.is_some());
     }
 
@@ -7584,17 +7736,45 @@ mod tests {
         let session_id = "session-trivial-skip-cache-edit";
         crate::check_cache::clear_goal(session_id);
 
-        let first = trivial_skip_reason_for_dir_cached(session_id, repo.path()).await;
+        let first =
+            trivial_skip_reason_for_dir_cached(session_id, repo.path(), session_start()).await;
         assert!(first.is_some());
 
         let big: String = (0..20).map(|i| format!("// line {i}\n")).collect();
         std::fs::write(repo.path().join("lib.rs"), format!("fn main() {{}}\n{big}")).unwrap();
-        let second = trivial_skip_reason_for_dir_cached(session_id, repo.path()).await;
+        let second =
+            trivial_skip_reason_for_dir_cached(session_id, repo.path(), session_start()).await;
         assert!(
             second.is_none(),
             "an edit that makes the diff substantive must never be masked by a stale \
              cache entry, got {second:?}"
         );
+    }
+
+    /// A new commit and a new untracked file each get a fresh answer.
+    #[tokio::test]
+    async fn trivial_skip_reason_for_dir_cached_recomputes_after_a_commit_or_a_new_file() {
+        let _g = env_lock::lock_env([(REVIEWER_MANDATE_SKIP_TRIVIAL_ENV, None::<&str>)]);
+        for (session_id, commit) in [
+            ("session-trivial-skip-cache-commit", true),
+            ("session-trivial-skip-cache-new-file", false),
+        ] {
+            let repo = scratch_git_repo();
+            std::fs::write(repo.path().join("NOTES.md"), source_lines(5)).unwrap();
+            crate::check_cache::clear_goal(session_id);
+            let first =
+                trivial_skip_reason_for_dir_cached(session_id, repo.path(), session_start()).await;
+            assert!(first.is_some(), "{session_id}");
+
+            if commit {
+                commit_everything(repo.path());
+            } else {
+                std::fs::write(repo.path().join("new.rs"), source_lines(40)).unwrap();
+            }
+            let second =
+                trivial_skip_reason_for_dir_cached(session_id, repo.path(), session_start()).await;
+            assert!(second.is_none(), "{session_id}: {second:?}");
+        }
     }
 
     /// The identical, unedited content but a DIFFERENT session never reuses
@@ -7612,8 +7792,18 @@ mod tests {
         crate::check_cache::clear_goal("session-trivial-skip-a");
         crate::check_cache::clear_goal("session-trivial-skip-b");
 
-        let a = trivial_skip_reason_for_dir_cached("session-trivial-skip-a", repo.path()).await;
-        let b = trivial_skip_reason_for_dir_cached("session-trivial-skip-b", repo.path()).await;
+        let a = trivial_skip_reason_for_dir_cached(
+            "session-trivial-skip-a",
+            repo.path(),
+            session_start(),
+        )
+        .await;
+        let b = trivial_skip_reason_for_dir_cached(
+            "session-trivial-skip-b",
+            repo.path(),
+            session_start(),
+        )
+        .await;
         assert!(a.is_some());
         assert!(b.is_some());
 

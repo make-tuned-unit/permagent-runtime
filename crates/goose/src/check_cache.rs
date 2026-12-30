@@ -116,7 +116,8 @@ pub fn hit_count(goal_id: &str) -> usize {
         .unwrap_or(0)
 }
 
-async fn run_git(working_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+/// The output of one Git command, or `None` when it did not succeed.
+pub(crate) async fn run_git(working_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = tokio::process::Command::new("git")
         .arg("-C")
         .arg(working_dir)
@@ -165,7 +166,7 @@ async fn tracked_identity(working_dir: &Path, stash: &[u8]) -> Option<(usize, Ve
 /// Refuse links anywhere below the workspace. Nonblocking opens also let us
 /// reject a FIFO before reading rather than hanging the verification loop.
 #[cfg(unix)]
-fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
+pub(crate) fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
     use rustix::fs::{openat, Mode, OFlags, CWD};
     use std::os::unix::ffi::OsStrExt;
 
@@ -183,7 +184,7 @@ fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
 }
 
 #[cfg(not(unix))]
-fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
+pub(crate) fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
     let mut path = root.to_path_buf();
     for part in Path::new(std::str::from_utf8(name).ok()?).components() {
         let Component::Normal(part) = part else {

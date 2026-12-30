@@ -382,6 +382,16 @@ pub fn state_of(meta: &Value) -> Option<SecurityFixState> {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
 }
 
+/// How many product source files the reviewer was not shown in full, from the
+/// `independent_review` of a verdict (the daemon's `IndependentReview`). Such an
+/// approval covers a part of the change, so it clears no security fix. A record
+/// without the count is an older one: 0.
+pub fn source_files_not_shown(independent_review: &Value) -> u64 {
+    independent_review
+        .get("source_files_not_shown")
+        .map_or(0, |n| n.as_u64().unwrap_or(1))
+}
+
 /// Landing and the ship card both ask this: is there a stored all-pass gate
 /// record, for the head that would be merged? A missing record is a no.
 pub fn gates_cleared_for(meta: &Value, head_commit: Option<&str>) -> bool {

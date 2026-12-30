@@ -976,6 +976,25 @@ async fn review(
         stop(pool, card, st, "The retry added no new commit.".into()).await;
         return;
     }
+    let review = review_input(&verdict);
+    // A missing or truncated patch needs a person. Trying the same change
+    // again cannot give the reviewer the absent source.
+    let not_shown = verdict
+        .get("independent_review")
+        .map_or(0, sa::source_files_not_shown);
+    if not_shown > 0 {
+        let files = match not_shown {
+            1 => "1 source file".to_string(),
+            n => format!("{n} source files"),
+        };
+        let reason = if review.as_ref().is_some_and(|r| r.approved) {
+            format!("The independent reviewer approved only part of the fix. {files} did not fit into the review. The fix was not offered to you.")
+        } else {
+            format!("The independent review could not cover the whole fix. It missed all or part of {files}. The fix was not offered to you.")
+        };
+        stop(pool, card, st, reason).await;
+        return;
+    }
     let project = permagent::projects::get_project(pool, &card.project_id)
         .await
         .ok()
@@ -993,7 +1012,7 @@ async fn review(
     let wt = PathBuf::from(wt);
 
     let mut inputs = GateInputs {
-        review: review_input(&verdict),
+        review,
         passive_advisory,
         ..Default::default()
     };
@@ -2115,6 +2134,68 @@ mod tests {
         assert!(rows
             .get(permagent::strix::STRIX_FEATURE_ID)
             .is_some_and(|r| r.last_attempt_at.is_some()));
+    }
+
+    #[tokio::test]
+    async fn an_approval_of_a_part_of_the_fix_stops_it_without_a_retry() {
+        incomplete_review_stops("passed").await;
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_patch_stops_without_a_retry() {
+        incomplete_review_stops("unavailable").await;
+    }
+
+    async fn incomplete_review_stops(decision: &str) {
+        let pool = pool().await;
+        let p = project(&pool, "Part", Value::Null).await;
+        let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")])
+            .await
+            .created
+            .remove(0);
+        into_review(&pool, &id, "h1", true).await;
+        sqlx::query(
+            "UPDATE cards SET metadata_json = json_set(metadata_json, \
+             '$.dispatch_evidence.verdict.independent_review.decision', ?, \
+             '$.dispatch_evidence.verdict.independent_review.source_files_not_shown', 2) \
+             WHERE id = ?",
+        )
+        .bind(decision)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // The second pass finds the stopped stage and does nothing.
+        for _ in 0..2 {
+            advance(&pool, &Stub::good(), &id).await;
+        }
+
+        let card = permagent::cards::get_card(&pool, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let st = sa::state_of(&card.metadata_json).unwrap();
+        assert_eq!(st.stage, sa::Stage::Failed);
+        assert_eq!(st.retries, 0);
+        assert_eq!(card.metadata_json["goal_state"], "review", "not requeued");
+        assert_eq!(ship_cards(&pool, &id).await, 0);
+        assert!(!sa::gates_cleared_for(&card.metadata_json, Some("h1")));
+        assert!(st
+            .stopped_reason
+            .unwrap()
+            .contains(if decision == "passed" {
+                "2 source files did not fit into the review"
+            } else {
+                "2 source files"
+            }));
+        let told: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_briefings WHERE kind='security_fix_stopped'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(told, 1);
     }
 
     #[tokio::test]
