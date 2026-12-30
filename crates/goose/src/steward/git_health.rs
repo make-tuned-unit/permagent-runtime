@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use super::hygiene::{branch_is_merged, git_checked, has_unpushed_work};
+use super::hygiene::{branch_is_merged, git_checked, has_unpushed_work, worktree_status};
 use super::is_protected_branch;
 
 /// One record from `git worktree list --porcelain`.
@@ -194,12 +194,7 @@ pub async fn collect_repo_health(repo: &Path) -> Option<RepoHealth> {
         if entry.bare || is_primary {
             continue;
         }
-        let clean = matches!(
-            git_checked(path, &["status", "--porcelain"])
-                .await
-                .as_deref(),
-            Some("")
-        );
+        let clean = worktree_status(path).await.as_deref() == Some("");
         let unpushed = has_unpushed_work(path).await.unwrap_or(true);
         let (merged, merged_via) = match &entry.branch {
             Some(branch) if checks_left > 0 => {

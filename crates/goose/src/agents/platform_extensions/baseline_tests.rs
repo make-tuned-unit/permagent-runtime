@@ -277,8 +277,18 @@ pub fn tree_hash(dir: &Path) -> String {
         return String::new();
     };
     let tree = tree.trim().to_string();
-    let status =
-        git_output(dir, &["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default();
+    let [flag, no_hooks] = NO_PROJECT_HOOKS;
+    let status = git_output(
+        dir,
+        &[
+            flag,
+            no_hooks,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+    )
+    .unwrap_or_default();
     if status.trim().is_empty() {
         return tree;
     }

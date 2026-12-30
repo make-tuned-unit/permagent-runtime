@@ -180,11 +180,11 @@ pub async fn run_for_goal_with_review(
 
     // Verify dir: the goal's isolated WORKTREE when an external-CLI worker
     // committed there (captured by Layer-1 dispatch evidence), else the project
-    // root. Diffing project.root_path is WRONG under the worktree-and-push
-    // model — the root is local `main`, which the worker never touches (it
-    // commits in the worktree and pushes to origin), so root yields a
-    // false-empty diff that FALSE-FAILS correct work. Preferring the worktree
-    // makes the verifier diff the SAME baseline..HEAD the Evidence panel shows.
+    // root. Diffing project.root_path is WRONG under the worktree model — the
+    // root is local `main`, which the worker never touches (it commits to the
+    // goal's own branch in the worktree), so root yields a false-empty diff
+    // that FALSE-FAILS correct work. Preferring the worktree makes the verifier
+    // diff the SAME baseline..HEAD the Evidence panel shows.
     let project = permagent::projects::get_project(pool, &card.project_id).await?;
     let root_dir: Option<PathBuf> = project
         .as_ref()
@@ -203,10 +203,10 @@ pub async fn run_for_goal_with_review(
     // The worker's committed HEAD, durably recorded by Layer-1 dispatch evidence
     // at completion. Paired with `work_base_commit` (below), the durable
     // `work_base..head` range resolves from the project root's SHARED git object
-    // store even after the worktree is reaped (#511 reaps fully-pushed Complete
-    // worktrees, see goal_engine::reap_goal_worktree), so verification never
-    // depends on the transient worktree. Unpushed goals keep their worktree
-    // (reaper returns SkippedUnpushed), so the worktree branch still works too.
+    // store even after the worktree is reaped (#511 reaps a Complete goal's
+    // worktree when its branch holds all the work, see
+    // goal_engine::reap_goal_worktree), so verification never depends on the
+    // transient worktree. One the reaper kept still works too.
     let head_commit: Option<String> = meta
         .get("dispatch_evidence")
         .and_then(|e| e.get("head_commit"))
@@ -3344,10 +3344,10 @@ mod tests {
     }
 
     /// Redirect (core fix): the verifier diffs the goal's WORKTREE, not the
-    /// project root. The root stays clean at baseline (as under the
-    /// worktree-and-push model); the real change is committed only in the
-    /// worktree. Diffing the root would yield a false-empty (true-no-op → Fail);
-    /// diffing the worktree sees the change → PASS with files_changed > 0.
+    /// project root. The root stays clean at baseline (as under the worktree
+    /// model); the real change is committed only in the worktree. Diffing the
+    /// root would yield a false-empty (true-no-op → Fail); diffing the worktree
+    /// sees the change → PASS with files_changed > 0.
     #[tokio::test]
     async fn verifier_diffs_worktree_not_project_root() {
         let repo = tempfile::tempdir().unwrap();
@@ -3486,12 +3486,12 @@ mod tests {
         );
     }
 
-    /// Fix B2 (#505): a PUSHED goal whose worktree was REAPED (#511 removes
-    /// fully-pushed Complete worktrees) still verifies correctly. The worker's
-    /// committed HEAD is durably recorded; the commit object persists in the
-    /// project root's shared object store, so the verifier diffs the durable
-    /// `baseline..head` range from the root — NOT the vanished worktree — and
-    /// sees the real change instead of a false-empty (which used to → Fail).
+    /// Fix B2 (#505): a goal whose worktree was REAPED (#511 removes a Complete
+    /// goal's worktree) still verifies correctly. The worker's committed HEAD is
+    /// durably recorded; the commit object persists in the project root's shared
+    /// object store, so the verifier diffs the durable `baseline..head` range
+    /// from the root — NOT the vanished worktree — and sees the real change
+    /// instead of a false-empty (which used to → Fail).
     #[tokio::test]
     async fn verifier_uses_durable_range_when_worktree_reaped() {
         let repo = tempfile::tempdir().unwrap();
@@ -3510,7 +3510,7 @@ mod tests {
             "git -c user.email=t@t -c user.name=t commit -q -m work",
         );
         let head = sh(&wt, "git rev-parse --short HEAD");
-        // #511 reaps the (pushed) worktree — the dir is now GONE.
+        // #511 reaps the worktree — the dir is now GONE.
         sh(
             repo.path(),
             &format!("git worktree remove --force {}", wt.display()),
@@ -3540,7 +3540,7 @@ mod tests {
         assert_eq!(
             record.status,
             VerdictStatus::Pass,
-            "reaped-but-pushed work must verify from the durable range, not false-fail"
+            "reaped work must verify from the durable range, not false-fail"
         );
         assert!(
             record.evidence_digest.diff.files_changed >= 1,
@@ -3549,10 +3549,9 @@ mod tests {
         );
     }
 
-    /// Fix B2 (#505): an UNPUSHED goal keeps its worktree (the reaper returns
-    /// SkippedUnpushed), and verification still reads the durable
-    /// `baseline..head` range from that preserved worktree — proving B2 does not
-    /// regress worktree-only goals.
+    /// Fix B2 (#505): while the worktree exists (before the goal is Complete, or
+    /// kept by the reaper), verification reads the durable `baseline..head`
+    /// range from it — proving B2 does not regress goals that still have one.
     #[tokio::test]
     async fn verifier_uses_durable_range_in_preserved_worktree() {
         let repo = tempfile::tempdir().unwrap();
@@ -3570,7 +3569,7 @@ mod tests {
             "git -c user.email=t@t -c user.name=t commit -q -m work",
         );
         let head = sh(&wt, "git rev-parse --short HEAD");
-        // Worktree is PRESERVED (unpushed goal).
+        // Worktree is PRESERVED.
         assert!(wt.is_dir());
 
         let pool = test_pool().await;

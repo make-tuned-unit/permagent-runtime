@@ -391,7 +391,7 @@ export interface EvidenceDigestData {
 // Reached via the goal card: GET /api/projects/{pid}/cards/{gid} →
 // metadataJson.dispatch_evidence. Captured at completion for external-CLI goals
 // (commit SHAs, diffstat, push target, worker summary) — zero LLM, always
-// present for a worktree+push dispatch even when the L2 digest is absent.
+// present for a worktree dispatch even when the L2 digest is absent.
 // Source of truth: crates/goose/src/agents/platform_extensions/goal_engine.rs.
 
 export interface DispatchEvidenceData {
@@ -405,7 +405,7 @@ export interface DispatchEvidenceData {
   files_changed: number;
   insertions: number;
   deletions: number;
-  /** Remote ref the work was pushed to, or null (worktree only). */
+  /** Remote ref the work was pushed to, or null (not pushed, the default). */
   push_target?: string | null;
   /** Tail of the worker's own stdout — its self-reported summary. */
   worker_summary: string;

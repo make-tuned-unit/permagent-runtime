@@ -4,6 +4,8 @@ use anyhow::{anyhow, bail, Result};
 use sqlx::{Pool, Row, Sqlite, Transaction};
 use std::path::{Path, PathBuf};
 
+use crate::agents::platform_extensions::goal_engine::NO_PROJECT_HOOKS;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TerminalState {
     Succeeded,
@@ -204,9 +206,18 @@ pub(crate) const WORKER_MARKER_DIR: &str = ".permagent";
 /// own marker dir. Err when git itself fails.
 pub(crate) async fn dirty_paths(worktree: &Path) -> Result<Vec<String>> {
     let exclude = format!(":(exclude){WORKER_MARKER_DIR}");
+    let [flag, no_hooks] = NO_PROJECT_HOOKS;
     let status = git(
         worktree,
-        &["status", "--porcelain", "--", ".", exclude.as_str()],
+        &[
+            flag,
+            no_hooks,
+            "status",
+            "--porcelain",
+            "--",
+            ".",
+            exclude.as_str(),
+        ],
     )
     .await?;
     if !status.status.success() {
@@ -237,9 +248,12 @@ pub(crate) async fn dirty_paths(worktree: &Path) -> Result<Vec<String>> {
 /// untracked directory is judged file by file.
 pub(crate) async fn candidate_dirty_paths(worktree: &Path) -> Result<Vec<String>> {
     let exclude = format!(":(exclude){WORKER_MARKER_DIR}");
+    let [flag, no_hooks] = NO_PROJECT_HOOKS;
     let status = git(
         worktree,
         &[
+            flag,
+            no_hooks,
             "status",
             "--porcelain=v1",
             "-z",

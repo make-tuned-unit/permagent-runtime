@@ -49,7 +49,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -57,10 +57,11 @@ use once_cell::sync::Lazy;
 use tokio::sync::oneshot;
 
 use super::goal_engine::{
-    collect_evidence, create_goal_worktree, credential_scan_disposition, install_work_base_hooks,
-    push_clean_work, scan_committed_changes, scan_committed_changes_graded, worker_git_env,
-    DispatchedWork, GoalEngine, GoalKill, GoalOutcome, GoalTask, COMMIT_ONLY_BRIEF,
+    collect_evidence, create_goal_worktree, credential_scan_disposition, goal_push_enabled_by_env,
+    install_work_base_hooks, mark_goal_no_push, scan_and_push, worker_git_env, DispatchedWork,
+    GoalEngine, GoalKill, GoalOutcome, GoalTask, COMMIT_ONLY_BRIEF,
 };
+use crate::session::SessionManager;
 
 /// Prefix of every supervised-session id (`sup-<uuid>`). Distinct from #424's
 /// `cli-<uuid>` run ids so registries, worktree sweeps, and logs can tell the
@@ -318,6 +319,8 @@ pub struct SupervisedCliEngine {
     /// `(system_prompt_block, display_name)` prepended to the goal prompt,
     /// mirroring the other engines.
     pub persona_override: Option<(String, String)>,
+    /// The store that holds the goal's card, which may forbid publishing.
+    pub session_manager: Arc<SessionManager>,
 }
 
 impl SupervisedCliEngine {
@@ -327,7 +330,7 @@ impl SupervisedCliEngine {
             _ => instructions.to_string(),
         };
         // Same commit-only discipline as the external engine: the worktree's
-        // push is blocked (#522) and Permagent pushes after the credential scan.
+        // push is blocked (#522) and the commits stay on the goal's branch.
         format!("{}{}", base, COMMIT_ONLY_BRIEF)
     }
 }
@@ -387,11 +390,12 @@ impl SupervisedCliEngine {
             cleanup.created = true;
             cleanup.baseline = Some(baseline.clone());
         }
+        mark_goal_no_push(&self.session_manager, task.goal_id.as_deref(), &worktree).await?;
 
         // #523 work-base hooks + #522 push block, exactly as the external
-        // engine installs them — evidence and the Permagent-owned push depend
-        // on both. Delivered as GIT_CONFIG_* env on the CLI member of the
-        // composed pipeline (the daemon spawns no process here).
+        // engine installs them — evidence depends on the first, "workers never
+        // push" on the second. Delivered as GIT_CONFIG_* env on the CLI member
+        // of the composed pipeline (the daemon spawns no process here).
         let hooks_dir = install_work_base_hooks(&worktree).await;
         let git_env = worker_git_env(hooks_dir.as_ref());
 
@@ -452,10 +456,15 @@ impl SupervisedCliEngine {
 
                 let timeout = task.timeout;
                 let join_session_id = session_id.clone();
-                let join = tokio::spawn(async move {
-                    await_supervised_completion(join_session_id, rx, worktree, baseline, timeout)
-                        .await
-                });
+                let publish = goal_push_enabled_by_env();
+                let join = tokio::spawn(await_supervised_completion(
+                    join_session_id,
+                    rx,
+                    worktree,
+                    baseline,
+                    timeout,
+                    publish,
+                ));
 
                 Ok(DispatchedWork {
                     run_id: session_id,
@@ -474,27 +483,25 @@ impl SupervisedCliEngine {
 
 /// Await the session's reported outcome (the [`complete_supervised_session`]
 /// seam), bounded by the goal's wall-clock timeout. Mirrors the external
-/// engine's completion contract: success runs the credential scan (fail-closed
-/// `Blocked`), then the Permagent-owned push, then evidence collection; timeout
-/// yields `TimedOut` (the tracker parks the goal — never a silent retry).
+/// engine's completion contract: success runs [`scan_and_push`] (the scan fails
+/// closed as `Blocked`, the push is off by default), then evidence collection;
+/// timeout yields `TimedOut` (the tracker parks the goal — never a silent retry).
 async fn await_supervised_completion(
     session_id: String,
     rx: oneshot::Receiver<SupervisedOutcome>,
     worktree: PathBuf,
     baseline: String,
     timeout: Duration,
+    publish: bool,
 ) -> GoalOutcome {
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(SupervisedOutcome::Completed { summary })) => {
             let review_note = match credential_scan_disposition(
-                scan_committed_changes_graded(&worktree, &baseline).await,
+                scan_and_push(publish, &worktree, &baseline).await,
             ) {
                 Ok(note) => note,
                 Err(reason) => return GoalOutcome::Blocked { reason },
             };
-            if review_note.is_none() {
-                push_clean_work(&worktree, &baseline).await;
-            }
             let summary = match review_note {
                 Some(note) => format!("{summary}{note}"),
                 None => summary,
@@ -503,11 +510,9 @@ async fn await_supervised_completion(
             GoalOutcome::Success(Some(evidence))
         }
         Ok(Ok(SupervisedOutcome::Failed { reason })) => {
-            // W4: preserve partial work on the goal branch (see the external
-            // engine's failure arm for the rationale).
-            if scan_committed_changes(&worktree, &baseline).await.is_none() {
-                push_clean_work(&worktree, &baseline).await;
-            }
+            // W4: partial work is published under the same rule as a success
+            // (see the external engine's failure arm for the rationale).
+            scan_and_push(publish, &worktree, &baseline).await;
             GoalOutcome::Failed(reason)
         }
         Ok(Err(_)) => GoalOutcome::Failed(
@@ -515,9 +520,7 @@ async fn await_supervised_completion(
         ),
         Err(_) => {
             drop_completion_hook(&session_id);
-            if scan_committed_changes(&worktree, &baseline).await.is_none() {
-                push_clean_work(&worktree, &baseline).await;
-            }
+            scan_and_push(publish, &worktree, &baseline).await;
             GoalOutcome::TimedOut {
                 secs: timeout.as_secs(),
             }
@@ -527,6 +530,7 @@ async fn await_supervised_completion(
 
 #[cfg(test)]
 mod tests {
+    use super::super::goal_engine::goal_push_switched_off;
     use super::*;
     use crate::events::{PermagentEvent, PermagentEventType};
     use std::process::Command as StdCommand;
@@ -778,6 +782,15 @@ mod tests {
         git(&repo, &["init", "-q"]);
         git(&repo, &["config", "user.email", "t@t"]);
         git(&repo, &["config", "user.name", "t"]);
+        // Whatever the machine's config says about signing, ignored files and
+        // hooks, this repository says it for itself.
+        let own_hooks = repo.join(".git").join("hooks");
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        git(&repo, &["config", "core.excludesFile", "/dev/null"]);
+        git(
+            &repo,
+            &["config", "core.hooksPath", own_hooks.to_str().unwrap()],
+        );
         std::fs::write(repo.join("a.txt"), "hello").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "init"]);
@@ -791,11 +804,13 @@ mod tests {
         (repo, sha)
     }
 
-    fn engine() -> SupervisedCliEngine {
+    /// An engine with its session store in `data_dir`.
+    fn engine_in(data_dir: &Path) -> SupervisedCliEngine {
         SupervisedCliEngine {
             bin: SUPERVISED_CLI_DEFAULT_BIN.to_string(),
             project_slug: "proj".to_string(),
             persona_override: Some(("You are CC.".to_string(), "Claude Code".to_string())),
+            session_manager: Arc::new(SessionManager::new(data_dir.to_path_buf())),
         }
     }
 
@@ -825,7 +840,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let err =
             crate::config::worker_probe::with_disabled_workers_async(&["claude_code"], async {
-                engine()
+                engine_in(tmp.path())
                     .spawn(task(tmp.path().to_path_buf(), None, Duration::from_secs(5)))
                     .await
                     .err()
@@ -839,7 +854,7 @@ mod tests {
     #[tokio::test]
     async fn engine_requires_a_baseline() {
         let tmp = tempfile::tempdir().unwrap();
-        let err = engine()
+        let err = engine_in(tmp.path())
             .spawn(task(tmp.path().to_path_buf(), None, Duration::from_secs(5)))
             .await
             .err()
@@ -853,7 +868,7 @@ mod tests {
         let (repo, sha) = init_repo(tmp.path());
         let mut rx = crate::events::subscribe();
 
-        let work = engine()
+        let work = engine_in(tmp.path())
             .spawn(task(
                 repo.clone(),
                 Some(sha.clone()),
@@ -916,7 +931,7 @@ mod tests {
     async fn engine_times_out_and_parks_when_nobody_completes() {
         let tmp = tempfile::tempdir().unwrap();
         let (repo, sha) = init_repo(tmp.path());
-        let work = engine()
+        let work = engine_in(tmp.path())
             .spawn(task(repo, Some(sha), Duration::from_millis(50)))
             .await
             .unwrap();
@@ -937,7 +952,7 @@ mod tests {
     async fn engine_reports_session_failure() {
         let tmp = tempfile::tempdir().unwrap();
         let (repo, sha) = init_repo(tmp.path());
-        let work = engine()
+        let work = engine_in(tmp.path())
             .spawn(task(repo, Some(sha), Duration::from_secs(30)))
             .await
             .unwrap();
@@ -951,5 +966,112 @@ mod tests {
             GoalOutcome::Failed(reason) => assert_eq!(reason, "claude exited 1"),
             other => panic!("expected Failed, got {:?}", other),
         }
+    }
+
+    /// The worktree of a goal that must not be published is marked so before its
+    /// session starts, as the other engines do.
+    #[tokio::test]
+    async fn engine_marks_the_worktree_of_a_goal_that_must_not_be_pushed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, sha) = init_repo(tmp.path());
+        let engine = engine_in(tmp.path());
+        let pool = engine.session_manager.pool_clone().await.unwrap();
+        let card = crate::cards::create_card(
+            &pool,
+            crate::cards::CreateCard {
+                project_id: crate::projects::PERSONAL_PROJECT_ID.to_string(),
+                title: "Keep it local".to_string(),
+                description: None,
+                card_type: Some("goal".to_string()),
+                column_id: None,
+                created_by: None,
+                metadata_json: Some(serde_json::json!({"no_push": true})),
+            },
+        )
+        .await
+        .unwrap();
+        let mut goal = task(repo.clone(), Some(sha), Duration::from_millis(50));
+        goal.goal_id = Some(card.id);
+
+        let work = engine.spawn(goal).await.unwrap();
+
+        let admin = repo.join(".git").join("worktrees").join(&work.run_id);
+        let marker = admin.join(crate::security_autopatch::NO_PUSH_MARKER);
+        assert!(marker.exists(), "{}", marker.display());
+        work.join.await.unwrap();
+    }
+
+    /// However a session ends, its commits stay on the run's local goal branch.
+    /// With publishing switched off nothing reaches the remote.
+    #[tokio::test]
+    async fn supervised_work_stays_on_the_local_goal_branch_however_the_session_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, sha) = init_repo(tmp.path());
+        let origin = tmp.path().join("origin.git");
+        let origin_url = origin.to_str().unwrap();
+        git(tmp.path(), &["init", "-q", "--bare", origin_url]);
+        git(&repo, &["branch", "-M", "main"]);
+        git(&repo, &["remote", "add", "origin", origin_url]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+
+        for (run_id, reported) in [
+            (
+                "sup-local-completes",
+                Some(SupervisedOutcome::Completed {
+                    summary: "done".to_string(),
+                }),
+            ),
+            (
+                "sup-local-fails",
+                Some(SupervisedOutcome::Failed {
+                    reason: "claude exited 1".to_string(),
+                }),
+            ),
+            // Nobody reports an outcome, so the session times out.
+            ("sup-local-times-out", None),
+        ] {
+            let worktree = create_goal_worktree(&repo, &sha, run_id).await.unwrap();
+            std::fs::write(worktree.join("work.txt"), "work").unwrap();
+            git(&worktree, &["add", "."]);
+            git(&worktree, &["commit", "-q", "-m", "work"]);
+
+            let rx = register_completion_hook(run_id);
+            if let Some(outcome) = reported {
+                assert!(complete_supervised_session(run_id, outcome));
+            }
+            let ended = await_supervised_completion(
+                run_id.to_string(),
+                rx,
+                worktree,
+                sha.clone(),
+                Duration::from_millis(50),
+                goal_push_switched_off(),
+            )
+            .await;
+
+            let ended_as_reported = match run_id {
+                "sup-local-completes" => matches!(ended, GoalOutcome::Success(_)),
+                "sup-local-fails" => matches!(ended, GoalOutcome::Failed(_)),
+                _ => matches!(ended, GoalOutcome::TimedOut { .. }),
+            };
+            assert!(ended_as_reported, "{run_id}: got {ended:?}");
+            // Panics unless the branch holds the file.
+            git(
+                &repo,
+                &["cat-file", "-e", &format!("goal/{run_id}:work.txt")],
+            );
+        }
+
+        let refs = StdCommand::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args(["for-each-ref", "--format=%(objectname) %(refname)"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&refs.stdout).trim(),
+            format!("{sha} refs/heads/main"),
+            "nothing but main, where it was, may be on the remote"
+        );
     }
 }

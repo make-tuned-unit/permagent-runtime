@@ -653,6 +653,8 @@ async fn decline_security_fix(
             .map_err(GuardError::Db)?;
     }
     if goal_state(pool, &card.id).await?.as_deref() == Some("review") {
+        use crate::agents::platform_extensions::orchestrator::CancelledWorktree;
+        let worktree = CancelledWorktree::of(pool, &card.id).await;
         goal_transition::advance_goal_checked(
             pool,
             &card.id,
@@ -662,6 +664,9 @@ async fn decline_security_fix(
             TransitionEffects::default(),
         )
         .await?;
+        if let Some(worktree) = worktree {
+            worktree.reap(pool);
+        }
     }
     already_applied("security fix declined: archived, and it will not be offered again")
 }
@@ -1596,6 +1601,43 @@ async fn persist_landing_outcome(
                 "could not persist the landing outcome onto dispatch_evidence"
             );
         }
+    }
+}
+
+/// Reap an approved goal's worktree, on a detached task like the transition's
+/// own reap. The approval does it here instead
+/// ([`TransitionEffects::landing_follows`]) because landing reads the worktree:
+/// for a re-dispatched goal's unlanded commits, and to rebase it onto a trunk
+/// that moved.
+///
+/// Changes nobody committed go onto the goal branch only when it `landed`.
+/// Otherwise the branch must stay as it was reviewed, since the owner may be
+/// told to merge it by hand: a clean worktree goes, one with changes stays.
+///
+/// Returns the task, or `None` when the goal never had a worktree.
+async fn reap_worktree_after_landing(
+    pool: &Pool<Sqlite>,
+    goal_id: &str,
+    landed: bool,
+) -> Option<tokio::task::JoinHandle<()>> {
+    use crate::agents::platform_extensions::goal_engine;
+    let card = crate::cards::get_card(pool, goal_id).await.ok()??;
+    let run_id = card.metadata_json.get("worker_session_id")?.as_str()?;
+    let (pool, run_id) = (pool.clone(), run_id.to_string());
+    let checkpoint = landed.then_some(goal_engine::COMPLETE_REAP_CHECKPOINT_REASON);
+    Some(tokio::spawn(async move {
+        goal_engine::reap_terminal_goal_worktree(&pool, &card.project_id, &run_id, checkpoint)
+            .await;
+    }))
+}
+
+/// What the transition to Complete records for an approved review whose landing
+/// is the next step.
+fn approval_effects(review_notes: Option<String>) -> TransitionEffects {
+    TransitionEffects {
+        review_notes,
+        landing_follows: true,
+        ..Default::default()
     }
 }
 
@@ -3333,6 +3375,9 @@ async fn land_native_review_binding(
             "native candidate landed; registered continuation needs attention: {e}"
         )),
     };
+    // Last, and only here: every refused landing above needs the candidate's
+    // worktree again.
+    reap_worktree_after_landing(pool, goal, true).await;
     Ok((
         Some(format!(
             "goal approved: Review → Complete; {}",
@@ -3678,10 +3723,7 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
                 GoalAction::Approve,
                 &acted_by,
                 Some(proof),
-                TransitionEffects {
-                    review_notes: decision.answer_note.clone(),
-                    ..Default::default()
-                },
+                approval_effects(decision.answer_note.clone()),
                 auto_land_allowed,
                 calling_session_id,
             )
@@ -3770,18 +3812,18 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
                 .and_then(|program| program.get("delivery").cloned())
                 .and_then(|delivery| delivery.as_str().map(str::to_owned))
                 == Some("no_write".to_string());
-            if program_registered && !no_write_program {
-                let landed = landing
-                    .as_ref()
-                    .map(|(_, outcome)| outcome.is_landed())
-                    .unwrap_or(false);
-                if !landed {
-                    return Err(GuardError::Db(
-                        "registered continuation blocked until approved source is landed on trunk"
-                            .to_string(),
-                    ));
-                }
+            let landed = landing
+                .as_ref()
+                .is_some_and(|(_, outcome)| outcome.is_landed());
+            if program_registered && !no_write_program && !landed {
+                return Err(GuardError::Db(
+                    "registered continuation blocked until approved source is landed on trunk"
+                        .to_string(),
+                ));
             }
+            // Every return above leaves the worktree: the goal went back out of
+            // Complete, or its landing is retried.
+            reap_worktree_after_landing(pool, goal_id, landed).await;
             // The program bridge owns the exact successor set for registered
             // programs. Do not also run the broad legacy nudge, which could
             // start an approval-gated or unrelated dependent before the
@@ -7519,6 +7561,164 @@ mod tests {
         );
     }
 
+    /// A goal in Review, and `work.txt` committed in its worktree and on its branch
+    /// `goal/run-1`. Its last attempt recorded no commits of its own.
+    struct GoalWithWorktree {
+        root: std::path::PathBuf,
+        worktree: std::path::PathBuf,
+        head: String,
+        pool: Pool<Sqlite>,
+        goal: crate::cards::Card,
+    }
+
+    async fn goal_with_worktree(tmp: &std::path::Path) -> GoalWithWorktree {
+        let root = tmp.join("project");
+        std::fs::create_dir(&root).unwrap();
+        git_in(&root, &["init", "-b", "main"]);
+        git_in(&root, &["config", "user.email", "test@example.com"]);
+        git_in(&root, &["config", "user.name", "Test"]);
+        // Whatever the machine's config says about signing, ignored files and
+        // hooks, this repository says it for itself.
+        let own_hooks = root.join(".git").join("hooks");
+        git_in(&root, &["config", "commit.gpgsign", "false"]);
+        git_in(&root, &["config", "core.excludesFile", "/dev/null"]);
+        git_in(
+            &root,
+            &["config", "core.hooksPath", own_hooks.to_str().unwrap()],
+        );
+        git_in(&root, &["commit", "--allow-empty", "-m", "base"]);
+        let worktree = tmp
+            .join(crate::agents::platform_extensions::goal_engine::GOAL_WORKTREES_DIR)
+            .join("run-1");
+        let worktree_path = worktree.to_str().unwrap();
+        git_in(
+            &root,
+            &["worktree", "add", "-b", "goal/run-1", worktree_path],
+        );
+        std::fs::write(worktree.join("work.txt"), "the goal's work\n").unwrap();
+        git_in(&worktree, &["add", "-A"]);
+        git_in(&worktree, &["commit", "-m", "the work"]);
+        let head = git_in(&worktree, &["rev-parse", "HEAD"]);
+
+        let pool = test_pool().await;
+        let goal = ao_goal_without_worktree_path(
+            &pool,
+            root.to_str().unwrap(),
+            &head,
+            Some("run-1"),
+            Some(worktree_path),
+        )
+        .await;
+        GoalWithWorktree {
+            root,
+            worktree,
+            head,
+            pool,
+            goal,
+        }
+    }
+
+    /// The transition of an approved goal is told that a landing follows, so it
+    /// leaves the worktree alone (`goal_transition::transition_reaps_worktree`).
+    #[test]
+    fn an_approval_leaves_the_worktree_to_the_landing() {
+        assert!(approval_effects(None).landing_follows);
+    }
+
+    /// The reap after a landing, by itself. What nobody committed joins the
+    /// branch only when that landed. Otherwise the branch stays as it was
+    /// reviewed, and the changes keep the worktree.
+    #[tokio::test]
+    async fn the_reap_after_a_landing_commits_leftovers_only_when_it_landed() {
+        for (landed, leftovers, goes) in [
+            (true, true, true),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let case = format!("landed: {landed}, leftovers: {leftovers}");
+            let tmp = tempfile::tempdir().unwrap();
+            let f = goal_with_worktree(tmp.path()).await;
+            if leftovers {
+                std::fs::write(f.worktree.join("late.txt"), "late\n").unwrap();
+            }
+
+            reap_worktree_after_landing(&f.pool, &f.goal.id, landed)
+                .await
+                .expect("the goal has a worktree")
+                .await
+                .unwrap();
+
+            assert_eq!(f.worktree.exists(), !goes, "{case}");
+            let tip = git_in(&f.root, &["rev-parse", "goal/run-1"]);
+            if landed && leftovers {
+                assert_eq!(git_in(&f.root, &["show", "goal/run-1:late.txt"]), "late");
+            } else {
+                assert_eq!(tip, f.head, "{case}");
+                assert_eq!(f.worktree.join("late.txt").exists(), leftovers, "{case}");
+            }
+        }
+    }
+
+    /// The approval lands the work first and only then removes the goal's
+    /// worktree: with no commits of its own on the last attempt, landing reads
+    /// the commits from there. They outlive it on the goal branch.
+    #[tokio::test]
+    async fn an_approved_goals_worktree_goes_only_after_the_landing_read_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let GoalWithWorktree {
+            root,
+            worktree,
+            head,
+            pool,
+            goal,
+        } = goal_with_worktree(tmp.path()).await;
+        let decision = decisions::create_decision(
+            &pool,
+            NewDecision {
+                kind: "approve_review".to_string(),
+                goal_id: Some(goal.id.clone()),
+                project_id: Some(goal.project_id.clone()),
+                headline: Some("Review the finished work".to_string()),
+                detail: Some("evidence".to_string()),
+                payload: serde_json::json!({}),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let (answered, proof) = decisions::answer_decision(
+            &pool,
+            &decision.id,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+
+        let (_, note) = apply_decision_effect(&pool, &answered, proof, "approve_review")
+            .await
+            .unwrap();
+
+        assert_eq!(note, None, "the landing must still find the worktree");
+        assert_eq!(git_in(&root, &["rev-parse", "main"]), head);
+        assert_eq!(goal_state_of(&pool, &goal.id).await, "complete");
+        // The removal runs on a task of its own, so wait for it.
+        for _ in 0..100 {
+            if !worktree.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(!worktree.exists(), "a landed goal's worktree must go");
+        assert_eq!(
+            git_in(&root, &["show", "goal/run-1:work.txt"]),
+            "the goal's work"
+        );
+    }
+
     /// R62d (A61 Miss 5): the goal `maybe_hold_review` allowed as already
     /// satisfied at its baseline has nothing to land by construction. The
     /// approval must complete it with the receipt's honest note and no
@@ -10557,6 +10757,16 @@ mod native_landing_transaction_tests {
             recheck.status,
             crate::security_autopatch::GateStatus::Missing
         );
+
+        // The landed goal's worktree goes, on a task of its own.
+        let worktree = &f.binding.lineage.candidate.worktree;
+        for _ in 0..200 {
+            if !worktree.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!worktree.exists(), "{}", worktree.display());
     }
 
     #[tokio::test]

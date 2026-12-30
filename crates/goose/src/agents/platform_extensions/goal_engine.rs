@@ -67,9 +67,10 @@ pub const PROMPT_TOKEN: &str = "{prompt}";
 /// #522 — the worker cannot push. An ephemeral `remote.origin.pushurl`
 /// override points its git at this sentinel (an unsupported protocol), so any
 /// `git push` from the worker fails deterministically with this string in the
-/// error. Permagent performs the real push itself AFTER the credential scan
-/// (`scan_committed_changes`) passes — the leak-before-scan window of the
-/// post-exit-only guard (#508) is closed: a secret can never reach origin.
+/// error. Permagent itself pushes a goal's commits only in `push_clean_work`,
+/// off by default and AFTER the credential scan of those commits
+/// (`scan_and_push`) passes — the leak-before-scan window of the post-exit-only
+/// guard (#508) is closed: a secret can never reach origin.
 pub const PUSH_BLOCK_SENTINEL: &str = "permagent-credential-guard://push-disabled";
 
 /// Standing constraint appended to every external-CLI worker prompt (#522).
@@ -78,7 +79,7 @@ pub const PUSH_BLOCK_SENTINEL: &str = "permagent-credential-guard://push-disable
 pub(crate) const COMMIT_ONLY_BRIEF: &str =
     "\n\nIMPORTANT: Commit your work in this worktree, but do NOT push. \
 Pushing from this worktree is disabled — Permagent scans your commits for \
-credential-shaped content and performs the push itself after the scan passes.";
+credential-shaped content and keeps them on this goal's branch, on this Mac.";
 
 /// Deterministic dependency facts for the newly isolated worker. Missing
 /// dependencies are setup work, never evidence that a stronger model is needed.
@@ -713,7 +714,7 @@ pub struct GoalEvidence {
     pub insertions: u32,
     pub deletions: u32,
     /// Remote ref the work was pushed to (e.g. `"origin/main"`), or `None`
-    /// when the commits live only in the worktree.
+    /// when the commits are not pushed (the default) or there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_target: Option<String>,
     /// Tail of the worker's own stdout — its final summary of what it did
@@ -1013,6 +1014,7 @@ impl PreparedCleanup {
             let clean = Command::new("git")
                 .arg("-C")
                 .arg(worktree)
+                .args(NO_PROJECT_HOOKS)
                 .args(["status", "--porcelain"])
                 .output()
                 .await
@@ -1032,6 +1034,7 @@ impl PreparedCleanup {
             let removed = Command::new("git")
                 .arg("-C")
                 .arg(&self.repo)
+                .args(NO_PROJECT_HOOKS) // asks for the status once more
                 .args(["worktree", "remove"])
                 .arg(worktree)
                 .output()
@@ -1811,7 +1814,8 @@ impl InternalSubagentEngine {
                         )
                     });
                     let worker_plan = captured_plan.lock().unwrap().0.clone();
-                    finalize_internal_run(&worktree, &baseline, run, worker_plan).await
+                    let publish = goal_push_enabled_by_env();
+                    finalize_internal_run(&worktree, &baseline, run, worker_plan, publish).await
                 });
 
                 Ok(DispatchedWork {
@@ -1855,36 +1859,26 @@ impl InternalSubagentEngine {
 /// Extracted from `InternalSubagentEngine::spawn` so the safe points are
 /// testable without a live provider, session manager or agent runner.
 ///
-/// D13: until this existed, an internal-engine run's commits lived ONLY in the
-/// local worktree — no remote copy, no durability net — while every
-/// external-CLI and supervised-CLI run pushed unconditionally on success,
-/// failure and timeout alike. A worktree reaped (or a disk lost) before a human
-/// approved the goal took the work with it. The safe points here mirror the
-/// external engine's exactly: scan first, push what the scan cleared, and never
-/// push work the credential guard blocked.
+/// The durability net is the goal's own branch: it holds the commits in the
+/// project's repository on success, failure and timeout alike, and outlives the
+/// worktree. The safe points here mirror the external engine's exactly:
+/// [`scan_and_push`], which publishes only where the user turned that on, and
+/// never work the credential guard flagged.
 async fn finalize_internal_run(
     worktree: &Path,
     baseline: &str,
     run: Result<String, String>,
     worker_plan: Option<String>,
+    publish: bool,
 ) -> GoalOutcome {
     match run {
         // Credential scan first (#508 — a secret must never survive to review),
         // then deterministic evidence from the worktree so verification diffs
         // THE WORKER'S commits.
         Ok(closing_message) => {
-            match credential_scan_disposition(
-                scan_committed_changes_graded(worktree, baseline).await,
-            ) {
+            match credential_scan_disposition(scan_and_push(publish, worktree, baseline).await) {
                 Err(reason) => GoalOutcome::Blocked { reason },
                 Ok(review_note) => {
-                    // #522: the scan passed — Permagent owns the push. Best-effort:
-                    // a push failure leaves the work reviewable-but-unpushed rather
-                    // than failing the goal. Assignment-only hits go to review
-                    // unpushed.
-                    if review_note.is_none() {
-                        push_clean_work(worktree, baseline).await;
-                    }
                     // GM6: the worker's own words when it left any, tail-capped to
                     // match the external engine's cap (`worker_closing_summary`'s
                     // `max`); the old placeholder only when it said nothing at all.
@@ -1910,12 +1904,11 @@ async fn finalize_internal_run(
             }
         }
         // W4: failure must not destroy the work either. Whatever the subagent
-        // committed before it failed is scanned and pushed, so the retry (or a
-        // human) can build on it instead of starting from nothing.
+        // committed before it failed stays on the goal branch, so the retry (or
+        // a human) can build on it instead of starting from nothing. It is
+        // published under the same rule as a success.
         Err(e) => {
-            if scan_committed_changes(worktree, baseline).await.is_none() {
-                push_clean_work(worktree, baseline).await;
-            }
+            scan_and_push(publish, worktree, baseline).await;
             GoalOutcome::Failed(e)
         }
     }
@@ -2159,10 +2152,11 @@ impl ExternalCliEngine {
 
         // Fix (#523): install the work-base capture hooks BEFORE the worker runs,
         // so the parent of its first commit (its true fork point) is recorded the
-        // moment it commits — the only point at which the base is knowable (after
-        // the worker pushes, `origin/main == HEAD`, so it cannot be recovered at
-        // completion). Best-effort: a failure here leaves `work_base` unrecorded,
-        // and the verifier records Uncertain rather than guessing a stale base.
+        // moment it commits — the only point at which the base is knowable (at
+        // completion the history does not tell the worker's commits from those a
+        // rebase put below them). Best-effort: a failure here leaves `work_base`
+        // unrecorded, and the verifier records Uncertain rather than guessing a
+        // stale base.
         let work_base_hooks = install_work_base_hooks(&worktree).await;
 
         // The native prepare checks the fresh worktree (exact input head,
@@ -2409,7 +2403,7 @@ pub const GOAL_LANDING_FEATURE: crate::agents::self_knowledge::FeatureDescriptor
         id: "goal_landing",
         display_name: "Goal work landing path",
         category: crate::agents::self_knowledge::FeatureCategory::Guard,
-        what_it_does: "Every dispatched goal runs in an isolated git worktree on its own goal/<run-id> branch; when the worker finishes, its commits are credential-scanned and pushed to that goal branch on origin — never to main. Failed and timed-out attempts push their partial work too, so no attempt's commits are ever lost. Landing on main happens only through the user's review and approval, never as a side effect of a worker finishing",
+        what_it_does: "Every dispatched goal runs in an isolated git worktree on its own goal/<run-id> branch; when the worker finishes, its commits are credential-scanned and stay on that goal branch on this Mac — never on main. Failed and timed-out attempts keep their partial work too, so no attempt's commits are ever lost. Landing on main happens only through the user's review and approval, never as a side effect of a worker finishing",
         why_it_matters: "When asked where a goal's work went: it is on its goal branch and cited in the review decision — not on main until the user approves. Never tell a user their goal's changes are live before the review gate has passed",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
@@ -2425,9 +2419,9 @@ pub(crate) fn goal_branch_name(run_id: &str) -> String {
 
 /// Create a git worktree at `<repo>/../.permagent-goal-worktrees/<run_id>`
 /// checked out at `baseline` on a fresh `goal/<run_id>` branch. Returns the
-/// worktree path. The worktree is intentionally *not* removed on completion —
-/// its commits are the work product the Decision Inbox review points to, and
-/// the branch keeps them alive even if it is.
+/// worktree path. The worktree outlives the run, because the Decision Inbox
+/// review points to its commits, and goes once the goal is over
+/// ([`reap_goal_worktree`]). The branch then keeps the commits.
 pub(crate) async fn create_goal_worktree(
     repo: &Path,
     baseline: &str,
@@ -2484,16 +2478,15 @@ pub(crate) async fn create_goal_worktree(
             // Clean up any partial directory or branch left by the failed first attempt.
             let _ = std::fs::remove_dir_all(&dest);
             if !branch_preexisted {
+                // Only while it still points at the baseline: then it holds nothing.
                 let branch = goal_branch_name(run_id);
-                let _ =
-                    crate::steward::hygiene::git_checked(repo, &["branch", "-D", &branch]).await;
+                let _ = crate::steward::hygiene::delete_branch_at(repo, &branch, baseline).await;
             }
             output = run_worktree_add().await?;
         }
     }
     if !output.status.success() {
         if !branch_preexisted {
-            use crate::steward::hygiene::git_checked;
             let created_here =
                 git_checked(repo, &["rev-parse", "--verify", "--quiet", &branch_ref])
                     .await
@@ -2987,7 +2980,7 @@ pub(crate) async fn ensure_headless_git_baseline(root: &Path, roadmap_id: &str) 
 
 /// Fix (#523): install per-worktree git hooks that record the worker's TRUE base
 /// commit — the parent of its FIRST commit, re-captured if the worker rebases that
-/// commit (e.g. to integrate a concurrent push before re-pushing). This is the only
+/// commit (e.g. onto a trunk that moved in the meantime). This is the only
 /// anchor that is correct for N commits AND robust to a fast-forward/rebase after
 /// dispatch; it cannot be computed at completion, because the history does not tell
 /// the worker's commits from those a fast-forward or a rebase put below them.
@@ -3195,15 +3188,7 @@ fn read_dot_git_file(path: &Path) -> Option<String> {
 /// dispatch path and the restart-recovery path alike. `None` when the hook did
 /// not fire (the verifier then records Uncertain rather than guessing a base).
 async fn read_work_base(worktree: &Path) -> Option<String> {
-    let git_dir = git_text(worktree, &["rev-parse", "--absolute-git-dir"]).await;
-    if git_dir.is_empty() {
-        return None;
-    }
-    let f = work_base_hooks_dir(&git_dir).join("work_base");
-    match tokio::fs::read_to_string(&f).await {
-        Ok(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        _ => None,
-    }
+    read_recorded_commit(worktree, "work_base").await
 }
 
 /// Read the worker's LAST commit as the work-base hooks recorded it (#531;
@@ -3212,15 +3197,21 @@ async fn read_work_base(worktree: &Path) -> Option<String> {
 /// commit to review: a reset or a checkout leaves it behind and a merge passes it,
 /// and these hooks see none of them.
 async fn read_work_head(worktree: &Path) -> Option<String> {
+    read_recorded_commit(worktree, "work_head").await
+}
+
+/// The commit in the work-base hooks' file `name`. Only a full id counts: the
+/// worker can write there, and the id ends up in a command shown to the owner.
+async fn read_recorded_commit(worktree: &Path, name: &str) -> Option<String> {
     let git_dir = git_text(worktree, &["rev-parse", "--absolute-git-dir"]).await;
     if git_dir.is_empty() {
         return None;
     }
-    let f = work_base_hooks_dir(&git_dir).join("work_head");
-    match tokio::fs::read_to_string(&f).await {
-        Ok(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        _ => None,
-    }
+    let file = work_base_hooks_dir(&git_dir).join(name);
+    let commit = tokio::fs::read_to_string(&file).await.ok()?;
+    let commit = commit.trim();
+    super::review_context::validate_full_sha(commit).ok()?;
+    Some(commit.to_string())
 }
 
 async fn head_contains(worktree: &Path, commit: &str) -> bool {
@@ -3440,20 +3431,21 @@ fn goal_worktrees_dir(repo: &Path) -> PathBuf {
     repo.parent().unwrap_or(repo).join(GOAL_WORKTREES_DIR)
 }
 
-// The #504 reap primitives (`ReapOutcome`, `has_unpushed_work`,
-// `remove_worktree_dir`, `git_checked`) were lifted VERBATIM into
-// `crate::steward::hygiene` so the goal reaper and the Steward's git-health
-// lane share one implementation. Semantics are unchanged; `ReapOutcome` is
-// re-exported here so existing paths keep resolving.
+// The #504 reap primitives live in `crate::steward::hygiene`, shared with the
+// Steward's git-health lane; `ReapOutcome` is re-exported here so existing
+// paths keep resolving.
 pub use crate::steward::hygiene::ReapOutcome;
-use crate::steward::hygiene::{has_unpushed_work, remove_worktree_dir};
+use crate::steward::hygiene::{git_checked, has_commits_on_no_ref, remove_worktree_dir};
 
 /// Reap a single goal worktree once its goal is terminal (#504).
 ///
-/// `allow_unpushed` is `true` ONLY for Cancelled/abandoned goals — the user has
-/// explicitly discarded the work. For Complete goals it stays `false`: unpushed
-/// commits are never destroyed (a lingering dir beats deleting unreviewed work),
-/// and an unprovable push state is treated as unsafe and kept.
+/// The worktree goes only when removing it loses nothing, for a Cancelled goal
+/// as for a Complete one. Its branch outlives it and need not be on any remote;
+/// a commit no ref holds, an uncommitted change or a directory git cannot read
+/// keeps the worktree (a lingering dir beats deleting unreviewed work).
+///
+/// `allow_unpushed` skips those questions. It is `true` ONLY for a best-of-N
+/// scratch candidate, whose work was judged and dropped.
 pub async fn reap_goal_worktree(repo: &Path, run_id: &str, allow_unpushed: bool) -> ReapOutcome {
     let dest = goal_worktrees_dir(repo).join(run_id);
     if !dest.exists() {
@@ -3461,11 +3453,11 @@ pub async fn reap_goal_worktree(repo: &Path, run_id: &str, allow_unpushed: bool)
     }
 
     if !allow_unpushed {
-        match has_unpushed_work(&dest).await {
+        match would_lose_commits(&dest).await {
             Some(true) => {
                 tracing::info!(
                     target: "permagentd::brain",
-                    "reaper: keeping worktree {} — goal complete but has unpushed commits (not on origin)",
+                    "reaper: keeping worktree {} — it has commits no branch, tag or remote holds",
                     dest.display()
                 );
                 return ReapOutcome::SkippedUnpushed;
@@ -3473,12 +3465,20 @@ pub async fn reap_goal_worktree(repo: &Path, run_id: &str, allow_unpushed: bool)
             None => {
                 tracing::warn!(
                     target: "permagentd::brain",
-                    "reaper: keeping worktree {} — cannot evaluate push state, protecting potential unreviewed work",
+                    "reaper: keeping worktree {} — git cannot read it, protecting potential unreviewed work",
                     dest.display()
                 );
                 return ReapOutcome::SkippedUnpushed;
             }
             Some(false) => {}
+        }
+        if may_have_uncommitted_changes(&dest).await {
+            tracing::info!(
+                target: "permagentd::brain",
+                "reaper: keeping worktree {} — it has uncommitted changes",
+                dest.display()
+            );
+            return ReapOutcome::SkippedUnpushed;
         }
     }
 
@@ -3494,32 +3494,62 @@ pub async fn reap_goal_worktree(repo: &Path, run_id: &str, allow_unpushed: bool)
     outcome
 }
 
-/// Commit-message reason for [`checkpoint_before_forced_reap`].
-const FORCED_REAP_CHECKPOINT_REASON: &str = "goal_cancelled_reap";
+/// Whether a commit would go with the worktree `dest`, because no branch, tag or
+/// remote holds it: one below its `HEAD`, or the run's last one when `HEAD` has
+/// left it ([`work_missing_from_head`]). `None` when git cannot tell.
+async fn would_lose_commits(dest: &Path) -> Option<bool> {
+    if has_commits_on_no_ref(dest, "HEAD").await? {
+        return Some(true);
+    }
+    match work_missing_from_head(dest).await {
+        Some(commit) => has_commits_on_no_ref(dest, &commit).await,
+        None => Some(false),
+    }
+}
 
-/// QA 2026-09-25: a forced reap (`allow_unpushed`, a Cancelled goal) runs
-/// `git worktree remove --force`, which deletes uncommitted changes with the
-/// directory — the branch keeps only what was committed. Checkpoint them onto
-/// the goal branch first, through the same credential-scanned commit the
-/// teardown and timeout paths use
+/// An uncommitted change exists only in the worktree, so when git cannot say
+/// whether there is one, there may be.
+async fn may_have_uncommitted_changes(dest: &Path) -> bool {
+    super::orchestrator::has_uncommitted_changes(dest)
+        .await
+        .unwrap_or(true)
+}
+
+/// Commit-message reasons for [`checkpoint_before_forced_reap`].
+pub(crate) const CANCELLED_REAP_CHECKPOINT_REASON: &str = "goal_cancelled_reap";
+pub(crate) const COMPLETE_REAP_CHECKPOINT_REASON: &str = "goal_complete_reap";
+
+/// A reap runs `git worktree remove --force`, which deletes uncommitted changes
+/// with the directory — the branch keeps only what was committed. Checkpoint
+/// them onto the goal branch first, through the same credential-scanned commit
+/// the teardown and timeout paths use
 /// (`orchestrator::checkpoint_uncommitted_changes_in`), so the branch keeps
 /// the work. Never pushes.
 ///
-/// Returns whether the reap may go ahead: `false` only when the credential
-/// guard flagged the changes — nothing was committed, so the worktree is the
-/// only copy and is kept for a human. A clean tree, an absent directory, or a
-/// git failure (an orphaned dir git no longer tracks, which the reap's own
-/// phase 2 exists to clear) returns `true` — the pre-existing behaviour.
-async fn checkpoint_before_forced_reap(dest: &Path) -> bool {
-    if !dest.is_dir() {
+/// Returns whether the reap may go ahead: `false` when changes are left that
+/// were not committed, because the worktree is then their only copy. That is so
+/// when the credential guard flagged them, when git failed, and when `HEAD` is
+/// not on the goal's own branch: another branch is not the reaper's to change,
+/// and a commit on a detached `HEAD` would be held by nothing. `true` also for a
+/// directory without a `.git` of its own, where git would commit to a repository
+/// above it; [`reap_goal_worktree`] decides about that one.
+async fn checkpoint_before_forced_reap(dest: &Path, run_id: &str, reason: &str) -> bool {
+    if !dest.join(".git").exists() {
         return true;
     }
-    match super::orchestrator::checkpoint_uncommitted_changes_in(
-        dest,
-        FORCED_REAP_CHECKPOINT_REASON,
-    )
-    .await
-    {
+    let head = git_checked(dest, &["symbolic-ref", "--quiet", "HEAD"]).await;
+    if head != Some(format!("refs/heads/{}", goal_branch_name(run_id))) {
+        let changed = may_have_uncommitted_changes(dest).await;
+        if changed {
+            tracing::warn!(
+                target: "permagentd::brain",
+                "reaper: keeping worktree {} — it has uncommitted changes and is not on its goal branch",
+                dest.display()
+            );
+        }
+        return !changed;
+    }
+    match super::orchestrator::checkpoint_uncommitted_changes_in(dest, reason).await {
         Ok(Some(commit)) => match commit.quarantined_reason {
             None => {
                 tracing::info!(
@@ -3544,12 +3574,12 @@ async fn checkpoint_before_forced_reap(dest: &Path) -> bool {
         },
         Ok(None) => true,
         Err(e) => {
-            tracing::debug!(
+            tracing::warn!(
                 target: "permagentd::brain",
-                "reaper: could not checkpoint {} before removing it: {e}",
+                "reaper: keeping worktree {} — its uncommitted changes could not be committed: {e}",
                 dest.display()
             );
-            true
+            false
         }
     }
 }
@@ -3558,12 +3588,17 @@ async fn checkpoint_before_forced_reap(dest: &Path) -> bool {
 /// (#504). Worktrees live at `<root_parent>/.permagent-goal-worktrees/<run_id>`,
 /// mirroring [`create_goal_worktree`]. Fully self-contained and best-effort:
 /// every failure is logged, nothing is returned — the caller (a goal-state
-/// transition) must never depend on the reap.
+/// transition, a landing or a cancel) must never depend on the reap.
+///
+/// Uncommitted changes go onto the goal branch first, with `checkpoint` as the
+/// reason in the commit message. With `None` nothing is committed and a worktree
+/// that has changes stays: for a goal whose branch was reviewed but did not
+/// land, because whoever merges it by hand would merge unreviewed changes.
 pub async fn reap_terminal_goal_worktree(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     project_id: &str,
     run_id: &str,
-    allow_unpushed: bool,
+    checkpoint: Option<&str>,
 ) {
     let root = match crate::projects::get_project(pool, project_id).await {
         Ok(Some(p)) => p.root_path,
@@ -3572,33 +3607,92 @@ pub async fn reap_terminal_goal_worktree(
     let Some(root) = root else {
         return;
     };
-    if allow_unpushed
-        && !checkpoint_before_forced_reap(&goal_worktrees_dir(&PathBuf::from(&root)).join(run_id))
-            .await
-    {
-        return;
+    let root = PathBuf::from(root);
+    if let Some(reason) = checkpoint {
+        let dest = goal_worktrees_dir(&root).join(run_id);
+        if !checkpoint_before_forced_reap(&dest, run_id, reason).await {
+            return;
+        }
     }
-    let outcome = reap_goal_worktree(&PathBuf::from(&root), run_id, allow_unpushed).await;
+    let outcome = reap_goal_worktree(&root, run_id, false).await;
     tracing::info!(
         target: "permagentd::brain",
-        "reaper: goal worktree {} terminal reap → {:?} (allow_unpushed={})",
-        run_id, outcome, allow_unpushed
+        "reaper: goal worktree {} terminal reap → {:?} (checkpoint={:?})",
+        run_id, outcome, checkpoint
     );
+}
+
+/// The common git dir of the project at `repo`, or `None` when git cannot read
+/// the project: then it cannot tell what is in a goal worktree either.
+async fn readable_common_dir(repo: &Path) -> Option<PathBuf> {
+    git_checked(repo, &["rev-parse", "HEAD"]).await?;
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    std::fs::canonicalize(git_checked(repo, &args).await?).ok()
+}
+
+/// The git dir that the `.git` FILE of `worktree` names. It need not exist any
+/// more.
+pub(crate) fn git_dir_named_in(worktree: &Path) -> Option<PathBuf> {
+    let text = read_dot_git_file(&worktree.join(".git"))?;
+    Some(worktree.join(text.strip_prefix("gitdir:")?.trim()))
+}
+
+/// The admin folder that `worktree`'s `.git` file names, when it is one of the
+/// project with the git dir `common_dir`. The folder need not exist any more,
+/// nor the `worktrees` folder it was in.
+fn admin_dir_in(worktree: &Path, common_dir: &Path) -> Option<PathBuf> {
+    let admin = git_dir_named_in(worktree)?;
+    let worktrees = admin.parent()?;
+    let of_project = worktrees.file_name()? == "worktrees"
+        && std::fs::canonicalize(worktrees.parent()?).ok()? == common_dir;
+    of_project.then_some(admin)
+}
+
+/// Whether the `.git` file of `worktree` names a repository, and another one
+/// than the project with the git dir `common_dir`.
+fn is_of_another_repository(worktree: &Path, common_dir: &Path) -> bool {
+    read_dot_git_file(&worktree.join(".git")).is_some_and(|text| text.starts_with("gitdir:"))
+        && admin_dir_in(worktree, common_dir).is_none()
+}
+
+/// Why the sweep must keep the folder at `path`, or `None` when removing it
+/// loses nothing. Its own `.git` decides first: git, asked inside the folder,
+/// answers for whatever repository that names.
+///
+/// That git cannot read a folder is no proof that it is abandoned. It is when
+/// its `.git` is gone, or the admin folder that held its `HEAD`.
+async fn sweep_keep_reason(path: &Path, common_dir: &Path) -> Option<&'static str> {
+    match std::fs::symlink_metadata(path.join(".git")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Ok(dot_git) if dot_git.is_file() => {}
+        _ => return Some("its `.git` is not the file of a worktree"),
+    }
+    let Some(admin) = admin_dir_in(path, common_dir) else {
+        return Some("its `.git` does not name an admin folder of this project");
+    };
+    match would_lose_commits(path).await {
+        Some(true) => Some("it has commits no branch, tag or remote holds"),
+        Some(false) => may_have_uncommitted_changes(path)
+            .await
+            .then_some("it has uncommitted changes"),
+        None => (!matches!(admin.try_exists(), Ok(false))).then_some("git cannot read it"),
+    }
 }
 
 /// Boot-time sweep reclaiming orphaned goal worktrees left by crashed or prior
 /// daemon lifecycles (#504). Each goal-worktree dir under `repo`'s worktrees dir
-/// that is NOT in `active_run_ids` is reaped under the push-safety guard: a
-/// readable worktree with unpushed commits is kept; an unreadable one (its git
-/// admin ref already gone, so its commits are unreachable regardless) is safe to
-/// delete. Returns the number of dirs reclaimed.
+/// that is NOT in `active_run_ids` is reaped unless that would, or might, lose
+/// work ([`sweep_keep_reason`]; nothing is committed here). The projects beside
+/// `repo` keep their worktrees there too; those are left to their own sweep. When
+/// git cannot read the project itself, every dir stays. Returns the number of
+/// dirs reclaimed.
 ///
 /// R1b: the match used to be `starts_with("cli-")`, which is the external-CLI
 /// engine's run-id shape only. Internal-engine worktrees are named by session id
 /// and so were never swept in either direction — never wrongly destroyed, but
 /// never cleaned up either: two of them were still on disk eleven days after
 /// their goals ended. The safety model is unchanged (the active-goal exclusion
-/// and the unpushed-commit guard below are what protect work, not the name), with
+/// and the lost-work guard below are what protect work, not the name), with
 /// one addition for the newly-included names: a dir that is not a git worktree at
 /// all is left alone, since nothing proves Permagent created it. `cli-` dirs keep
 /// their unconditional treatment — that prefix is proof enough of provenance, and
@@ -3643,6 +3737,15 @@ pub(crate) async fn sweep_orphaned_worktrees_older_than(
         Ok(e) => e,
         Err(_) => return 0, // no worktrees dir — nothing to sweep
     };
+    let Some(common_dir) = readable_common_dir(repo).await else {
+        tracing::warn!(
+            target: "permagentd::brain",
+            "sweep: git cannot read the project {}, so its worktrees under {} stay",
+            repo.display(),
+            dir.display()
+        );
+        return 0;
+    };
 
     let mut reclaimed = 0usize;
     while let Ok(Some(entry)) = entries.next_entry().await {
@@ -3660,6 +3763,15 @@ pub(crate) async fn sweep_orphaned_worktrees_older_than(
         if active_run_ids.iter().any(|id| id == &name) {
             continue; // belongs to a live (non-terminal) goal — never reap
         }
+        if is_of_another_repository(&path, &common_dir) {
+            tracing::debug!(
+                target: "permagentd::brain",
+                "sweep: skipping {} — it is not a worktree of {}",
+                path.display(),
+                repo.display()
+            );
+            continue;
+        }
         if created_less_than_ago(&path, min_age) {
             tracing::info!(
                 target: "permagentd::brain",
@@ -3669,13 +3781,10 @@ pub(crate) async fn sweep_orphaned_worktrees_older_than(
             );
             continue;
         }
-        // Safety guard (same as on-transition): keep readable worktrees that
-        // hold unpushed commits. `None` (unreadable) is a truly-orphaned dir —
-        // its commits are already unreachable, so removal is safe.
-        if matches!(has_unpushed_work(&path).await, Some(true)) {
+        if let Some(reason) = sweep_keep_reason(&path, &common_dir).await {
             tracing::info!(
                 target: "permagentd::brain",
-                "sweep: keeping orphaned-candidate {} — has unpushed commits",
+                "sweep: keeping orphaned-candidate {} — {reason}",
                 path.display()
             );
             continue;
@@ -3711,9 +3820,9 @@ pub(crate) async fn sweep_orphaned_worktrees_older_than(
 ///   session (the 3.85M-token wait, 2026-08-10) and can fill the disk (three
 ///   ENOSPC incidents that same weekend). The central gate compiles; workers
 ///   verify by reading.
-/// - `git push`: the #522 rule — Permagent owns the push after the scan. The
-///   pushurl sentinel already blocks the push itself; blocking the attempt
-///   here means the worker LEARNS instead of burning a turn on a git error.
+/// - `git push`: the #522 rule — workers never push. The pushurl sentinel
+///   already blocks the push itself; blocking the attempt here means the
+///   worker LEARNS instead of burning a turn on a git error.
 /// - host installs (K2, B0 forensics: `pip install --user mpmath` wrote into
 ///   the user's `~/Library/Python` and persists across runs): the common
 ///   literal forms, matching `security::write_jail`'s rules for in-process
@@ -3732,7 +3841,7 @@ case "$payload" in
     exit 2
     ;;
 *"git push"*)
-    echo "Blocked by worker policy: workers never push. Commit locally; Permagent scans and pushes clean work itself." >&2
+    echo "Blocked by worker policy: workers never push. Commit locally; your commits stay on this goal's branch on this Mac, and the user decides what is published." >&2
     exit 2
     ;;
 *"pip install --user"*|*"pip3 install --user"*|*"--break-system-packages"*|*"npm install -g "*|*"npm i -g "*|*"npm install --global"*|*"brew install "*)
@@ -3899,6 +4008,7 @@ async fn await_external_child(
         output_tx,
         steer,
         WorkerWatchdog::default(),
+        goal_push_enabled_by_env(),
     )
     .await
 }
@@ -3963,6 +4073,7 @@ async fn await_external_child_watched(
     output_tx: Option<mpsc::UnboundedSender<WorkerOutputEvent>>,
     steer: Option<std::sync::Arc<SteerHandle>>,
     watchdog: WorkerWatchdog,
+    publish: bool,
 ) -> GoalOutcome {
     let collected = tokio::time::timeout(
         timeout,
@@ -3991,19 +4102,11 @@ async fn await_external_child_watched(
                 // file blocks the goal (terminal, non-retriable) instead of
                 // advancing it to Review. Fail-closed: an unverifiable file blocks.
                 let review_note = match credential_scan_disposition(
-                    scan_committed_changes_graded(&working_dir, &baseline).await,
+                    scan_and_push(publish, &working_dir, &baseline).await,
                 ) {
                     Ok(note) => note,
                     Err(reason) => return GoalOutcome::Blocked { reason },
                 };
-                // #522: the scan passed and the worker itself cannot push (its
-                // pushurl is the block sentinel) — Permagent owns the push.
-                // Best-effort: a push failure (e.g. non-fast-forward from a
-                // concurrent push) leaves the work reviewable-but-unpushed in
-                // the worktree rather than failing the goal.
-                if review_note.is_none() {
-                    push_clean_work(&working_dir, &baseline).await;
-                }
                 let redacted_stdout = redact_secrets(&String::from_utf8_lossy(&output.stdout));
                 let worker_summary = worker_closing_summary(&redacted_stdout, 4000);
                 let worker_summary = match review_note {
@@ -4018,17 +4121,11 @@ async fn await_external_child_watched(
                 evidence.worker_plan = worker_plan.map(String::into_boxed_str);
                 GoalOutcome::Success(Some(evidence))
             } else {
-                // W4: failure must not destroy the work. Scan + push whatever
-                // was committed to the goal branch so a partial attempt is
-                // durable and the retry (or a human) can build on it — a worker
-                // that failed at minute 119 with twelve commits used to leave
-                // nothing but an error string and a GC-able worktree.
-                if scan_committed_changes(&working_dir, &baseline)
-                    .await
-                    .is_none()
-                {
-                    push_clean_work(&working_dir, &baseline).await;
-                }
+                // W4: failure must not destroy the work. Whatever was committed
+                // stays on the goal branch, so the retry (or a human) can build
+                // on a partial attempt. It is published under the same rule as
+                // a success.
+                scan_and_push(publish, &working_dir, &baseline).await;
                 let code = output
                     .status
                     .code()
@@ -4054,12 +4151,7 @@ async fn await_external_child_watched(
             }
             // Same W4 preservation as the failure arm: a timed-out worker's
             // commits survive on the goal branch.
-            if scan_committed_changes(&working_dir, &baseline)
-                .await
-                .is_none()
-            {
-                push_clean_work(&working_dir, &baseline).await;
-            }
+            scan_and_push(publish, &working_dir, &baseline).await;
             GoalOutcome::TimedOut {
                 secs: timeout.as_secs(),
             }
@@ -4273,7 +4365,10 @@ fn resolve_push_branch(run_id: &str, head_branch: &str) -> Result<String, String
     Ok(branch)
 }
 
-async fn mark_goal_no_push(
+/// Mark a goal's fresh worktree so that nothing of it is published, whatever the
+/// switch says, when the user asked for that or its task requires it. Every
+/// engine calls this before its worker starts.
+pub(crate) async fn mark_goal_no_push(
     manager: &SessionManager,
     goal: Option<&str>,
     worktree: &Path,
@@ -4326,45 +4421,83 @@ async fn is_marked_no_push(worktree: &Path) -> bool {
             .exists()
 }
 
-/// G3: allow opting out of automatic `refs/heads/goal/<run_id>` pushes so
-/// failed or WIP goal attempts do not trigger GitHub Actions CI or Vercel
-/// preview deploys on remote-linked repos.
-pub(crate) fn goal_push_disabled_by_env() -> bool {
-    goal_push_disabled_with(|key| std::env::var(key).ok())
+/// Whether the user turned on publishing goal branches. Off unless
+/// `PERMAGENT_GOAL_AUTO_PUSH` says so: a push cannot be taken back, everyone who
+/// can read the remote sees it, and it may start CI runs and preview deploys.
+/// `PERMAGENT_NO_PUSH` wins over it.
+pub(crate) fn goal_push_enabled_by_env() -> bool {
+    goal_push_enabled_with(|key| std::env::var(key).ok())
 }
 
-fn goal_push_disabled_with(get: impl Fn(&str) -> Option<String>) -> bool {
-    if let Some(v) = get("PERMAGENT_NO_PUSH") {
-        let s = v.trim().to_ascii_lowercase();
-        if matches!(s.as_str(), "1" | "true" | "yes" | "on") {
-            return true;
-        }
-    }
-    if let Some(v) = get("PERMAGENT_GOAL_AUTO_PUSH") {
-        let s = v.trim().to_ascii_lowercase();
-        if matches!(s.as_str(), "0" | "false" | "no" | "off") {
-            return true;
-        }
-    }
-    false
+fn goal_push_enabled_with(get: impl Fn(&str) -> Option<String>) -> bool {
+    let is_on = |key: &str| {
+        get(key).is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+    };
+    is_on("PERMAGENT_GOAL_AUTO_PUSH") && !is_on("PERMAGENT_NO_PUSH")
 }
 
-/// #522 — the Permagent-owned push: after `scan_committed_changes` passes,
-/// push the worker's commits to the run's `goal/<run_id>` branch on `origin`.
-/// NEVER to main: work used to land on `origin/main` before completion checks
-/// or human review ran, making the Review gate advisory theatre — approve had
-/// nothing left to land and reject had no revert. The goal branch makes the
-/// work durable and reviewable; landing on main is the approve step's job.
-/// Skipped when the worker made no commits. A push failure — unreachable
-/// remote, no remote at all — is logged loudly and left for
-/// review-in-worktree; it never fails the goal and never bypasses the scan.
-/// A worktree left on any branch other than the run's own (see
+/// The switch turned off by name, for tests: what the machine says about it does
+/// not count there.
+#[cfg(test)]
+pub(crate) fn goal_push_switched_off() -> bool {
+    goal_push_enabled_with(|key| (key == "PERMAGENT_GOAL_AUTO_PUSH").then(|| "off".to_string()))
+}
+
+/// How every engine ends a run that may have left commits: scan them
+/// ([`scan_committed_changes_graded`]) and, when the scan found nothing at all,
+/// hand them to [`push_clean_work`]. Work with a finding stays here, also when
+/// the finding only needs a review.
+///
+/// The commit is read once, for both. A process that outlived the worker may
+/// commit in between, and nobody scanned that.
+pub(crate) async fn scan_and_push(
+    publish: bool,
+    worktree: &Path,
+    baseline: &str,
+) -> CredentialScan {
+    let Some(commit) = git_line(worktree, &["rev-parse", "HEAD"]).await else {
+        return CredentialScan::Blocked(
+            "Commit blocked by the credential guard: could not read the worktree's `HEAD`. The \
+             guard fails closed."
+                .to_string(),
+        );
+    };
+    let scan = scan_commits_graded(worktree, baseline, &commit).await;
+    if scan == CredentialScan::Clean {
+        push_clean_work(publish, worktree, baseline, &commit).await;
+    }
+    scan
+}
+
+/// #522 — the one place a goal's work is pushed: the worker's commits up to
+/// `commit`, which passed the credential scan ([`scan_and_push`]), to the run's
+/// `goal/<run_id>` branch on `origin`. `publish` is the user's switch
+/// ([`goal_push_enabled_by_env`]), off by default: the work then stays on that
+/// branch in the project's own repository, which is all that review, landing and
+/// a retry need.
+///
+/// NEVER to main: landing there is the approve step's job. Skipped when the
+/// worker made no commits, and when the commits below the worker's are not on
+/// `origin` yet: a push would publish those too, and nobody scanned them. A
+/// push failure — unreachable remote, no remote at all — is logged loudly and
+/// left for review-in-worktree; it never fails the goal and never bypasses the
+/// scan. A worktree left on any branch other than the run's own (see
 /// [`resolve_push_branch`]) is refused outright — no fallback name, no push.
-pub(crate) async fn push_clean_work(worktree: &Path, baseline: &str) {
-    if goal_push_disabled_by_env() {
+///
+/// Nothing goes along with those commits, whatever the user's git config says: no
+/// tags and no submodule's commits. The project's hooks do not run
+/// ([`NO_PROJECT_HOOKS`]). Git LFS uploads its files in one of them, so a branch
+/// with LFS files goes without those, or the remote refuses it.
+async fn push_clean_work(publish: bool, worktree: &Path, baseline: &str, commit: &str) {
+    if !publish {
         tracing::info!(
             worktree = %worktree.display(),
-            "goal auto-push disabled by PERMAGENT_NO_PUSH / PERMAGENT_GOAL_AUTO_PUSH; leaving commits local"
+            "publishing goal branches is off (PERMAGENT_GOAL_AUTO_PUSH); the work stays on its local branch"
         );
         return;
     }
@@ -4375,7 +4508,7 @@ pub(crate) async fn push_clean_work(worktree: &Path, baseline: &str) {
         );
         return;
     }
-    let range = format!("{}..HEAD", baseline);
+    let range = format!("{baseline}..{commit}");
     let committed = git_text(worktree, &["rev-list", "--count", &range])
         .await
         .trim()
@@ -4405,12 +4538,34 @@ pub(crate) async fn push_clean_work(worktree: &Path, baseline: &str) {
             return;
         }
     };
-    let refspec = format!("HEAD:refs/heads/{}", branch);
+
+    // A push takes every commit below the worker's along, so those must be on
+    // origin already. When git cannot say, assume they are not.
+    let unpublished = git_text(
+        worktree,
+        &["rev-list", "--count", baseline, "--not", "--remotes=origin"],
+    )
+    .await
+    .trim()
+    .parse::<u64>()
+    .ok();
+    if unpublished != Some(0) {
+        tracing::warn!(
+            worktree = %worktree.display(),
+            commits = committed,
+            unpublished_below = ?unpublished,
+            "not pushing the goal branch: it is built on commits that are not on origin, and a push would publish them too"
+        );
+        return;
+    }
+    let refspec = format!("{commit}:refs/heads/{branch}");
 
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(worktree)
-        .args(["push", "origin", &refspec])
+        .args(NO_PROJECT_HOOKS)
+        .args(["push", "--no-follow-tags", "--recurse-submodules=no"])
+        .args(["origin", &refspec])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -4442,22 +4597,13 @@ pub(crate) async fn push_clean_work(worktree: &Path, baseline: &str) {
     }
 }
 
-/// #508 — deterministic credential guard over the worker's *committed* changes
-/// (`baseline..HEAD`), run after a clean exit and before the goal is allowed to
-/// advance. Every path in every commit that will be pushed is checked from its
-/// committed blob, never the working tree, and any enumeration or blob-read
-/// failure blocks the goal. Returns a human-readable block reason on the first
-/// credential-shaped file/content, or `None` when the changeset is clean.
-///
-/// Deletions are excluded so a legitimately removed file cannot trip the
-/// fail-closed path, as are submodule gitlinks, which carry no blob. Every blob
-/// is scanned in full; binary data is inspected as lossy UTF-8 because an
-/// incomplete inspection must never be reported clean.
-pub(crate) async fn scan_committed_changes(worktree: &Path, baseline: &str) -> Option<String> {
+/// [`scan_committed_changes_graded`] as one answer, for tests: why the changes are
+/// not clean, or `None` when they are.
+#[cfg(test)]
+async fn scan_committed_changes(worktree: &Path, baseline: &str) -> Option<String> {
     match scan_committed_changes_graded(worktree, baseline).await {
         CredentialScan::Clean => None,
         CredentialScan::Blocked(reason) => Some(reason),
-        // Callers that cannot route a review note stay strict.
         CredentialScan::Review(hits) => Some(format!(
             "Commit blocked by the credential guard (content_secret_assignment): {}",
             hits.join("; ")
@@ -4483,22 +4629,27 @@ pub(crate) enum CredentialScan {
 /// `(line number in the new file, text)`.
 fn added_lines(diff: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
-    let mut in_hunk = false;
+    // How many parents the hunk compares with; 0 outside of one.
+    let mut parents = 0usize;
     let mut next = 0usize;
     for line in diff.lines() {
         if line.starts_with("diff ") {
-            in_hunk = false;
-        } else if let Some(rest) = line.strip_prefix("@@") {
-            in_hunk = true;
-            next = rest
+            parents = 0;
+        } else if line.starts_with("@@") {
+            parents = line.bytes().take_while(|byte| *byte == b'@').count() - 1;
+            next = line
                 .split_whitespace()
                 .find_map(|part| part.strip_prefix('+'))
                 .and_then(|new| new.split(',').next())
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(0);
-        } else if in_hunk {
-            if let Some(text) = line.strip_prefix('+') {
-                out.push((next, text));
+        } else if let Some((marks, text)) = line.split_at_checked(parents) {
+            // Each parent has a mark: `+` where it lacks the line, a space where
+            // it has it. Any other mark is no line of the new file.
+            if parents > 0 && marks.bytes().all(|mark| matches!(mark, b'+' | b' ')) {
+                if !marks.contains(' ') {
+                    out.push((next, text));
+                }
                 next += 1;
             }
         }
@@ -4506,15 +4657,32 @@ fn added_lines(diff: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// Like [`scan_committed_changes`], but graded: whole blobs get only the
-/// high-confidence rules; the generic `<name> = <value>` rule runs on ADDED
-/// lines of `baseline..HEAD` only, and its hits are reviewable, not terminal.
+/// #508 — deterministic credential guard over the worker's *committed* changes
+/// (`baseline..HEAD`), run after a clean exit and before the goal is allowed to
+/// advance. Every path in every commit of that range is checked from its
+/// committed blob, never the working tree, and any enumeration or blob-read
+/// failure blocks the goal.
+///
+/// Whole blobs get only the high-confidence rules; the generic `<name> = <value>`
+/// rule runs on the lines the range ADDED only, and its hits are reviewable, not
+/// terminal.
+///
+/// Deletions are excluded so a legitimately removed file cannot trip the
+/// fail-closed path, as are submodule gitlinks, which carry no blob. Every blob
+/// is scanned in full; binary data is inspected as lossy UTF-8 because an
+/// incomplete inspection must never be reported clean.
 pub(crate) async fn scan_committed_changes_graded(
     worktree: &Path,
     baseline: &str,
 ) -> CredentialScan {
+    scan_commits_graded(worktree, baseline, "HEAD").await
+}
+
+/// [`scan_committed_changes_graded`] of the commits up to `head`.
+async fn scan_commits_graded(worktree: &Path, baseline: &str, head: &str) -> CredentialScan {
+    let range = format!("{baseline}..{head}");
     let mut review = Vec::new();
-    if let Some(reason) = scan_committed_range(worktree, baseline, &mut review).await {
+    if let Some(reason) = scan_committed_range(worktree, &range, &mut review).await {
         return CredentialScan::Blocked(reason);
     }
     if review.is_empty() {
@@ -4526,20 +4694,21 @@ pub(crate) async fn scan_committed_changes_graded(
 
 async fn scan_committed_range(
     worktree: &Path,
-    baseline: &str,
+    range: &str,
     review: &mut Vec<String>,
 ) -> Option<String> {
-    let range = format!("{}..HEAD", baseline);
     let Some(changes) = git_try(
         worktree,
         &[
             "-c",
             "core.quotepath=false",
             "log",
+            // Of a merge too: the files it has unlike both of its parents.
+            "-c",
             "--format=%x00%H",
             "--name-only",
             "--diff-filter=ACMRT",
-            &range,
+            range,
         ],
     )
     .await
@@ -4604,7 +4773,16 @@ async fn scan_committed_range(
         // pre-existing line in a touched file can never trip it.
         let Some(diff) = git_try(
             worktree,
-            &["show", "--format=", "--unified=0", sha, "--", path],
+            &[
+                "show",
+                "--format=",
+                "--unified=0",
+                // A merge as one diff against all its parents.
+                "-c",
+                sha,
+                "--",
+                path,
+            ],
         )
         .await
         else {
@@ -4733,11 +4911,17 @@ pub(crate) async fn collect_evidence(
     let diffstat = tail(&diffstat_raw.unwrap_or_default(), 4000);
     let (files_changed, insertions, deletions) =
         parse_shortstat(&shortstat_raw.unwrap_or_default());
-    let push_target = git_text(worktree, &["branch", "-r", "--contains", "HEAD"])
-        .await
-        .lines()
-        .map(|l| l.trim().to_string())
-        .find(|l| !l.is_empty());
+    // Without a commit of its own, HEAD is the baseline: that a remote has it
+    // says nothing about this goal's work.
+    let push_target = if commits.is_empty() {
+        None
+    } else {
+        git_text(worktree, &["branch", "-r", "--contains", "HEAD"])
+            .await
+            .lines()
+            .map(|l| l.trim().to_string())
+            .find(|l| !l.is_empty())
+    };
 
     GoalEvidence {
         worktree_path: worktree.to_string_lossy().to_string(),
@@ -6744,6 +6928,7 @@ mod tests {
             None,
             None,
             wd,
+            goal_push_switched_off(),
         )
         .await
     }
@@ -7607,6 +7792,68 @@ mod tests {
         assert!(scan_committed_changes(&repo, &baseline).await.is_none());
     }
 
+    /// Merge `theirs` into HEAD, with `forms.py` resolved to `resolved`.
+    fn af_merge(repo: &std::path::Path, resolved: &str) {
+        af_git(
+            repo,
+            &["merge", "-q", "-s", "ours", "--no-commit", "theirs"],
+        );
+        std::fs::write(repo.join("forms.py"), resolved).unwrap();
+        af_git(repo, &["add", "."]);
+        af_git(repo, &["commit", "-q", "-m", "merge"]);
+        let parents = af_git(repo, &["show", "-s", "--format=%P", "HEAD"]).stdout;
+        let parents = String::from_utf8(parents).unwrap();
+        assert_eq!(parents.split_whitespace().count(), 2, "{parents}");
+    }
+
+    /// What a worker types in while it resolves a merge is in no other commit.
+    #[tokio::test]
+    async fn af_lines_that_only_a_merge_adds_are_scanned() {
+        let secret = "    password = \"kX9mQ2vLp7RzTn4Wb8Hc\"\n";
+        for (resolved, is_clean) in [("    pass\n", true), (secret, false)] {
+            let (_tmp, repo, baseline) = af_repo();
+            af_git(&repo, &["checkout", "-q", "-b", "theirs"]);
+            af_commit_append(&repo, "forms.py", "    a = 1\n");
+            af_git(&repo, &["checkout", "-q", "-b", "ours", &baseline]);
+            af_commit_append(&repo, "forms.py", "    b = 2\n");
+            let ours = std::fs::read_to_string(repo.join("forms.py")).unwrap();
+            af_merge(&repo, &format!("{ours}{resolved}"));
+
+            let scan = scan_committed_changes_graded(&repo, &baseline).await;
+            assert_eq!(scan == CredentialScan::Clean, is_clean, "{scan:?}");
+            if let CredentialScan::Review(hits) = &scan {
+                assert_eq!(hits.len(), 1, "{hits:?}");
+                assert!(hits[0].contains("`forms.py` line 4"), "{hits:?}");
+            }
+        }
+    }
+
+    /// The other side of the merge had the line already, before the run began.
+    #[tokio::test]
+    async fn af_a_line_that_a_merge_brings_back_is_not_flagged() {
+        let (_tmp, repo, _) = af_repo();
+        let without = std::fs::read_to_string(repo.join("forms.py")).unwrap();
+        af_commit_append(
+            &repo,
+            "forms.py",
+            "    password = \"kX9mQ2vLp7RzTn4Wb8Hc\"\n",
+        );
+        let with = std::fs::read_to_string(repo.join("forms.py")).unwrap();
+        let baseline = af_git(&repo, &["rev-parse", "HEAD"]).stdout;
+        let baseline = String::from_utf8(baseline).unwrap().trim().to_string();
+        af_git(&repo, &["checkout", "-q", "-b", "theirs"]);
+        af_commit_append(&repo, "forms.py", "    a = 1\n");
+        af_git(&repo, &["checkout", "-q", "-b", "ours", &baseline]);
+        std::fs::write(repo.join("forms.py"), &without).unwrap();
+        af_commit_append(&repo, "forms.py", "    b = 2\n");
+        af_merge(&repo, &format!("{with}    b = 2\n"));
+
+        assert_eq!(
+            scan_committed_changes_graded(&repo, &baseline).await,
+            CredentialScan::Clean
+        );
+    }
+
     #[tokio::test]
     async fn af_added_expression_assignment_is_clean() {
         let (_tmp, repo, baseline) = af_repo();
@@ -7668,6 +7915,11 @@ mod tests {
     fn af_added_lines_tracks_new_file_line_numbers() {
         let diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +2,2 @@\n+a\n+b\n@@ -9 +11 @@\n-old\n+c\n";
         assert_eq!(added_lines(diff), vec![(2, "a"), (3, "b"), (11, "c")]);
+
+        // Of a merge: one parent lacks SECRET, the other `b = 2`, both NEW.
+        let merge = "diff --combined f\n--- a/f\n+++ b/f\n@@@ -3,1 -3,2 +3,3 @@@ def f()\n\
+                     + SECRET\n -a = 1\n +b = 2\n++NEW\n";
+        assert_eq!(added_lines(merge), vec![(5, "NEW")]);
     }
 
     /// Defect 2 (worktree isolation): with no git baseline the external engine
@@ -7997,7 +8249,15 @@ mod tests {
         git(&repo, &["init", "-q"]);
         git(&repo, &["config", "user.email", "t@t.t"]);
         git(&repo, &["config", "user.name", "t"]);
+        // The code under test reads the machine's config. Whatever that says about
+        // signing, ignored files and hooks, this repository says it for itself.
+        let own_hooks = repo.join(".git").join("hooks");
         git(&repo, &["config", "commit.gpgsign", "false"]);
+        git(&repo, &["config", "core.excludesFile", "/dev/null"]);
+        git(
+            &repo,
+            &["config", "core.hooksPath", own_hooks.to_str().unwrap()],
+        );
         std::fs::write(repo.join("README.md"), "hi").unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "base"]);
@@ -8607,8 +8867,29 @@ mod tests {
         assert!(resolve_push_branch(run_id, "goal/another-run").is_err());
     }
 
+    /// Every branch and tag on `origin`, one `<sha>\t<ref>` line each.
+    fn origin_refs(repo: &Path) -> String {
+        String::from_utf8(git(repo, &["ls-remote", "--heads", "--tags", "origin"]).stdout).unwrap()
+    }
+
+    /// `file` is committed on the run's local goal branch, and `origin` holds
+    /// main at `published` and nothing else.
+    fn assert_work_stayed_local(repo: &Path, published: &str, run_id: &str, file: &str) {
+        let committed = format!("{}:{file}", goal_branch_name(run_id));
+        assert!(
+            git(repo, &["show", &committed]).status.success(),
+            "{committed} must be in the project's own repository"
+        );
+        assert_eq!(
+            origin_refs(repo),
+            format!("{published}\trefs/heads/main\n"),
+            "nothing of {run_id} may reach origin"
+        );
+    }
+
     /// A security-fix worktree carries the no-push marker: the completion path
-    /// leaves its commits local, so the fix is never published before the tap.
+    /// leaves its commits local even where publishing is switched on, so the
+    /// fix is never published before the tap.
     #[tokio::test]
     async fn push_clean_work_never_publishes_a_security_fix_worktree() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -8618,73 +8899,150 @@ mod tests {
             .unwrap();
         mark_no_push(&wt).await.unwrap();
         commit_in_worktree(&wt, "fix.txt");
-        push_clean_work(&wt, &baseline).await;
-        let goal_ref = "refs/heads/goal/secfix-nopush";
-        let tip = String::from_utf8(git(&repo, &["ls-remote", "origin", goal_ref]).stdout).unwrap();
-        assert!(
-            tip.trim().is_empty(),
-            "a security fix must not be pushed: {tip}"
-        );
+        scan_and_push(true, &wt, &baseline).await;
+        assert_work_stayed_local(&repo, &baseline, "secfix-nopush", "fix.txt");
     }
 
+    /// Publishing is off unless the user turned it on, and
+    /// `PERMAGENT_NO_PUSH` wins over the switch.
     #[test]
-    fn goal_push_opt_out_env_flags_are_honored() {
-        assert!(!goal_push_disabled_with(|_| None));
-        assert!(goal_push_disabled_with(
-            |k| (k == "PERMAGENT_NO_PUSH").then(|| "1".into())
-        ));
-        assert!(goal_push_disabled_with(
-            |k| (k == "PERMAGENT_NO_PUSH").then(|| "true".into())
-        ));
-        assert!(goal_push_disabled_with(|k| (k
-            == "PERMAGENT_GOAL_AUTO_PUSH")
-            .then(|| "0".into())));
-        assert!(goal_push_disabled_with(|k| (k
-            == "PERMAGENT_GOAL_AUTO_PUSH")
-            .then(|| "false".into())));
-        assert!(!goal_push_disabled_with(|k| (k
-            == "PERMAGENT_GOAL_AUTO_PUSH")
-            .then(|| "1".into())));
+    fn goal_push_is_off_unless_the_user_turned_it_on() {
+        let auto_push = |value: &'static str| {
+            goal_push_enabled_with(move |k| {
+                (k == "PERMAGENT_GOAL_AUTO_PUSH").then(|| value.to_string())
+            })
+        };
+        assert!(!goal_push_enabled_with(|_| None));
+        for on in ["1", "true", "yes", "on", " TRUE "] {
+            assert!(auto_push(on), "{on:?} turns publishing on");
+        }
+        for off in ["", "0", "false", "no", "off", "2", "maybe"] {
+            assert!(!auto_push(off), "{off:?} does not turn publishing on");
+        }
+        assert!(!goal_push_enabled_with(|_| Some("1".to_string())));
     }
 
-    /// After a clean scan, Permagent's own push (no blocking env) publishes
-    /// the worker's commits to the run's goal branch — NEVER to main; with no
-    /// commits it is a no-op.
+    /// Switched off, the work stays on the goal branch. Switched on, exactly
+    /// the worker's commits arrive on that branch on `origin` — NEVER on main;
+    /// with no commits it is a no-op.
     #[tokio::test]
     async fn push_clean_work_publishes_commits_to_goal_branch_not_main() {
         let tmp = tempfile::TempDir::new().unwrap();
         let (repo, baseline) = init_repo_with_remote(tmp.path());
-        let wt = create_goal_worktree(&repo, &baseline, "cli-permagent-push")
+        let run_id = "cli-permagent-push";
+        let wt = create_goal_worktree(&repo, &baseline, run_id)
             .await
             .unwrap();
+        let untouched = origin_refs(&repo);
 
         // No commits: no-op, origin untouched.
-        push_clean_work(&wt, &baseline).await;
-        let goal_ref = "refs/heads/goal/cli-permagent-push";
-        let tip = String::from_utf8(git(&repo, &["ls-remote", "origin", goal_ref]).stdout).unwrap();
-        assert!(tip.trim().is_empty(), "no-commit run must push nothing");
+        scan_and_push(true, &wt, &baseline).await;
+        assert_eq!(
+            origin_refs(&repo),
+            untouched,
+            "no-commit run must push nothing"
+        );
 
-        // With a commit: the goal branch appears at the worktree HEAD, and
-        // origin/main does NOT move — landing on main is the approve step's
-        // job, not the completion path's.
         commit_in_worktree(&wt, "work.txt");
-        let head = String::from_utf8(git(&wt, &["rev-parse", "HEAD"]).stdout)
+        commit_in_worktree(&wt, "more.txt");
+        scan_and_push(goal_push_switched_off(), &wt, &baseline).await;
+        assert_work_stayed_local(&repo, &baseline, run_id, "more.txt");
+
+        // Switched on: the goal branch appears with the worker's commits and
+        // nothing else, and origin/main does NOT move — landing on main is the
+        // approve step's job, not the completion path's.
+        scan_and_push(true, &wt, &baseline).await;
+        let origin = tmp.path().join("origin.git");
+        let goal_ref = format!("refs/heads/{}", goal_branch_name(run_id));
+        let arrived = git(&origin, &["rev-list", &goal_ref, "--not", &baseline]).stdout;
+        let made = git(&wt, &["rev-list", "HEAD", "--not", &baseline]).stdout;
+        assert_eq!(String::from_utf8_lossy(&made).lines().count(), 2);
+        assert_eq!(
+            String::from_utf8_lossy(&arrived),
+            String::from_utf8_lossy(&made),
+            "the goal branch on origin must hold exactly the worker's commits"
+        );
+        assert!(
+            origin_refs(&repo).contains(&format!("{baseline}\trefs/heads/main")),
+            "origin/main must NOT move on the completion path"
+        );
+    }
+
+    /// A push of the worker's commits takes every commit below them along. When
+    /// one of those was never published, nothing is pushed.
+    #[tokio::test]
+    async fn push_clean_work_never_publishes_the_commits_below_the_workers() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, published) = init_repo_with_remote(tmp.path());
+        commit_in_worktree(&repo, "not-published.txt");
+        let baseline = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout)
             .unwrap()
             .trim()
             .to_string();
-        push_clean_work(&wt, &baseline).await;
-        let tip = String::from_utf8(git(&repo, &["ls-remote", "origin", goal_ref]).stdout).unwrap();
-        assert!(
-            tip.starts_with(&head),
-            "the goal branch must be at the worker's HEAD after the Permagent-owned push"
+        let run_id = "cli-unpublished-base";
+        let wt = create_goal_worktree(&repo, &baseline, run_id)
+            .await
+            .unwrap();
+        commit_in_worktree(&wt, "work.txt");
+
+        scan_and_push(true, &wt, &baseline).await;
+        assert_work_stayed_local(&repo, &published, run_id, "work.txt");
+
+        // Nothing else held it back: once the user published the commit below,
+        // the same call pushes.
+        git(&repo, &["push", "-q", "origin", "main"]);
+        scan_and_push(true, &wt, &baseline).await;
+        assert!(origin_refs(&repo).contains(&goal_branch_name(run_id)));
+    }
+
+    /// What was scanned is what is published: no commit made since, and no tag,
+    /// also where the user's git config sends tags along.
+    #[tokio::test]
+    async fn push_clean_work_publishes_nothing_but_the_scanned_commits() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let run_id = "cli-scanned";
+        let wt = create_goal_worktree(&repo, &baseline, run_id)
+            .await
+            .unwrap();
+        commit_in_worktree(&wt, "scanned.txt");
+        let scanned = git_line(&wt, &["rev-parse", "HEAD"]).await.unwrap();
+        let tagged = git(&wt, &["tag", "-a", "-m", "mine", "mine"]);
+        assert!(tagged.status.success(), "{tagged:?}");
+        git(&repo, &["config", "push.followTags", "true"]);
+        commit_in_worktree(&wt, "since.txt");
+
+        push_clean_work(true, &wt, &baseline, &scanned).await;
+
+        let branch = goal_branch_name(run_id);
+        assert_eq!(
+            origin_refs(&repo),
+            format!("{scanned}\trefs/heads/{branch}\n{baseline}\trefs/heads/main\n")
         );
-        let main_tip =
-            String::from_utf8(git(&repo, &["ls-remote", "origin", "refs/heads/main"]).stdout)
-                .unwrap();
-        assert!(
-            main_tip.starts_with(&baseline),
-            "origin/main must NOT move on the completion path"
-        );
+    }
+
+    /// The push runs none of the project's hooks: a worker can edit them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn push_clean_work_runs_no_project_hook() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let run_id = "cli-push-hook";
+        let wt = create_goal_worktree(&repo, &baseline, run_id)
+            .await
+            .unwrap();
+        commit_in_worktree(&wt, "work.txt");
+        let hook = repo.join(".git").join("hooks").join("pre-push");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let refused = git(&wt, &["push", "origin", "HEAD:refs/heads/by-hand"]);
+        assert!(!refused.status.success(), "the hook must refuse a push");
+
+        scan_and_push(true, &wt, &baseline).await;
+        assert!(origin_refs(&repo).contains(&goal_branch_name(run_id)));
     }
 
     /// P0-3: a worker with shell access moves its worktree onto `main` and
@@ -8715,7 +9073,7 @@ mod tests {
             .status
             .success());
 
-        push_clean_work(&wt, &baseline).await;
+        scan_and_push(true, &wt, &baseline).await;
 
         let main_tip =
             String::from_utf8(git(&repo, &["ls-remote", "origin", "refs/heads/main"]).stdout)
@@ -8746,39 +9104,176 @@ mod tests {
         assert!(!wt.exists(), "tracked pushed worktree must be removed");
     }
 
-    /// Safety guard: a Complete goal with UNPUSHED commits is NOT reaped — the
-    /// unreviewed work survives.
+    /// A Complete goal's worktree needs no remote to go: its commits are on the
+    /// goal branch, which outlives it.
     #[tokio::test]
-    async fn reap_keeps_unpushed_complete_worktree() {
+    async fn reap_removes_a_complete_worktree_whose_commits_are_on_its_branch() {
         let tmp = tempfile::TempDir::new().unwrap();
         let (repo, baseline) = init_repo_with_remote(tmp.path());
-        let wt = create_goal_worktree(&repo, &baseline, "cli-unpushed")
+        git(&repo, &["remote", "remove", "origin"]);
+        let wt = create_goal_worktree(&repo, &baseline, "cli-local")
             .await
             .unwrap();
         commit_in_worktree(&wt, "new.txt");
 
-        let outcome = reap_goal_worktree(&repo, "cli-unpushed", false).await;
-        assert_eq!(outcome, ReapOutcome::SkippedUnpushed);
-        assert!(
-            wt.exists(),
-            "a Complete worktree with unpushed commits must be protected"
+        let outcome = reap_goal_worktree(&repo, "cli-local", false).await;
+        assert_eq!(outcome, ReapOutcome::RemovedTracked);
+        assert!(!wt.exists());
+        let shown = git(&repo, &["show", "goal/cli-local:new.txt"]).stdout;
+        assert_eq!(
+            String::from_utf8(shown).unwrap(),
+            "work",
+            "the branch must still give the file"
         );
     }
 
-    /// Cancelled bypasses the push guard: the same unpushed worktree IS reaped
-    /// (the user explicitly discarded the work).
+    /// Safety guard: a commit made on a detached `HEAD` is on no branch, so
+    /// removing the worktree would lose it. A Complete goal's worktree is kept,
+    /// and so is an orphaned one.
     #[tokio::test]
-    async fn reap_cancelled_removes_unpushed_worktree() {
+    async fn reap_and_sweep_keep_a_worktree_whose_commit_is_on_no_branch() {
         let tmp = tempfile::TempDir::new().unwrap();
         let (repo, baseline) = init_repo_with_remote(tmp.path());
-        let wt = create_goal_worktree(&repo, &baseline, "cli-cancel")
+        let wt = create_goal_worktree(&repo, &baseline, "cli-detached")
             .await
             .unwrap();
+        git(&wt, &["checkout", "-q", "--detach"]);
         commit_in_worktree(&wt, "new.txt");
 
-        let outcome = reap_goal_worktree(&repo, "cli-cancel", true).await;
+        let outcome = reap_goal_worktree(&repo, "cli-detached", false).await;
+        assert_eq!(outcome, ReapOutcome::SkippedUnpushed);
+        let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &[], Duration::ZERO).await;
+        assert_eq!(reclaimed, 0);
+        assert!(wt.join("new.txt").exists());
+    }
+
+    /// The same for a commit that `HEAD` has left again: only the run's record
+    /// names it. Once a branch holds it, the worktree may go.
+    #[tokio::test]
+    async fn reap_and_sweep_keep_a_worktree_whose_head_has_left_a_commit() {
+        let worker = HookedWorktree::new("cli-left").await;
+        let (repo, wt) = (&worker.repo, &worker.dir);
+        worker.git(&["checkout", "-q", "--detach"]);
+        let left = worker.commit("new.txt");
+        worker.git(&["checkout", "-q", &worker.baseline]);
+
+        let outcome = reap_goal_worktree(repo, "cli-left", false).await;
+        assert_eq!(outcome, ReapOutcome::SkippedUnpushed);
+        let reclaimed = sweep_orphaned_worktrees_older_than(repo, &[], Duration::ZERO).await;
+        assert_eq!(reclaimed, 0);
+        assert!(wt.exists());
+
+        git(repo, &["branch", "rescued", &left]);
+        let outcome = reap_goal_worktree(repo, "cli-left", false).await;
         assert_eq!(outcome, ReapOutcome::RemovedTracked);
-        assert!(!wt.exists(), "cancelled goal worktree must be reaped");
+    }
+
+    /// A cancel throws no commit away: the worktree goes when the goal branch
+    /// holds them all, and stays when nothing holds one of them.
+    #[tokio::test]
+    async fn cancelled_reap_keeps_a_commit_that_is_on_no_branch() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let (pool, project_id) = project_at(tmp.path(), &repo).await;
+        let reason = Some(CANCELLED_REAP_CHECKPOINT_REASON);
+        let on_branch = create_goal_worktree(&repo, &baseline, "cli-on-branch")
+            .await
+            .unwrap();
+        commit_in_worktree(&on_branch, "new.txt");
+        let on_none = create_goal_worktree(&repo, &baseline, "cli-on-none")
+            .await
+            .unwrap();
+        git(&on_none, &["checkout", "-q", "--detach"]);
+        // Another file: the same one could make it the very commit on the branch.
+        commit_in_worktree(&on_none, "other.txt");
+
+        reap_terminal_goal_worktree(&pool, &project_id, "cli-on-branch", reason).await;
+        assert!(!on_branch.exists());
+        assert_work_stayed_local(&repo, &baseline, "cli-on-branch", "new.txt");
+
+        reap_terminal_goal_worktree(&pool, &project_id, "cli-on-none", reason).await;
+        assert!(on_none.join("other.txt").exists());
+    }
+
+    /// What git could not commit is only in the worktree, which therefore stays,
+    /// for a cancelled goal too.
+    #[tokio::test]
+    async fn reap_keeps_changes_that_git_could_not_commit() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let (pool, project_id) = project_at(tmp.path(), &repo).await;
+        let run_id = "cli-locked";
+        let wt = create_goal_worktree(&repo, &baseline, run_id)
+            .await
+            .unwrap();
+        std::fs::write(wt.join("wip.txt"), "half-done\n").unwrap();
+        // `git status` still answers, `git add` refuses.
+        let admin = git_line(&wt, &["rev-parse", "--absolute-git-dir"])
+            .await
+            .unwrap();
+        std::fs::write(Path::new(&admin).join("index.lock"), "").unwrap();
+
+        for reason in [
+            CANCELLED_REAP_CHECKPOINT_REASON,
+            COMPLETE_REAP_CHECKPOINT_REASON,
+        ] {
+            reap_terminal_goal_worktree(&pool, &project_id, run_id, Some(reason)).await;
+            assert!(wt.join("wip.txt").exists(), "{reason}");
+        }
+    }
+
+    /// The reaper commits onto the goal's own branch only. When `HEAD` is on
+    /// another one or on none, it commits nothing, and changes keep the worktree.
+    #[tokio::test]
+    async fn reap_commits_nothing_onto_another_branch() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let (pool, project_id) = project_at(tmp.path(), &repo).await;
+        for (run_id, checkout) in [
+            ("cli-no-branch", &["checkout", "-q", "--detach"][..]),
+            ("cli-other-branch", &["checkout", "-q", "-b", "side"][..]),
+        ] {
+            let wt = create_goal_worktree(&repo, &baseline, run_id)
+                .await
+                .unwrap();
+            assert!(git(&wt, checkout).status.success());
+            std::fs::write(wt.join("wip.txt"), "half-done\n").unwrap();
+
+            let reason = Some(CANCELLED_REAP_CHECKPOINT_REASON);
+            reap_terminal_goal_worktree(&pool, &project_id, run_id, reason).await;
+
+            assert!(wt.join("wip.txt").exists(), "{run_id}");
+            let head = git_line(&wt, &["rev-parse", "HEAD"]).await;
+            assert_eq!(head.as_deref(), Some(baseline.as_str()), "{run_id}");
+        }
+    }
+
+    /// Without a reason to commit under, the branch keeps the commits that were
+    /// reviewed: a worktree with changes stays as it is, a clean one goes.
+    #[tokio::test]
+    async fn reap_without_a_checkpoint_commits_nothing() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let (pool, project_id) = project_at(tmp.path(), &repo).await;
+        let changed = create_goal_worktree(&repo, &baseline, "cli-changed")
+            .await
+            .unwrap();
+        commit_in_worktree(&changed, "work.txt");
+        let reviewed = git_line(&changed, &["rev-parse", "HEAD"]).await;
+        std::fs::write(changed.join("late.txt"), "not reviewed\n").unwrap();
+        let clean = create_goal_worktree(&repo, &baseline, "cli-clean")
+            .await
+            .unwrap();
+        commit_in_worktree(&clean, "work.txt");
+
+        for run_id in ["cli-changed", "cli-clean"] {
+            reap_terminal_goal_worktree(&pool, &project_id, run_id, None).await;
+        }
+
+        assert!(changed.join("late.txt").exists());
+        assert_eq!(git_line(&changed, &["rev-parse", "HEAD"]).await, reviewed);
+        assert!(!clean.exists());
+        assert_work_stayed_local(&repo, &baseline, "cli-clean", "work.txt");
     }
 
     /// QA 2026-09-25: a forced (Cancelled) reap used to `worktree remove
@@ -8793,8 +9288,9 @@ mod tests {
             .unwrap();
         std::fs::write(wt.join("wip.txt"), "half-done\n").unwrap();
 
-        assert!(checkpoint_before_forced_reap(&wt).await);
-        let outcome = reap_goal_worktree(&repo, "cli-wip", true).await;
+        let reason = CANCELLED_REAP_CHECKPOINT_REASON;
+        assert!(checkpoint_before_forced_reap(&wt, "cli-wip", reason).await);
+        let outcome = reap_goal_worktree(&repo, "cli-wip", false).await;
         assert_eq!(outcome, ReapOutcome::RemovedTracked);
         assert!(!wt.exists());
 
@@ -8831,10 +9327,72 @@ mod tests {
             .unwrap();
         std::fs::write(wt.join(".env"), "API_KEY=Sup3rS3cretValue123\n").unwrap();
 
+        let reason = CANCELLED_REAP_CHECKPOINT_REASON;
         assert!(
-            !checkpoint_before_forced_reap(&wt).await,
+            !checkpoint_before_forced_reap(&wt, "cli-secret", reason).await,
             "a flagged checkpoint must stop the reap"
         );
+        assert!(wt.join(".env").exists(), "the worktree is kept");
+        let head = String::from_utf8(git(&wt, &["rev-parse", "HEAD"]).stdout).unwrap();
+        assert_eq!(head.trim(), baseline, "nothing was committed");
+    }
+
+    /// A project rooted at `repo` in a database of its own, the way
+    /// [`reap_terminal_goal_worktree`] looks it up.
+    async fn project_at(tmp: &Path, repo: &Path) -> (sqlx::Pool<sqlx::Sqlite>, String) {
+        let sm = crate::session::SessionManager::new(tmp.to_path_buf());
+        let pool = sm.pool_clone().await.unwrap();
+        let project = crate::projects::create_project(
+            &pool,
+            crate::projects::CreateProject {
+                name: "Reap fixture".to_string(),
+                root_path: Some(repo.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        (pool, project.id)
+    }
+
+    /// A Complete goal's uncommitted changes go onto its branch before the
+    /// worktree goes, like a cancelled goal's. Nothing is published.
+    #[tokio::test]
+    async fn complete_reap_puts_uncommitted_work_on_the_goal_branch_first() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let (pool, project_id) = project_at(tmp.path(), &repo).await;
+        let run_id = "cli-complete-wip";
+        let wt = create_goal_worktree(&repo, &baseline, run_id)
+            .await
+            .unwrap();
+        commit_in_worktree(&wt, "work.txt");
+        std::fs::write(wt.join("late.txt"), "not committed\n").unwrap();
+
+        let reason = Some(COMPLETE_REAP_CHECKPOINT_REASON);
+        reap_terminal_goal_worktree(&pool, &project_id, run_id, reason).await;
+
+        assert!(!wt.exists(), "the branch holds everything now");
+        assert_work_stayed_local(&repo, &baseline, run_id, "work.txt");
+        assert_work_stayed_local(&repo, &baseline, run_id, "late.txt");
+    }
+
+    /// Credential-shaped changes are never committed, so the worktree is their
+    /// only copy: a Complete goal keeps it.
+    #[tokio::test]
+    async fn complete_reap_keeps_a_worktree_whose_uncommitted_work_holds_a_secret() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let (pool, project_id) = project_at(tmp.path(), &repo).await;
+        let run_id = "cli-complete-secret";
+        let wt = create_goal_worktree(&repo, &baseline, run_id)
+            .await
+            .unwrap();
+        std::fs::write(wt.join(".env"), "API_KEY=Sup3rS3cretValue123\n").unwrap();
+
+        let reason = Some(COMPLETE_REAP_CHECKPOINT_REASON);
+        reap_terminal_goal_worktree(&pool, &project_id, run_id, reason).await;
+
         assert!(wt.join(".env").exists(), "the worktree is kept");
         let head = String::from_utf8(git(&wt, &["rev-parse", "HEAD"]).stdout).unwrap();
         assert_eq!(head.trim(), baseline, "nothing was committed");
@@ -8856,9 +9414,77 @@ mod tests {
         assert!(!orphan.exists(), "orphaned dir must be rm -rf'd");
     }
 
+    /// When git cannot read the project, it cannot say what a worktree holds
+    /// either: everything stays.
+    #[tokio::test]
+    async fn sweep_keeps_everything_when_git_cannot_read_the_project() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let wt = create_goal_worktree(&repo, &baseline, "cli-unknown")
+            .await
+            .unwrap();
+        std::fs::write(wt.join("wip.txt"), "half-done\n").unwrap();
+        std::fs::rename(repo.join(".git"), repo.join("away.git")).unwrap();
+
+        let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &[], Duration::ZERO).await;
+
+        assert_eq!(reclaimed, 0);
+        assert!(wt.join("wip.txt").exists());
+    }
+
+    /// A worktree git cannot read goes when its admin folder is gone. With one
+    /// that is only damaged, the changes in the worktree can still be saved.
+    #[tokio::test]
+    async fn sweep_keeps_a_damaged_worktree_and_takes_an_abandoned_one() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let damaged = create_goal_worktree(&repo, &baseline, "cli-damaged")
+            .await
+            .unwrap();
+        std::fs::write(damaged.join("wip.txt"), "half-done\n").unwrap();
+        let abandoned = create_goal_worktree(&repo, &baseline, "cli-abandoned")
+            .await
+            .unwrap();
+        let admin = repo.join(".git").join("worktrees");
+        std::fs::remove_file(admin.join("cli-damaged").join("HEAD")).unwrap();
+        std::fs::remove_dir_all(admin.join("cli-abandoned")).unwrap();
+
+        let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &[], Duration::ZERO).await;
+
+        assert_eq!(reclaimed, 1);
+        assert!(damaged.join("wip.txt").exists());
+        assert!(!abandoned.exists());
+    }
+
+    /// What somebody else put beside the goal worktrees stays, however clean it
+    /// is: a repository of its own, and a worktree of another project.
+    #[tokio::test]
+    async fn sweep_keeps_what_belongs_to_another_repository() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, _baseline) = init_repo_with_remote(tmp.path());
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let (other, _) = init_repo_with_remote(&elsewhere);
+        let dir = tmp.path().join(GOAL_WORKTREES_DIR);
+        std::fs::create_dir(&dir).unwrap();
+        let (clone, foreign) = (dir.join("cli-clone"), dir.join("cli-foreign"));
+        let (clone_arg, foreign_arg) = (clone.to_str().unwrap(), foreign.to_str().unwrap());
+        git(&repo, &["clone", "-q", ".", clone_arg]);
+        git(
+            &other,
+            &["worktree", "add", "-q", "-b", "side", foreign_arg],
+        );
+
+        let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &[], Duration::ZERO).await;
+
+        assert_eq!(reclaimed, 0);
+        assert!(clone.join("README.md").exists());
+        assert!(foreign.join("README.md").exists());
+    }
+
     /// 2026-11-08 (GS-2): a worktree created moments ago belongs to this run,
     /// even before its goal records the worker session id, so the boot sweep
-    /// keeps it although no active goal claims it and it has no unpushed work.
+    /// keeps it although no active goal claims it and removing it loses nothing.
     #[tokio::test]
     async fn sweep_keeps_a_worktree_created_this_run() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -8876,30 +9502,38 @@ mod tests {
         );
     }
 
-    /// Sweep safety: skips worktrees of active goals AND keeps unpushed ones,
-    /// while still reaping a pushed leak from a finished goal.
+    /// Sweep safety: skips worktrees of active goals AND keeps one with
+    /// uncommitted changes, without committing them, while still reaping a
+    /// clean leak from a finished goal, whose branch keeps the commits.
     #[tokio::test]
-    async fn sweep_skips_active_keeps_unpushed_reaps_pushed() {
+    async fn sweep_skips_active_keeps_uncommitted_reaps_clean() {
         let tmp = tempfile::TempDir::new().unwrap();
         let (repo, baseline) = init_repo_with_remote(tmp.path());
         let wt_active = create_goal_worktree(&repo, &baseline, "cli-active")
             .await
             .unwrap();
-        let wt_unpushed = create_goal_worktree(&repo, &baseline, "cli-unpushed")
+        let wt_dirty = create_goal_worktree(&repo, &baseline, "cli-dirty")
             .await
             .unwrap();
-        commit_in_worktree(&wt_unpushed, "new.txt");
+        std::fs::write(wt_dirty.join("wip.txt"), "half-done\n").unwrap();
         let wt_done = create_goal_worktree(&repo, &baseline, "cli-done")
             .await
             .unwrap();
+        commit_in_worktree(&wt_done, "new.txt");
 
         let active = vec!["cli-active".to_string()];
         let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &active, Duration::ZERO).await;
 
-        assert_eq!(reclaimed, 1, "only the finished pushed worktree is reaped");
+        assert_eq!(reclaimed, 1, "only the finished clean worktree is reaped");
         assert!(wt_active.exists(), "active goal worktree must be skipped");
-        assert!(wt_unpushed.exists(), "unpushed worktree must be protected");
-        assert!(!wt_done.exists(), "finished pushed worktree must be reaped");
+        assert!(
+            wt_dirty.join("wip.txt").exists(),
+            "uncommitted changes must be protected"
+        );
+        let head = String::from_utf8(git(&wt_dirty, &["rev-parse", "HEAD"]).stdout).unwrap();
+        assert_eq!(head.trim(), baseline, "the sweep commits nothing");
+        assert!(!wt_done.exists(), "finished clean worktree must be reaped");
+        assert_work_stayed_local(&repo, &baseline, "cli-done", "new.txt");
     }
 
     // ── R1b: the sweep's `cli-` name filter (internal-engine worktrees) ──────
@@ -8908,7 +9542,7 @@ mod tests {
     /// `cli-` prefix, so the boot sweep never saw them and they accumulated —
     /// two 11-day-old dirs were still on disk when R0 looked. They must be
     /// swept under the SAME safety rules as the external ones: active goals
-    /// skipped, unpushed commits protected, pushed/orphaned dirs reclaimed.
+    /// skipped, uncommitted changes protected, clean/orphaned dirs reclaimed.
     #[tokio::test]
     async fn sweep_covers_internal_engine_worktrees_under_the_same_guards() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -8917,30 +9551,32 @@ mod tests {
         let wt_active = create_goal_worktree(&repo, &baseline, "20260901_1")
             .await
             .unwrap();
-        let wt_unpushed = create_goal_worktree(&repo, &baseline, "20260901_2")
+        let wt_dirty = create_goal_worktree(&repo, &baseline, "20260901_2")
             .await
             .unwrap();
-        commit_in_worktree(&wt_unpushed, "new.txt");
+        std::fs::write(wt_dirty.join("wip.txt"), "half-done\n").unwrap();
         let wt_done = create_goal_worktree(&repo, &baseline, "20260901_3")
             .await
             .unwrap();
+        commit_in_worktree(&wt_done, "new.txt");
 
         let active = vec!["20260901_1".to_string()];
         let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &active, Duration::ZERO).await;
 
-        assert_eq!(reclaimed, 1, "only the finished pushed worktree is reaped");
+        assert_eq!(reclaimed, 1, "only the finished clean worktree is reaped");
         assert!(
             wt_active.exists(),
             "an internal-engine worktree belonging to a live goal must be skipped"
         );
         assert!(
-            wt_unpushed.exists(),
-            "an internal-engine worktree with unpushed commits must be protected"
+            wt_dirty.join("wip.txt").exists(),
+            "an internal-engine worktree with uncommitted changes must be protected"
         );
         assert!(
             !wt_done.exists(),
-            "a finished, fully-pushed internal-engine worktree must be reclaimed"
+            "a finished, clean internal-engine worktree must be reclaimed"
         );
+        assert_work_stayed_local(&repo, &baseline, "20260901_3", "new.txt");
     }
 
     /// The widened filter must not turn the sweep into a general-purpose
@@ -8966,12 +9602,10 @@ mod tests {
 
     // ── R1a/D13: the internal engine's durability net ────────────────────────
 
-    /// D13: an internal-engine run's commits used to exist ONLY in the local
-    /// worktree — no remote copy, no durability net, unlike every external-CLI
-    /// run which pushes on success, failure and timeout alike. The completion
-    /// path must publish them to the run's goal branch on origin.
+    /// D13: an internal-engine run's commits are held by the run's own branch
+    /// in the project's repository. By default nothing of them is published.
     #[tokio::test]
-    async fn internal_run_pushes_clean_work_to_the_goal_branch_on_success() {
+    async fn internal_run_keeps_its_work_on_the_local_goal_branch_on_success() {
         let tmp = tempfile::TempDir::new().unwrap();
         let (repo, baseline) = init_repo_with_remote(tmp.path());
         let run_id = "20260901_internal_success";
@@ -8979,28 +9613,52 @@ mod tests {
             .await
             .unwrap();
         commit_in_worktree(&wt, "work.txt");
-        let head = String::from_utf8(git(&wt, &["rev-parse", "HEAD"]).stdout)
-            .unwrap()
-            .trim()
-            .to_string();
 
-        let outcome = finalize_internal_run(&wt, &baseline, Ok("done".to_string()), None).await;
+        let done = Ok("done".to_string());
+        let publish = goal_push_switched_off();
+        let outcome = finalize_internal_run(&wt, &baseline, done, None, publish).await;
 
-        assert!(matches!(outcome, GoalOutcome::Success(Some(_))));
-        let goal_ref = format!("refs/heads/{}", goal_branch_name(run_id));
-        let tip =
-            String::from_utf8(git(&repo, &["ls-remote", "origin", &goal_ref]).stdout).unwrap();
         assert!(
-            tip.starts_with(&head),
-            "internal-engine work must reach origin at the completion safe point"
+            matches!(&outcome, GoalOutcome::Success(Some(ev)) if ev.push_target.is_none()),
+            "got {outcome:?}"
         );
-        let main_tip =
-            String::from_utf8(git(&repo, &["ls-remote", "origin", "refs/heads/main"]).stdout)
+        assert_work_stayed_local(&repo, &baseline, run_id, "work.txt");
+    }
+
+    /// The same for an external worker, on every way it can end: a clean exit,
+    /// a failure and a timeout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_run_keeps_its_work_on_the_local_goal_branch_however_it_ends() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        for (run_id, script, timeout_secs) in [
+            ("cli-succeeds", "exit 0", 60),
+            ("cli-fails", "exit 3", 60),
+            ("cli-times-out", "sleep 300", 1),
+        ] {
+            let wt = create_goal_worktree(&repo, &baseline, run_id)
+                .await
                 .unwrap();
-        assert!(
-            main_tip.starts_with(&baseline),
-            "origin/main must NOT move on the completion path"
-        );
+            commit_in_worktree(&wt, "work.txt");
+
+            let outcome = run_fake(
+                script,
+                &wt,
+                &baseline,
+                Duration::from_secs(timeout_secs),
+                WorkerWatchdog::default(),
+            )
+            .await;
+
+            let ended_as_scripted = match run_id {
+                "cli-succeeds" => matches!(outcome, GoalOutcome::Success(_)),
+                "cli-fails" => matches!(outcome, GoalOutcome::Failed(_)),
+                _ => matches!(outcome, GoalOutcome::TimedOut { .. }),
+            };
+            assert!(ended_as_scripted, "{run_id}: got {outcome:?}");
+            assert_work_stayed_local(&repo, &baseline, run_id, "work.txt");
+        }
     }
 
     /// GM6 (dagK): the in-process subagent's own closing message must reach
@@ -9023,6 +9681,7 @@ mod tests {
             &baseline,
             Ok("Implemented the retry loop and added a regression test.".to_string()),
             None,
+            goal_push_switched_off(),
         )
         .await;
 
@@ -9048,7 +9707,9 @@ mod tests {
             .unwrap();
         commit_in_worktree(&wt, "work.txt");
 
-        let outcome = finalize_internal_run(&wt, &baseline, Ok("   ".to_string()), None).await;
+        let blank = Ok("   ".to_string());
+        let publish = goal_push_switched_off();
+        let outcome = finalize_internal_run(&wt, &baseline, blank, None, publish).await;
 
         match outcome {
             GoalOutcome::Success(Some(evidence)) => {
@@ -9059,10 +9720,10 @@ mod tests {
     }
 
     /// W4, for the internal engine: a failed run must not destroy the work
-    /// either — whatever the subagent committed before it failed is pushed, so
-    /// the retry (or a human) can build on it.
+    /// either — whatever the subagent committed before it failed stays on the
+    /// goal branch, so the retry (or a human) can build on it.
     #[tokio::test]
-    async fn internal_run_pushes_partial_work_on_failure() {
+    async fn internal_run_keeps_partial_work_on_the_local_goal_branch_on_failure() {
         let tmp = tempfile::TempDir::new().unwrap();
         let (repo, baseline) = init_repo_with_remote(tmp.path());
         let run_id = "20260901_internal_failure";
@@ -9070,21 +9731,13 @@ mod tests {
             .await
             .unwrap();
         commit_in_worktree(&wt, "partial.txt");
-        let head = String::from_utf8(git(&wt, &["rev-parse", "HEAD"]).stdout)
-            .unwrap()
-            .trim()
-            .to_string();
 
-        let outcome = finalize_internal_run(&wt, &baseline, Err("boom".to_string()), None).await;
+        let failed = Err("boom".to_string());
+        let publish = goal_push_switched_off();
+        let outcome = finalize_internal_run(&wt, &baseline, failed, None, publish).await;
 
         assert!(matches!(outcome, GoalOutcome::Failed(e) if e == "boom"));
-        let goal_ref = format!("refs/heads/{}", goal_branch_name(run_id));
-        let tip =
-            String::from_utf8(git(&repo, &["ls-remote", "origin", &goal_ref]).stdout).unwrap();
-        assert!(
-            tip.starts_with(&head),
-            "a failed internal run's partial commits must still reach origin (W4)"
-        );
+        assert_work_stayed_local(&repo, &baseline, run_id, "partial.txt");
     }
 
     /// The credential guard stays ahead of the push: work that trips the scan
@@ -9101,7 +9754,9 @@ mod tests {
         git(&wt, &["add", "-f", ".env"]);
         git(&wt, &["commit", "-q", "-m", "oops"]);
 
-        let outcome = finalize_internal_run(&wt, &baseline, Ok("done".to_string()), None).await;
+        // Switched on, so that only the guard can hold it back.
+        let done = Ok("done".to_string());
+        let outcome = finalize_internal_run(&wt, &baseline, done, None, true).await;
 
         assert!(
             matches!(outcome, GoalOutcome::Blocked { .. }),
