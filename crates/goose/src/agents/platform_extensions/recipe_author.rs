@@ -16,7 +16,7 @@ use crate::recipe::{
     Recipe, RecipeParameter, RecipeParameterInputType, RecipeParameterRequirement, Settings,
     SubRecipe,
 };
-use crate::scheduler::ScheduledJob;
+use crate::scheduler::{write_new_recipe_file, ScheduledJob, SchedulerError};
 use crate::scheduler_trait::SchedulerTrait;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -42,6 +42,44 @@ pub fn set_global_scheduler(scheduler: Arc<dyn SchedulerTrait>) {
 
 fn get_global_scheduler() -> Option<Arc<dyn SchedulerTrait>> {
     GLOBAL_SCHEDULER.get().cloned()
+}
+
+// ── Creating an automation ──────────────────────────────────────────────────
+
+/// Held from the id check to the registration, so that of two creates of one id
+/// the second is refused before it writes anything.
+static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Create an automation: write `yaml` to a new file in the scheduled recipes
+/// folder and register `job` on it. Returns the job with its `source` filled in.
+///
+/// The agent's `create_recipe`, the daemon's `/schedule/create` and the built-in
+/// starters all go through here.
+///
+/// - An id that a job already has is refused before anything is written.
+/// - A file that is already there is never touched (`write_new_recipe_file`), and
+///   does not block the id: a one-time job leaves its file behind when it has run.
+/// - If the job cannot be registered, the new file is removed again.
+///
+/// `job.id` becomes part of the file name, so the caller must have checked it.
+pub async fn create_scheduled_recipe(
+    scheduler: &dyn SchedulerTrait,
+    mut job: ScheduledJob,
+    yaml: &str,
+) -> std::result::Result<ScheduledJob, SchedulerError> {
+    let _guard = CREATE_LOCK.lock().await;
+    let jobs = scheduler.list_scheduled_jobs().await;
+    if jobs.iter().any(|existing| existing.id == job.id) {
+        return Err(SchedulerError::JobIdExists(job.id));
+    }
+
+    let path = write_new_recipe_file(&job.id, "yaml", yaml.as_bytes(), &jobs)?;
+    job.source = path.to_string_lossy().into_owned();
+    if let Err(error) = scheduler.add_scheduled_job(job.clone(), false).await {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(job)
 }
 
 // ── Tool parameter schemas ──────────────────────────────────────────────────
@@ -319,14 +357,21 @@ impl RecipeAuthorClient {
         let args = parse_args::<CreateRecipeParams>(arguments)?;
         let scheduler =
             get_global_scheduler().ok_or_else(|| "Scheduler not initialized".to_string())?;
+        Self::create_recipe(scheduler.as_ref(), args).await
+    }
 
+    /// `create_recipe` on a given scheduler, so that a test can bring its own.
+    async fn create_recipe(
+        scheduler: &dyn SchedulerTrait,
+        args: CreateRecipeParams,
+    ) -> std::result::Result<CallToolResult, String> {
         let id = slugify_title(&args.title)?;
         let recipe = build_recipe(&args)?;
         let rich_summary = describe_rich_fields(&recipe);
 
         let job = ScheduledJob {
-            id: id.clone(),
-            source: String::new(), // filled by add_scheduled_job
+            id,
+            source: String::new(), // filled by create_scheduled_recipe
             cron: args.cron.clone(),
             last_run: None,
             currently_running: false,
@@ -351,23 +396,20 @@ impl RecipeAuthorClient {
         };
 
         // Write recipe to disk and register with scheduler
-        let recipes_dir = crate::scheduler::get_default_scheduled_recipes_dir()
-            .map_err(|e| format!("Failed to resolve recipes dir: {}", e))?;
-        std::fs::create_dir_all(&recipes_dir)
-            .map_err(|e| format!("Failed to create recipes dir: {}", e))?;
-        let recipe_path = recipes_dir.join(format!("{}.yaml", id));
         let yaml = serde_yaml::to_string(&recipe)
             .map_err(|e| format!("Failed to serialize recipe: {}", e))?;
-        std::fs::write(&recipe_path, &yaml)
-            .map_err(|e| format!("Failed to write recipe: {}", e))?;
-
-        let mut job_with_source = job;
-        job_with_source.source = recipe_path.to_string_lossy().to_string();
-
-        scheduler
-            .add_scheduled_job(job_with_source, false)
+        create_scheduled_recipe(scheduler, job, &yaml)
             .await
-            .map_err(|e| format!("Failed to schedule: {}", e))?;
+            .map_err(|e| match e {
+                SchedulerError::JobIdExists(id) => format!(
+                    "An automation with this name already exists (id \"{}\"). Nothing was \
+                     created or changed. Ask the user whether they want a second one; if they \
+                     do, create it under a different title. They can delete the existing one in \
+                     Automate.",
+                    id
+                ),
+                e => format!("No automation was created: {}", e),
+            })?;
 
         Ok(CallToolResult::success(vec![Content::text(format!(
             "Created automation \"{}\" with cron \"{}\" — PAUSED, awaiting the user's \
@@ -988,10 +1030,305 @@ fn describe_rich_fields(recipe: &Recipe) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduler::{get_default_scheduled_recipes_dir, Scheduler};
+    use crate::session::SessionManager;
     use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
 
     fn params_from(value: serde_json::Value) -> CreateRecipeParams {
         serde_json::from_value(value).expect("valid CreateRecipeParams")
+    }
+
+    /// Everything a test writes goes under `root`. As in the scheduler's tests,
+    /// the process-wide session pool is opened first, on a root that outlives
+    /// this test. Declare the guard after the tempdir.
+    fn isolated_env(root: &Path) -> env_lock::EnvGuard<'_> {
+        {
+            let process_root = crate::config::base::test_config_root();
+            let _pin = env_lock::lock_env([("PERMAGENT_PATH_ROOT", process_root.to_str())]);
+            let _ = SessionManager::instance();
+        }
+        env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", root.to_str()),
+            ("PERMAGENT_MIN_SCHEDULE_INTERVAL_SECS", None),
+        ])
+    }
+
+    /// The real scheduler, but it never fires a job. `store` is the file it
+    /// saves its list in.
+    async fn scheduler_at(root: &Path, store: &str) -> Arc<Scheduler> {
+        let sessions = Arc::new(SessionManager::new(root.to_path_buf()));
+        Scheduler::new_without_cron(root.join(store), sessions)
+            .await
+            .unwrap()
+    }
+
+    /// The tool call, on a scheduler of the test's own.
+    async fn create(
+        scheduler: &Scheduler,
+        title: &str,
+        prompt: &str,
+        cron: &str,
+    ) -> std::result::Result<CallToolResult, String> {
+        let args = params_from(json!({ "title": title, "prompt": prompt, "cron": cron }));
+        RecipeAuthorClient::create_recipe(scheduler, args).await
+    }
+
+    /// Name and text of every file in the scheduled recipes folder.
+    fn recipe_files() -> BTreeMap<String, String> {
+        std::fs::read_dir(get_default_scheduled_recipes_dir().unwrap())
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read_to_string(&path).unwrap())
+            })
+            .collect()
+    }
+
+    /// "Change my morning brief" arrives here as a create with the same title.
+    /// The automation that exists is approved, so its text must stay.
+    #[tokio::test]
+    async fn a_create_never_changes_an_automation_that_exists() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+        create(&scheduler, "Morning brief", "Text A.", "0 8 * * *")
+            .await
+            .unwrap();
+        // The owner approves it.
+        scheduler.unpause_schedule("morning-brief").await.unwrap();
+        let files = recipe_files();
+        let jobs = serde_json::to_value(scheduler.list_scheduled_jobs().await).unwrap();
+
+        let error = create(&scheduler, "Morning brief", "Text B.", "0 9 * * *")
+            .await
+            .unwrap_err();
+
+        assert!(error.contains("already exists"), "{error}");
+        assert!(error.contains("Nothing was created or changed"), "{error}");
+        assert!(error.contains("Ask the user"), "{error}");
+        assert_eq!(recipe_files(), files);
+        assert_eq!(
+            serde_json::to_value(scheduler.list_scheduled_jobs().await).unwrap(),
+            jobs
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_schedule_leaves_no_recipe() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+
+        // Not a schedule at all, and one that would fire too often.
+        for cron in ["not a cron", "* * * * *"] {
+            let error = create(&scheduler, "Morning brief", "Text.", cron)
+                .await
+                .unwrap_err();
+            assert!(error.starts_with("No automation was created"), "{error}");
+            assert!(recipe_files().is_empty(), "{cron}");
+        }
+
+        create(&scheduler, "Morning brief", "Text.", "0 8 * * *")
+            .await
+            .unwrap();
+        assert_eq!(recipe_files().len(), 1);
+    }
+
+    /// The scheduler has the job in memory before it finds that it cannot save.
+    #[tokio::test]
+    async fn a_create_that_cannot_be_saved_leaves_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        // The folder of the schedule file cannot be made: a file has its name.
+        std::fs::write(temp.path().join("blocked"), "").unwrap();
+        let scheduler = scheduler_at(temp.path(), "blocked/schedule.json").await;
+
+        let error = create(&scheduler, "Morning brief", "Text.", "0 8 * * *")
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("No automation was created"), "{error}");
+        let job = job_on(temp.path().join("own.yaml"), "brief", "0 8 * * *");
+        scheduler.add_scheduled_job(job, true).await.unwrap_err();
+
+        assert!(recipe_files().is_empty());
+        assert!(scheduler.list_scheduled_jobs().await.is_empty());
+    }
+
+    /// A new job on a file that the caller has: the scheduler makes the copy.
+    fn job_on(file: PathBuf, id: &str, cron: &str) -> ScheduledJob {
+        std::fs::write(&file, "copied").unwrap();
+        ScheduledJob {
+            id: id.to_string(),
+            source: file.to_string_lossy().into_owned(),
+            cron: cron.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// `brief.2` is a possible id on the command line, and `brief.2.yaml` also the
+    /// file of an automation `brief` that found its first name taken.
+    #[tokio::test]
+    async fn a_copied_recipe_takes_a_free_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+        let dir = get_default_scheduled_recipes_dir().unwrap();
+        std::fs::write(dir.join("brief.2.yaml"), "approved").unwrap();
+
+        let job = job_on(temp.path().join("own.yaml"), "brief.2", "0 8 * * *");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let only_the_owner = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&job.source, only_the_owner).unwrap();
+        }
+        scheduler.add_scheduled_job(job, true).await.unwrap();
+
+        assert_eq!(recipe_files()["brief.2.yaml"], "approved");
+        let jobs = scheduler.list_scheduled_jobs().await;
+        let copy = std::fs::read_to_string(&jobs[0].source).unwrap();
+        assert_eq!(copy, "copied");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let copied = std::fs::metadata(&jobs[0].source).unwrap().permissions();
+            assert_eq!(copied.mode() & 0o777, 0o600);
+        }
+    }
+
+    /// The job is listed and approved, only its file is gone. It would run
+    /// whatever lies under that name next.
+    #[tokio::test]
+    async fn a_new_recipe_never_takes_the_name_of_a_missing_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+        let dir = get_default_scheduled_recipes_dir().unwrap();
+        let job = job_on(temp.path().join("own.yaml"), "brief.2", "0 8 * * *");
+        scheduler.add_scheduled_job(job, true).await.unwrap();
+        std::fs::remove_file(dir.join("brief.2.yaml")).unwrap();
+        std::fs::write(dir.join("brief.yaml"), "leftover").unwrap();
+
+        create(&scheduler, "Brief", "Text.", "0 8 * * *")
+            .await
+            .unwrap();
+
+        let files: Vec<_> = recipe_files().into_keys().collect();
+        assert_eq!(files, ["brief.3.yaml", "brief.yaml"]);
+    }
+
+    /// `manage_schedule` and the command line do not take `CREATE_LOCK`.
+    #[tokio::test]
+    async fn of_two_copies_at_once_one_wins_and_only_its_recipe_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+        let a = job_on(temp.path().join("a.yaml"), "brief", "0 8 * * *");
+        let b = job_on(temp.path().join("b.yaml"), "brief", "0 9 * * *");
+
+        let (a, b) = tokio::join!(
+            scheduler.add_scheduled_job(a, true),
+            scheduler.add_scheduled_job(b, true),
+        );
+
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+        let jobs = scheduler.list_scheduled_jobs().await;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].cron.contains('8'), a.is_ok(), "{}", jobs[0].cron);
+        let files: Vec<_> = recipe_files().into_keys().collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(jobs[0].source.ends_with(&files[0]), "{}", jobs[0].source);
+    }
+
+    #[tokio::test]
+    async fn a_refused_copy_leaves_no_recipe() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+        let own = temp.path().join("own.json");
+
+        // This schedule is refused only after the copy was made.
+        let job = job_on(own.clone(), "brief", "not a cron");
+        let error = scheduler.add_scheduled_job(job, true).await.unwrap_err();
+        assert!(
+            matches!(error, SchedulerError::CronParseError(_)),
+            "{error}"
+        );
+        assert!(recipe_files().is_empty());
+
+        let job = job_on(own, "brief", "0 8 * * *");
+        scheduler.add_scheduled_job(job, true).await.unwrap();
+        assert_eq!(
+            recipe_files().into_keys().collect::<Vec<_>>(),
+            ["brief.json"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_leftover_recipe_is_kept_and_does_not_block_its_title() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+        let dir = get_default_scheduled_recipes_dir().unwrap();
+        std::fs::write(dir.join("morning-brief.yaml"), "leftover").unwrap();
+
+        create(&scheduler, "Morning brief", "Text.", "0 8 * * *")
+            .await
+            .unwrap();
+
+        assert_eq!(recipe_files()["morning-brief.yaml"], "leftover");
+        let jobs = scheduler.list_scheduled_jobs().await;
+        assert_eq!(jobs.len(), 1);
+        let recipe = std::fs::read_to_string(&jobs[0].source).unwrap();
+        assert!(recipe.contains("Text."), "{recipe}");
+    }
+
+    /// Two ids that differ only in case are two automations, but one file name
+    /// on a volume that ignores case, which is the default on macOS.
+    #[tokio::test]
+    async fn an_id_in_other_case_does_not_take_over_the_recipe() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+        let job = ScheduledJob {
+            id: "Morning-Brief".to_string(),
+            cron: "0 8 * * *".to_string(),
+            ..Default::default()
+        };
+        let first = create_scheduled_recipe(&*scheduler, job, "text A")
+            .await
+            .unwrap();
+
+        create(&scheduler, "Morning brief", "Text B.", "0 9 * * *")
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&first.source).unwrap(), "text A");
+        assert_eq!(scheduler.list_scheduled_jobs().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn of_two_creates_at_once_one_wins_and_its_recipe_is_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = isolated_env(temp.path());
+        let scheduler = scheduler_at(temp.path(), "schedule.json").await;
+
+        let (a, b) = tokio::join!(
+            create(&scheduler, "Morning brief", "Text A.", "0 8 * * *"),
+            create(&scheduler, "Morning brief", "Text B.", "0 8 * * *"),
+        );
+
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+        let winner = if a.is_ok() { "Text A." } else { "Text B." };
+        assert_eq!(recipe_files().len(), 1);
+        let jobs = scheduler.list_scheduled_jobs().await;
+        assert_eq!(jobs.len(), 1);
+        let recipe: Recipe =
+            serde_yaml::from_str(&std::fs::read_to_string(&jobs[0].source).unwrap()).unwrap();
+        assert_eq!(recipe.prompt.as_deref(), Some(winner));
     }
 
     #[test]

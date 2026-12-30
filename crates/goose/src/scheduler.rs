@@ -122,6 +122,57 @@ pub fn get_default_scheduled_recipes_dir() -> Result<PathBuf, SchedulerError> {
     Ok(recipes_dir)
 }
 
+/// Write `content` to a new file in the scheduled recipes folder: `<id>.<extension>`
+/// or, when that name is taken, the first free one of `<id>.2.<extension>`,
+/// `<id>.3.<extension>` and so on.
+///
+/// A file that is already there is never touched, even if no job seems to use it:
+/// a job runs whatever its file says at that moment, so writing over it changes an
+/// automation that its owner has approved. Its name does not tell whose it is. An
+/// id may end in a number itself, and on a volume that ignores case the jobs
+/// `Morning-Brief` and `morning-brief` would share a file. So `source`, not the id,
+/// says where a job's recipe is. For the same reason the file of one of `jobs`
+/// that is missing leaves its name taken.
+pub(crate) fn write_new_recipe_file(
+    id: &str,
+    extension: &str,
+    content: &[u8],
+    jobs: &[ScheduledJob],
+) -> Result<PathBuf, SchedulerError> {
+    let dir = get_default_scheduled_recipes_dir()?;
+    let is_listed = |path: &Path| {
+        let path = path.to_string_lossy();
+        jobs.iter()
+            .any(|job| job.source.eq_ignore_ascii_case(&path))
+    };
+    let mut path = dir.join(format!("{id}.{extension}"));
+    let mut number = 1;
+    let mut file = loop {
+        // `create_new` checks and takes the name in one step.
+        let opened = if is_listed(&path) {
+            Err(io::ErrorKind::AlreadyExists.into())
+        } else {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+        };
+        match opened {
+            Ok(file) => break file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                number += 1;
+                path = dir.join(format!("{id}.{number}.{extension}"));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    if let Err(error) = io::Write::write_all(&mut file, content) {
+        let _ = fs::remove_file(&path);
+        return Err(error.into());
+    }
+    Ok(path)
+}
+
 #[derive(Debug)]
 pub enum SchedulerError {
     JobIdExists(String),
@@ -2401,14 +2452,16 @@ impl Scheduler {
         // here, so exactly-one-of cron/at/every and interval bounds are enforced
         // once. Existing cron-only callers pass validation unchanged.
         validate_schedule_spec(&original_job_spec).map_err(SchedulerError::InvalidScheduleSpec)?;
-        {
+        let jobs: Vec<ScheduledJob> = {
             let jobs_guard = self.jobs.lock().await;
             if jobs_guard.contains_key(&original_job_spec.id) {
                 return Err(SchedulerError::JobIdExists(original_job_spec.id.clone()));
             }
-        }
+            jobs_guard.values().map(|(_, job)| job.clone()).collect()
+        };
 
         let mut stored_job = original_job_spec;
+        let mut copy = None;
         if make_copy {
             let original_recipe_path = Path::new(&stored_job.source);
             if !original_recipe_path.is_file() {
@@ -2418,21 +2471,33 @@ impl Scheduler {
                 )));
             }
 
-            let scheduled_recipes_dir = get_default_scheduled_recipes_dir()?;
             let original_extension = original_recipe_path
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .unwrap_or("yaml");
-
-            let destination_filename = format!("{}.{}", stored_job.id, original_extension);
-            let destination_recipe_path = scheduled_recipes_dir.join(destination_filename);
-
-            fs::copy(original_recipe_path, &destination_recipe_path)?;
-            stored_job.source = destination_recipe_path.to_string_lossy().into_owned();
+            let recipe = fs::read(original_recipe_path)?;
+            let copy_path =
+                write_new_recipe_file(&stored_job.id, original_extension, &recipe, &jobs)?;
+            // A recipe that only its owner may read stays that way.
+            if let Ok(original) = fs::metadata(original_recipe_path) {
+                let _ = fs::set_permissions(&copy_path, original.permissions());
+            }
+            stored_job.source = copy_path.to_string_lossy().into_owned();
             stored_job.current_session_id = None;
             stored_job.process_start_time = None;
+            copy = Some(copy_path);
         }
 
+        let added = self.register_job(stored_job).await;
+        if let (Err(_), Some(copy)) = (&added, copy) {
+            let _ = fs::remove_file(copy);
+        }
+        added
+    }
+
+    /// The second half of `add_scheduled_job`: give the job its timer, list it and
+    /// save the list. If one of them fails, nothing of the job stays.
+    async fn register_job(&self, stored_job: ScheduledJob) -> Result<(), SchedulerError> {
         let cron_task = self.create_job_task(stored_job.clone())?;
 
         let job_uuid = self
@@ -2442,15 +2507,38 @@ impl Scheduler {
             .map_err(|e| SchedulerError::SchedulerInternalError(e.to_string()))?;
 
         let job_id = stored_job.id.clone();
-        {
+        let save = |jobs: &JobsMap| {
+            let list: Vec<ScheduledJob> = jobs.values().map(|(_, j)| j.clone()).collect();
+            write_jobs_to_disk(&self.storage_path, &list)
+        };
+        let listed = {
             // Insert AND persist under a single lock hold so the new job reaches
             // disk before the lock is released. Otherwise sync_from_storage could
             // acquire the lock in the gap, see the job in memory but not on disk,
             // and delete it (issue #924).
             let mut jobs_guard = self.jobs.lock().await;
-            jobs_guard.insert(stored_job.id.clone(), (job_uuid, stored_job));
-            let list: Vec<ScheduledJob> = jobs_guard.values().map(|(_, j)| j.clone()).collect();
-            write_jobs_to_disk(&self.storage_path, &list)?;
+            if jobs_guard.contains_key(&job_id) {
+                // Somebody took the id since `add_scheduled_job` looked.
+                Err(SchedulerError::JobIdExists(job_id.clone()))
+            } else {
+                jobs_guard.insert(job_id.clone(), (job_uuid, stored_job));
+                let saved = save(&jobs_guard);
+                if saved.is_err() {
+                    jobs_guard.remove(&job_id);
+                    // As in `save_or_undo`: the file may have been replaced already.
+                    if let Err(error) = save(&jobs_guard) {
+                        tracing::warn!(job = %job_id, %error, "Failed to persist the undone job; the next save writes it");
+                    }
+                }
+                saved
+            }
+        };
+        if let Err(refused) = listed {
+            // This timer and no other: the id may be another caller's job by now.
+            if let Err(error) = self.tokio_scheduler.remove(&job_uuid).await {
+                tracing::warn!(job = %job_id, %error, "Failed to remove the timer of a refused job");
+            }
+            return Err(refused);
         }
 
         // #1090 pattern: the announcement belongs to the writer, not the caller.
