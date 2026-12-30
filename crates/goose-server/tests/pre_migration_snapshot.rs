@@ -28,13 +28,14 @@ async fn an_old_database_is_copied_once_and_back_up_now_reports_its_copy() {
     let database = root.path().join("spectral/permagent.db");
 
     // Test 14: one start, one copy.
-    let state = support::start_and_run_backup_pass().await;
-
-    assert_eq!(support::stored_version(&database), SPECTRAL_LADDER_VERSION);
-    let (dailies, others) = support::spectral_copies(root.path());
-    assert!(dailies.is_empty(), "test 14: {dailies:?}");
-    assert_eq!(others.len(), 1, "test 14: {others:?}");
-    support::assert_is_v55_copy(&others[0]);
+    let state = support::check_start_and_backup_pass(|| {
+        assert_eq!(support::stored_version(&database), SPECTRAL_LADDER_VERSION);
+        let (dailies, others) = support::spectral_copies(root.path());
+        assert!(dailies.is_empty(), "test 14: {dailies:?}");
+        assert_eq!(others.len(), 1, "test 14: {others:?}");
+        support::assert_is_v55_copy(&others[0]);
+    })
+    .await;
 
     // Test 17: "Back up now" while the database is below the top. In one
     // transaction, because the loop's own first pass can still be to come: it

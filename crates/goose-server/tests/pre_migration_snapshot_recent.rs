@@ -18,10 +18,11 @@ async fn a_recent_daily_does_not_stop_the_copy() {
     ));
     std::fs::write(&daily, b"made up").unwrap();
 
-    let _state = support::start_and_run_backup_pass().await;
-
-    let (dailies, others) = support::spectral_copies(root.path());
-    assert_eq!(dailies, [daily], "test 15");
-    assert_eq!(others.len(), 1, "test 15: {others:?}");
-    support::assert_is_v55_copy(&others[0]);
+    let _state = support::check_start_and_backup_pass(|| {
+        let (dailies, others) = support::spectral_copies(root.path());
+        assert_eq!(dailies, std::slice::from_ref(&daily), "test 15");
+        assert_eq!(others.len(), 1, "test 15: {others:?}");
+        support::assert_is_v55_copy(&others[0]);
+    })
+    .await;
 }

@@ -57,7 +57,7 @@ pub const BACKUPS_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
     };
 
 use crate::session::spectral_schema::{SPECTRAL_LADDER_VERSION, SPECTRAL_SCHEMA_VERSION};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, TimeZone, Utc};
 use rusqlite::OpenFlags;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -143,19 +143,51 @@ const STALENESS_THRESHOLD: Duration = Duration::from_secs(20 * 3600); // 20 hour
 /// `KEEP_DAILY + KEEP_WEEKLY + KEEP_MONTHLY` files, fewer where buckets share one.
 /// Buckets count periods that HAVE a snapshot, so a gap in backups never
 /// prunes the last copies from before the gap.
+///
+/// # Two copies of the current day
+///
+/// The FIRST copy of today stays beside the newest one. Or somebody who backs up,
+/// makes a mistake and backs up again would lose the state from before it. The
+/// first copy of a day can also be the automatic one. This is one file more per
+/// database (two, when names from a clock that ran ahead fill both daily places),
+/// and it goes with the first copy that ends on a later day.
+///
+/// The window behind "Back up now" promises this for "today", so a day here is a
+/// day on this Mac's clock, while the times in the file names are UTC. Weeks and
+/// months stay in UTC: they promise nobody a date, and a journey to another time
+/// zone does not change which copy ages.
 const KEEP_DAILY: usize = 2;
 const KEEP_WEEKLY: usize = 2;
 const KEEP_MONTHLY: usize = 2;
 
 /// Pre-migration copies are kept apart from the calendar buckets, so neither can
 /// push the other out. They cover this many upgrades, told apart by the version
-/// they lead to: this build's own, then the most recently copied others. Each
+/// they lead to: this build's own, then the most recently copied older one. Each
 /// keeps two copies: its earliest, and the earliest at the lowest version other
-/// than that one's. The newest of all is kept as well, so at most five stay.
+/// than that one's. These stay as well:
 ///
-/// The second of the two is kept because another database can take the first one's
-/// place (the real one after a fresh start, or an older backup), and this is then
-/// the first copy of that database.
+///   * the newest of all;
+///   * the first one after the newest daily. No daily is taken below the top, so
+///     this is normally where the current attempt began. It matters when an
+///     attempt was given up, an older build used the database for a while, and the
+///     upgrade is then tried again from the same version. (An older build that
+///     took no daily, because the copy of the failed attempt was still recent, is
+///     not covered: up to 20 hours of its work can be in no clean copy that stays);
+///   * the first one of today, as for the dailies (see [`KEEP_DAILY`]).
+///
+/// That is at most six files, and a seventh for one day.
+///
+/// Copies for a version ABOVE this build's come on top: they are neither counted
+/// nor deleted here. After going back to this build, one of them can be the last
+/// state before a newer build's upgrade.
+///
+/// The second copy of an upgrade is kept because another database can take the
+/// first one's place (the real one after a fresh start, or an older backup), and
+/// this is then the first copy of that database. That works once, and only at a
+/// version of its own: the rule follows one database. A second one that starts at
+/// a version already copied, or above the second copy that is kept, can lose its
+/// clean copy, and so can a third. Of v55, v55 (another file by then) and v56,
+/// the one in the middle goes.
 const KEEP_PRE_MIGRATION_TOPS: usize = 2;
 
 /// The version probe runs before every start and every hourly tick, so it gives
@@ -331,8 +363,9 @@ pub(crate) fn snapshot_before_migration(source_db: &Path, stored_version: i32) {
 ///   * unreadable version: the copy fails and nothing is kept.
 ///
 /// `<n>` counts up through all pre-migration copies in the folder, and only it
-/// says which came first: a clock can be set back. The time in the name is for
-/// one question, whether a copy is recent enough to serve instead of a new one.
+/// says which came first: a clock can be set back. The time in the name says
+/// whether a copy is recent enough to serve instead of a new one, whether it is
+/// from today, and whether it came after the newest daily.
 ///
 /// The first copy of a database for a top is normally its state before that
 /// upgrade, but the upgrade can have run without one (see the limits below). Later
@@ -357,13 +390,16 @@ pub(crate) fn snapshot_before_migration(source_db: &Path, stored_version: i32) {
 ///     routine names only.
 ///   * Nothing locks the migration across processes: two that are below the top
 ///     at once can both copy.
-///   * Start never blocks: a failed copy is logged and the upgrade runs. The next
-///     copy is then the first for this upgrade, and may already hold its steps.
+///   * The start waits for the copy, but a failed one does not stop it: that is
+///     logged and the upgrade runs. The next copy is then the first for this
+///     upgrade, and may already hold its steps.
 ///   * A daily can overlap the schema and data passes that run on every start.
 ///   * Restoring a REUSED copy loses what was written after it was taken.
 ///   * When a database is swapped in by hand, a recent copy of the DIFFERENT one
 ///     before it can serve for 20 hours. Only a v14 copy, of a brand-new
 ///     database, is never reused to migrate a later version.
+///   * What is kept follows one database: the clean copy of one that is swapped
+///     in can be deleted (see [`KEEP_PRE_MIGRATION_TOPS`]).
 ///   * A volume with neither an exclusive rename nor hard links (exFAT) gets no
 ///     backups; each attempt warns.
 ///   * Not covered: a non-empty file without a `users` table, restoring a copy,
@@ -388,6 +424,9 @@ fn request_snapshot(
     let below_top = stored.filter(|version| *version < SPECTRAL_LADDER_VERSION);
     let folder = pre_migration_dir(source_db);
 
+    // A folder that cannot be listed counts as one without a recent copy, and that
+    // is not logged here: `take_snapshot` lists it again before it writes, and
+    // fails with the reason. So there is one warning, not one per look.
     let recent_copy_serves = !forced
         && match (below_top, stored) {
             // A ladder that stalled on the way up is still covered by the copy
@@ -407,7 +446,7 @@ fn request_snapshot(
         };
     if recent_copy_serves {
         // An interrupted prune leaves files that no later copy may come to clear.
-        prune_pre_migration_copies(&folder);
+        prune_pre_migration_copies(&folder, &Local::now());
         return Ok(None);
     }
 
@@ -426,13 +465,13 @@ fn request_snapshot(
         None => routine_dir,
     };
     let info = take_snapshot(source_db, write_dir, routine_dir, target, mode)?;
-    prune_pre_migration_copies(&folder);
+    prune_pre_migration_copies(&folder, &Local::now());
     Ok(Some(info))
 }
 
 /// Whether the newest routine copy is still within the 20 hours.
 fn routine_copy_is_recent(routine_dir: &Path, target: DbTarget) -> bool {
-    let existing = list_snapshots_in_dir(routine_dir, target.prefix());
+    let existing = list_snapshots_in_dir(routine_dir, target.prefix()).unwrap_or_default();
     if is_stale(&existing, Utc::now()) {
         return false;
     }
@@ -520,8 +559,9 @@ fn pre_migration_dir(source_db: &Path) -> PathBuf {
 /// List all snapshots for a given database target.
 pub fn list_snapshot_info(backup_root: &Path, target: DbTarget) -> Vec<SnapshotInfo> {
     let dest_dir = backup_root.join(target.subdir());
-    let entries = list_snapshots_in_dir(&dest_dir, target.prefix());
-    let promoted = select_retained(entries);
+    let listed = list_snapshots_in_dir(&dest_dir, target.prefix());
+    let entries = or_warn(&dest_dir, listed).unwrap_or_default();
+    let promoted = select_retained(entries, &Local::now());
 
     promoted
         .into_iter()
@@ -554,6 +594,9 @@ pub enum BackupError {
     SnapshotFailed(String),
     #[error("integrity check failed on snapshot: {0}")]
     IntegrityFailed(PathBuf),
+    /// Nothing was copied.
+    #[error("cannot list the backup folder {0}: {1}")]
+    FolderUnreadable(PathBuf, std::io::Error),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -599,6 +642,11 @@ fn take_snapshot(
     mode: SnapshotMode,
 ) -> Result<SnapshotInfo, BackupError> {
     std::fs::create_dir_all(write_dir)?;
+    // Before the first byte. In a folder that cannot be listed no copy ever counts
+    // as recent and none can be cleared away, so every pass would add one until the
+    // disk is full, or make a numbered one only to throw it away.
+    list_snapshots_in_dir(write_dir, target.prefix())
+        .map_err(|e| BackupError::FolderUnreadable(write_dir.to_path_buf(), e))?;
     let now = Utc::now();
     sweep_temp_files(write_dir, target.prefix(), now);
 
@@ -747,7 +795,11 @@ fn take_snapshot(
             total_ms,
             "Backup snapshot created"
         );
-        rotate(&dir, &list_snapshots_in_dir(&dir, target.prefix()));
+        if let Some(listed) = or_warn(&dir, list_snapshots_in_dir(&dir, target.prefix())) {
+            // The time of the clean-up, not of the copy. One that ends after
+            // midnight can find a first copy of the new day here.
+            rotate(&dir, &listed, &Local::now());
+        }
     }
 
     Ok(SnapshotInfo {
@@ -770,6 +822,9 @@ fn take_snapshot(
 /// where the volume has none). Then a pre-migration copy takes the next number. A
 /// routine name has none, and two of those in one second are normal, so there the
 /// time moves on by a second.
+///
+/// The content reaches the disk before the name does, because a numbered copy is
+/// reused by its name, without another check.
 fn publish(
     tmp_path: &Path,
     dir: &Path,
@@ -778,6 +833,7 @@ fn publish(
     now: DateTime<Utc>,
 ) -> Result<(String, DateTime<Utc>), BackupError> {
     std::fs::create_dir_all(dir)?;
+    sync_to_disk(tmp_path)?;
     // Read only now that the copy is complete: if another process has published
     // one and begun to migrate, this one may hold its steps and must come later.
     // A folder that cannot be read is an error, because numbers that start over
@@ -805,7 +861,19 @@ fn publish(
         };
         let filename = format!("{prefix}-{}-{label}.db", stamp.format(STAMP_FORMAT));
         match tmp.persist_noclobber(dir.join(&filename)) {
-            Ok(()) => return Ok((filename, stamp)),
+            Ok(()) => {
+                // Without this a power cut can undo the rename, and the next copy
+                // would sweep the finished file away under its temporary name.
+                if let Err(e) = sync_to_disk(dir) {
+                    tracing::warn!(
+                        target: "permagentd::backup",
+                        dir = %dir.display(),
+                        error = %e,
+                        "The backup is saved, but a power cut in the next moments could still undo it"
+                    );
+                }
+                return Ok((filename, stamp));
+            }
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => tmp = e.path,
             Err(e) => return Err(e.error.into()),
         }
@@ -814,6 +882,30 @@ fn publish(
         "no free file name in {}",
         dir.display()
     )))
+}
+
+/// Wait until everything written to `path`, a file or a folder, is on the disk. On
+/// macOS `sync_all` is `F_FULLFSYNC`. SQLite's own `fsync` stops at the drive's
+/// cache there, and is used here only on a volume that has nothing better.
+fn sync_to_disk(path: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let file = std::fs::File::open(path)?;
+    let synced = file.sync_all();
+    let unsupported = synced.as_ref().is_err_and(|e| {
+        matches!(
+            e.raw_os_error(),
+            Some(libc::ENOTSUP | libc::ENOTTY | libc::EINVAL)
+        )
+    });
+    if !unsupported {
+        return synced;
+    }
+    if (unsafe { libc::fsync(file.as_raw_fd()) }) == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// Remove this database's abandoned temp files from `dir` (not below it): those
@@ -967,11 +1059,11 @@ fn parse_temp_filename(filename: &str, prefix: &str) -> Option<(DateTime<Utc>, O
     Some((stamp, writer))
 }
 
-fn list_snapshots_in_dir(dir: &Path, prefix: &str) -> Vec<SnapshotEntry> {
-    let mut snapshots = parse_dir(dir, prefix, parse_snapshot_filename).unwrap_or_default();
-    // Newest first.
+/// Newest first.
+fn list_snapshots_in_dir(dir: &Path, prefix: &str) -> std::io::Result<Vec<SnapshotEntry>> {
+    let mut snapshots = parse_dir(dir, prefix, parse_snapshot_filename)?;
     snapshots.sort_by_key(|s| std::cmp::Reverse(s.timestamp));
-    snapshots
+    Ok(snapshots)
 }
 
 /// In the order they were taken, which is by number. Two processes that publish
@@ -988,39 +1080,50 @@ fn list_pre_migration_copies(folder: &Path) -> std::io::Result<Vec<PreMigrationE
     Ok(copies)
 }
 
-/// Everything in `dir` whose name `parse` accepts.
+/// Everything in `dir` whose name `parse` accepts. An absent folder holds nothing,
+/// which is normal before the first backup. Any other error means that there may
+/// be copies which could not be seen, and is returned.
 fn parse_dir<T>(
     dir: &Path,
     prefix: &str,
     parse: impl Fn(&str, &str) -> Option<T>,
 ) -> std::io::Result<Vec<T>> {
-    let parsed: std::io::Result<Vec<T>> = match std::fs::read_dir(dir) {
-        // An absent directory means "no snapshots yet" — normal before the
-        // first backup. Any other error means the snapshots may exist and we
-        // simply could not see them, which must not be reported as zero: most
-        // callers go on with an empty list either way, so this log is where the
-        // two can be told apart.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    match std::fs::read_dir(dir) {
+        Ok(entries) => parse_entries(entries, prefix, parse),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
-        // The first entry that cannot be read fails the whole list. Numbering and
-        // pruning from half of one would lose copies.
-        Ok(entries) => entries
-            .filter_map(|entry| {
-                entry
-                    .map(|e| parse(&e.file_name().to_string_lossy(), prefix))
-                    .transpose()
-            })
-            .collect(),
-    };
-    parsed.inspect_err(|e| {
-        tracing::warn!(
-            target: "permagentd::backup",
-            dir = %dir.display(),
-            prefix,
-            error = %e,
-            "Could not read backup directory — reporting no snapshots, but this is not proof there are none"
-        );
-    })
+    }
+}
+
+/// The first entry that cannot be read fails the whole list. Numbering and pruning
+/// from half of one would lose copies.
+fn parse_entries<T>(
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+    prefix: &str,
+    parse: impl Fn(&str, &str) -> Option<T>,
+) -> std::io::Result<Vec<T>> {
+    entries
+        .filter_map(|entry| {
+            entry
+                .map(|e| parse(&e.file_name().to_string_lossy(), prefix))
+                .transpose()
+        })
+        .collect()
+}
+
+/// What was listed in `dir`, for a caller that can do without. The log is where an
+/// unreadable folder can be told from an empty one.
+fn or_warn<T>(dir: &Path, listed: std::io::Result<T>) -> Option<T> {
+    listed
+        .inspect_err(|e| {
+            tracing::warn!(
+                target: "permagentd::backup",
+                dir = %dir.display(),
+                error = %e,
+                "Could not list the backup folder. It may hold copies; none is shown or deleted now"
+            );
+        })
+        .ok()
 }
 
 // ── Staleness check ─────────────────────────────────────────────────────────
@@ -1048,16 +1151,27 @@ fn is_recent(timestamp: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 
 // ── Rotation policy ─────────────────────────────────────────────────────────
 
-/// Pure function: choose which snapshots to retain — the newest copy of each of
-/// the [`KEEP_DAILY`] most recent days, and the oldest copy of each of the
-/// [`KEEP_WEEKLY`] most recent ISO weeks and [`KEEP_MONTHLY`] most recent
-/// months that have a snapshot. A file claimed by several buckets is kept once,
-/// labelled with the widest tier that holds it.
+/// Whether `time` is on the same day as `now`, in the time zone of `now`.
+fn is_today<Tz: TimeZone>(time: DateTime<Utc>, now: &DateTime<Tz>) -> bool {
+    time.with_timezone(&now.timezone()).date_naive() == now.date_naive()
+}
+
+/// Pure function: choose which snapshots to retain — the first and the newest copy
+/// of today, the newest copy of each of the [`KEEP_DAILY`] most recent days, and
+/// the oldest copy of each of the [`KEEP_WEEKLY`] most recent ISO weeks and
+/// [`KEEP_MONTHLY`] most recent months that have a snapshot. A file claimed by
+/// several buckets is kept once, labelled with the widest tier that holds it.
 ///
-/// The newest snapshot is always kept (it is today's daily), so a non-empty
-/// directory never prunes to nothing.
-pub fn select_retained(mut entries: Vec<SnapshotEntry>) -> Vec<SnapshotEntry> {
+/// `now` also says in which time zone a day begins; weeks and months are in UTC.
+///
+/// The newest snapshot is always kept (it is a daily), so a non-empty directory
+/// never prunes to nothing.
+pub fn select_retained<Tz: TimeZone>(
+    mut entries: Vec<SnapshotEntry>,
+    now: &DateTime<Tz>,
+) -> Vec<SnapshotEntry> {
     use chrono::Datelike;
+    let zone = now.timezone();
     // Newest first, so each bucket's entries are contiguous.
     entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
 
@@ -1074,8 +1188,23 @@ pub fn select_retained(mut entries: Vec<SnapshotEntry>) -> Vec<SnapshotEntry> {
             }
         }
     };
+    let today: Vec<&SnapshotEntry> = entries
+        .iter()
+        .filter(|e| is_today(e.timestamp, now))
+        .collect();
     claim(
-        pick_per_bucket(&entries, KEEP_DAILY, false, |e| e.timestamp.date_naive()),
+        today
+            .first()
+            .into_iter()
+            .chain(today.last())
+            .copied()
+            .collect(),
+        Tier::Daily,
+    );
+    claim(
+        pick_per_bucket(&entries, KEEP_DAILY, false, |e| {
+            e.timestamp.with_timezone(&zone).date_naive()
+        }),
         Tier::Daily,
     );
     claim(
@@ -1122,10 +1251,9 @@ fn pick_per_bucket<K: PartialEq>(
 }
 
 /// Apply the retention policy to `listed`, the routine copies found in `dir`.
-/// Nothing else is deleted: another process can have published a copy since, and
-/// a folder that could not be read gives an empty list.
-fn rotate(dir: &Path, listed: &[SnapshotEntry]) {
-    let keep = select_retained(listed.to_vec());
+/// Nothing else is deleted: another process can have published a copy since.
+fn rotate<Tz: TimeZone>(dir: &Path, listed: &[SnapshotEntry], now: &DateTime<Tz>) {
+    let keep = select_retained(listed.to_vec(), now);
     let keep_names: std::collections::HashSet<&str> =
         keep.iter().map(|e| e.filename.as_str()).collect();
 
@@ -1156,9 +1284,15 @@ fn earliest_copy_for_top(copies: &[PreMigrationEntry], top: i32) -> Option<&PreM
 }
 
 /// Apply [`KEEP_PRE_MIGRATION_TOPS`] to the finished copies in `folder`.
-fn prune_pre_migration_copies(folder: &Path) {
-    let copies = list_pre_migration_copies(folder).unwrap_or_default();
-    // This build's own upgrade first, whatever other builds have copied since.
+fn prune_pre_migration_copies<Tz: TimeZone>(folder: &Path, now: &DateTime<Tz>) {
+    let listed = list_snapshots_in_dir(folder, DbTarget::Spectral.prefix())
+        .and_then(|dailies| Ok((dailies, list_pre_migration_copies(folder)?)));
+    let Some((dailies, mut copies)) = or_warn(folder, listed) else {
+        return;
+    };
+    // What a newer build has copied is not this build's to judge.
+    copies.retain(|copy| copy.top <= SPECTRAL_LADDER_VERSION);
+    // This build's own upgrade first, whatever older builds have copied since.
     let own = copies
         .iter()
         .filter(|copy| copy.top == SPECTRAL_LADDER_VERSION);
@@ -1170,6 +1304,14 @@ fn prune_pre_migration_copies(folder: &Path) {
     }
 
     let mut keep: Vec<&PreMigrationEntry> = copies.last().into_iter().collect();
+    keep.extend(copies.iter().find(|copy| is_today(copy.timestamp, now)));
+    if let Some(newest_daily) = dailies.first() {
+        keep.extend(
+            copies
+                .iter()
+                .find(|copy| copy.timestamp > newest_daily.timestamp),
+        );
+    }
     for earliest in tops
         .iter()
         .filter_map(|top| earliest_copy_for_top(&copies, *top))
@@ -1263,7 +1405,7 @@ pub async fn run_backup_pass() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use chrono::{Datelike, Timelike};
 
     #[test]
     fn test_parse_snapshot_filename_daily() {
@@ -1403,6 +1545,14 @@ mod tests {
 
     fn pre_migration(number: u64, version: i32, top: i32) -> String {
         format!("premigration-{number:04}-v{version}-to-v{top}")
+    }
+
+    /// Now, in a time zone where it is noon: a few hours ago is still today, and
+    /// 13 hours ago is not, whenever the test runs.
+    fn noon() -> DateTime<chrono::FixedOffset> {
+        let now = Utc::now();
+        let seconds = 12 * 3600 - now.num_seconds_from_midnight() as i32;
+        now.with_timezone(&chrono::FixedOffset::east_opt(seconds).unwrap())
     }
 
     fn assert_only_file(files: &[String], label: &str) {
@@ -1565,16 +1715,22 @@ mod tests {
     #[test]
     fn numbers_go_on_past_four_digits() {
         let profile = Profile::at(55);
-        let first = profile.add(1, &pre_migration(9999, 55, TOP));
+        // Taken now, not earlier: after midnight the next one would stay as well, as
+        // the first of its day.
+        let first = profile.add(0, &pre_migration(9999, 55, TOP));
         profile.forced().unwrap();
         profile.forced().unwrap();
         let newest = profile.forced().unwrap().filename;
         assert!(newest.contains("-premigration-10002-v55-"), "{newest}");
-        assert_eq!(profile.files(), [first, newest]);
+        // Within one second the names do not sort by number.
+        let mut kept = [first, newest];
+        kept.sort();
+        assert_eq!(profile.files(), kept);
     }
 
-    /// Run `f` while `dir` can be written to but not listed. `None` for root, who
-    /// can list it all the same: then the test proves nothing.
+    /// Run `f` while `dir` can be written to but not listed. Root can list it all
+    /// the same. Then `f` does not run, and the test has to stop: it would prove
+    /// nothing.
     fn while_unreadable<T>(dir: &Path, f: impl FnOnce() -> T) -> Option<T> {
         use std::os::unix::fs::PermissionsExt;
         let allow = |mode| {
@@ -1582,20 +1738,83 @@ mod tests {
         };
         allow(0o300);
         let hidden = std::fs::read_dir(dir).is_err();
-        let result = f();
+        let result = hidden.then(f);
         allow(0o700);
-        hidden.then_some(result)
+        if !hidden {
+            eprintln!("skipped: this user can list any folder, as root can");
+        }
+        result
+    }
+
+    /// Below the top and at it. The one warning is from "Back up now"; an automatic
+    /// request leaves its own to the caller.
+    #[test]
+    fn nothing_is_copied_into_a_folder_that_cannot_be_listed() {
+        for version in [55, TOP] {
+            let profile = Profile::at(version);
+            let requests = || {
+                logged(tracing::Level::WARN, || {
+                    let automatic = profile.routine().map(|_| ());
+                    let on_demand = profile.forced().map(|_| ());
+                    for taken in [automatic, on_demand] {
+                        // Only this error means that no copying was begun.
+                        assert!(
+                            matches!(taken, Err(BackupError::FolderUnreadable(..))),
+                            "v{version}: {taken:?}"
+                        );
+                    }
+                })
+            };
+            let Some(log) = while_unreadable(&profile.folder(), requests) else {
+                return;
+            };
+            assert_eq!(log.matches("WARN").count(), 1, "v{version}: {log}");
+            assert!(log.contains("cannot list the backup folder"), "{log}");
+            assert!(profile.files().is_empty(), "v{version}");
+        }
     }
 
     /// Numbers that start over would put a new copy before the ones it cannot see.
     #[test]
-    fn a_copy_is_not_kept_when_the_folder_cannot_be_read() {
-        let profile = Profile::at(55);
-        if let Some(taken) = while_unreadable(&profile.folder(), || profile.routine()) {
-            // Not `SnapshotFailed`: the copy itself was made.
-            assert!(matches!(taken, Err(BackupError::Io(_))), "{taken:?}");
-            assert!(profile.files().is_empty());
+    fn a_copy_gets_no_number_when_the_folder_cannot_be_listed() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let tmp = from.path().join("a.tmp");
+        std::fs::write(&tmp, b"made up").unwrap();
+        let attempt = || publish(&tmp, to.path(), "permagent", Some(55), Utc::now());
+
+        let Some(published) = while_unreadable(to.path(), attempt) else {
+            return;
+        };
+
+        assert!(matches!(published, Err(BackupError::Io(_))));
+        assert!(files_in(to.path()).is_empty());
+    }
+
+    /// The two entries before the error are no list to number or to delete from.
+    #[test]
+    fn a_listing_that_fails_in_the_middle_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        for day in 1..=3 {
+            std::fs::write(dir.path().join(at(utc(2026, 11, day)).filename), b"").unwrap();
         }
+        let mut entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(entries.len(), 3);
+        entries.insert(2, Err(std::io::Error::other("made up")));
+
+        let listed = parse_entries(entries.into_iter(), "memory", parse_snapshot_filename);
+
+        assert_eq!(listed.unwrap_err().to_string(), "made up");
+    }
+
+    /// The folder too: a sync that fails there is only logged.
+    #[test]
+    fn a_file_and_a_folder_can_be_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.db");
+        std::fs::write(&file, b"made up").unwrap();
+        sync_to_disk(&file).unwrap();
+        sync_to_disk(dir.path()).unwrap();
+        assert!(sync_to_disk(&dir.path().join("absent")).is_err());
     }
 
     /// Of three alike, either clean-up deletes the middle one, once it can see it.
@@ -1610,13 +1829,16 @@ mod tests {
         }
         let before = profile.files();
         let clean_up = || {
-            rotate(&dir, &list_snapshots_in_dir(&dir, "memory"));
-            prune_pre_migration_copies(&dir);
+            if let Some(listed) = or_warn(&dir, list_snapshots_in_dir(&dir, "memory")) {
+                rotate(&dir, &listed, &utc(2026, 11, 20));
+            }
+            prune_pre_migration_copies(&dir, &noon());
         };
 
-        if while_unreadable(&dir, clean_up).is_some() {
-            assert_eq!(profile.files(), before);
+        if while_unreadable(&dir, clean_up).is_none() {
+            return;
         }
+        assert_eq!(profile.files(), before);
         clean_up();
         assert_eq!(profile.files().len(), 4);
     }
@@ -1637,7 +1859,7 @@ mod tests {
     /// those that stay. The prune runs after each, as in real life.
     #[test]
     fn pruning_keeps_the_first_copy_of_either_database_and_the_newest() {
-        let orders: [(&[i32], &[usize]); 5] = [
+        let orders: [(&[i32], &[usize]); 7] = [
             // A fresh start, then the real database, whose upgrade fails.
             (&[SPECTRAL_SCHEMA_VERSION, 55, 56, 57], &[1, 2, 4]),
             // The real one, then an older one.
@@ -1646,13 +1868,17 @@ mod tests {
             // One database, stuck at one step, or stalling a little higher.
             (&[55, 55, 55], &[1, 3]),
             (&[55, 57, 60, 61], &[1, 2, 4]),
+            // The limit: the second copy is the clean one of another database that
+            // starts at the same version, and it is lost.
+            (&[54, 54, 56, 57], &[1, 3, 4]),
+            (&[55, 55, 56], &[1, 3]),
         ];
         for (versions, kept) in orders {
             let profile = Profile::at(55);
             let mut names = Vec::new();
             for (number, version) in (1..).zip(versions) {
                 names.push(profile.add(30, &pre_migration(number, *version, TOP)));
-                prune_pre_migration_copies(&profile.folder());
+                prune_pre_migration_copies(&profile.folder(), &noon());
             }
             let kept: Vec<String> = kept
                 .iter()
@@ -1663,27 +1889,94 @@ mod tests {
     }
 
     /// The most that can stay. In both upgrades a second database took the first
-    /// one's place: the real one after a fresh start, and an older one. The prune
-    /// runs here on a start that takes no copy.
+    /// one's place: the real one after a fresh start, and an older one. Then the
+    /// last upgrade was given up, an older build took a daily, and it is now being
+    /// tried again.
     #[test]
-    fn at_most_five_copies_of_two_upgrades_stay() {
+    fn at_most_seven_copies_of_two_upgrades_stay() {
         let profile = Profile::at(60);
-        profile.add(100, &pre_migration(1, 50, TOP - 2));
-        let fresh = profile.add(90, &pre_migration(2, SPECTRAL_SCHEMA_VERSION, TOP - 1));
-        let real_after_it = profile.add(85, &pre_migration(3, 55, TOP - 1));
-        profile.add(80, &pre_migration(4, 56, TOP - 1));
-        let daily = profile.add(75, "daily");
-        let real = profile.add(70, &pre_migration(5, 58, TOP));
-        let older_after_it = profile.add(60, &pre_migration(6, 57, TOP));
+        let add =
+            |hours, number, version, top| profile.add(hours, &pre_migration(number, version, top));
+        add(200, 1, 50, TOP - 2);
+        let fresh = add(190, 2, SPECTRAL_SCHEMA_VERSION, TOP - 1);
+        let real_after_it = add(185, 3, 55, TOP - 1);
+        add(180, 4, 56, TOP - 1);
+        let real = add(170, 5, 58, TOP);
+        let older_after_it = add(160, 6, 57, TOP);
         // The same number, as two processes at once can take it: the time decides.
-        profile.add(50, &pre_migration(6, 57, TOP));
-        let newest = profile.add(5, &pre_migration(7, 60, TOP));
+        add(150, 6, 57, TOP);
+        let daily = profile.add(100, "daily");
+        let new_attempt = add(70, 7, 57, TOP);
+        add(50, 8, 57, TOP);
+        let first_today = add(5, 9, 57, TOP);
+        add(3, 10, 57, TOP);
+        // Neither one of the seven nor the newest of them.
+        let newer_builds = add(2, 12, TOP, TOP + 1);
+        let newest = add(1, 11, 60, TOP);
 
-        assert!(!profile.routine().unwrap());
+        prune_pre_migration_copies(&profile.folder(), &noon());
 
         assert_eq!(
             profile.files(),
-            [fresh, real_after_it, daily, real, older_after_it, newest]
+            [
+                fresh,
+                real_after_it,
+                real,
+                older_after_it,
+                daily,
+                new_attempt,
+                first_today,
+                newer_builds,
+                newest
+            ]
+        );
+    }
+
+    #[test]
+    fn the_first_pre_migration_copy_of_today_stays_for_the_day() {
+        let profile = Profile::at(55);
+        let add = |hours, number| profile.add(hours, &pre_migration(number, 55, TOP));
+        let original = add(100, 1);
+        add(30, 2);
+        let first_today = add(5, 3);
+        add(3, 4);
+        let newest = add(1, 5);
+
+        prune_pre_migration_copies(&profile.folder(), &noon());
+        assert_eq!(
+            profile.files(),
+            [original.clone(), first_today, newest.clone()]
+        );
+
+        let tomorrow = noon() + chrono::Duration::days(1);
+        prune_pre_migration_copies(&profile.folder(), &tomorrow);
+        assert_eq!(profile.files(), [original, newest]);
+    }
+
+    /// An upgrade fails, an older build runs for some days, and the upgrade is
+    /// tried again. The first copy of the second attempt has the days in between,
+    /// without the steps that failed later.
+    #[test]
+    fn the_first_copy_after_the_newest_daily_stays() {
+        let profile = Profile::at(55);
+        let add = |hours, number| profile.add(hours, &pre_migration(number, 55, TOP));
+        let first_attempt = add(200, 1);
+        let [older_daily, newest_daily] = [100, 80].map(|hours| profile.add(hours, "daily"));
+        let second_attempt = add(70, 2);
+        add(50, 3);
+        let newest = add(30, 4);
+
+        prune_pre_migration_copies(&profile.folder(), &noon());
+
+        assert_eq!(
+            profile.files(),
+            [
+                first_attempt,
+                older_daily,
+                newest_daily,
+                second_attempt,
+                newest
+            ]
         );
     }
 
@@ -1752,14 +2045,18 @@ mod tests {
             assert_eq!(files[1], other);
         }
 
-        // Nor do higher numbers cost it: two newer builds have run since.
-        profile.add(3, &pre_migration(4, 60, TOP + 1));
-        let newest = profile.add(2, &pre_migration(5, 61, TOP + 2));
+        // Two newer builds have run since, and this one is back. Their copies stay
+        // too, and cost no other its place.
+        let newer = [
+            profile.add(3, &pre_migration(4, TOP, TOP + 1)),
+            profile.add(2, &pre_migration(5, TOP + 1, TOP + 2)),
+        ];
         assert!(!profile.routine().unwrap());
         let files = profile.files();
-        assert_eq!(files.len(), 2, "{files:?}");
-        assert_eq!(files[0], newest);
-        assert!(files[1].ends_with(&own), "{files:?}");
+        assert_eq!(files.len(), 4, "{files:?}");
+        assert_eq!(files[..2], newer);
+        assert!(files[2].ends_with(&own), "{files:?}");
+        assert_eq!(files[3], other);
     }
 
     #[test]
@@ -1941,9 +2238,9 @@ mod tests {
         for day in 0..days {
             let now = start + chrono::Duration::days(day);
             std::fs::write(dir.join(at(now).filename), b"").unwrap();
-            rotate(dir, &list_snapshots_in_dir(dir, "memory"));
+            rotate(dir, &list_snapshots_in_dir(dir, "memory").unwrap(), &now);
 
-            let kept = list_snapshots_in_dir(dir, "memory");
+            let kept = list_snapshots_in_dir(dir, "memory").unwrap();
             assert!(kept.len() <= max_files, "day {day}: unbounded {kept:?}");
             let oldest_age = kept
                 .iter()
@@ -1966,7 +2263,7 @@ mod tests {
     #[test]
     fn sixty_daily_cycles_keep_a_weekly_and_a_monthly_copy() {
         let (tmp, now) = simulate_daily_runs(utc(2026, 9, 1), 60);
-        let kept = select_retained(list_snapshots_in_dir(tmp.path(), "memory"));
+        let kept = select_retained(list_snapshots_in_dir(tmp.path(), "memory").unwrap(), &now);
         let aged = |tier: Tier| {
             kept.iter()
                 .filter(|e| e.tier == tier)
@@ -2000,25 +2297,87 @@ mod tests {
             .map(|i| at(start + chrono::Duration::hours(4 * i)))
             .collect();
         let now = entries.last().unwrap().timestamp;
-        let kept = select_retained(entries);
-        assert!(kept.len() <= KEEP_DAILY + KEEP_WEEKLY + KEEP_MONTHLY);
+        let kept = select_retained(entries, &now);
+        // One more for the first copy of today, 20 hours before the newest.
+        assert!(kept.len() <= KEEP_DAILY + KEEP_WEEKLY + KEEP_MONTHLY + 1);
         assert_eq!(kept[0].timestamp, now, "newest is always kept");
+        assert_eq!(kept[1].timestamp, now - chrono::Duration::hours(20));
         let oldest = now.signed_duration_since(kept.last().unwrap().timestamp);
         assert!(oldest.num_days() >= 30, "{kept:?}");
+    }
+
+    /// Four hours behind UTC the date in the file names changes at 20:00, in the
+    /// middle of somebody's evening. The two older copies are the first of their
+    /// month and week, so none of today's stays for that reason.
+    #[test]
+    fn the_first_and_the_latest_copy_of_a_day_west_of_greenwich_stay() {
+        let zone = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let back_up = |day, hour, minute| {
+            let now = zone
+                .with_ymd_and_hms(2026, 11, day, hour, minute, 0)
+                .unwrap();
+            let name = at(now.with_timezone(&Utc)).filename;
+            std::fs::write(dir.join(&name), b"made up").unwrap();
+            rotate(dir, &list_snapshots_in_dir(dir, "memory").unwrap(), &now);
+            name
+        };
+        let month = back_up(2, 9, 0);
+        let week = back_up(16, 9, 0);
+        let first = back_up(18, 10, 0);
+        let mut latest = String::new();
+        for (hour, minute) in [(19, 50), (20, 10), (23, 30)] {
+            latest = back_up(18, hour, minute);
+            assert_eq!(
+                files_in(dir),
+                [&month, &week, &first, &latest].map(String::clone),
+                "{hour}:{minute}"
+            );
+        }
+
+        // On a later day one copy of this one stays.
+        let next_day = back_up(19, 8, 0);
+        assert_eq!(files_in(dir), [month, week, latest, next_day]);
+    }
+
+    /// Names from a clock that ran ahead fill both daily places.
+    #[test]
+    fn copies_from_the_future_do_not_cost_those_of_today() {
+        let now = utc(2026, 11, 18);
+        let hours_ago = |hours| at(now - chrono::Duration::hours(hours));
+        let (first, between, newest) = (hours_ago(2), hours_ago(1), hours_ago(0));
+        let entries = vec![
+            // The first of its month and week.
+            at(utc(2026, 11, 2)),
+            at(utc(2026, 11, 16)),
+            first.clone(),
+            between.clone(),
+            newest.clone(),
+            at(utc(2026, 11, 19)),
+            at(utc(2026, 11, 20)),
+        ];
+
+        let kept = select_retained(entries, &now);
+
+        assert_eq!(kept.len(), 6, "{kept:?}");
+        assert!(kept.contains(&first) && kept.contains(&newest), "{kept:?}");
+        assert!(!kept.contains(&between), "{kept:?}");
     }
 
     /// A young directory keeps what it has rather than pruning to nothing.
     #[test]
     fn a_young_history_keeps_what_it_has() {
         let now = utc(2026, 11, 20);
-        let kept = select_retained(vec![at(now), at(now - chrono::Duration::days(1))]);
+        let entries = vec![at(now), at(now - chrono::Duration::days(1))];
+        let kept = select_retained(entries, &now);
         assert_eq!(kept.len(), 2, "{kept:?}");
     }
 
     /// One snapshot must not be counted three times.
     #[test]
     fn one_old_snapshot_is_kept_exactly_once() {
-        let kept = select_retained(vec![at(utc(2025, 1, 1))]);
+        let kept = select_retained(vec![at(utc(2025, 1, 1))], &utc(2026, 11, 20));
         assert_eq!(kept.len(), 1, "{kept:?}");
     }
 
@@ -2028,13 +2387,14 @@ mod tests {
     fn a_gap_in_backups_keeps_the_copy_from_before_it() {
         let now = utc(2026, 11, 20);
         let old = now - chrono::Duration::days(400);
-        let kept = select_retained(vec![at(now), at(now - chrono::Duration::days(9)), at(old)]);
+        let entries = vec![at(now), at(now - chrono::Duration::days(9)), at(old)];
+        let kept = select_retained(entries, &now);
         assert!(kept.iter().any(|e| e.timestamp == old), "{kept:?}");
     }
 
     #[test]
     fn an_empty_directory_retains_nothing() {
-        assert!(select_retained(vec![]).is_empty());
+        assert!(select_retained(vec![], &Utc::now()).is_empty());
     }
 
     /// Another process publishes a copy after this one has listed the folder.
@@ -2048,14 +2408,11 @@ mod tests {
         for entry in [&first, &second, &third] {
             std::fs::write(dir.join(&entry.filename), b"made up").unwrap();
         }
-        let listed = list_snapshots_in_dir(dir, "memory");
+        let listed = list_snapshots_in_dir(dir, "memory").unwrap();
         std::fs::write(dir.join(&unseen.filename), b"made up").unwrap();
 
-        // The list that a folder gives when it cannot be read.
-        rotate(dir, &[]);
-        assert_eq!(files_in(dir).len(), 4);
+        rotate(dir, &listed, &unseen.timestamp);
 
-        rotate(dir, &listed);
         assert_eq!(
             files_in(dir),
             [first.filename, third.filename, unseen.filename]

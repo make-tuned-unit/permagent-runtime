@@ -31,15 +31,20 @@ pub async fn create_v55_profile(root: &Path) {
     pool.close().await;
 }
 
-/// Start the daemon, then run one complete pass of the hourly backup loop.
+/// Start the daemon and run `check`, then one complete pass of the hourly backup
+/// loop, and `check` again.
 ///
-/// The start copies first and then begins that loop, whose own first pass may run
-/// before, during or after this one. Both can only find the start's recent copy,
-/// so the files counted next are exact. That holds while a test starts the daemon
-/// once and removes no copy afterwards.
-pub async fn start_and_run_backup_pass() -> Arc<AppState> {
+/// The first check comes before the pass, which would take a copy that the start
+/// had missed. The start also begins the loop itself, whose own first pass may run
+/// at any time from then on, so a check that has to tell the two apart needs more
+/// than the number of files. After the start's copy no pass can add one: it only
+/// finds that recent copy. That holds while a test starts the daemon once and
+/// removes no copy afterwards.
+pub async fn check_start_and_backup_pass(check: impl Fn()) -> Arc<AppState> {
     let state = AppState::new(false).await.unwrap();
+    check();
     permagent_daemon::backup::run_backup_pass().await;
+    check();
     state
 }
 
@@ -61,6 +66,17 @@ pub fn stored_version(path: &Path) -> i32 {
         .unwrap()
 }
 
+pub fn has_table(path: &Path, name: &str) -> bool {
+    rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 /// Named as the v55 pre-migration copy, and really from before the v56 step.
 #[allow(dead_code)]
 pub fn assert_is_v55_copy(path: &Path) {
@@ -71,14 +87,9 @@ pub fn assert_is_v55_copy(path: &Path) {
         path.display()
     );
     assert_eq!(stored_version(path), 55, "{}", path.display());
-    let claims: i64 =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'schedule_fire_claims'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-    assert_eq!(claims, 0, "{}", path.display());
+    assert!(
+        !has_table(path, "schedule_fire_claims"),
+        "{}",
+        path.display()
+    );
 }

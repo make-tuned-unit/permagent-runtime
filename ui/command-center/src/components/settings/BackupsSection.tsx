@@ -110,7 +110,7 @@ export function BackupsSection() {
       {confirming && (
         <ConfirmDialog
           title="Back up all databases now?"
-          consequence="Takes a fresh, compacted snapshot of the memory, graph, recognition, and session databases right away. This can take a few seconds and use disk I/O; it does not touch or replace any existing snapshot."
+          consequence="Makes a fresh copy of the memory, graph, recognition and session databases now. Large databases can take a few minutes. The first and the latest copy of today are kept."
           confirmLabel="Back up now"
           failureLabel="Backup failed"
           onConfirm={runBackup}
