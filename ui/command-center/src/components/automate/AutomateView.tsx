@@ -149,6 +149,9 @@ export interface Finding {
   action_taken: string | null;
   actioned_at: string | null;
   size_recovered_bytes: number | null;
+  /** The attempt that failed here: "trash", "keep" or "reopen". Not a decision:
+   *  `action_taken` stays as it was. */
+  failed_action?: string | null;
   error_message?: string | null;
   // Storage-safety fix — optional, older ledgers won't have them. See
   // findingCategories.ts for the fallback rule and the bulk-safety
@@ -387,6 +390,9 @@ export interface BulkActionResponse {
   run_id: string;
   results: BulkActionResult[];
   blocked: BulkActionBlocked[];
+  /** Why the server stopped before the end. The item it stopped at carries the
+   *  same text: that one is in the Trash, but could not be written down. */
+  error?: string | null;
 }
 
 /** What a finished sweep is able to say about itself. The server answers
@@ -397,6 +403,7 @@ export interface BulkSweepSummary {
   failed: number;
   bytes: number;
   profiles?: CargoProfile[];
+  stopped?: string | null;
 }
 
 export class BulkActionBlockedError extends Error {
@@ -423,6 +430,8 @@ async function bulkTrashFindings(runId: string, findingIds: string[], acknowledg
   }
   if (!response.ok) {
     const error = await response.json().catch(() => ({ message: 'Unknown error' }));
+    // A clean-up that stopped half way still says what it moved.
+    if (Array.isArray(error.results)) return error;
     throw new Error(error.message || error.error || `HTTP ${response.status}`);
   }
   return response.json();
@@ -1556,7 +1565,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
 // Detail panel (right slide-in)
 // ═══════════════════════════════════════════════════════════════════════
 
-function DetailPanel({
+export function DetailPanel({
 detail, lastStatus, starterId, onClose, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLastRun, actionStates, onActionDone }: {
   detail: DetailTarget;
   lastStatus?: ScheduleRunStatus | null;
@@ -1623,7 +1632,9 @@ detail, lastStatus, starterId, onClose, onRunNow, onPause, onUnpause, onDelete, 
           actionStates={actionStates} onActionDone={onActionDone} />
       )}
       {detail.kind === 'extension' && <ExtensionDetail ext={detail.ext} />}
-      {detail.kind === 'run' && <RunDetail run={detail.run} displayName={detail.displayName} lastStatus={lastStatus} starterId={starterId} />}
+      {/* The key: row ids start again with every scan, so an answer that comes
+          late must not find the rows of another run. */}
+      {detail.kind === 'run' && <RunDetail key={detail.run.id} run={detail.run} displayName={detail.displayName} lastStatus={lastStatus} starterId={starterId} />}
     </div>
   );
 }
@@ -1813,6 +1824,22 @@ interface RunFindings {
   ledger_state?: 'valid' | 'missing' | 'unverified';
   created_at?: string | null;
   recovered_at?: string | null;
+  /** What the scan could not find out, as a sentence. */
+  notice?: string | null;
+  waiting?: WaitingItem[];
+}
+
+/** Taken from its place by a clean-up that was interrupted; it could not go back. */
+interface WaitingItem {
+  waiting_path: string;
+  original_path?: string | null;
+}
+
+interface ActionAnswer {
+  /** `null` after "Decide again": the row is open. */
+  action_taken: string | null;
+  timestamp: string;
+  size_recovered_bytes?: number | null;
 }
 
 export function findingsReportNotice(data: RunFindings, status?: ScheduleRunStatus | null): string | null {
@@ -1850,9 +1877,11 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
   const [previousReport, setPreviousReport] = useState<{ date: string; text: string; findings: Finding[] } | null>(null);
   const [findings, setFindings] = useState<Finding[]>([]);
   const [rejected, setRejected] = useState<RejectedFinding[]>([]);
+  const [waiting, setWaiting] = useState<WaitingItem[]>([]);
   const [ledgerState, setLedgerState] = useState<RunFindings['ledger_state']>(undefined);
   const [scanCreatedAt, setScanCreatedAt] = useState<string | null>(null);
   const [recoveredAt, setRecoveredAt] = useState<string | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [recovering, setRecovering] = useState(false);
   const [recoverError, setRecoverError] = useState<string | null>(null);
   const recoveryGeneration = useRef(0);
@@ -1882,9 +1911,11 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
     setLoadError(false);
     setFindings([]);
     setRejected([]);
+    setWaiting([]);
     setLedgerState(undefined);
     setScanCreatedAt(null);
     setRecoveredAt(null);
+    setScanNotice(null);
     setReportText(null);
     setReportNotice(null);
     setPreviousReport(null);
@@ -1922,9 +1953,11 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
         if (!cancelled) {
           setFindings(data.findings || []);
           setRejected(data.rejected || []);
+          setWaiting(data.waiting || []);
           setLedgerState(data.ledger_state);
           setScanCreatedAt(data.created_at ?? null);
           setRecoveredAt(data.recovered_at ?? null);
+          setScanNotice(data.notice ?? null);
           setReportNotice(notice);
         }
         findingsOk = true;
@@ -1978,23 +2011,36 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
     }
   }, [run.id]);
 
-  const handleAction = async (findingId: string, action: string, confirmed?: boolean) => {
+  // `false` keeps the pressed button from showing a success tick.
+  const handleAction = async (findingId: string, action: string, confirmed?: boolean): Promise<boolean> => {
     setActionInFlight(findingId);
+    let ok = true;
+    const update = (change: Partial<Finding>) => setFindings(prev => prev.map(f => f.id === findingId ? { ...f, ...change } : f));
+    const decided = (answer: ActionAnswer, error: string | null) => update({
+      action_taken: answer.action_taken, actioned_at: answer.timestamp, failed_action: null, error_message: error,
+      // Without a figure nothing moved now. What a clean-up moved earlier counts.
+      ...(answer.size_recovered_bytes != null && { size_recovered_bytes: answer.size_recovered_bytes }),
+    });
     try {
       const body: Record<string, unknown> = { action, run_id: run.id, action_source: 'ui_click' };
       if (confirmed) body.confirmed = true;
-      const result = await apiFetch<{ action_taken: string; timestamp: string; size_recovered_bytes?: number }>(`/automation/finding/${encodeURIComponent(findingId)}/action`, {
+      decided(await apiFetch<ActionAnswer>(`/automation/finding/${encodeURIComponent(findingId)}/action`, {
         method: 'POST', body: JSON.stringify(body),
-      });
-      setFindings(prev => prev.map(f => f.id === findingId ? { ...f, action_taken: result.action_taken, actioned_at: result.timestamp, size_recovered_bytes: result.size_recovered_bytes ?? null } : f));
+      }), null);
       // The persisted ledger just changed — keep the all-time total live.
       if (isStorageCleanup) void refreshLifetime();
     } catch (err) {
+      ok = false;
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[cleanup] Action "${action}" failed for ${findingId}: ${msg}`);
-      setFindings(prev => prev.map(f => f.id === findingId ? { ...f, action_taken: 'error', actioned_at: new Date().toISOString(), error_message: msg } : f));
+      const answer = (err as { body?: ActionAnswer | null } | null)?.body;
+      // Moved, but not written down: the file is gone from its place, so the
+      // row must not offer it again.
+      if (answer?.action_taken === 'trashed') decided(answer, msg);
+      else update({ failed_action: action, error_message: msg });
     }
     setActionInFlight(null);
+    return ok;
   };
 
   // Bulk trash — a SINGLE call to the new endpoint (never a client-side loop
@@ -2003,18 +2049,23 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
   // server's own veto and are surfaced rather than silently dropped.
   const handleBulkAction = async (findingIds: string[], acknowledgments: CategoryAcknowledgments): Promise<BulkSweepSummary> => {
     const response = await bulkTrashFindings(run.id, findingIds, acknowledgments);
+    // The item the server stopped at was moved; its text is not a failure.
+    const failed = (r: BulkActionResult) => !!r.error && r.error !== response.error;
     if (response.results.length > 0) {
       const byId = new Map(response.results.map(r => [r.finding_id, r]));
       setFindings(prev => prev.map(f => {
         const r = byId.get(f.id);
         if (!r) return f;
+        // Decided while the clean-up ran, for example "Keep": that stands.
+        const action_taken = r.action_taken ?? f.action_taken;
         return {
           ...f,
-          action_taken: r.action_taken,
-          actioned_at: new Date().toISOString(),
+          action_taken,
+          actioned_at: f.action_taken ? f.actioned_at : new Date().toISOString(),
           size_recovered_bytes: response.availability?.find(a => a.finding_id === f.id)?.protection === 'cargo-profile-locks'
-            ? (f.size_recovered_bytes ?? 0) + (r.size_recovered_bytes ?? 0) : r.size_recovered_bytes,
-          error_message: r.error ?? null,
+            ? (f.size_recovered_bytes ?? 0) + (r.size_recovered_bytes ?? 0) : r.size_recovered_bytes ?? f.size_recovered_bytes,
+          failed_action: failed(r) && !action_taken ? 'trash' : null,
+          error_message: failed(r) && action_taken ? null : r.error ?? null,
           category: response.availability?.find(a => a.finding_id === f.id)?.category ?? f.category,
           profiles: response.availability?.find(a => a.finding_id === f.id)?.profiles ?? f.profiles,
           protection: response.availability?.find(a => a.finding_id === f.id)?.protection ?? f.protection,
@@ -2027,19 +2078,20 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
     return {
       cleaned: response.results.reduce((total, r) => {
         const profiles = response.availability?.find(a => a.finding_id === r.finding_id)?.profiles;
-        return total + (profiles?.length ? profiles.reduce((n, p) => n + p.moved, 0) : r.error ? 0 : 1);
+        return total + (profiles?.length ? profiles.reduce((n, p) => n + p.moved, 0) : failed(r) ? 0 : 1);
       }, 0),
       failed: response.results.reduce((total, r) => {
         const profiles = response.availability?.find(a => a.finding_id === r.finding_id)?.profiles;
-        return total + (profiles?.length ? Math.max(r.error ? 1 : 0, profiles.reduce((n, p) => n + p.failed + p.skipped, 0)) : r.error ? 1 : 0);
+        return total + (profiles?.length ? Math.max(failed(r) ? 1 : 0, profiles.reduce((n, p) => n + p.failed + p.skipped, 0)) : failed(r) ? 1 : 0);
       }, 0),
       bytes: response.results.reduce((n, r) => n + (r.size_recovered_bytes ?? 0), 0),
       profiles: response.availability?.flatMap(a => a.profiles || []),
+      stopped: response.error,
     };
   };
 
   const totalRecovered = sumRunRecovered(findings) + findings
-    .filter(f => f.action_taken !== 'trashed' && (f.protection === 'cargo-profile-locks' || /\/(target|cargo-target)$/.test(f.path) || f.path.includes('/.shared-target/')))
+    .filter(f => f.action_taken !== 'trashed' && isBuildOutput(f))
     .reduce((sum, f) => sum + (f.size_recovered_bytes ?? 0), 0);
   const allActioned = findings.length > 0 && findings.every(f => f.action_taken !== null);
 
@@ -2109,6 +2161,11 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
           {' '}Sizes are the saved estimates.
         </div>
       )}
+      {!loading && scanNotice && (
+        <div role="status" style={{ fontSize: textSize.caption, color: colors.textMuted, marginBottom: space.lg, overflowWrap: 'anywhere' }}>
+          {scanNotice}
+        </div>
+      )}
       {!loading && previousReport && (
         <div style={{ minWidth: 0, maxWidth: '100%', overflow: 'hidden', overflowWrap: 'anywhere', marginBottom: space.xl }}>
           <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginBottom: space.md }}>
@@ -2118,6 +2175,15 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
           {previousReport.findings.map(f => (
             <div key={f.id} style={{ fontSize: textSize.caption, marginBottom: space.sm }}>
               {f.path} — {f.consequence || f.recommendation}
+            </div>
+          ))}
+        </div>
+      )}
+      {!loading && waiting.length > 0 && (
+        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, marginBottom: space.lg, overflowWrap: 'anywhere' }}>
+          {waiting.map(item => (
+            <div key={item.waiting_path} style={{ marginBottom: space.xs }}>
+              A clean-up was interrupted. {item.original_path || 'An item'} could not go back to its place. It lies in {item.waiting_path}
             </div>
           ))}
         </div>
@@ -2412,6 +2478,19 @@ const FINDING_TYPE_LABELS: Record<string, string> = {
   large_file: 'Large User Files',
 };
 
+/** Cargo's build output. It goes by profile folders that the owner picks in the
+ *  review window, never as a whole. The rule is `is_rust_target` in the daemon. */
+const isBuildOutput = (f: Finding) => !!f.protection?.startsWith('cargo-')
+  || /\/(target|[^/]*cargo-target)$|\/\.shared-target(\/|$)/.test(f.path);
+
+/** What happened to a group in which every row is decided. */
+function groupOutcome(items: Finding[], recovered: number): string {
+  const trashed = items.filter(f => f.action_taken === 'trashed').length;
+  const kept = items.length - trashed;
+  if (trashed === 0) return `${kept} kept`;
+  return `${kept === 0 ? 'Moved to Trash' : `${trashed} moved to Trash, ${kept} kept`} — ${formatBytes(recovered)} estimated`;
+}
+
 function groupFindings(findings: Finding[]): Map<string, Finding[]> {
   const groups = new Map<string, Finding[]>();
   for (const f of findings) {
@@ -2436,7 +2515,7 @@ function groupFindings(findings: Finding[]): Map<string, Finding[]> {
 export function FindingsPanel({
 runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActioned, lifetime }: {
   runId: string; findings: Finding[]; actionInFlight: string | null;
-  onAction: (findingId: string, action: string, confirmed?: boolean) => Promise<void>;
+  onAction: (findingId: string, action: string, confirmed?: boolean) => Promise<boolean>;
   onBulkAction: (findingIds: string[], acknowledgments: CategoryAcknowledgments) => Promise<BulkSweepSummary>;
   totalRecovered: number; allActioned: boolean;
   lifetime: RecoveryTotals | null;
@@ -2444,7 +2523,8 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
   const { colors } = useTheme();
   const groups = groupFindings(findings);
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
-  const [previewGroup, setPreviewGroup] = useState<string | null>(null);
+  /** The ids of the rows in the review window; `null` while it is closed. */
+  const [previewIds, setPreviewIds] = useState<string[] | null>(null);
   const [includeRegenerable, setIncludeRegenerable] = useState(false);
   const [includeReview, setIncludeReview] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -2457,32 +2537,42 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
     setChecking(false);
   }, [findings, runId]);
   const currentFindings = findings.map(f => ({ ...f, ...observations.get(f.id), action_taken: f.action_taken }));
-  const recheck = async () => {
+  // Each row costs the server a look at every open file in it, so only the rows
+  // of the window are asked for. What is known about other rows stays.
+  const recheck = async (ids: string[]) => {
+    const asked = findings.filter(f => !f.action_taken && ids.includes(f.id));
+    if (asked.length === 0) return;
     const generation = ++checkGeneration.current;
+    // The last answer about them no longer counts, whatever comes of this one.
+    setObservations(prev => new Map([...prev].filter(([id]) => !ids.includes(id))));
     setChecking(true);
     setCheckError(null);
     setCompletedProfiles([]);
     try {
-      const response = await previewFindings(runId, findings.filter(f => !f.action_taken).map(f => f.id));
+      const response = await previewFindings(runId, asked.map(f => f.id));
       if (generation !== checkGeneration.current) return;
       const byId = new Map(response.availability.map(a => [a.finding_id, a]));
-      setObservations(new Map(response.findings.map(f => {
-        const a = byId.get(f.id);
+      const rowById = new Map(response.findings.map(f => [f.id, f]));
+      const seen = asked.map((row): [string, Finding] => {
+        const f = rowById.get(row.id) ?? row;
+        const a = byId.get(row.id);
         return [f.id, { ...f, category: a?.category ?? f.category, available: a?.eligible ?? false,
           availability_reason: a?.reason ?? 'Availability was not returned', protection: a?.protection, profiles: a?.profiles }];
-      })));
+      });
+      setObservations(prev => new Map([...prev, ...seen]));
     } catch (error) {
       if (generation === checkGeneration.current) setCheckError(error instanceof Error ? error.message : String(error));
     } finally {
       if (generation === checkGeneration.current) setChecking(false);
     }
   };
-  const openCleanup = (group: string) => {
+  const openCleanup = (items: Finding[]) => {
+    const ids = items.map(f => f.id);
     setCompletedProfiles([]);
-    setPreviewGroup(group);
+    setPreviewIds(ids);
     setIncludeRegenerable(false);
     setIncludeReview(false);
-    void recheck();
+    void recheck(ids);
   };
   const [completedProfiles, setCompletedProfiles] = useState<CargoProfile[]>([]);
   const sweepTargets = useRef<Finding[]>([]);
@@ -2522,17 +2612,18 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
       }
     },
     summarize: (s) =>
-      s.failed > 0
+      s.stopped ? `Moved ${s.cleaned} to Trash, then stopped. ${s.stopped}`
+        : s.failed > 0
         ? `Moved ${s.cleaned} to Trash · ${s.failed} could not be removed`
         : `Moved ${s.cleaned} to Trash — ${formatBytes(s.bytes)} estimated; space is not freed until Trash is emptied`,
     onSuccess: (s) => {
       // Only a clean sweep closes the dialog; anything the server refused
       // stays on screen next to the list it refused it from.
-      if (s.failed === 0 && !s.profiles?.length) { setPreviewGroup(null); setIncludeRegenerable(false); setIncludeReview(false); }
+      if (s.failed === 0 && !s.stopped && !s.profiles?.length) { setPreviewIds(null); setIncludeRegenerable(false); setIncludeReview(false); }
     },
   });
 
-  const closeDialog = () => { ++checkGeneration.current; setChecking(false); setPreviewGroup(null); setIncludeRegenerable(false); setIncludeReview(false); sweep.reset(); };
+  const closeDialog = () => { ++checkGeneration.current; setChecking(false); setPreviewIds(null); setIncludeRegenerable(false); setIncludeReview(false); sweep.reset(); };
 
   const confirmBulk = (eligible: Finding[]) => {
     if (eligible.length === 0 || checking || checkError) return;
@@ -2547,6 +2638,8 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
   const totalPending = findings.filter(f => !f.action_taken).length;
   const totalPendingBytes = sumPendingBytes(findings);
   const defaultBytes = bulkEligible(currentFindings, false).eligible.reduce((n, f) => n + cleanupBytes(f), 0);
+  const allKept = allActioned && totalRecovered === 0 && !findings.some(f => f.action_taken === 'trashed');
+  const outcome = allKept ? 'Everything was kept' : `${formatBytes(totalRecovered)} moved to Trash (estimate)`;
   const lifetimeLine = lifetime ? `${formatBytes(lifetime.total_recovered_bytes)} moved to Trash across reports (estimate)` : null;
 
   return (
@@ -2557,7 +2650,7 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
         border: `1px solid ${allActioned ? withAlpha(colors.success, 0.25) : colors.borderHi}`,
       }}>
         <div style={{ fontSize: textSize.heading, fontWeight: 700, fontFamily: font.display, color: allActioned ? colors.success : colors.text }}>
-          {allActioned ? `${formatBytes(totalRecovered)} moved to Trash (estimate)` : `${formatBytes(totalPendingBytes)} found (estimate)`}
+          {allActioned ? outcome : `${formatBytes(totalPendingBytes)} found (estimate)`}
         </div>
         <div style={{ fontSize: textSize.small, color: colors.textMuted, marginTop: space.xs }}>
           {allActioned ? `All ${findings.length} items reviewed.` : `${totalPending} items across ${groups.size} locations.`}
@@ -2571,7 +2664,7 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
           <Button size="legacy"
             colors={colors}
             variant="primary"
-            onClick={() => openCleanup('__all__')}
+            onClick={() => openCleanup(findings)}
             style={{
               '--pa-btn-pad': '12px 32px',
               '--pa-btn-radius': `${radius.md}px`,
@@ -2589,12 +2682,12 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
         )}
         {/* The sweep outlives its dialog: a clean run closes the dialog, and
             this is where the run gets to say what it actually did. */}
-        {!previewGroup && (
+        {!previewIds && (
           <JobProgress job={sweep} label="Cleanup sweep" style={{ marginTop: space.xl }} />
         )}
       </div>
-      {previewGroup && (() => {
-        const pool = (previewGroup === '__all__' ? currentFindings : currentFindings.filter(f => (groups.get(previewGroup) || []).some(g => g.id === f.id))).filter(f => !f.action_taken);
+      {previewIds && (() => {
+        const pool = currentFindings.filter(f => !f.action_taken && previewIds.includes(f.id));
         return (
           <BulkConfirmDialog
             completedProfiles={completedProfiles}
@@ -2605,7 +2698,7 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
             onToggleReview={setIncludeReview}
             checking={checking}
             checkError={checkError}
-            onRecheck={() => void recheck()}
+            onRecheck={() => void recheck(previewIds)}
             onCancel={closeDialog}
             onConfirm={confirmBulk}
             sweep={sweep}
@@ -2645,13 +2738,13 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
                 </button>
                 <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                   <div style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, color: allDone ? colors.success : colors.text }}>{groupName}</div>
-                  <div style={{ fontSize: textSize.caption, color: colors.textDim, marginTop: space.xxs }}>{allDone ? `Moved to Trash — ${formatBytes(groupRecovered)} estimated` : `${pending.length} items · ${formatBytes(pendingBytes)}`}</div>
+                  <div style={{ fontSize: textSize.caption, color: colors.textDim, marginTop: space.xxs }}>{allDone ? groupOutcome(items, groupRecovered) : `${pending.length} items · ${formatBytes(pendingBytes)}`}</div>
                 </div>
                 {allDone ? <div style={{ padding: `${space.md}px ${space.xxl}px`, borderRadius: radius.md, background: withAlpha(colors.success, 0.1), color: colors.success, fontSize: textSize.caption, fontWeight: 600 }}>Done</div> : (
                   <Button
                     colors={colors}
                     variant="primary"
-                    onClick={() => openCleanup(groupName)}
+                    onClick={() => openCleanup(items)}
                     size="large"
                     style={{
                       '--pa-btn-weight': 700,
@@ -2662,7 +2755,7 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
               </div>
               <Expand open={isExpanded}>
 <div style={{ padding: '0 20px 16px', borderTop: `1px solid ${colors.border}` }}>
-                  {items.map(f => <FindingRow key={f.id} finding={currentFindings.find(item => item.id === f.id) || f} loading={actionInFlight === f.id || checking} onRecheck={() => openCleanup(groupName)} onAction={(a, confirmed) => onAction(f.id, a, confirmed)} />)}
+                  {items.map(f => <FindingRow key={f.id} finding={currentFindings.find(item => item.id === f.id) || f} loading={actionInFlight === f.id || checking} onRecheck={() => openCleanup(items)} onAction={(a, confirmed) => a === 'trash' && isBuildOutput(f) ? openCleanup([f]) : onAction(f.id, a, confirmed)} />)}
                 </div>
 </Expand>
             </div>
@@ -2701,7 +2794,7 @@ export function BulkConfirmDialog({
 }) {
   const { colors } = useTheme();
   const { eligible, optional, excluded } = bulkEligible(pending, includeRegenerable, includeReview);
-  const rustTargets = pending.filter(f => f.protection?.startsWith('cargo-') || /\/(target|cargo-target)$/.test(f.path));
+  const rustTargets = pending.filter(isBuildOutput);
   const profiles = completedProfiles.length ? completedProfiles : rustTargets.flatMap(f => f.profiles || []);
   const profileBytes = (status: CargoProfile['status']) => profiles.filter(p => p.status === status).reduce((total, p) => total + p.bytes, 0);
   const sum = (items: Finding[]) => items.filter(f => !f.contained_in).reduce((n, f) => n + cleanupBytes(f), 0);
@@ -2767,19 +2860,56 @@ export function BulkConfirmDialog({
 }
 
 export function FindingRow({
-finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; onRecheck?: () => void; onAction: (a: string, confirmed?: boolean) => void }) {
+finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; onRecheck?: () => void; onAction: (a: string, confirmed?: boolean) => Promise<boolean> | void }) {
   const { colors } = useTheme();
   const fileName = finding.path.split('/').pop() || finding.path;
   const category = categoryOf(finding);
 
 
-  if (finding.action_taken === 'trashed') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.success, 0.05), border: `1px solid ${withAlpha(colors.success, 0.12)}` }}><span style={{ fontSize: textSize.caption, color: colors.success }}>Trashed</span><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fileName}</span>{finding.size_recovered_bytes != null && <span style={{ fontSize: textSize.micro, color: colors.success, fontFamily: font.mono, fontVariantNumeric: 'tabular-nums' }}>{formatBytes(finding.size_recovered_bytes)} estimated</span>}</div>;
-  if (finding.action_taken && finding.action_taken !== 'error') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, opacity: 0.6 }}><span style={{ fontSize: textSize.caption, color: colors.textMuted }}>Kept</span><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1 }}>{fileName}</span></div>;
+  if (finding.action_taken === 'trashed') return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.success, 0.05), border: `1px solid ${withAlpha(colors.success, 0.12)}` }}>
+      <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+        <div style={{ fontSize: textSize.caption, color: colors.textDim }}>{fileName}</div>
+        <div style={{ fontSize: textSize.micro, color: colors.success }}>
+          {/* The folder of a build output stays. Only what was built in it goes. */}
+          {isBuildOutput(finding) ? `Build output moved to the Trash from ${finding.path}`
+            : `Moved to the Trash from ${finding.path.slice(0, finding.path.lastIndexOf('/')) || '/'}`}
+        </div>
+        {finding.error_message && <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger }}>{finding.error_message}</div>}
+      </div>
+      {finding.size_recovered_bytes != null && <span style={{ fontSize: textSize.micro, color: colors.success, fontFamily: font.mono, fontVariantNumeric: 'tabular-nums' }}>{formatBytes(finding.size_recovered_bytes)} estimated</span>}
+    </div>
+  );
+  if (finding.action_taken) return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm }}>
+      <span style={{ fontSize: textSize.caption, color: colors.textMuted, opacity: 0.6 }}>Kept</span>
+      <span style={{ fontSize: textSize.micro, color: colors.textDim, opacity: 0.6, flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{fileName}</span>
+      <Button colors={colors} onClick={() => onAction('reopen')} disabled={loading} size="small" style={actionVars(colors)}>Decide again</Button>
+      {finding.failed_action === 'reopen' && (
+        <div role="alert" style={{ flexBasis: '100%', fontSize: textSize.micro, color: colors.danger, overflowWrap: 'anywhere' }}>
+          Could not take this decision back{finding.error_message ? `: ${finding.error_message}` : ''}
+        </div>
+      )}
+    </div>
+  );
 
   const held = finding.blocked_reason
     || (finding.contained_in && category !== 'in_use' && category !== 'managed_by_macos'
       ? 'Included in another finding; it is removed only with that item'
       : null);
+  // "Retry" repeats the attempt that failed and never another one: a failed
+  // "Keep" must not end in the Trash.
+  const attempt = finding.failed_action;
+  const noun = finding.type === 'stale_file' || finding.type === 'large_file' ? 'file' : 'folder';
+  const mayRetry = attempt !== 'trash' || (!held && category !== 'in_use' && category !== 'managed_by_macos');
+  const failure = attempt && (
+    <div role="alert" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, flexBasis: '100%', fontSize: textSize.micro, color: colors.danger }}>
+      <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+        {attempt === 'trash' ? `Could not move this ${noun} to the Trash` : `Could not keep this ${noun}`}{finding.error_message ? `: ${finding.error_message}` : ''}
+      </span>
+      {mayRetry && <Button colors={colors} onClick={() => onAction(attempt)} disabled={loading} size="small" style={actionVars(colors, attempt === 'trash' ? 'danger' : undefined)}>Retry</Button>}
+    </div>
+  );
   if (held) {
     return (
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm, background: colors.fillSubtle, border: `1px solid ${colors.border}`, marginTop: space.xs }}>
@@ -2791,11 +2921,10 @@ finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; o
           <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs }}>{held}</div>
         </div>
         <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} size="small" style={actionVars(colors)}>Keep</Button>
+        {failure}
       </div>
     );
   }
-
-  if (finding.action_taken === 'error') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.danger, 0.06), border: `1px solid ${withAlpha(colors.danger, 0.15)}` }}><span style={{ fontSize: textSize.caption, color: colors.danger, fontWeight: 600, flexShrink: 0 }}>Failed</span><Tooltip content={finding.error_message || undefined}><span tabIndex={0}><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{finding.error_message || fileName}</span></span></Tooltip><Button colors={colors} onClick={() => onAction('trash')} disabled={loading || finding.available === false || category === 'in_use' || category === 'managed_by_macos'} size="small" style={{ ...actionVars(colors, 'danger'), flexShrink: 0 } as CSSProperties}>Retry</Button></div>;
 
   const handleTrashClick = () => {
     onAction('trash');
@@ -2819,7 +2948,7 @@ finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; o
           <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} size="small" style={actionVars(colors)}>Keep</Button>
         </div>
       </div>
-
+      {failure}
     </div>
   );
 }

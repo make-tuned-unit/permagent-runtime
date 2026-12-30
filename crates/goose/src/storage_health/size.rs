@@ -69,6 +69,24 @@ pub fn age_days(path: &Path) -> Option<u64> {
     Some(elapsed.as_secs() / 86400)
 }
 
+/// Days since a file last changed here, counted from the newest of its
+/// modification and change time. A download or a copy often keeps the old
+/// modification time of its source; the change time says when it arrived.
+/// A time in the future counts as today.
+pub fn days_untouched(meta: &fs::Metadata, now: std::time::SystemTime) -> Option<u64> {
+    let modified = meta.modified().ok()?;
+    #[cfg(unix)]
+    let newest = {
+        use std::os::unix::fs::MetadataExt;
+        let changed = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(u64::try_from(meta.ctime()).unwrap_or(0));
+        modified.max(changed)
+    };
+    #[cfg(not(unix))]
+    let newest = modified;
+    Some(now.duration_since(newest).map_or(0, |age| age.as_secs()) / 86_400)
+}
+
 /// Human-readable byte size, matching the phrasing the agent tool and the UI
 /// already use ("1.2 GB", "581.4 MB"). Lives here because the classifier needs
 /// it to state a download cost inside a recommendation string.

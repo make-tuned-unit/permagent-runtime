@@ -1,6 +1,7 @@
 //! Fail-closed action-time checks. Scan-time observations are not authority.
 use super::{InUseConfig, ProcessProbe, ProcessRef};
 use crate::storage_health::{classify, safety};
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -379,15 +380,17 @@ pub fn cargo_profiles(target: &Path) -> Result<Vec<CargoProfile>, String> {
             }
         }
         for profile in paths {
-            let measured = profile_contents(&profile).and_then(|items| {
-                items.iter().try_fold(0u64, |total, path| {
+            let measured = profile_contents(&profile).and_then(|contents| {
+                let bytes = contents.outputs.iter().try_fold(0u64, |total, output| {
                     total
-                        .checked_add(measured_bytes(path)?)
+                        .checked_add(measured_bytes(&output.path)?)
                         .ok_or_else(|| "Byte estimate overflow".to_string())
-                })
+                })?;
+                let nothing = format!("{NOTHING_TO_CLEAN}{}", left_in_place(&contents.left));
+                Ok((bytes, contents.outputs.is_empty().then_some(nothing)))
             });
             let (size_bytes, reason) = match measured {
-                Ok(bytes) => (bytes, None),
+                Ok(measured) => measured,
                 Err(reason) => (
                     crate::storage_health::size::dir_size(&profile),
                     Some(format!("Unsupported layout: {reason}")),
@@ -435,8 +438,74 @@ pub fn measured_bytes(path: &Path) -> Result<u64, String> {
     Ok(bytes)
 }
 
+/// Something Cargo made.
+#[derive(Debug)]
+pub struct Output {
+    pub path: PathBuf,
+    /// The reading it was judged by. What lies there later may be another file.
+    pub meta: std::fs::Metadata,
+    /// `deps` or a `.d` file: it shows what else Cargo made.
+    pub is_proof: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct ProfileContents {
+    /// In the order in which they may go: the proofs come last.
+    pub outputs: Vec<Output>,
+    /// The names of the files that stay: nothing shows that Cargo made them.
+    pub left: Vec<String>,
+}
+
+/// How the reason begins when a profile is supported but nothing in it may go.
+pub const NOTHING_TO_CLEAN: &str = "Nothing to clean";
+
+/// Names the files that nobody can tell from the owner's own.
+pub fn left_in_place(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        ". Left in place: {}",
+        crate::storage_health::listed(names, 5)
+    )
+}
+
+/// Cargo links what it finishes out of `deps`. Where the disk can clone files,
+/// as on a Mac, it copies instead; then the `.d` file it writes beside a
+/// program or library is the only sign.
+fn made_by_cargo(file: &Path, meta: &std::fs::Metadata, in_deps: &HashSet<(u64, u64)>) -> bool {
+    const LIBRARIES_AND_PROGRAMS: [&str; 7] = ["dylib", "so", "a", "dll", "lib", "exe", "wasm"];
+    let built = match file.extension().and_then(|e| e.to_str()) {
+        Some("d" | "rlib" | "rmeta") => return true,
+        Some(ending) => LIBRARIES_AND_PROGRAMS.contains(&ending),
+        None => is_executable(meta),
+    };
+    file_number(meta).is_some_and(|number| in_deps.contains(&number))
+        || (built && file.with_extension("d").is_file())
+}
+
+#[cfg(unix)]
+fn is_executable(meta: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
+}
+#[cfg(not(unix))]
+fn is_executable(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// The same for two names of one file.
+#[cfg(unix)]
+fn file_number(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+#[cfg(not(unix))]
+fn file_number(_: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
 /// Only the profile's regenerable outputs, never its directory or locks.
-pub fn profile_contents(profile: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn profile_contents(profile: &Path) -> Result<ProfileContents, String> {
     for name in CARGO_COORDINATION_FILES {
         let m = std::fs::symlink_metadata(profile.join(name))
             .map_err(|_| format!("Unsupported layout: missing {name}"))?;
@@ -444,7 +513,13 @@ pub fn profile_contents(profile: &Path) -> Result<Vec<PathBuf>, String> {
             return Err(format!("Unsupported layout: invalid {name}"));
         }
     }
-    let mut result = Vec::new();
+    // What cannot be read here is missing below, and its file stays.
+    let in_deps: HashSet<_> = std::fs::read_dir(profile.join("deps"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| file_number(&entry.ok()?.metadata().ok()?))
+        .collect();
+    let mut result = ProfileContents::default();
     for entry in std::fs::read_dir(profile).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
@@ -465,14 +540,31 @@ pub fn profile_contents(profile: &Path) -> Result<Vec<PathBuf>, String> {
                 "Unsupported layout: unrecognized profile output {name}"
             ));
         }
-        if name.starts_with('.') && name != ".fingerprint" {
+        if kind.is_dir() && name.starts_with('.') && name != ".fingerprint" {
             return Err(format!(
                 "Unsupported layout: unknown profile metadata {name}"
             ));
         }
-        result.push(entry.path());
+        let path = entry.path();
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        // Cargo's only hidden files are its locks. `.env.d` is the owner's.
+        let is_hidden = name.starts_with('.');
+        if kind.is_file() && (is_hidden || !made_by_cargo(&path, &meta, &in_deps)) {
+            result.left.push(name.into_owned());
+            continue;
+        }
+        result.outputs.push(Output {
+            is_proof: path.ends_with("deps") || path.extension().is_some_and(|e| e == "d"),
+            path,
+            meta,
+        });
     }
-    result.sort();
+    // The proofs go last, so that the next clean-up still has them when this
+    // one is interrupted.
+    result
+        .outputs
+        .sort_by(|a, b| (a.is_proof, &a.path).cmp(&(b.is_proof, &b.path)));
+    result.left.sort();
     Ok(result)
 }
 
@@ -693,8 +785,9 @@ mod profile_tests {
                     (m.dev(), m.ino())
                 })
                 .collect();
-            for (item, source) in profile_contents(&p.path).unwrap().iter().enumerate() {
-                std::fs::rename(source, root.join(format!("trash-{index}-{item}"))).unwrap();
+            let outputs = profile_contents(&p.path).unwrap().outputs;
+            for (item, output) in outputs.iter().enumerate() {
+                std::fs::rename(&output.path, root.join(format!("trash-{index}-{item}"))).unwrap();
             }
             drop(guard);
             for (name, identity) in CARGO_COORDINATION_FILES.iter().zip(identities) {
@@ -708,6 +801,95 @@ mod profile_tests {
         assert!(root.join("aarch64-apple-darwin").is_dir());
         assert!(root.join("doc").is_dir());
         assert!(root.join(".rustc_info.json").exists());
+    }
+
+    #[test]
+    fn only_what_cargo_made_goes_and_its_proof_goes_last() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let path = profile(&root, "debug");
+        let write = |name: &str, mode: u32| {
+            let file = path.join(name);
+            std::fs::write(&file, name).unwrap();
+            std::fs::set_permissions(file, PermissionsExt::from_mode(mode)).unwrap();
+        };
+        // `linked` has no `.d` file: that it is a file of `deps` is enough.
+        std::fs::hard_link(path.join("deps/artifact"), path.join("linked")).unwrap();
+        for name in ["app", "script", "libapp.dylib", "libother.dylib"] {
+            write(name, 0o755);
+        }
+        for name in ["app.d", "libapp.d", "libapp.rlib", "libapp.rmeta"] {
+            write(name, 0o644);
+        }
+        // Not programs, whatever lies beside them.
+        for name in ["notes.txt", "notes.d", "README", "README.d", ".DS_Store"] {
+            write(name, 0o644);
+        }
+        // Hidden: the owner's, whatever the ending.
+        write(".env.d", 0o644);
+        std::fs::create_dir(path.join("build")).unwrap();
+
+        let contents = profile_contents(&path).unwrap();
+        let names: Vec<_> = contents
+            .outputs
+            .iter()
+            .map(|output| output.path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "app",
+                "build",
+                "libapp.dylib",
+                "libapp.rlib",
+                "libapp.rmeta",
+                "linked",
+                "README.d",
+                "app.d",
+                "deps",
+                "libapp.d",
+                "notes.d",
+            ]
+        );
+        assert_eq!(
+            contents.left,
+            [
+                ".DS_Store",
+                ".env.d",
+                "README",
+                "libother.dylib",
+                "notes.txt",
+                "script"
+            ]
+        );
+        let measured = cargo_profiles(&root).unwrap().remove(0);
+        assert_eq!(measured.reason, None, "still a supported folder");
+
+        std::fs::create_dir(path.join("my films")).unwrap();
+        assert!(profile_contents(&path).is_err());
+        std::fs::remove_dir(path.join("my films")).unwrap();
+        std::os::unix::fs::symlink(path.join("app"), path.join("app-link")).unwrap();
+        assert!(profile_contents(&path).is_err());
+    }
+
+    #[test]
+    fn a_profile_with_nothing_to_move_says_what_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let path = profile(&root, "debug");
+        std::fs::remove_dir_all(path.join("deps")).unwrap();
+        let reason = || {
+            let measured = cargo_profiles(&root).unwrap().remove(0);
+            assert_eq!(measured.size_bytes, 0);
+            measured.reason.unwrap()
+        };
+        assert_eq!(reason(), NOTHING_TO_CLEAN);
+        std::fs::write(path.join("libcopied.dylib"), "from a build script").unwrap();
+        assert_eq!(reason(), "Nothing to clean. Left in place: libcopied.dylib");
+        let names = ["1", "2", "3", "4", "5", "6", "7"].map(str::to_owned);
+        let left = left_in_place(&names);
+        assert_eq!(left, ". Left in place: 1, 2, 3, 4, 5 and 2 more");
     }
 
     #[test]
