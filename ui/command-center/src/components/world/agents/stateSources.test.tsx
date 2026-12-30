@@ -24,16 +24,20 @@ const h = vi.hoisted(() => ({
   token: null as string | null,
   getHenryStatus: vi.fn(),
   getAgents: vi.fn(),
+  push: (_event: { type: string; payload: Record<string, unknown>; replayed: boolean }): void => {},
 }));
 
 vi.mock('../../../lib/api', () => ({
   loadDaemonToken: () => Promise.resolve(h.token),
   api: { getHenryStatus: h.getHenryStatus, getAgents: h.getAgents },
 }));
-vi.mock('../shared/worldEvents', () => ({ subscribeWorldEvents: () => () => {} }));
+vi.mock('../shared/worldEvents', () => ({
+  subscribeWorldEvents: (listener: typeof h.push) => { h.push = listener; return () => {}; },
+}));
 
 import { AgentStateSources } from './stateSources';
 import { getAgentRuntimeStates } from '../shared/agentStatus';
+import { WorkspaceVisible } from '../../../lib/workspaceVisibility';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -103,6 +107,64 @@ describe('AgentStateSources without a daemon credential', () => {
     expect(h.getHenryStatus).toHaveBeenCalledTimes(1);
     const henry = getAgentRuntimeStates().find(a => a.id === 'henry');
     expect(henry?.hudState).toBe('available');
+    unmount();
+  });
+});
+
+describe('AgentStateSources with a credential', () => {
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const henryState = () => getAgentRuntimeStates().find(a => a.id === 'henry')?.hudState;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    h.token = 'paired';
+    h.getHenryStatus.mockReset().mockResolvedValue({ current_state: 'idle' });
+    h.getAgents.mockReset().mockResolvedValue({ agents: [] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('asks nothing while the World is hidden, and at once when it is shown', async () => {
+    const root = createRoot(document.createElement('div'));
+    const show = (visible: boolean) => act(async () => {
+      root.render(
+        <WorkspaceVisible.Provider value={visible}><AgentStateSources /></WorkspaceVisible.Provider>,
+      );
+    });
+    await show(true);
+    await pass(0);
+    expect(h.getHenryStatus).toHaveBeenCalledTimes(1);
+
+    await show(false);
+    await pass(60_000);
+    expect(h.getHenryStatus).toHaveBeenCalledTimes(1);
+
+    await show(true);
+    await pass(0);
+    expect(h.getHenryStatus).toHaveBeenCalledTimes(2);
+    act(() => root.unmount());
+  });
+
+  it('keeps a pushed state when the answer to an older question comes late', async () => {
+    let reply: (value: unknown) => void = () => {};
+    h.getHenryStatus.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve; }));
+    const { unmount } = await render();
+    await pass(0);
+    act(() => {
+      h.push({
+        type: 'agent_state_changed',
+        payload: { agent_id: 'henry', state: 'working' },
+        replayed: false,
+      });
+    });
+    reply({ current_state: 'idle' });
+    await pass(0);
+    expect(henryState()).toBe('working');
+
+    // The next question is newer than the push.
+    await pass(2_000);
+    expect(henryState()).toBe('available');
     unmount();
   });
 });
