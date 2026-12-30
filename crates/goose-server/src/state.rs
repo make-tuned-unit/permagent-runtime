@@ -197,6 +197,9 @@ impl AppState {
             }
         }
 
+        // Let a quit received during the synchronous copy take effect
+        // before constructing the manager that opens the database.
+        tokio::task::yield_now().await;
         let agent_manager = match agent_manager {
             Some(manager) => manager,
             None => AgentManager::instance().await?,

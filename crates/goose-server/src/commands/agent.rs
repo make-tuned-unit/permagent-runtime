@@ -61,6 +61,67 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
         crate::profile_backup::daemon_lock(&permagent::config::paths::Paths::data_dir())?;
     crate::logging::setup_logging(Some("permagentd"))?;
 
+    // CORS tightened from `Any` to the known app origins (C1/C2 audit): the
+    // Tauri webview, loopback dev/served origins, same-origin companion
+    // devices, plus `PERMAGENT_ALLOWED_ORIGINS` extras. Same allowlist as the
+    // server-side origin guard (which enforces even when CORS wouldn't).
+    // `last-event-id` is sent by EventSource on cross-origin auto-reconnects
+    // (the Tauri webview's SSE to 127.0.0.1:3001 is cross-origin).
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin, parts| {
+            let host = parts
+                .headers
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok());
+            origin.to_str().is_ok_and(|origin| {
+                crate::middleware::origin_guard::origin_allowed(
+                    origin,
+                    host,
+                    crate::middleware::origin_guard::env_allowed_origins().as_deref(),
+                )
+            })
+        }))
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::DELETE,
+            axum::http::Method::PATCH,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderName::from_static("last-event-id"),
+            // Preview version marker only. The authenticated owner and live
+            // scope are checked independently on the decision route.
+            axum::http::HeaderName::from_static("x-permagent-reviewed-decision"),
+        ]);
+
+    // Serve only the minimal startup response until all routes are ready.
+    // Dropping the JoinSet on any initialization error stops the listener.
+    use axum::handler::HandlerWithoutStateExt;
+    let gate = permagent_daemon::start_gate::StartGate::new(cors.clone());
+    let dispatch = gate.clone();
+    let service = (move |request: axum::extract::Request| dispatch.respond(request))
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let handle = Handle::new();
+    let server = Server::<SocketAddr>::from_listener(listener).handle(handle.clone());
+    let mut servers = tokio::task::JoinSet::new();
+    servers.spawn(async move {
+        if let Some(tls_config) = tls_config {
+            #[cfg(feature = "rustls-tls")]
+            let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(tls_config);
+            #[cfg(feature = "native-tls")]
+            let acceptor = axum_server::tls_openssl::OpenSSLAcceptor::new(tls_config);
+
+            server.acceptor(acceptor).serve(service).await
+        } else {
+            server.serve(service).await
+        }
+    });
+    let mut stopping = tokio::spawn(shutdown_signal());
+
     // Cap the launchd-managed daemon.err/daemon.log files (#560 F5) — the
     // HTTP access log below raises their growth rate.
     crate::logging::spawn_launchd_log_rotation();
@@ -93,7 +154,38 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // one-time voice-model heal can never reach a choice made after it.
     permagent::execution::manager::record_voice_heal_stamp();
 
-    let app_state = state::AppState::new(settings.tls).await?;
+    let opening = state::AppState::new(settings.tls);
+    tokio::pin!(opening);
+    let app_state = tokio::select! {
+        biased;
+        _ = &mut stopping => {
+            // Do not drop an in-flight schema update. No production routes
+            // or scheduled workers should start in response to a quit.
+            if matches!(permagent::start_progress::step(), "copying_database" | "updating_database") {
+                opening.await?;
+            }
+            handle.shutdown();
+            return Ok(());
+        }
+        state = &mut opening => state?,
+    };
+
+    // More setup below can yield. A quit or listener error during that
+    // setup must not publish the API or start the next group of workers.
+    let mut interrupted = || -> Result<bool> {
+        if let Some(served) = servers.try_join_next() {
+            served??;
+            return Ok(true);
+        }
+        if stopping.is_finished() {
+            handle.shutdown();
+            return Ok(true);
+        }
+        Ok(false)
+    };
+    if interrupted()? {
+        return Ok(());
+    }
 
     // D10: the goal dispatcher the promotion/unpark nudges call. Without it, a
     // dependent promoted Triage→Ready when its parent was approved, and a goal
@@ -187,6 +279,9 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     //
     // Nothing about serving the UI, projects, sessions or analytics needs a
     // model provider, so it must never gate the listener.
+    if interrupted()? {
+        return Ok(());
+    }
     tokio::spawn(init_default_provider(app_state.clone()));
 
     // Generate a random secret for the tunnel forwarding protocol.
@@ -198,49 +293,15 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
         .set_server_secret(tunnel_secret)
         .await;
 
-    // CORS tightened from `Any` to the known app origins (C1/C2 audit): the
-    // Tauri webview, loopback dev/served origins, same-origin companion
-    // devices, plus `PERMAGENT_ALLOWED_ORIGINS` extras. Same allowlist as the
-    // server-side origin guard (which enforces even when CORS wouldn't).
-    // `last-event-id` is sent by EventSource on cross-origin auto-reconnects
-    // (the Tauri webview's SSE to 127.0.0.1:3001 is cross-origin).
-    let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(|origin, parts| {
-            let host = parts
-                .headers
-                .get(axum::http::header::HOST)
-                .and_then(|v| v.to_str().ok());
-            origin.to_str().is_ok_and(|origin| {
-                crate::middleware::origin_guard::origin_allowed(
-                    origin,
-                    host,
-                    crate::middleware::origin_guard::env_allowed_origins().as_deref(),
-                )
-            })
-        }))
-        .allow_methods([
-            axum::http::Method::GET,
-            axum::http::Method::POST,
-            axum::http::Method::PUT,
-            axum::http::Method::DELETE,
-            axum::http::Method::PATCH,
-            axum::http::Method::OPTIONS,
-        ])
-        .allow_headers([
-            axum::http::header::AUTHORIZATION,
-            axum::http::header::CONTENT_TYPE,
-            axum::http::HeaderName::from_static("last-event-id"),
-            // Preview version marker only. The authenticated owner and live
-            // scope are checked independently on the decision route.
-            axum::http::HeaderName::from_static("x-permagent-reviewed-decision"),
-        ]);
-
     // 2026-11-06 (QA Area 6 S1): mint the local bridge credential BEFORE the
     // router snapshots it. Loopback alone can't gate the bridge routes behind
     // `tailscale serve`; this per-start token (0600 file + in-process copy) can.
     // Deliberately NOT in CORS allow_headers: no web page may send it.
     permagent::security::bridge_credential::install_for_daemon();
     let app = crate::routes::configure(app_state.clone()).layer(cors);
+    if interrupted()? {
+        return Ok(());
+    }
 
     // Opt-in LAN voice-only listener for the standalone watch (default OFF);
     // serves `/voice` + `/voice/health` only. See `voice_gateway.rs`.
@@ -329,10 +390,12 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // route them according to the user's channel thresholds.
     crate::notification_router::spawn(app_state.clone());
 
-    let handle = Handle::new();
+    if interrupted()? {
+        return Ok(());
+    }
     let shutdown_handle = handle.clone();
     tokio::spawn(async move {
-        shutdown_signal().await;
+        let _ = stopping.await;
         events::emit(events::daemon_stopped("user_request"));
         // Give subscribers a chance to flush the final event, then bound the
         // drain below the desktop supervisor's two-second SIGKILL deadline.
@@ -340,9 +403,7 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
         shutdown_handle.graceful_shutdown(Some(Duration::from_secs(1)));
     });
 
-    let server = Server::<SocketAddr>::from_listener(listener).handle(handle);
-    // ConnectInfo carries the actual peer address used by the loopback guard.
-    let service = app.into_make_service_with_connect_info::<SocketAddr>();
+    gate.publish(app);
     let scheme = if settings.tls { "https" } else { "http" };
     info!("listening on {scheme}://{addr}");
     events::emit(events::daemon_started(
@@ -351,16 +412,11 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
         &std::env::var("PERMAGENT_SPECTRAL_DB").unwrap_or_default(),
     ));
 
-    if let Some(tls_config) = tls_config {
-        #[cfg(feature = "rustls-tls")]
-        let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(tls_config);
-        #[cfg(feature = "native-tls")]
-        let acceptor = axum_server::tls_openssl::OpenSSLAcceptor::new(tls_config);
-
-        server.acceptor(acceptor).serve(service).await?;
-    } else {
-        server.serve(service).await?;
-    }
+    let served = servers
+        .join_next()
+        .await
+        .context("missing daemon listener")?;
+    served??;
 
     #[cfg(feature = "otel")]
     if permagent::otel::otlp::is_otlp_initialized() {

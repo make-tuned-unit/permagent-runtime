@@ -144,6 +144,7 @@ pub mod skills;
 pub mod slash_commands;
 pub mod sources;
 pub mod sovereignty;
+pub mod start_progress;
 pub mod steward;
 pub mod storage_health;
 pub mod strix;

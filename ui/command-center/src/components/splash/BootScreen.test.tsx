@@ -78,6 +78,44 @@ async function runLoop() {
 }
 
 describe('BootScreen', () => {
+  const starting = (step: string) => ({ status: 503, body: { status: 'starting', step } });
+
+  it('waits for a minute of copying and then opens the configured app', async () => {
+    getStartupConfigMock.mockRejectedValue(starting('copying_database'));
+    const onReady = vi.fn();
+    await act(async () => root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(container.textContent).toContain('Making a safety copy');
+    expect(container.textContent).not.toMatch(/remaining|attempt|Retry/);
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
+    await advance(500);
+    expect(onReady).toHaveBeenCalledWith('app');
+  });
+
+  it('times out ten seconds after the last genuine progress response', async () => {
+    getStartupConfigMock.mockRejectedValueOnce(starting('opening'))
+      .mockRejectedValueOnce(starting('updating_database'))
+      .mockRejectedValue(starting('unknown'));
+    await act(async () => root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />));
+    expect(container.textContent).toContain('Starting Permagent');
+    await advance(500);
+    expect(container.textContent).toContain('Updating your data');
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+    expect(container.textContent).not.toContain('Retry');
+    await advance(1);
+    expect(container.textContent).toContain('Retry');
+  });
+
+  it('keeps waiting and offers the log after five minutes in one step', async () => {
+    getStartupConfigMock.mockRejectedValue(starting('updating_database'));
+    await act(async () => root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_500); });
+    expect(container.textContent).toContain('~/.permagent/logs/');
+    getStartupConfigMock.mockRejectedValue(starting('opening'));
+    await advance(500);
+    expect(container.textContent).not.toContain('~/.permagent/logs/');
+  });
+
   it('calls onReady as soon as the daemon answers', async () => {
     getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
     const onReady = vi.fn();

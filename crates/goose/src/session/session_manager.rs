@@ -3492,7 +3492,12 @@ impl SessionStorage {
                     let version = spectral_schema::verify_schema_version(&self.pool).await?;
                     if version < spectral_schema::SPECTRAL_LADDER_VERSION {
                         self.copy_before_migration(version);
+                        // Finish a synchronous copy, then let the daemon observe
+                        // a pending quit before the first migration statement.
+                        tokio::task::yield_now().await;
                     }
+                    let _updating = (version < spectral_schema::SPECTRAL_LADDER_VERSION)
+                        .then(crate::start_progress::Activity::updating);
                     // Run incremental migrations
                     if version < 3 {
                         spectral_schema::migrate_v2_to_v3(&self.pool).await?;

@@ -10,7 +10,14 @@ pub async fn run_all() -> Vec<CheckResult> {
 
     results.push(check_launchd_plist());
     results.push(check_daemon_process());
-    results.push(check_daemon_reachable().await);
+    let reachable = check_daemon_reachable().await;
+    let starting = reachable.status == CheckStatus::Info;
+    results.push(reachable);
+    if starting {
+        // Credentials and schema may not yet be ready. Never advise restarting
+        // a service in the middle of the very update we are checking.
+        return results;
+    }
     results.push(check_token_file());
     results.push(check_auth_roundtrip().await);
     results.push(check_version_skew().await);
@@ -239,14 +246,44 @@ async fn check_daemon_reachable() -> CheckResult {
     let port = read_daemon_port();
     let url = format!("http://127.0.0.1:{port}/status");
 
-    match http_get(&url, None).await {
-        Ok(200) => CheckResult {
+    let probe = async {
+        let response = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .no_proxy()
+            .build()?
+            .get(url)
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        let starting = status == 503
+            && response
+                .json::<serde_json::Value>()
+                .await
+                .is_ok_and(|body| {
+                    body["status"] == "starting"
+                        && matches!(
+                            body["step"].as_str(),
+                            Some("opening" | "copying_database" | "updating_database")
+                        )
+                });
+        Ok::<_, reqwest::Error>((status, starting))
+    };
+    match probe.await {
+        Ok((_, true)) => CheckResult {
+            name: "daemon-reachable".into(),
+            status: CheckStatus::Info,
+            detail:
+                "Permagent is starting. Keep it open and run this check again when it is ready."
+                    .into(),
+            remediation: None,
+        },
+        Ok((200, false)) => CheckResult {
             name: "daemon-reachable".into(),
             status: CheckStatus::Pass,
             detail: format!("GET /status returned 200 on port {port}"),
             remediation: None,
         },
-        Ok(status) => CheckResult {
+        Ok((status, false)) => CheckResult {
             name: "daemon-reachable".into(),
             status: CheckStatus::Fail,
             detail: format!("GET /status returned {status}"),

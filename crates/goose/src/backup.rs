@@ -661,6 +661,7 @@ fn take_snapshot(
         });
     }
 
+    let _copying = crate::start_progress::Activity::copying();
     let tmp = TempCopy::new(write_dir, target.prefix(), now);
     let tmp_path = tmp.0.as_path();
 
