@@ -6,6 +6,8 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::shell_marks::{self, CommandEvent, ShellMarks};
+
 // ── Supervised-session tee (S2, #428) ───────────────────────────────────────
 //
 // A SUPERVISED Claude Code session (epic #399) runs its stream-json protocol
@@ -148,6 +150,9 @@ struct PtySession {
     /// (pop-out, redock, Build pane remount) needs this to replay the tail at
     /// the geometry each byte was painted for; see `GridMark`.
     grid_marks: Mutex<Vec<GridMark>>,
+    /// Finished commands that no panel has claimed, oldest first; see
+    /// `take_pty_command_output`.
+    unclaimed: Arc<Mutex<Vec<PtyCommandEndedPayload>>>,
     /// Directory the shell started in. Carried so an ADOPTED session can be
     /// labelled without asking the shell — see `list_pty_sessions`.
     cwd: String,
@@ -235,7 +240,7 @@ struct PtyDataPayload {
 /// Decode a PTY byte stream without corrupting a multibyte character split
 /// across `read(2)` boundaries. Invalid complete sequences still degrade to a
 /// replacement glyph, but an incomplete suffix is carried into the next read.
-fn decode_pty_chunk(carry: &mut Vec<u8>, input: &[u8], flush: bool) -> String {
+pub(crate) fn decode_pty_chunk(carry: &mut Vec<u8>, input: &[u8], flush: bool) -> String {
     let mut bytes = std::mem::take(carry);
     bytes.extend_from_slice(input);
     let mut out = String::new();
@@ -337,6 +342,75 @@ struct PtyExitPayload {
     code: Option<u32>,
 }
 
+/// A command of this PTY ended. The fields are those of `shell_marks::ShellCommand`
+/// and `CommandEvent::Ended`; its output stands between `start` and `end`.
+#[derive(Clone, Serialize)]
+struct PtyCommandEndedPayload {
+    session_id: String,
+    number: u64,
+    command: String,
+    folder: String,
+    exit_code: i32,
+    start: u64,
+    end: u64,
+    duration_ms: u64,
+}
+
+/// What the panels hear of an event: that a command ended, if zsh knew it.
+///
+/// As for the daemon (`COMMAND_NOT_FOUND`), nothing when a short one was not found. The
+/// time decides here, and not whether its start was reported, which only the reporter
+/// knows: a coding session that ends with this status ran for longer.
+fn ended_payload(session_id: &str, event: &CommandEvent) -> Option<PtyCommandEndedPayload> {
+    let CommandEvent::Ended {
+        command,
+        end,
+        exit_code,
+        duration,
+    } = event
+    else {
+        return None;
+    };
+    if *exit_code == shell_marks::COMMAND_NOT_FOUND && *duration < shell_marks::REPORT_RUNNING_AFTER
+    {
+        return None;
+    }
+    Some(PtyCommandEndedPayload {
+        session_id: session_id.to_string(),
+        number: command.number,
+        command: command.text.clone()?,
+        folder: command.folder.clone(),
+        exit_code: *exit_code,
+        start: command.start,
+        end: *end,
+        duration_ms: duration.as_millis() as u64,
+    })
+}
+
+/// Most finished commands a PTY keeps until a panel claims them, and most bytes of
+/// their text. The oldest are dropped first: an agent that ended while no panel was
+/// there is among the last. Their output is not kept here but in the replay buffer.
+const MAX_UNCLAIMED: usize = 32;
+const MAX_UNCLAIMED_BYTES: usize = 32 * 1024;
+
+fn keep_unclaimed(unclaimed: &mut Vec<PtyCommandEndedPayload>, ended: PtyCommandEndedPayload) {
+    unclaimed.push(ended);
+    while unclaimed.len() > MAX_UNCLAIMED
+        || unclaimed.iter().map(|c| c.command.len()).sum::<usize>() > MAX_UNCLAIMED_BYTES
+    {
+        unclaimed.remove(0);
+    }
+}
+
+/// `None` when another panel was first, or when the command was dropped.
+fn claim(
+    unclaimed: &mut Vec<PtyCommandEndedPayload>,
+    number: u64,
+) -> Option<PtyCommandEndedPayload> {
+    let at = unclaimed.iter().position(|c| c.number == number)?;
+    Some(unclaimed.remove(at))
+}
+
 #[tauri::command]
 pub async fn spawn_pty_session(
     app: AppHandle,
@@ -410,6 +484,12 @@ pub async fn spawn_pty_session(
             path_with_bundled_bin_last(&existing, &dir.to_string_lossy()),
         );
     }
+    let is_zsh = shell_path.contains("zsh");
+    let shell_token = uuid::Uuid::new_v4().simple().to_string();
+    if is_zsh {
+        cmd.env(shell_marks::TOKEN_ENV, &shell_token);
+        cmd.env(shell_marks::INIT_ENV, shell_marks::ZSH_INIT);
+    }
     if let Some(dir) = cwd {
         cmd.cwd(dir);
     } else {
@@ -446,6 +526,10 @@ pub async fn spawn_pty_session(
     // stream POSITION, not a length.
     let produced = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let reader_produced = produced.clone();
+    let unclaimed = Arc::new(Mutex::new(Vec::new()));
+    let reader_unclaimed = unclaimed.clone();
+    let mut marks = ShellMarks::new(shell_token);
+    let reports = shell_marks::spawn_reporter();
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         let mut utf8_carry = Vec::with_capacity(4);
@@ -481,6 +565,7 @@ pub async fn spawn_pty_session(
                     }
                     Err(_) => bump(),
                 };
+                let events = marks.feed(&data, seq);
                 if let Some(tx) = &tee_tx {
                     // Never blocks (unbounded); a dead forwarder is fine.
                     let _ = tx.send(TeeFrame::Data(data.clone()));
@@ -493,6 +578,16 @@ pub async fn spawn_pty_session(
                         seq,
                     },
                 );
+                for event in events {
+                    if let Some(ended) = ended_payload(&sid, &event) {
+                        // Kept before a panel can hear of it and claim it.
+                        if let Ok(mut unclaimed) = reader_unclaimed.lock() {
+                            keep_unclaimed(&mut unclaimed, ended.clone());
+                        }
+                        let _ = app_handle.emit("pty_command_ended", ended);
+                    }
+                    let _ = reports.send(event);
+                }
             }
             if eof {
                 break;
@@ -513,27 +608,9 @@ pub async fn spawn_pty_session(
         );
     });
 
-    // Inject OSC 7 precmd hook so zsh reports CWD changes to the terminal.
-    // macOS zsh only does this for Apple_Terminal — we need our own hook.
-    // Leading space suppresses zsh history recording (HIST_IGNORE_SPACE).
-    //
-    // The OSC 133;D hook (semantic-prompt "command finished" mark, carrying
-    // `$?`) MUST be registered BEFORE the OSC 7 hook: `$?` inside the first
-    // precmd function is the last user command's exit status; later hooks see
-    // the previous hook's status instead. Terminal.tsx pairs the mark with the
-    // command it sniffed at Enter to emit terminal_command_completed — the
-    // initiative layer's (#360) input signal. OSC 7 emission is unchanged.
     let mut writer = writer;
-    if shell_path.contains("zsh") {
-        let init = concat!(
-            " autoload -Uz add-zsh-hook 2>/dev/null;",
-            " __permagent_osc133d() { printf '\\e]133;D;%s\\a' \"$?\" };",
-            " add-zsh-hook precmd __permagent_osc133d;",
-            " __permagent_osc7() { printf '\\e]7;file://%s%s\\a' \"${HOST}\" \"${PWD}\" };",
-            " add-zsh-hook precmd __permagent_osc7;",
-            " clear\n",
-        );
-        let _ = writer.write_all(init.as_bytes());
+    if is_zsh {
+        let _ = writer.write_all(shell_marks::ZSH_FIRST_LINE.as_bytes());
         let _ = writer.flush();
     }
 
@@ -544,6 +621,7 @@ pub async fn spawn_pty_session(
         output,
         produced,
         grid_marks: Mutex::new(vec![GridMark { seq: 0, cols, rows }]),
+        unclaimed,
         cwd: resolved_cwd.clone(),
         started_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -576,6 +654,9 @@ pub struct PtyReplay {
     /// The grid in force at the start of `data` and every change inside it,
     /// so the client can replay each byte at the size it was painted for.
     grid: Vec<GridMark>,
+    /// Finished commands that no panel has claimed. A panel that comes back missed
+    /// their events, so it learns of them here.
+    ended: Vec<PtyCommandEndedPayload>,
 }
 
 #[tauri::command]
@@ -604,7 +685,65 @@ pub async fn get_pty_output(app: AppHandle, session_id: String) -> Result<PtyRep
         .lock()
         .map(|marks| grid_marks_for_window(&marks, start, seq))
         .unwrap_or_default();
-    Ok(PtyReplay { data, seq, grid })
+    let ended = session
+        .unclaimed
+        .lock()
+        .map(|unclaimed| unclaimed.clone())
+        .unwrap_or_default();
+    Ok(PtyReplay {
+        data,
+        seq,
+        grid,
+        ended,
+    })
+}
+
+/// What the replay still holds of the stream between the positions `start` and `end`:
+/// all of it, its later part, or nothing. `replay_end` is the position of the replay's
+/// end. Never anything from outside the two positions, not even for positions that make
+/// no sense: that is the output of other commands.
+fn output_between(replay: &str, replay_end: u64, start: u64, end: u64) -> &str {
+    let replay_start = replay_end.saturating_sub(replay.len() as u64);
+    let index = |position: u64| position.saturating_sub(replay_start) as usize;
+    replay
+        .get(index(start)..index(end).min(replay.len()))
+        .unwrap_or_default()
+}
+
+/// The output of a finished command, for the first panel that asks. Two panels
+/// can show one PTY (a tab on its way into its own window or back, a terminal in
+/// a second workspace) and both learn that the command ended, from its event or
+/// from the replay. The first claims it by its number, the other gets `None`. The
+/// claim is kept here because the panels can live in different windows.
+///
+/// An empty text is a claim too: the command printed nothing, or its output has left
+/// the replay. The panel then has nothing to summarize, but still completes the Grow
+/// action that the command was started for.
+#[tauri::command]
+pub async fn take_pty_command_output(
+    app: AppHandle,
+    session_id: String,
+    number: u64,
+) -> Result<Option<String>, String> {
+    let sessions = app.state::<PtySessions>();
+    let map = sessions.0.lock().unwrap();
+    let session = map
+        .get(&session_id)
+        .ok_or_else(|| "Session not found".to_string())?;
+    let mut unclaimed = session
+        .unclaimed
+        .lock()
+        .map_err(|_| "Finished commands unavailable".to_string())?;
+    let Some(ended) = claim(&mut unclaimed, number) else {
+        return Ok(None);
+    };
+    let replay = session
+        .output
+        .lock()
+        .map_err(|_| "Output buffer unavailable".to_string())?;
+    let replay_end = session.produced.load(std::sync::atomic::Ordering::SeqCst);
+    let output = output_between(&replay, replay_end, ended.start, ended.end);
+    Ok(Some(output.to_string()))
 }
 
 #[tauri::command]
@@ -778,6 +917,106 @@ mod tests {
             vec![mark(40, 90, 30)]
         );
         assert_eq!(grid_marks_for_window(&[], 0, 10), vec![]);
+    }
+
+    #[test]
+    fn a_command_gets_its_own_output_and_nothing_from_before_or_after() {
+        // The replay holds the stream positions 90 to 100.
+        let between = |start, end| output_between("0123456789", 100, start, end);
+        assert_eq!(between(92, 96), "2345");
+        assert_eq!(between(90, 100), "0123456789");
+        assert_eq!(between(94, 94), "", "it printed nothing");
+        // What came before 90 has rolled out.
+        assert_eq!(between(20, 96), "012345");
+        assert_eq!(between(20, 90), "");
+        assert_eq!(between(20, 40), "");
+        // Positions that no command has. They too must not give foreign output.
+        assert_eq!(between(96, 92), "");
+        assert_eq!(between(104, 108), "");
+        assert_eq!(output_between("ü", 2, 1, 2), "", "cuts a character");
+    }
+
+    #[test]
+    fn panels_hear_of_the_end_of_a_known_command_unless_a_short_one_was_not_found() {
+        let command = shell_marks::ShellCommand {
+            number: 3,
+            text: Some("claude".to_string()),
+            folder: "/w/app".to_string(),
+            start: 40,
+            started_at: std::time::Instant::now(),
+        };
+        let heard = |command: &shell_marks::ShellCommand, exit_code, duration| {
+            let event = CommandEvent::Ended {
+                command: command.clone(),
+                end: 70,
+                exit_code,
+                duration,
+            };
+            ended_payload("pty-1", &event)
+        };
+        let long = shell_marks::REPORT_RUNNING_AFTER;
+        let short = long / 2;
+
+        assert!(ended_payload("pty-1", &CommandEvent::Started(command.clone())).is_none());
+        assert!(heard(&command, shell_marks::COMMAND_NOT_FOUND, short).is_none());
+        assert!(heard(&command, shell_marks::COMMAND_NOT_FOUND, long).is_some());
+        let ended = heard(&command, 1, short).expect("every other status counts");
+        assert_eq!(
+            serde_json::to_value(ended).unwrap(),
+            serde_json::json!({
+                "session_id": "pty-1",
+                "number": 3,
+                "command": "claude",
+                "folder": "/w/app",
+                "exit_code": 1,
+                "start": 40,
+                "end": 70,
+                "duration_ms": short.as_millis() as u64,
+            })
+        );
+        let unknown = shell_marks::ShellCommand {
+            text: None,
+            ..command
+        };
+        assert!(heard(&unknown, 0, long).is_none(), "zsh did not know it");
+    }
+
+    #[test]
+    fn a_finished_command_is_claimed_once_and_the_oldest_are_dropped_first() {
+        let ended = |number: u64, command: &str| PtyCommandEndedPayload {
+            session_id: "pty-1".to_string(),
+            number,
+            command: command.to_string(),
+            folder: "/w".to_string(),
+            exit_code: 0,
+            start: 0,
+            end: 0,
+            duration_ms: 0,
+        };
+        let numbers = |kept: &[PtyCommandEndedPayload]| -> Vec<u64> {
+            kept.iter().map(|c| c.number).collect()
+        };
+        let count = MAX_UNCLAIMED as u64;
+        let mut unclaimed = Vec::new();
+        for number in 0..count + 8 {
+            keep_unclaimed(&mut unclaimed, ended(number, "ls"));
+        }
+        assert_eq!(
+            numbers(&unclaimed),
+            (8..count + 8).collect::<Vec<u64>>(),
+            "too many"
+        );
+
+        // Leaves room for one `ls`.
+        let long = "x".repeat(MAX_UNCLAIMED_BYTES - 2);
+        keep_unclaimed(&mut unclaimed, ended(count + 8, &long));
+        assert_eq!(numbers(&unclaimed), [count + 7, count + 8], "too much text");
+
+        let first = claim(&mut unclaimed, count + 7).map(|c| c.number);
+        assert_eq!(first, Some(count + 7));
+        assert!(claim(&mut unclaimed, count + 7).is_none(), "claimed twice");
+        assert!(claim(&mut unclaimed, 0).is_none(), "was dropped");
+        assert_eq!(numbers(&unclaimed), [count + 8]);
     }
 
     #[test]

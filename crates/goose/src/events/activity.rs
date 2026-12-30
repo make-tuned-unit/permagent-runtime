@@ -255,9 +255,26 @@ const ACTIVITY_BUFFER_SIZE: usize = 500;
 static ACTIVITY_BUFFER: LazyLock<Mutex<VecDeque<ActivityEvent>>> =
     LazyLock::new(|| Mutex::new(VecDeque::with_capacity(ACTIVITY_BUFFER_SIZE)));
 
+/// Mask the credentials in every string of an activity payload, at any depth.
+/// Keys, numbers and booleans stay as they are.
+fn mask_credentials(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => *text = crate::privacy::mask_recorded_credentials(text),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(mask_credentials),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(mask_credentials),
+        _ => {}
+    }
+}
+
 /// Emit an activity event: stores in the activity ring buffer and
 /// forwards to the global PermagentEvent bus with channel "activity".
-pub fn emit_activity(event: ActivityEvent) {
+///
+/// Every recorded activity passes here, and its readers store the payload in the
+/// Brain and quote it to the model. Credentials are therefore masked before
+/// anything else sees the event.
+pub fn emit_activity(mut event: ActivityEvent) {
+    mask_credentials(&mut event.payload);
+
     // Buffer for /activity/recent
     if let Ok(mut buf) = ACTIVITY_BUFFER.lock() {
         buf.push_back(event.clone());
@@ -522,6 +539,48 @@ mod tests {
         assert!(recent
             .iter()
             .any(|e| e.session_id.as_deref() == Some("buf-test")));
+    }
+
+    #[test]
+    fn credentials_are_masked_before_any_reader_sees_the_payload() {
+        let id = Uuid::now_v7().to_string();
+        let mut bus = crate::events::subscribe();
+        emit_activity(ActivityEvent::new(
+            ActivityEventType::TerminalCommandCompleted,
+            SourceSurface::Terminal,
+            serde_json::json!({
+                "session_id": id,
+                "command": "export GITHUB_TOKEN=ghp_abc123 && make",
+                "working_directory": "/Users/someone/dev/app",
+                "exit_code": 0,
+                "title": "Reset your token",
+                "request": {
+                    "headers": ["Authorization: Bearer abc.def-123", "Accept: text/html"],
+                    "visits": [{ "url": "https://user:hunter2@git.example.com/app.git" }],
+                },
+            }),
+        ));
+
+        let masked = serde_json::json!({
+            "session_id": id,
+            "command": "export GITHUB_[hidden] && make",
+            "working_directory": "/Users/someone/dev/app",
+            "exit_code": 0,
+            "title": "Reset your token",
+            "request": {
+                "headers": ["Authorization: [hidden]", "Accept: text/html"],
+                "visits": [{ "url": "https://[hidden]@git.example.com/app.git" }],
+            },
+        });
+        // The id tells this event from those of tests running in parallel.
+        let received = std::iter::from_fn(|| bus.try_recv().ok())
+            .map(|event| event.payload["event"]["payload"].clone())
+            .find(|payload| payload["session_id"] == id.as_str())
+            .expect("the event reaches the bus");
+        assert_eq!(received, masked);
+        assert!(recent_activity(ACTIVITY_BUFFER_SIZE)
+            .iter()
+            .any(|event| event.payload == masked));
     }
 
     #[test]

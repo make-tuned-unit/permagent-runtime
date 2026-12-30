@@ -36,10 +36,13 @@ surfaces.
 
 - **Scope**: Phase 2 focused on getting all surfaces onto the bus. Moving
   ownership requires rearchitecting each surface's lifecycle management.
-- **Terminal latency**: The xterm.js PTY proxy sends keystrokes via IPC.
-  Adding event emission on every keystroke in Rust would add latency to
-  the terminal's input loop. The current "emit on Enter" approach in
-  TypeScript is lower-latency.
+- **Terminal commands**: No longer deferred. zsh marks in its output where
+  each command starts and ends, and the PTY reader in Rust reports them
+  (`ui/desktop/src-tauri/src/shell_marks.rs`), so the panel emits nothing
+  on a keystroke or on Enter. The daemon hides credentials in every
+  activity event with `mask_recorded_credentials`
+  (`crates/goose/src/privacy.rs`). The narrower `redact_credentials` in the
+  same file is only for what the owner reads to approve an action.
 - **Browser API ergonomics**: Tauri's webview API handles navigation
   events well (`browser_navigated`), but form submission detection
   requires injecting JavaScript shims into web pages. This is fragile
@@ -47,9 +50,6 @@ surfaces.
 
 ## Open Questions
 
-- **PTY streaming model**: Should `spawn_pty_session` return a streaming
-  handle that auto-emits TerminalCommandStarted/Completed? Or should
-  the daemon detect command boundaries from the PTY output stream?
 - **Browser tab ownership**: Currently tabs are managed in React state.
   Moving to Rust-owned tabs requires a tab management layer in the Tauri
   backend with proper lifecycle events.
