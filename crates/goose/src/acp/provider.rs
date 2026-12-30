@@ -414,11 +414,10 @@ impl Provider for AcpProvider {
         confirmation: &PermissionConfirmation,
     ) -> bool {
         let mut pending = self.pending_confirmations.lock().await;
-        if let Some(tx) = pending.remove(request_id) {
-            let _ = tx.send(confirmation.clone());
-            return true;
-        }
-        false
+        // An entry can outlive its wait: then nobody takes this answer.
+        pending
+            .remove(request_id)
+            .is_some_and(|tx| tx.send(confirmation.clone()).is_ok())
     }
 
     async fn stream(

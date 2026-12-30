@@ -14,6 +14,7 @@ pub mod agents;
 pub mod analytics_explain;
 pub mod app_catalog;
 pub mod app_views;
+pub mod approval_card;
 pub mod attachments;
 pub mod backup;
 pub mod brain_enrichment;

@@ -239,7 +239,7 @@ impl McpClientTrait for DeveloperClient {
         ctx: &ToolCallContext,
         name: &str,
         arguments: Option<JsonObject>,
-        _cancel_token: CancellationToken,
+        cancel_token: CancellationToken,
     ) -> Result<CallToolResult, Error> {
         let working_dir = ctx.working_dir.as_deref();
         // The native attempt journal supplies both the checkout and immutable
@@ -271,7 +271,10 @@ impl McpClientTrait for DeveloperClient {
         let edits = EditTools::for_session(&ctx.session_id);
         match name {
             "shell" | "bash" => match Self::parse_args::<ShellParams>(arguments) {
-                Ok(params) => Ok(self.shell_tool.shell_with_cwd(params, working_dir).await),
+                Ok(params) => Ok(self
+                    .shell_tool
+                    .shell_with_cwd(params, working_dir, &cancel_token)
+                    .await),
                 Err(error) => Ok(ShellTool::error_result(&format!("Error: {error}"), None)),
             },
             "read" => match Self::parse_args::<FileReadParams>(arguments) {
@@ -310,10 +313,20 @@ impl McpClientTrait for DeveloperClient {
                 .with_priority(0.0)])),
             },
             "verify" => match Self::parse_args::<VerifyParams>(arguments) {
-                Ok(params) => Ok(self
-                    .verify_tool
-                    .verify_with_cwd(params, working_dir, Some(ctx.session_id.as_str()))
-                    .await),
+                Ok(params) => {
+                    let session_id = Some(ctx.session_id.as_str());
+                    let checks = self
+                        .verify_tool
+                        .verify_with_cwd(params, working_dir, session_id);
+                    // It starts one program after the other, and none after a Stop.
+                    tokio::select! {
+                        biased;
+                        _ = cancel_token.cancelled() => {
+                            Ok(ShellTool::error_result("Stopped before the checks ended.", None))
+                        }
+                        checked = checks => Ok(checked),
+                    }
+                }
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
                 ))
@@ -365,6 +378,25 @@ mod tests {
             RawContent::Text(text) => &text.text,
             _ => panic!("expected text content"),
         }
+    }
+
+    /// `verify` starts programs of its own.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn verify_runs_nothing_after_a_stop() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = DeveloperClient::new(test_context(temp.path().join("sessions"))).unwrap();
+        let cwd = temp.path().join("workspace");
+        fs::create_dir_all(&cwd).unwrap();
+        let ctx = ToolCallContext::new("session".to_owned(), Some(cwd.clone()), None);
+        let stop = CancellationToken::new();
+        stop.cancel();
+
+        let arguments = Some(object!({"command": "echo ran > ran.txt"}));
+        let result = client.call_tool(&ctx, "verify", arguments, stop).await;
+
+        assert_eq!(result.unwrap().is_error, Some(true));
+        assert!(!cwd.join("ran.txt").exists());
     }
 
     #[tokio::test]

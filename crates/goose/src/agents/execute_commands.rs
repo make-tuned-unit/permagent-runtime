@@ -1,10 +1,14 @@
 use std::collections::HashMap;
 
 use anyhow::{anyhow, Result};
+use tokio_util::sync::CancellationToken;
 
 use crate::context_mgmt::compact_messages_accounted;
 use crate::conversation::message::{Message, SystemNotificationType};
+use crate::conversation::Conversation;
 use crate::recipe::build_recipe::build_recipe_from_template_with_positional_params;
+use crate::session::Session;
+use crate::utils::is_token_cancelled;
 
 use super::Agent;
 
@@ -61,6 +65,16 @@ fn parse_command(message_text: &str) -> Option<(String, String)> {
     Some((command.to_string(), params.to_string()))
 }
 
+/// Whether [`Agent::execute_command`] does something for this text. A `/word`
+/// that is no command and no recipe is ordinary text.
+pub(super) fn is_command(message_text: &str) -> bool {
+    parse_command(message_text).is_some_and(|(command, _)| {
+        COMMANDS.iter().any(|known| known.name == command)
+            || crate::slash_commands::get_recipe_for_command(&command)
+                .is_some_and(|recipe| recipe.exists())
+    })
+}
+
 /// Whether a paired device needs Face ID to send this: it clears the chat, runs
 /// a recipe (which can start programs) or stores an extension's output. A
 /// `/word` that is no command and no recipe is ordinary text.
@@ -81,10 +95,24 @@ impl Agent {
         message_text: &str,
         session_id: &str,
     ) -> Result<Option<Message>> {
+        self.execute_command_until(message_text, session_id, &None)
+            .await
+    }
+
+    /// [`Self::execute_command`] for a turn that can be stopped.
+    pub(super) async fn execute_command_until(
+        &self,
+        message_text: &str,
+        session_id: &str,
+        cancel_token: &Option<CancellationToken>,
+    ) -> Result<Option<Message>> {
         let Some((command, params_str)) = parse_command(message_text) else {
             return Ok(None);
         };
         let (command, params_str) = (command.as_str(), params_str.as_str());
+        if is_token_cancelled(cancel_token) && is_command(message_text) {
+            return Err(anyhow!("Stopped before the command ran."));
+        }
 
         let params: Vec<&str> = if params_str.is_empty() {
             vec![]
@@ -95,7 +123,7 @@ impl Agent {
         match command {
             "prompts" => self.handle_prompts_command(&params, session_id).await,
             "prompt" => self.handle_prompt_command(&params, session_id).await,
-            "compact" => self.handle_compact_command(session_id).await,
+            "compact" => self.handle_compact_command(session_id, cancel_token).await,
             "clear" => self.handle_clear_command(session_id).await,
             "skills" => self.handle_skills_command(session_id).await,
             "doctor" => Ok(Some(crate::doctor::run(self, session_id).await?)),
@@ -106,31 +134,59 @@ impl Agent {
         }
     }
 
-    async fn handle_compact_command(&self, session_id: &str) -> Result<Option<Message>> {
-        let manager = self.config.session_manager.clone();
-        let session = manager.get_session(session_id, true).await?;
-        let conversation = session
-            .conversation
-            .as_ref()
-            .ok_or_else(|| anyhow!("Session has no conversation"))?;
-
+    /// Replace the chat by a summary of it. `None` when `cancel_token` was
+    /// cancelled before the summary was there: the chat is then as it was.
+    ///
+    /// It reads the chat itself, because a summary may replace only what it has
+    /// read: a message that arrives while the model writes it stays, after it.
+    pub(super) async fn summarize_chat(
+        &self,
+        session: &Session,
+        is_manual_compact: bool,
+        cancel_token: &Option<CancellationToken>,
+    ) -> Result<Option<Conversation>> {
+        let manager = &self.config.session_manager;
+        let (read, conversation) = manager.read_history(&session.id).await?;
         let provider = self.provider().await?;
-        let accounting = self.compaction_completion(&session, provider, true).await;
-        let (compacted_conversation, usage) = compact_messages_accounted(
-            session_id,
-            conversation,
-            true, // is_manual_compact
-            accounting.as_ref(),
-        )
-        .await?;
+        let accounting = self.compaction_completion(session, provider, true).await;
+        let stop = cancel_token.clone().unwrap_or_default();
+        // The model call settles its own cost with the chat's total before the
+        // history is replaced, so its usage is not needed here.
+        let (summary, _usage) = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Ok(None),
+            summary = compact_messages_accounted(
+                &session.id,
+                &conversation,
+                is_manual_compact,
+                accounting.as_ref(),
+            ) => summary?,
+        };
+        if !manager
+            .replace_read_history(&session.id, read, &summary)
+            .await?
+        {
+            return Err(anyhow!(
+                "The chat was changed while it was being summarized, so it was left as it is."
+            ));
+        }
+        Ok(Some(summary))
+    }
 
-        manager
-            .replace_conversation(session_id, &compacted_conversation)
-            .await?;
-
-        // The explicit physical attempt was atomically settled before the
-        // compacted history replaces the old conversation.
-        let _ = usage;
+    async fn handle_compact_command(
+        &self,
+        session_id: &str,
+        cancel_token: &Option<CancellationToken>,
+    ) -> Result<Option<Message>> {
+        let manager = self.config.session_manager.clone();
+        let session = manager.get_session(session_id, false).await?;
+        if self
+            .summarize_chat(&session, true, cancel_token)
+            .await?
+            .is_none()
+        {
+            return Err(anyhow!("Stopped. The chat was not summarized."));
+        }
 
         Ok(Some(Message::assistant().with_system_notification(
             SystemNotificationType::InlineMessage,
@@ -139,8 +195,6 @@ impl Agent {
     }
 
     async fn handle_clear_command(&self, session_id: &str) -> Result<Option<Message>> {
-        use crate::conversation::Conversation;
-
         let manager = self.config.session_manager.clone();
         manager
             .replace_conversation(session_id, &Conversation::default())

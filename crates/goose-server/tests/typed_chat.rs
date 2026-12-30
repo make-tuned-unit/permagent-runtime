@@ -677,13 +677,13 @@ async fn a_phone_without_face_id_only_reads() {
 
     let bus = state.get_or_create_event_bus(&fresh).await;
     let held = uuid::Uuid::new_v4().to_string();
-    let _slot = bus.try_register_request(held.clone()).await.unwrap();
+    let (_slot, registration) = bus.try_register_request(held.clone()).await.unwrap();
     let uri = format!("/sessions/{fresh}/reply");
     let answer = rig.post_reply(&uri, text("hi"), none.clone(), false).await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
     assert_eq!(answer.code(), "busy");
     assert!(answer.body.contains("already has an active request"));
-    bus.cleanup_request(&held).await;
+    bus.cleanup_request(&held, registration).await;
 
     // ── Private media: searching is free, queueing a download is not ─────────
     let media = rig.chat(work.path()).await;
@@ -737,12 +737,12 @@ async fn a_phone_without_face_id_only_reads() {
 
     let bus = state.get_or_create_event_bus(&media).await;
     let held = uuid::Uuid::new_v4().to_string();
-    let _slot = bus.try_register_request(held.clone()).await.unwrap();
+    let (_slot, registration) = bus.try_register_request(held.clone()).await.unwrap();
     let uri = format!("/sessions/{media}/private-media/reply");
     let answer = rig.post_reply(&uri, text("hi"), none.clone(), false).await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
     assert_eq!(answer.code(), "busy");
-    bus.cleanup_request(&held).await;
+    bus.cleanup_request(&held, registration).await;
 
     // An approval asked for before the chat turned private is dead in it.
     let turned = rig.chat(work.path()).await;
@@ -972,10 +972,10 @@ async fn a_phone_without_face_id_only_reads() {
     // 428 comes before busy.
     let bus = state.get_or_create_event_bus(&chat).await;
     let held = uuid::Uuid::new_v4().to_string();
-    let _slot = bus.try_register_request(held.clone()).await.unwrap();
+    let (_slot, registration) = bus.try_register_request(held.clone()).await.unwrap();
     let answer = rig.phone(&chat, text("hello"), none.clone(), false).await;
     assert_eq!(answer.code(), "face_id_required", "{}", answer.body);
-    bus.cleanup_request(&held).await;
+    bus.cleanup_request(&held, registration).await;
     config.delete("chat_provider").unwrap();
     config.delete("chat_model").unwrap();
 

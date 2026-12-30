@@ -2669,11 +2669,39 @@ impl SessionManager {
     }
 
     pub async fn add_message(&self, id: &str, message: &Message) -> Result<()> {
-        self.storage.add_message(id, message).await
+        self.add_messages(id, std::slice::from_ref(message)).await
     }
 
+    /// Append messages that belong together (a tool call and its answer): all
+    /// of them are stored, in this order, or none.
+    pub async fn add_messages(&self, id: &str, messages: &[Message]) -> Result<()> {
+        self.storage.add_messages(id, messages).await
+    }
+
+    /// Make `conversation` everything the chat holds, whatever it held before.
+    /// What a summary replaces goes through [`Self::replace_read_history`].
     pub async fn replace_conversation(&self, id: &str, conversation: &Conversation) -> Result<()> {
         self.storage.replace_conversation(id, conversation).await
+    }
+
+    /// The chat as stored now, and the mark of what was read. Both are of one
+    /// moment: a message stored in between would be in the history that
+    /// replaces the chat, and stand after it once more.
+    pub async fn read_history(&self, id: &str) -> Result<(HistoryMark, Conversation)> {
+        self.storage.read_history(id).await
+    }
+
+    /// Replace what [`Self::read_history`] read by `history`, and keep every
+    /// message that was stored after it, behind the new history. Returns
+    /// whether it did: if any of the rows that were read is gone (the chat was
+    /// cleared or replaced since), nothing changes.
+    pub async fn replace_read_history(
+        &self,
+        id: &str,
+        read: HistoryMark,
+        history: &Conversation,
+    ) -> Result<bool> {
+        self.storage.replace_read_history(id, read, history).await
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<Session>> {
@@ -2780,19 +2808,21 @@ impl SessionManager {
         self.delete_session_with_uploads_root(id, &root).await
     }
 
-    /// [`Self::delete_session`] for the session route: `live` names sessions
-    /// with a running turn, kept (and detached) even when they would
-    /// otherwise go with `id`. Returns every session id deleted, `id` first.
+    /// [`Self::delete_session`] for the session route: `closed` names the
+    /// descendants that can start no turn any more. Every other one is kept
+    /// (and detached) even when it would otherwise go with `id`: it has a
+    /// running turn, or was created after the caller listed them. Returns
+    /// every session id deleted, `id` first.
     /// A live goal's worker is refused with [`SessionDeleteRefused`]; the
     /// internal [`Self::delete_session`] is not, so the goal engine can still
     /// drop the empty worker session of a preparation that failed.
     pub async fn delete_session_tree(
         &self,
         id: &str,
-        live: &HashSet<String>,
+        closed: &HashSet<String>,
     ) -> Result<Vec<String>> {
         let root = Paths::in_data_dir("uploads");
-        self.delete_session_in(id, &root, live, true).await
+        self.delete_session_in(id, &root, Some(closed), true).await
     }
 
     /// [`Self::delete_session`] with the upload root explicit, so a test can
@@ -2802,7 +2832,7 @@ impl SessionManager {
         id: &str,
         uploads_root: &Path,
     ) -> Result<()> {
-        self.delete_session_in(id, uploads_root, &HashSet::new(), false)
+        self.delete_session_in(id, uploads_root, None, false)
             .await?;
         Ok(())
     }
@@ -2811,12 +2841,12 @@ impl SessionManager {
         &self,
         id: &str,
         uploads_root: &Path,
-        live: &HashSet<String>,
+        closed: Option<&HashSet<String>>,
         refuse_live_goal_worker: bool,
     ) -> Result<Vec<String>> {
         let deleted = self
             .storage
-            .delete_session(id, live, refuse_live_goal_worker)
+            .delete_session(id, closed, refuse_live_goal_worker)
             .await?;
         remove_session_upload_files(uploads_root, &deleted.unreferenced_uploads).await;
         let pool = self.storage.pool().await?;
@@ -2949,16 +2979,10 @@ impl SessionManager {
             .await
     }
 
-    pub async fn update_message_metadata<F>(id: &str, message_id: &str, f: F) -> Result<()>
-    where
-        F: FnOnce(
-            crate::conversation::message::MessageMetadata,
-        ) -> crate::conversation::message::MessageMetadata,
-    {
-        Self::instance()
-            .storage
-            .update_message_metadata(id, message_id, f)
-            .await
+    /// Keep these messages of the chat for the owner only. All of them at
+    /// once: a tool call without its answer makes a request invalid.
+    pub async fn hide_from_model(&self, id: &str, message_ids: &[String]) -> Result<()> {
+        self.storage.hide_from_model(id, message_ids).await
     }
 }
 
@@ -3369,6 +3393,14 @@ const LIST_SESSIONS_BY_SCHEDULE_ID_SQL: &str = r#"
     ORDER BY s.created_at DESC
     LIMIT ?
 "#;
+
+/// The rows of a chat that [`SessionManager::read_history`] saw: those up to
+/// `last_id`. `rows` of them; a different count means that some are gone.
+#[derive(Debug, Clone, Copy)]
+pub struct HistoryMark {
+    last_id: i64,
+    rows: i64,
+}
 
 /// What [`SessionStorage::delete_session`] removed.
 struct DeletedSessions {
@@ -5873,7 +5905,14 @@ impl SessionStorage {
         })
     }
     async fn get_conversation(&self, session_id: &str) -> Result<Conversation> {
-        let pool = self.pool().await?;
+        let mut conn = self.pool().await?.acquire().await?;
+        Self::conversation_on(&mut conn, session_id).await
+    }
+
+    async fn conversation_on(
+        conn: &mut sqlx::SqliteConnection,
+        session_id: &str,
+    ) -> Result<Conversation> {
         let rows = sqlx::query_as::<_, (String, String, i64, Option<String>, Option<String>)>(
             // The messages table's row id is the append sequence. Timestamps
             // are caller-supplied and seconds-resolution; a tool response may
@@ -5882,7 +5921,7 @@ impl SessionStorage {
             "SELECT role, content_json, created_timestamp, metadata_json, message_id FROM messages WHERE session_id = ? ORDER BY id",
         )
             .bind(session_id)
-            .fetch_all(pool)
+            .fetch_all(conn)
             .await?;
 
         let mut messages = Vec::new();
@@ -5912,10 +5951,12 @@ impl SessionStorage {
         Ok(Conversation::new_unvalidated(messages))
     }
 
-    async fn add_message(&self, session_id: &str, message: &Message) -> Result<()> {
-        let pool = self.pool().await?;
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-
+    /// Append one message row; it comes after every row the chat has.
+    async fn insert_message(
+        conn: &mut sqlx::SqliteConnection,
+        session_id: &str,
+        message: &Message,
+    ) -> Result<()> {
         let metadata_json = serde_json::to_string(&message.metadata)?;
         let content_json = persistable_content_json(message)?;
 
@@ -5936,8 +5977,18 @@ impl SessionStorage {
         .bind(content_json)
         .bind(message.created)
         .bind(metadata_json)
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
+        Ok(())
+    }
+
+    /// One transaction: all of the messages are stored, in order, or none.
+    async fn add_messages(&self, session_id: &str, messages: &[Message]) -> Result<()> {
+        let pool = self.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        for message in messages {
+            Self::insert_message(&mut tx, session_id, message).await?;
+        }
 
         sqlx::query("UPDATE sessions SET updated_at = datetime('now') WHERE id = ?")
             .bind(session_id)
@@ -5961,32 +6012,72 @@ impl SessionStorage {
             .await?;
 
         for message in conversation.messages() {
-            let metadata_json = serde_json::to_string(&message.metadata)?;
-            let content_json = persistable_content_json(message)?;
-
-            let message_id = message
-                .id
-                .clone()
-                .unwrap_or_else(|| format!("msg_{}_{}", session_id, uuid::Uuid::new_v4()));
-
-            sqlx::query(
-                r#"
-            INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json)
-            VALUES (?, ?, ?, ?, ?, ?)
-        "#,
-            )
-            .bind(message_id)
-            .bind(session_id)
-            .bind(role_to_string(&message.role))
-            .bind(content_json)
-            .bind(message.created)
-            .bind(metadata_json)
-            .execute(&mut *tx)
-            .await?;
+            Self::insert_message(&mut tx, session_id, message).await?;
         }
 
         tx.commit().await?;
         Ok(())
+    }
+
+    /// In one read transaction, so that the two reads see the same rows.
+    async fn read_history(&self, session_id: &str) -> Result<(HistoryMark, Conversation)> {
+        let mut tx = self.pool().await?.begin().await?;
+        let (last_id, rows) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT COALESCE(MAX(id), 0), COUNT(*) FROM messages WHERE session_id = ?",
+        )
+        .bind(session_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let conversation = Self::conversation_on(&mut tx, session_id).await?;
+        tx.commit().await?;
+        Ok((HistoryMark { last_id, rows }, conversation))
+    }
+
+    async fn replace_read_history(
+        &self,
+        session_id: &str,
+        read: HistoryMark,
+        history: &Conversation,
+    ) -> Result<bool> {
+        let pool = self.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (still_there, newest) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT COUNT(*) FILTER (WHERE id <= ?), COALESCE(MAX(id), 0)
+             FROM messages WHERE session_id = ?",
+        )
+        .bind(read.last_id)
+        .bind(session_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if still_there != read.rows {
+            return Ok(false);
+        }
+
+        for message in history.messages() {
+            Self::insert_message(&mut tx, session_id, message).await?;
+        }
+        // The row id is the order of a chat. Rows that came after the mark
+        // would stand before the new history, so they are appended to it.
+        sqlx::query(
+            "INSERT INTO messages (message_id, session_id, role, content_json, metadata_json,
+                                   tokens, created_timestamp, timestamp, created_at)
+             SELECT message_id, session_id, role, content_json, metadata_json,
+                    tokens, created_timestamp, timestamp, created_at
+             FROM messages WHERE session_id = ? AND id > ? AND id <= ? ORDER BY id",
+        )
+        .bind(session_id)
+        .bind(read.last_id)
+        .bind(newest)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM messages WHERE session_id = ? AND id <= ?")
+            .bind(session_id)
+            .bind(newest)
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub async fn replace_conversation(
@@ -6290,14 +6381,14 @@ impl SessionStorage {
     /// Sessions: with `refuse_live_goal_worker`, a live goal's worker is
     /// refused (its transcript is its goal's evidence). A `sub_agent` child
     /// that is only a delegation goes with its parent, at any depth. Every
-    /// other child (a goal worker, a Council seat, one named in `keep`
-    /// because it has a running turn, or any child that is not a
-    /// `sub_agent`) is kept and detached: a parent link to a missing row
-    /// would leave its session budget tree empty.
+    /// other child (a goal worker, a Council seat, one that `closed` is given
+    /// without, or any child that is not a `sub_agent`) is kept and detached:
+    /// a parent link to a missing row would leave its session budget tree
+    /// empty.
     async fn delete_session(
         &self,
         session_id: &str,
-        keep: &HashSet<String>,
+        closed: Option<&HashSet<String>>,
         refuse_live_goal_worker: bool,
     ) -> Result<DeletedSessions> {
         let pool = self.pool().await?;
@@ -6329,7 +6420,8 @@ impl SessionStorage {
             .fetch_all(&mut *tx)
             .await?;
             for child in children {
-                if doomed.contains(&child) || keep.contains(&child) {
+                let may_go = closed.is_none_or(|closed| closed.contains(&child));
+                if doomed.contains(&child) || !may_go {
                     continue;
                 }
                 if child_session_is_kept(&mut tx, &child, council_requests, council_parents).await?
@@ -6644,45 +6736,23 @@ impl SessionStorage {
         .await
     }
 
-    async fn update_message_metadata<F>(
-        &self,
-        session_id: &str,
-        message_id: &str,
-        f: F,
-    ) -> Result<()>
-    where
-        F: FnOnce(
-            crate::conversation::message::MessageMetadata,
-        ) -> crate::conversation::message::MessageMetadata,
-    {
-        let pool = self.pool().await?;
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-
-        let current_metadata_json = sqlx::query_scalar::<_, String>(
-            "SELECT metadata_json FROM messages WHERE message_id = ? AND session_id = ?",
-        )
-        .bind(message_id)
-        .bind(session_id)
-        .fetch_one(&mut *tx)
-        .await?;
-
-        let current_metadata: crate::conversation::message::MessageMetadata =
-            serde_json::from_str(&current_metadata_json)?;
-
-        let new_metadata = f(current_metadata);
-        let metadata_json = serde_json::to_string(&new_metadata)?;
-
+    /// `agentVisible` is `MessageMetadata::agent_visible` as it is stored. Marks
+    /// that cannot be read count as the default ones, as they do for a reader of
+    /// the chat (`conversation_on`).
+    async fn hide_from_model(&self, session_id: &str, message_ids: &[String]) -> Result<()> {
         sqlx::query(
-            "UPDATE messages SET metadata_json = ? WHERE message_id = ? AND session_id = ?",
+            "UPDATE messages
+             SET metadata_json = json_set(
+                 CASE WHEN json_valid(metadata_json)
+                       AND json_extract(metadata_json, '$.userVisible') IS NOT NULL
+                      THEN metadata_json ELSE '{\"userVisible\":true}' END,
+                 '$.agentVisible', json('false'))
+             WHERE session_id = ? AND message_id IN (SELECT value FROM json_each(?))",
         )
-        .bind(metadata_json)
-        .bind(message_id)
         .bind(session_id)
-        .execute(&mut *tx)
+        .bind(serde_json::to_string(message_ids)?)
+        .execute(self.pool().await?)
         .await?;
-
-        tx.commit().await?;
-
         Ok(())
     }
 }
@@ -7375,7 +7445,8 @@ mod tests {
 
     /// Only a delegation goes with its parent, at any depth. A goal worker
     /// (by attempt or by card), a Council seat, a child that is not a
-    /// sub-agent and a child with a running turn are kept and detached.
+    /// sub-agent, a child with a running turn and one that was created after
+    /// the caller listed them are kept and detached.
     #[tokio::test]
     async fn delete_session_keeps_children_with_a_life_of_their_own() {
         let temp_dir = TempDir::new().unwrap();
@@ -7421,9 +7492,11 @@ mod tests {
         )
         .await;
 
-        let live = HashSet::from([running.clone()]);
+        let listed = sm.descendant_session_ids(&chat).await.unwrap();
+        let closed: HashSet<String> = listed.into_iter().filter(|id| *id != running).collect();
+        let created_after = fixture_session(&sm, dir, parent, SessionType::SubAgent).await;
         let deleted = sm
-            .delete_session_in(&chat, &uploads, &live, true)
+            .delete_session_in(&chat, &uploads, Some(&closed), true)
             .await
             .unwrap();
 
@@ -7440,6 +7513,7 @@ mod tests {
             &card_worker,
             &council_seat,
             &running,
+            &created_after,
         ] {
             assert_eq!(count_rows(&pool, DETACHED_SESSION, kept).await, 1, "{kept}");
         }
@@ -7464,7 +7538,9 @@ mod tests {
         insert_goal_attempt(&pool, &worker, "started").await;
 
         assert!(sm.session_delete_refusal(&worker).await.unwrap().is_some());
-        let result = sm.delete_session_in(&worker, &uploads, &none, true).await;
+        let result = sm
+            .delete_session_in(&worker, &uploads, Some(&none), true)
+            .await;
         let error = result.unwrap_err();
         assert!(
             error.downcast_ref::<SessionDeleteRefused>().is_some(),
@@ -7480,7 +7556,9 @@ mod tests {
         )
         .await;
         assert!(sm.session_delete_refusal(&worker).await.unwrap().is_none());
-        let result = sm.delete_session_in(&worker, &uploads, &none, true).await;
+        let result = sm
+            .delete_session_in(&worker, &uploads, Some(&none), true)
+            .await;
         result.unwrap();
         assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 0);
 
@@ -7549,7 +7627,9 @@ mod tests {
         assert_ne!(after, prep);
         assert!(id_parts(&after) > id_parts(&prep), "{after} after {prep}");
         assert!(sm.session_delete_refusal(&after).await.unwrap().is_none());
-        let result = sm.delete_session_in(&after, &uploads, &none, true).await;
+        let result = sm
+            .delete_session_in(&after, &uploads, Some(&none), true)
+            .await;
         assert_eq!(result.unwrap(), [after]);
     }
 
@@ -8295,6 +8375,174 @@ mod tests {
         assert!(
             matches!(messages[1].content.first(), Some(MessageContent::Text(text)) if text.text == "retained user context")
         );
+    }
+
+    async fn chat_with(sm: &SessionManager, dir: &Path, texts: &[&str]) -> String {
+        let id = fixture_session(sm, dir, None, SessionType::User).await;
+        for text in texts {
+            let message = Message::user().with_text(*text);
+            sm.add_message(&id, &message).await.unwrap();
+        }
+        id
+    }
+
+    async fn texts_of(sm: &SessionManager, id: &str) -> Vec<String> {
+        let (_, chat) = sm.read_history(id).await.unwrap();
+        chat.messages()
+            .iter()
+            .map(Message::as_concat_text)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn messages_that_belong_together_are_stored_whole_or_not_at_all() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = chat_with(&sm, temp_dir.path(), &["before"]).await;
+        let pool = sm.pool_clone().await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER refuse_the_second BEFORE INSERT ON messages
+             WHEN NEW.content_json LIKE '%refused%'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let pair = |second: &str| {
+            [
+                Message::assistant().with_text("the call"),
+                Message::user().with_text(second),
+            ]
+        };
+        assert!(sm.add_messages(&id, &pair("refused")).await.is_err());
+        assert_eq!(texts_of(&sm, &id).await, ["before"]);
+
+        sm.add_messages(&id, &pair("its answer")).await.unwrap();
+        assert_eq!(
+            texts_of(&sm, &id).await,
+            ["before", "the call", "its answer"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_summary_keeps_the_messages_that_came_after_its_reading() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = chat_with(&sm, temp_dir.path(), &["one", "two"]).await;
+        let other = chat_with(&sm, temp_dir.path(), &["another chat"]).await;
+        let summary = Conversation::new_unvalidated(vec![Message::user().with_text("summary")]);
+
+        let (read, conversation) = sm.read_history(&id).await.unwrap();
+        assert_eq!(conversation.messages().len(), 2);
+        for late in ["three", "four"] {
+            let message = Message::user().with_text(late);
+            sm.add_message(&id, &message).await.unwrap();
+        }
+        assert!(sm.replace_read_history(&id, read, &summary).await.unwrap());
+
+        assert_eq!(texts_of(&sm, &id).await, ["summary", "three", "four"]);
+        assert_eq!(texts_of(&sm, &other).await, ["another chat"]);
+    }
+
+    /// One that is in the chat but not in the mark would be summarized and
+    /// kept, so it would stand twice.
+    #[tokio::test]
+    async fn the_mark_and_the_chat_are_read_at_one_moment() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = chat_with(&sm, temp_dir.path(), &["one"]).await;
+        let writes = std::cell::Cell::new(true);
+        let writer = async {
+            for n in 0..200 {
+                let message = Message::user().with_text(n.to_string());
+                sm.add_message(&id, &message).await.unwrap();
+            }
+            writes.set(false);
+        };
+        let reader = async {
+            while writes.get() {
+                let (read, chat) = sm.read_history(&id).await.unwrap();
+                assert_eq!(read.rows, chat.messages().len() as i64);
+            }
+        };
+        tokio::join!(writer, reader);
+    }
+
+    #[tokio::test]
+    async fn a_hidden_pair_stays_for_the_owner_and_keeps_its_marks() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = fixture_session(&sm, temp_dir.path(), None, SessionType::User).await;
+        for text in ["call", "answer", "later"] {
+            let mut message = Message::user().with_text(text).with_id(text);
+            message.metadata.from_device = true;
+            sm.add_message(&id, &message).await.unwrap();
+        }
+
+        let pair = ["call", "answer"].map(str::to_string);
+        sm.hide_from_model(&id, &pair).await.unwrap();
+
+        let (_, chat) = sm.read_history(&id).await.unwrap();
+        let marks: Vec<(bool, bool)> = chat
+            .messages()
+            .iter()
+            .map(|m| (m.is_user_visible(), m.is_agent_visible()))
+            .collect();
+        assert_eq!(marks, [(true, false), (true, false), (true, true)]);
+        assert!(chat.messages().iter().all(|m| m.metadata.from_device));
+    }
+
+    /// Rows without marks that can be read: the column may be empty.
+    #[tokio::test]
+    async fn a_message_without_marks_can_be_hidden() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = fixture_session(&sm, temp_dir.path(), None, SessionType::User).await;
+        let pool = sm.pool_clone().await.unwrap();
+        for (text, marks) in [("none", None), ("blank", Some("")), ("old", Some("{}"))] {
+            let message = Message::user().with_text(text).with_id(text);
+            sm.add_message(&id, &message).await.unwrap();
+            sqlx::query("UPDATE messages SET metadata_json = ? WHERE message_id = ?")
+                .bind(marks)
+                .bind(text)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let all = ["none", "blank", "old"].map(str::to_string);
+        sm.hide_from_model(&id, &all).await.unwrap();
+
+        let (_, chat) = sm.read_history(&id).await.unwrap();
+        for message in chat.messages() {
+            assert!(message.is_user_visible(), "{message:?}");
+            assert!(!message.is_agent_visible(), "{message:?}");
+        }
+    }
+
+    /// What the summary has read was cleared meanwhile: it may not come back,
+    /// and what was written since stays.
+    #[tokio::test]
+    async fn a_summary_of_a_cleared_chat_changes_nothing() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = chat_with(&sm, temp_dir.path(), &["one", "two"]).await;
+        let summary = Conversation::new_unvalidated(vec![Message::user().with_text("summary")]);
+        let (read, _) = sm.read_history(&id).await.unwrap();
+
+        let cleared = Conversation::default();
+        sm.replace_conversation(&id, &cleared).await.unwrap();
+        assert!(!sm.replace_read_history(&id, read, &summary).await.unwrap());
+        assert!(texts_of(&sm, &id).await.is_empty());
+
+        // As many rows as before, but not the same ones.
+        for later in ["new one", "new two"] {
+            let message = Message::user().with_text(later);
+            sm.add_message(&id, &message).await.unwrap();
+        }
+        assert!(!sm.replace_read_history(&id, read, &summary).await.unwrap());
+        assert_eq!(texts_of(&sm, &id).await, ["new one", "new two"]);
     }
 
     #[tokio::test]

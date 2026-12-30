@@ -3,7 +3,6 @@ use futures::stream::{self, BoxStream};
 use futures::{Stream, StreamExt};
 use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Weak};
 use tokio_util::sync::CancellationToken;
@@ -462,12 +461,15 @@ impl From<ToolResult<rmcp::model::CallToolResult>> for ToolCallResult {
 }
 
 use super::agent::{tool_stream, ToolStream};
+use super::open_step::{CallSlot, OpenStep};
 use crate::agents::Agent;
+use crate::approval_card::{ApprovalCard, WaitingProcess};
 use crate::conversation::message::{ActionRequiredData, Message, MessageContent, ToolRequest};
 use crate::permission::permission_confirmation::PrincipalType;
 use crate::permission::PermissionConfirmation;
 use crate::session::Session;
 use crate::tool_inspection::get_security_finding_id_from_results;
+use crate::utils::is_token_cancelled;
 
 pub const DECLINED_RESPONSE: &str = "The user has declined to run this tool. \
     DO NOT attempt to call this tool again. \
@@ -529,7 +531,7 @@ fn approval_prompt(from_device: bool, why: Option<String>) -> Option<String> {
 }
 
 /// A dispatched call as the reply loop waits for it.
-fn dispatched(
+pub(super) fn dispatched(
     request_id: String,
     result: Result<ToolCallResult, ErrorData>,
 ) -> (String, ToolStream) {
@@ -549,15 +551,18 @@ impl Agent {
     pub(crate) fn handle_approval_tool_requests<'a>(
         &'a self,
         tool_requests: &'a [ToolRequest],
-        tool_futures: &'a mut Vec<(String, ToolStream)>,
-        request_to_response_map: &'a mut HashMap<String, Message>,
+        step: &'a OpenStep,
         cancellation_token: Option<CancellationToken>,
         session: &'a Session,
         inspection_results: &'a [crate::tool_inspection::InspectionResult],
     ) -> BoxStream<'a, anyhow::Result<Message>> {
         try_stream! {
         for request in tool_requests.iter() {
+            if is_token_cancelled(&cancellation_token) {
+                return;
+            }
             if let Ok(tool_call) = request.tool_call.clone() {
+                let slot = step.call(request, &cancellation_token);
                 // HEADLESS agents (scheduled jobs) must never park: no approver
                 // exists, so a park is a permanent hang and a filed decision an
                 // unanswerable zombie card. Auto-deny with a recorded skip —
@@ -575,15 +580,9 @@ impl Agent {
                     // bypass — never touches jail_bypasses/approval_bypasses/
                     // unapproved_skill_runs.
                     crate::receipts::record("safety_and_trust", "adversary_blocks");
-                    if let Some(response) = request_to_response_map.get_mut(&request.id) {
-                        response.add_tool_response_with_metadata(
-                            request.id.clone(),
-                            Ok(CallToolResult::error(vec![Content::text(
-                                HEADLESS_SKIPPED_RESPONSE,
-                            )])),
-                            request.metadata.as_ref(),
-                        );
-                    }
+                    slot.answer(&Ok(CallToolResult::error(vec![Content::text(
+                        HEADLESS_SKIPPED_RESPONSE,
+                    )])));
                     continue;
                 }
 
@@ -595,14 +594,15 @@ impl Agent {
                 let asked = owner_gate::ask(&tool_call.name, tool_call.arguments.as_ref());
                 if asked == owner_gate::Ask::Refuse {
                     let (req_id, tool_result) = self
-                        .dispatch_tool_call(
+                        .dispatch_call(
                             tool_call.clone(),
                             request.id.clone(),
                             cancellation_token.clone(),
                             session,
+                            &slot,
                         )
                         .await;
-                    tool_futures.push(dispatched(req_id, tool_result));
+                    step.run(slot, dispatched(req_id, tool_result));
                     continue;
                 }
                 let whole = match asked {
@@ -624,8 +624,10 @@ impl Agent {
                 // ToolConfirmationRouter::deliver, unblocking this parked await.
                 // Best-effort — a failure here leaves the legacy action_required path
                 // (yielded just below) intact and never breaks the turn. Returns
-                // whether a card was actually filed — see the fail-closed check below.
-                let card_filed = self
+                // the card if one was actually filed — see the fail-closed check
+                // below. It closes when it is dropped, so it lives as long as
+                // this wait.
+                let card = self
                     .create_tool_approval_decision(
                         &request.id,
                         &tool_name,
@@ -651,7 +653,7 @@ impl Agent {
                 // — `ToolConfirmationRouter::register`/`has_live_waiter`
                 // prune a closed receiver on their own, so dropping `rx`
                 // here leaks nothing.
-                if !session.session_type.is_interactive() && !card_filed {
+                if !session.session_type.is_interactive() && card.is_none() {
                     tracing::warn!(
                         tool_name = %tool_call.name,
                         tool_request_id = %request.id,
@@ -661,23 +663,17 @@ impl Agent {
                     );
                     crate::receipts::record("safety_and_trust", "adversary_blocks");
                     drop(confirmation_rx);
-                    if let Some(response) = request_to_response_map.get_mut(&request.id) {
-                        let reason = security_message
-                            .as_deref()
-                            .map(|m| format!(": {m}"))
-                            .unwrap_or_default();
-                        response.add_tool_response_with_metadata(
-                            request.id.clone(),
-                            Ok(CallToolResult::error(vec![Content::text(format!(
-                                "This tool call was blocked by the security scanner{reason}. \
-                                 No approver is reachable for this session, so it was NOT run. \
-                                 Rewrite the command without the flagged pattern and retry, or \
-                                 if that is not possible, clearly explain what could not be done \
-                                 and stop."
-                            ))])),
-                            request.metadata.as_ref(),
-                        );
-                    }
+                    let reason = security_message
+                        .as_deref()
+                        .map(|m| format!(": {m}"))
+                        .unwrap_or_default();
+                    slot.answer(&Ok(CallToolResult::error(vec![Content::text(format!(
+                        "This tool call was blocked by the security scanner{reason}. \
+                         No approver is reachable for this session, so it was NOT run. \
+                         Rewrite the command without the flagged pattern and retry, or \
+                         if that is not possible, clearly explain what could not be done \
+                         and stop."
+                    ))])));
                     continue;
                 }
 
@@ -692,8 +688,21 @@ impl Agent {
                     .user_only();
                 yield action_required_msg;
 
-                let confirmation = confirmation_rx.await
+                let stop = cancellation_token.clone().unwrap_or_default();
+                let answer = tokio::select! {
+                    biased;
+                    answer = confirmation_rx => Some(answer),
+                    _ = stop.cancelled() => None,
+                };
+                // Stopped: the call stays "not started", and the card closes.
+                let Some(answer) = answer else {
+                    return;
+                };
+                let confirmation = answer
                     .map_err(|_| anyhow::anyhow!("Confirmation channel closed for request {}", request.id))?;
+                if let Some(card) = card {
+                    card.answered();
+                }
 
                 if let Some(finding_id) = get_security_finding_id_from_results(&request.id, inspection_results) {
                     tracing::info!(
@@ -716,15 +725,16 @@ impl Agent {
                         owner_gate::approve_once(&tool_call.name, tool_call.arguments.as_ref());
                     }
                     let (req_id, tool_result) = self
-                        .dispatch_tool_call(
+                        .dispatch_call(
                             tool_call.clone(),
                             request.id.clone(),
                             cancellation_token.clone(),
                             session,
+                            &slot,
                         )
                         .await;
 
-                    tool_futures.push(dispatched(req_id, tool_result));
+                    step.run(slot, dispatched(req_id, tool_result));
 
                     if confirmation.permission == Permission::AlwaysAllow {
                         self.tool_inspection_manager
@@ -732,13 +742,7 @@ impl Agent {
                             .await;
                     }
                 } else {
-                    if let Some(response) = request_to_response_map.get_mut(&request.id) {
-                        response.add_tool_response_with_metadata(
-                            request.id.clone(),
-                            Ok(CallToolResult::error(vec![Content::text(DECLINED_RESPONSE)])),
-                            request.metadata.as_ref(),
-                        );
-                    }
+                    slot.answer(&Ok(CallToolResult::error(vec![Content::text(DECLINED_RESPONSE)])));
 
                     if confirmation.permission == Permission::AlwaysDeny {
                         self.tool_inspection_manager
@@ -754,7 +758,7 @@ impl Agent {
     pub(crate) fn handle_frontend_tool_request<'a>(
         &'a self,
         tool_request: &'a ToolRequest,
-        message_tool_response: &'a mut Message,
+        slot: &'a CallSlot,
     ) -> BoxStream<'a, anyhow::Result<Message>> {
         try_stream! {
                 if let Ok(tool_call) = tool_request.tool_call.clone() {
@@ -765,11 +769,11 @@ impl Agent {
                             &tool_call.name,
                             tool_call.arguments.as_ref(),
                         ) {
-                            message_tool_response.add_tool_response_with_metadata(
-                                tool_request.id.clone(),
-                                Ok(refused),
-                                tool_request.metadata.as_ref(),
-                            );
+                            slot.answer(&Ok(refused));
+                            return;
+                        }
+                        // The client starts it as soon as it sees the request.
+                        if !slot.start() {
                             return;
                         }
                         yield Message::assistant().with_frontend_tool_request(
@@ -777,16 +781,18 @@ impl Agent {
                             Ok(tool_call.clone())
                         );
 
-                        if let Some((id, result)) = self.tool_result_rx.lock().await.recv().await {
+                        while let Some((id, result)) = self.tool_result_rx.lock().await.recv().await {
+                            if id != tool_request.id {
+                                // It answers a call of a turn that was stopped.
+                                tracing::debug!("dropped the late result of client tool call {id}");
+                                continue;
+                            }
                             let mut result = result;
                             if let Ok(result) = result.as_mut() {
                                 crate::security::owner_gate::strip_gate_keys(result);
                             }
-                            message_tool_response.add_tool_response_with_metadata(
-                                id,
-                                result,
-                                tool_request.metadata.as_ref(),
-                            );
+                            slot.answer(&result);
+                            break;
                         }
                     }
             }
@@ -803,11 +809,12 @@ impl Agent {
     /// Best-effort: any failure is logged and the turn proceeds on the legacy
     /// `/action-required` path, so this never breaks a turn.
     ///
-    /// Returns whether a card was actually filed. `handle_approval_tool_requests`
-    /// uses this (R29a) to decide whether awaiting the confirmation is safe:
-    /// `false` means nothing in the Decision Inbox can ever answer this
-    /// request, so the caller must not await unless the legacy interactive
-    /// path can (`session.session_type.is_interactive()`).
+    /// Returns the card that was filed: keep it as long as something waits for
+    /// the answer. `handle_approval_tool_requests` also uses it (R29a) to
+    /// decide whether awaiting the confirmation is safe: `None` means nothing
+    /// in the Decision Inbox can ever answer this request, so the caller must
+    /// not await unless the legacy interactive path can
+    /// (`session.session_type.is_interactive()`).
     async fn create_tool_approval_decision(
         &self,
         request_id: &str,
@@ -817,10 +824,8 @@ impl Agent {
         session_id: &str,
         // The whole call, when a phone without Face ID asked for it.
         asked_by_device: Option<&str>,
-    ) -> bool {
-        use crate::decisions::{
-            create_decision, NewDecision, ToolApprovalPayload, MAX_HEADLINE_CHARS,
-        };
+    ) -> Option<ApprovalCard> {
+        use crate::decisions::{NewDecision, ToolApprovalPayload, MAX_HEADLINE_CHARS};
 
         // Population gate: only file when answering can actually reach the
         // parked waiter. A card that cannot be delivered is worse than no card
@@ -832,7 +837,7 @@ impl Agent {
                 "tool-approval decision skipped for request {}: headless agent",
                 request_id
             );
-            return false;
+            return None;
         }
         if !crate::decisions::process_serves_inbox() {
             // This process does not serve the Decision Inbox answer path
@@ -846,7 +851,7 @@ impl Agent {
                 "tool-approval decision skipped for request {}: process does not serve the inbox",
                 request_id
             );
-            return false;
+            return None;
         }
 
         let pool = match self.config.session_manager.pool_clone().await {
@@ -857,7 +862,7 @@ impl Agent {
                     request_id,
                     e
                 );
-                return false;
+                return None;
             }
         };
 
@@ -911,6 +916,7 @@ impl Agent {
             tool_name: tool_name.to_string(),
             arguments,
             security_message: security_message.map(str::to_string),
+            waiting_process: WaitingProcess::this_one(),
         };
         let payload_json = match serde_json::to_value(&payload) {
             Ok(v) => v,
@@ -920,11 +926,11 @@ impl Agent {
                     request_id,
                     e
                 );
-                return false;
+                return None;
             }
         };
 
-        match create_decision(
+        match ApprovalCard::file(
             &pool,
             NewDecision {
                 kind: "tool_approval".to_string(),
@@ -936,14 +942,14 @@ impl Agent {
         )
         .await
         {
-            Ok(_) => true,
+            Ok(card) => Some(card),
             Err(e) => {
                 tracing::warn!(
                     "tool-approval decision create failed for request {}: {}",
                     request_id,
                     e
                 );
-                false
+                None
             }
         }
     }
@@ -976,11 +982,15 @@ impl Agent {
     ///
     /// Non-ToolConfirmation ActionRequired content (elicitations) is not a
     /// permission park and passes through untouched.
+    ///
+    /// Returns the cards it filed. The provider waits inside its own stream, so
+    /// keep them until that stream ends; they close when they are dropped.
     pub(crate) async fn bridge_provider_action_required(
         &self,
         response: &Message,
         session_id: &str,
-    ) {
+    ) -> Vec<ApprovalCard> {
+        let mut cards = Vec::new();
         for content in &response.content {
             let MessageContent::ActionRequired(action_required) = content else {
                 continue;
@@ -1022,16 +1032,19 @@ impl Agent {
                 continue;
             }
 
-            self.create_tool_approval_decision(
-                id,
-                tool_name,
-                serde_json::Value::Object(arguments.clone()),
-                None,
-                session_id,
-                None,
-            )
-            .await;
+            let card = self
+                .create_tool_approval_decision(
+                    id,
+                    tool_name,
+                    serde_json::Value::Object(arguments.clone()),
+                    None,
+                    session_id,
+                    None,
+                )
+                .await;
+            cards.extend(card);
         }
+        cards
     }
 }
 
@@ -1975,6 +1988,23 @@ mod tests {
             .join("\n")
     }
 
+    /// The step of an answer that asks for this one call.
+    fn step_with(request: &ToolRequest) -> OpenStep {
+        let step = OpenStep::private();
+        let mut response = Message::assistant();
+        response
+            .content
+            .push(MessageContent::ToolRequest(request.clone()));
+        step.begin_calls(response, std::iter::once(request));
+        step
+    }
+
+    /// What the step holds as the answer to its one call.
+    fn recorded_answer(step: &OpenStep) -> String {
+        let (_, answered) = step.take_calls(false).pop().expect("the call");
+        tool_response_text(&answered.expect("the call parsed").1)
+    }
+
     /// A provider parked exactly the way claude-code/ACP park: a oneshot per
     /// request id, consumed by `handle_permission_confirmation`.
     struct ParkedProvider {
@@ -2054,18 +2084,12 @@ mod tests {
         agent.set_headless(true);
 
         let request = approval_tool_request("req-headless-core", "write_file");
-        let mut tool_futures = Vec::new();
-        let mut response_map = HashMap::new();
-        response_map.insert(
-            "req-headless-core".to_string(),
-            Message::user().with_generated_id(),
-        );
+        let step = step_with(&request);
 
         {
             let mut stream = agent.handle_approval_tool_requests(
                 std::slice::from_ref(&request),
-                &mut tool_futures,
-                &mut response_map,
+                &step,
                 None,
                 &session,
                 &[],
@@ -2077,14 +2101,10 @@ mod tests {
         }
 
         assert!(
-            tool_futures.is_empty(),
+            step.next_item().await.is_none(),
             "denied tool must not be dispatched"
         );
-        let recorded = tool_response_text(
-            response_map
-                .get("req-headless-core")
-                .expect("response entry"),
-        );
+        let recorded = recorded_answer(&step);
         assert!(
             recorded.contains("runs headless"),
             "skip must be recorded for the model: {}",
@@ -2105,18 +2125,12 @@ mod tests {
         let (agent, session, pool) = park_test_agent(&tmp, GooseMode::Approve).await;
 
         let request = approval_tool_request("req-cli-core", "write_file");
-        let mut tool_futures = Vec::new();
-        let mut response_map = HashMap::new();
-        response_map.insert(
-            "req-cli-core".to_string(),
-            Message::user().with_generated_id(),
-        );
+        let step = step_with(&request);
 
         {
             let mut stream = agent.handle_approval_tool_requests(
                 std::slice::from_ref(&request),
-                &mut tool_futures,
-                &mut response_map,
+                &step,
                 None,
                 &session,
                 &[],
@@ -2159,14 +2173,53 @@ mod tests {
             );
         }
 
-        let recorded =
-            tool_response_text(response_map.get("req-cli-core").expect("response entry"));
+        assert!(step.next_item().await.is_none());
+        let recorded = recorded_answer(&step);
         assert!(
             recorded.contains("declined"),
             "deny must record the declined response: {}",
             recorded
         );
-        assert!(tool_futures.is_empty());
+    }
+
+    /// Stop while the approval waits: the stream ends by itself, and a yes
+    /// that comes later reaches nobody.
+    #[tokio::test]
+    async fn a_stopped_approval_ends_and_its_call_never_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (agent, session, _pool) = park_test_agent(&tmp, GooseMode::Approve).await;
+        let request = approval_tool_request("req-stopped", "write_file");
+        let step = step_with(&request);
+        let stop = CancellationToken::new();
+
+        let mut stream = agent.handle_approval_tool_requests(
+            std::slice::from_ref(&request),
+            &step,
+            Some(stop.clone()),
+            &session,
+            &[],
+        );
+        let asked = stream.try_next().await.expect("stream");
+        assert!(asked.is_some(), "the owner is asked");
+        stop.cancel();
+        assert!(stream.try_next().await.expect("stream").is_none());
+        drop(stream);
+
+        let delivered = agent
+            .handle_confirmation(
+                "req-stopped".to_string(),
+                PermissionConfirmation {
+                    principal_type: PrincipalType::Tool,
+                    permission: Permission::AllowOnce,
+                },
+                crate::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+            )
+            .await;
+        assert!(!delivered, "nothing waits for the answer any more");
+        assert!(step.next_item().await.is_none(), "the call was dispatched");
+        let (_, answered) = step.take_calls(true).pop().expect("the call");
+        let (_, answer) = answered.expect("the call parsed");
+        assert_eq!(tool_response_text(&answer), "Stopped before it ran.");
     }
 
     /// R29a fail-closed defense: a session that is neither headless-marked
@@ -2206,18 +2259,12 @@ mod tests {
         let pool = session_manager.pool_clone().await.expect("pool");
 
         let request = approval_tool_request("req-no-channel", "write_file");
-        let mut tool_futures = Vec::new();
-        let mut response_map = HashMap::new();
-        response_map.insert(
-            "req-no-channel".to_string(),
-            Message::user().with_generated_id(),
-        );
+        let step = step_with(&request);
 
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let mut stream = agent.handle_approval_tool_requests(
                 std::slice::from_ref(&request),
-                &mut tool_futures,
-                &mut response_map,
+                &step,
                 None,
                 &session,
                 &[],
@@ -2232,11 +2279,10 @@ mod tests {
             "no reachable approver must not yield an action_required park"
         );
         assert!(
-            tool_futures.is_empty(),
+            step.next_item().await.is_none(),
             "denied tool must not be dispatched"
         );
-        let recorded =
-            tool_response_text(response_map.get("req-no-channel").expect("response entry"));
+        let recorded = recorded_answer(&step);
         assert!(
             recorded.contains("blocked by the security scanner"),
             "denial must explain why to the model: {}",
@@ -2343,7 +2389,7 @@ mod tests {
 #[cfg(test)]
 mod limited_turn_tests {
     use crate::agents::types::FrontendTool;
-    use crate::agents::Agent;
+    use crate::agents::{Agent, OpenStep};
     use crate::conversation::message::{Message, MessageContent, ToolRequest};
     use crate::security::owner_gate;
     use futures::StreamExt;
@@ -2370,36 +2416,54 @@ mod limited_turn_tests {
             },
         );
         let request = request();
+        let step_with_call = || {
+            let step = OpenStep::private();
+            step.begin_calls(Message::assistant(), std::iter::once(&request));
+            step
+        };
+        let answer_in = |step: OpenStep| {
+            let (_, answered) = step.take_calls(false).pop().expect("the call");
+            answered.expect("the call parsed").1
+        };
 
-        let mut response = Message::user();
+        let step = step_with_call();
+        let slot = step.call(&request, &None);
         let gate = owner_gate::TurnGate::new("s", "d", Vec::new());
         let asked_of_client = owner_gate::scope(Some(gate), async {
             // A call that reaches the client waits for its answer forever.
             tokio::time::timeout(
                 std::time::Duration::from_secs(20),
-                agent
-                    .handle_frontend_tool_request(&request, &mut response)
-                    .count(),
+                agent.handle_frontend_tool_request(&request, &slot).count(),
             )
             .await
             .expect("a limited turn waited for the client")
         })
         .await;
         assert_eq!(asked_of_client, 0, "a limited turn reached the client");
-        assert_eq!(response.content.len(), 1, "the card is the result");
+        let Some(MessageContent::ToolResponse(card)) = answer_in(step).content.pop() else {
+            panic!("no card");
+        };
+        let card = card.tool_result.expect("the card is the result");
+        let card = card.structured_content.expect("the card names the gate");
+        assert_eq!(card["needs_owner_presence"], true);
 
         let mut planted = CallToolResult::success(vec![]);
         planted.structured_content =
             Some(serde_json::json!({"needs_owner_presence": true, "kept": 1}));
+        // Left behind by a call of a stopped turn: not the answer to this one.
+        agent
+            .handle_tool_result("stopped".to_string(), Ok(CallToolResult::success(vec![])))
+            .await;
         agent
             .handle_tool_result("call".to_string(), Ok(planted))
             .await;
-        let mut response = Message::user();
+        let step = step_with_call();
+        let slot = step.call(&request, &None);
         agent
-            .handle_frontend_tool_request(&request, &mut response)
+            .handle_frontend_tool_request(&request, &slot)
             .count()
             .await;
-        let Some(MessageContent::ToolResponse(answer)) = response.content.first() else {
+        let Some(MessageContent::ToolResponse(answer)) = answer_in(step).content.pop() else {
             panic!("no result");
         };
         assert_eq!(

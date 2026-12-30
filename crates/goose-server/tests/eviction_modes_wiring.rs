@@ -79,7 +79,7 @@ async fn eviction_ordering_and_effective_mode_wiring() {
     // ── Wire 1: active bus request → 400 BEFORE any eviction ──
     let bus = state.get_or_create_event_bus(&session.id).await;
     let parked_request_id = uuid::Uuid::new_v4().to_string();
-    let _parked_token = bus
+    let (_parked_token, parked_registration) = bus
         .try_register_request(parked_request_id.clone())
         .await
         .expect("bus starts free");
@@ -112,7 +112,8 @@ async fn eviction_ordering_and_effective_mode_wiring() {
     );
 
     // Free the bus slot for wire 2.
-    bus.cleanup_request(&parked_request_id).await;
+    bus.cleanup_request(&parked_request_id, parked_registration)
+        .await;
     assert!(bus.active_request_ids().await.is_empty());
 
     // ── Wire 2: bus free, but an orchestrator-style turn is live ──

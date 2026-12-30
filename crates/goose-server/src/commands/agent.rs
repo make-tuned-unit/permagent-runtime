@@ -129,6 +129,13 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
 
     // Seed preset workspaces if user has none
     if let Ok(pool) = app_state.session_manager().pool_clone().await {
+        // Here and not in `AppState::new`, as with the two above: only the
+        // serving daemon may decide that nobody waits for a card.
+        match permagent::approval_card::close_orphaned(&pool).await {
+            Ok(0) => {}
+            Ok(closed) => info!("Closed {closed} approval cards whose process is gone"),
+            Err(e) => tracing::warn!("Failed to close approval cards of an earlier run: {e}"),
+        }
         match permagent::workspaces::seed_presets_if_empty(&pool).await {
             Ok(true) => info!("Seeded preset workspaces"),
             Ok(false) => {}

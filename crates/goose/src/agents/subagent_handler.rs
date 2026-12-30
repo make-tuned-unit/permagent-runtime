@@ -1032,6 +1032,108 @@ mod tests {
         );
     }
 
+    /// Its owner stops it before the model has written anything.
+    struct StoppedProvider(tokio_util::sync::CancellationToken);
+
+    #[async_trait::async_trait]
+    impl crate::providers::base::Provider for StoppedProvider {
+        fn get_name(&self) -> &str {
+            "stopped-mock"
+        }
+
+        fn get_model_config(&self) -> crate::model::ModelConfig {
+            crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+        }
+
+        fn cost_tier(&self) -> crate::session::CostTier {
+            crate::session::CostTier::LocalFree
+        }
+
+        async fn stream(
+            &self,
+            _model_config: &crate::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[rmcp::model::Tool],
+        ) -> Result<crate::providers::base::MessageStream, crate::providers::errors::ProviderError>
+        {
+            self.0.cancel();
+            std::future::pending().await
+        }
+    }
+
+    /// A delegate whose chat is summarized before its first turn: it returned
+    /// "no answer" as its result, as if it had done its work.
+    #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn a_delegate_stopped_in_its_first_summary_has_not_succeeded() {
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_COMPACTION_PROVIDER", Some("")),
+            ("PERMAGENT_ROLE_COMPACTION_MODEL", Some("")),
+            ("GOOSE_AUTO_COMPACT_THRESHOLD", Some("0.5")),
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = std::sync::Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let session = sm
+            .create_session(
+                tmp.path().to_path_buf(),
+                "a long chat".to_string(),
+                crate::session::SessionType::SubAgent,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let task = "Count the files.";
+        sm.begin_budget_task_with_contract(&session.id, &Message::user().with_text(task))
+            .await
+            .unwrap();
+        sm.update(&session.id)
+            .total_tokens(Some(100_000_000))
+            .apply()
+            .await
+            .unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let task_config = crate::agents::subagent_task_config::TaskConfig::new(
+            std::sync::Arc::new(StoppedProvider(stop.clone())),
+            "parent",
+            tmp.path(),
+            Vec::new(),
+        );
+        let recipe = crate::recipe::Recipe::builder()
+            .title("count")
+            .description("count")
+            .prompt(task)
+            .build()
+            .unwrap();
+
+        let ended = super::run_subagent_task(super::SubagentRunParams {
+            config: AgentRunnerConfig::new(
+                sm,
+                PermissionManager::instance(),
+                None,
+                GooseMode::Auto,
+                true,
+                GoosePlatform::GooseCli,
+            ),
+            recipe,
+            task_config,
+            return_last_only: true,
+            session_id: session.id,
+            cancellation_token: Some(stop),
+            on_message: None,
+            notification_tx: None,
+            persona_override: None,
+        })
+        .await;
+
+        let error = ended.expect_err("a stopped delegate has no result");
+        let error = error.to_string();
+        assert!(error.contains("Subagent runtime cancelled"), "{error}");
+    }
+
     /// Stands in for a local model whose window the project hints push the
     /// worker's first request past: it knows its window, and its pre-send
     /// check refuses any system prompt that carries [`HINTS_MARKER`].
