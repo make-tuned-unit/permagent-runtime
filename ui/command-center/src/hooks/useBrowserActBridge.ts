@@ -35,21 +35,26 @@ export function useBrowserActBridge(
       if (disposed) return;
       // Daemon token rides the WS query (C1/C2 auth); re-check `disposed`
       // after the await so a token load racing unmount never opens a socket.
-      const url = await eventsWsUrl();
+      const url = await eventsWsUrl('act');
       if (disposed) return;
-      ws = new WebSocket(url);
+      const socket = new WebSocket(url);
+      ws = socket;
+      const isCurrent = () => !disposed && ws === socket;
 
-      ws.onmessage = async (ev) => {
+      socket.onmessage = async (ev) => {
         try {
+          if (!isCurrent()) return;
           const event = JSON.parse(ev.data);
+          // Older daemons replay the entire backlog on reconnect.
+          if (event?.replayed === true) return;
           const eventType = wireEventType(event);
 
           if (eventType === 'browser_snapshot_requested') {
-            await handleSnapshot(event.payload?.request_id, webviewIdRef.current);
+            await handleSnapshot(event.payload?.request_id, webviewIdRef.current, isCurrent);
             return;
           }
           if (eventType === 'browser_act_requested') {
-            await handleAct(event.payload, ownedRef.current);
+            await handleAct(event.payload, ownedRef.current, isCurrent);
             return;
           }
         } catch {
@@ -57,15 +62,13 @@ export function useBrowserActBridge(
         }
       };
 
-      ws.onclose = () => {
-        if (!disposed) {
-          reconnectTimer = setTimeout(connect, 3000);
-        }
+      socket.onclose = () => {
+        if (!isCurrent()) return;
+        ws = null;
+        reconnectTimer = setTimeout(connect, 3000);
       };
 
-      ws.onerror = () => {
-        ws?.close();
-      };
+      socket.onerror = () => socket.close();
     }
 
     connect();
@@ -94,7 +97,11 @@ interface ActResult {
   snapshot?: SnapshotResult;
 }
 
-async function handleSnapshot(requestId: unknown, wvId: string | null | undefined) {
+async function handleSnapshot(
+  requestId: unknown,
+  wvId: string | null | undefined,
+  isCurrent: () => boolean,
+) {
   if (typeof requestId !== 'string' || !requestId) return;
 
   if (!wvId) {
@@ -109,6 +116,7 @@ async function handleSnapshot(requestId: unknown, wvId: string | null | undefine
 
   try {
     const core = await import('@tauri-apps/api/core');
+    if (!isCurrent()) return;
     const result = (await core.invoke('get_page_snapshot', { webviewId: wvId })) as SnapshotResult;
     await fulfillSnapshot(requestId, { ...result, webview_id: wvId });
   } catch (err) {
@@ -122,7 +130,11 @@ async function handleSnapshot(requestId: unknown, wvId: string | null | undefine
   }
 }
 
-async function handleAct(payload: unknown, ownedWebviewIds: ReadonlyArray<string | null>) {
+async function handleAct(
+  payload: unknown,
+  ownedWebviewIds: ReadonlyArray<string | null>,
+  isCurrent: () => boolean,
+) {
   const p = (payload ?? {}) as {
     request_id?: unknown;
     ref?: unknown;
@@ -151,6 +163,7 @@ async function handleAct(payload: unknown, ownedWebviewIds: ReadonlyArray<string
 
   try {
     const core = await import('@tauri-apps/api/core');
+    if (!isCurrent()) return;
     const result = (await core.invoke('act_on_ref', {
       webviewId: binding.webviewId,
       expectedUrl: binding.pageUrl,

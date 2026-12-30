@@ -43,13 +43,18 @@ export function useBrowserContentBridge(
       if (disposed) return;
       // Daemon token rides the WS query (C1/C2 auth); re-check `disposed`
       // after the await so a token load racing unmount never opens a socket.
-      const url = await eventsWsUrl();
+      const url = await eventsWsUrl('content');
       if (disposed) return;
-      ws = new WebSocket(url);
+      const socket = new WebSocket(url);
+      ws = socket;
+      const isCurrent = () => !disposed && ws === socket;
 
-      ws.onmessage = async (ev) => {
+      socket.onmessage = async (ev) => {
         try {
+          if (!isCurrent()) return;
           const event = JSON.parse(ev.data);
+          // Older daemons replay the entire backlog on reconnect.
+          if (event?.replayed === true) return;
           const eventType = wireEventType(event);
 
           if (eventType !== 'browser_content_requested') return;
@@ -92,6 +97,7 @@ export function useBrowserContentBridge(
           // Attempt content extraction via Tauri command
           try {
             const core = await import('@tauri-apps/api/core');
+            if (!isCurrent()) return;
             if (webviewIdRef.current !== wvId) {
               await fulfill(requestId, {
                 title: '', url: '',
@@ -169,15 +175,13 @@ export function useBrowserContentBridge(
         }
       };
 
-      ws.onclose = () => {
-        if (!disposed) {
-          reconnectTimer = setTimeout(connect, 3000);
-        }
+      socket.onclose = () => {
+        if (!isCurrent()) return;
+        ws = null;
+        reconnectTimer = setTimeout(connect, 3000);
       };
 
-      ws.onerror = () => {
-        ws?.close();
-      };
+      socket.onerror = () => socket.close();
     }
 
     connect();

@@ -336,7 +336,10 @@ fn format_snapshot(snap: &PageSnapshot) -> String {
             "\n(Only the first elements are shown — the page has more than the snapshot cap.)\n",
         );
     }
-    out.push_str("\nUse act_on_page with a ref to click, type, or select.");
+    out.push_str(
+        "\nCall act_on_page once, then wait for its new refs. \
+         Use click to toggle a checkbox. Verify all fields before submitting once.",
+    );
     out
 }
 
@@ -1474,9 +1477,10 @@ impl BrowserClient {
         vec![
             Tool::new(
                 "read_browser_content".to_string(),
-                "Read the visible text content of the page currently open in the Permagent \
-                 browser. Returns the page title, URL, and extracted text. Use this when the \
-                 user asks about what they're looking at or references their open tab."
+                "Read visible text from the open Permagent browser tab. Reading does not \
+                 select an option or press a button. For those tasks, start with \
+                 get_page_snapshot, then act_on_page. Verify the result with a separate \
+                 read after the action."
                     .to_string(),
                 schema.clone(),
             )
@@ -1543,10 +1547,10 @@ impl BrowserClient {
             )),
             Tool::new(
                 "act_on_page".to_string(),
-                "Act on an element in the Permagent browser page — click it, type text into it, \
-                 or select an option — identified by a `ref` from get_page_snapshot. Returns a \
-                 fresh snapshot. This is how you fill forms, click buttons and links, and drive \
-                 a page, not just read it."
+                "Use one act_on_page per turn with a ref from the latest snapshot. Use click \
+                 for buttons, links and checkbox toggles, type for text, or select for options. \
+                 Each action returns a fresh snapshot. Verify all fields before a separate \
+                 submit click."
                     .to_string(),
                 act_schema,
             )
@@ -2537,7 +2541,9 @@ mod tests {
         assert!(out.contains("[1] textbox \"Email\" = \"me@x.com\""));
         assert!(out.contains("option label=\"North \\\"quoted\\\"\\nlocation\" value=\"551\\nwest\" [disabled] [selected]"));
         assert!(out.contains("more options omitted by snapshot limit"));
-        assert!(out.contains("act_on_page"));
+        assert!(out.contains("act_on_page once"));
+        assert!(out.contains("click to toggle a checkbox"));
+        assert!(out.contains("Verify all fields"));
 
         // A non-web page is reported, not listed.
         let refused = PageSnapshot {

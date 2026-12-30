@@ -185,7 +185,7 @@ fn content_matches_expectation(page: &PageContent, expected: &BrowserReadExpecta
         && page.url == expected.url
 }
 
-fn browser_ui_attached(listeners_present: bool) -> Result<(), StatusCode> {
+pub(super) fn browser_ui_attached(listeners_present: bool) -> Result<(), StatusCode> {
     if listeners_present {
         Ok(())
     } else {

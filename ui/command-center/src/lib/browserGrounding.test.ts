@@ -518,3 +518,98 @@ describe('consequential controls (the browser gate)', () => {
     expect(snap.elements[0].consequence).toBeUndefined();
   });
 });
+
+describe('fast snapshots and live action checks', () => {
+  it('reads an ordinary form without scanning all peers for every field', () => {
+    document.body.innerHTML = '<form>' + Array.from({ length: 40 }, (_, i) =>
+      '<input name="recipient' + i + '" value="value' + i + '">').join('') + '</form>';
+    const form = document.querySelector('form')!;
+    const query = form.querySelectorAll.bind(form);
+    let scans = 0;
+    form.querySelectorAll = ((selector: string) => {
+      scans++;
+      return query(selector);
+    }) as typeof form.querySelectorAll;
+    const snap = grounding.snapshot(150, 'plain');
+    expect(snap.elements).toHaveLength(40);
+    expect(snap.elements[39].value).toBe('value39');
+    expect(scans).toBe(0);
+  });
+
+  it('rechecks postal context at action time when the surrounding form changes', () => {
+    document.body.innerHTML =
+      '<form><input aria-label="PIN code" value="123"><input name="city"><input name="street"></form>';
+    expect(grounding.snapshot(150, 'address').elements[0].value).toBe('123');
+    document.querySelector('form')!.insertAdjacentHTML('beforeend', '<input autocomplete="cc-number">');
+    const result = grounding.act({ ref: 0, action: 'type', value: '456' }, 150, 'address', 'payment');
+    expect(result.ok).toBe(false);
+    expect(result.snapshot?.elements[0].value).toBe('••••');
+    expect(document.querySelector('input')!.value).toBe('123');
+  });
+
+  it.each(['hidden', 'disabled', 'aria-disabled'])('does not click a target that became %s', attr => {
+    document.body.innerHTML = '<button>Next</button>';
+    grounding.snapshot(150, 'open');
+    const button = document.querySelector('button')!;
+    let fired = 0;
+    button.addEventListener('pointerdown', () => fired++);
+    button.addEventListener('click', () => fired++);
+    button.setAttribute(attr, 'true');
+    const result = grounding.act({ ref: 0, action: 'click' }, 150, 'open', 'changed');
+    expect(result.ok).toBe(false);
+    expect(fired).toBe(0);
+    expect(result.snapshot?.generation).toBe('changed');
+  });
+
+  it('does not overwrite a field that became read only', () => {
+    document.body.innerHTML = '<input value="Original">';
+    grounding.snapshot(150, 'edit');
+    const field = document.querySelector('input')!;
+    field.readOnly = true;
+    const result = grounding.act({ ref: 0, action: 'type', value: 'Other' }, 150, 'edit', 'locked');
+    expect(result.ok).toBe(false);
+    expect(field.value).toBe('Original');
+  });
+
+  it('classifies custom click targets and refuses a changed action before firing', () => {
+    document.body.innerHTML = '<span onclick="">Buy now</span><div tabindex="0">Next</div>';
+    const initial = grounding.snapshot(150, 'custom');
+    expect(initial.elements[0].consequence).toBe('desktop_purchase');
+    const next = document.querySelector('div')!;
+    next.textContent = 'Delete item';
+    let clicked = false;
+    next.addEventListener('click', () => { clicked = true; });
+    const result = grounding.act({ ref: 1, action: 'click' }, 150, 'custom', 'changed');
+    expect(result.ok).toBe(false);
+    expect(clicked).toBe(false);
+    expect(result.snapshot?.elements[1].consequence).toBe('desktop_delete');
+  });
+
+  it('does not ask before focusing an editor, toggling a setting or opening a card', () => {
+    const prose = 'Blue enamel mug, 350 ml. You can order it in four colours, send it as a gift or pay on delivery.';
+    document.body.innerHTML =
+      '<div contenteditable="true" tabindex="0">Please delete the old draft</div>' +
+      '<div role="textbox" contenteditable="true" tabindex="0" aria-label="Reply"></div>' +
+      '<div role="checkbox" tabindex="0">Send me news</div>' +
+      '<div role="tab" tabindex="0" onclick="">Share</div>' +
+      '<div tabindex="0">' + prose + '</div>';
+    const snap = grounding.snapshot(150, 'quiet');
+    expect(snap.elements).toHaveLength(5);
+    expect(snap.elements.map((e) => e.consequence)).toEqual(Array(5).fill(undefined));
+    // Opening the card still works; the gate only stays out of the way.
+    expect(grounding.act({ ref: 4, action: 'click' }, 150, 'quiet', 'next').ok).toBe(true);
+  });
+
+  it('still asks when an area names the action itself or begins with it', () => {
+    const tail = ' and get it tomorrow at your default address, with free returns for the next thirty days.';
+    document.body.innerHTML =
+      '<div onclick="">Buy now' + tail + '</div>' +
+      '<div tabindex="0" aria-label="Delete account">Everything you saved goes away' + tail + '</div>' +
+      '<div contenteditable="true" onclick="">Place order</div>' +
+      '<div role="button" tabindex="0">Choose this plan, then confirm your order' + tail + '</div>';
+    const snap = grounding.snapshot(150, 'area');
+    expect(snap.elements.map((e) => e.consequence)).toEqual([
+      'desktop_purchase', 'desktop_delete', 'desktop_purchase', 'desktop_purchase',
+    ]);
+  });
+});

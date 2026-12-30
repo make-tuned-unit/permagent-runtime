@@ -142,6 +142,7 @@ async fn read_snapshot(
 ) -> Result<Json<PageSnapshot>, StatusCode> {
     // `slot` owns the pending entry — see PendingSlot: an abandoned request
     // releases it on drop instead of leaking the map entry.
+    super::browser_content::browser_ui_attached(permagent::events::has_listeners())?;
     let (slot, rx) = state.browser_snapshot_bridge.request();
 
     permagent::events::emit(permagent::events::PermagentEvent::new(
@@ -180,6 +181,7 @@ async fn act(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
 
+    super::browser_content::browser_ui_attached(permagent::events::has_listeners())?;
     let (slot, rx) = state.browser_act_bridge.request();
 
     permagent::events::emit(permagent::events::PermagentEvent::new(

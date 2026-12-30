@@ -438,11 +438,12 @@ function browserCredential(): Promise<string> {
  *  Chrome put a /events 401 in daemon.err every few seconds. Holding the URL
  *  back keeps each caller's socket unopened with no change to the callers:
  *  they all re-check their own disposal after this await. */
-export async function eventsWsUrl(): Promise<string> {
+export async function eventsWsUrl(browserBridge?: 'act' | 'content'): Promise<string> {
   if (!isTauri) await browserCredential();
   const token = await getStreamToken();
   const base = getApiBaseUrl().replace(/^http/, 'ws');
-  return token ? `${base}/events?token=${encodeURIComponent(token)}` : `${base}/events`;
+  const url = token ? `${base}/events?token=${encodeURIComponent(token)}` : `${base}/events`;
+  return browserBridge ? `${url}${token ? '&' : '?'}browser_bridge=${browserBridge}` : url;
 }
 
 // --- Daemon types ---
