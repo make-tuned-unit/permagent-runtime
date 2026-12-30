@@ -592,6 +592,16 @@ pub struct ProviderUsage {
     pub incomplete_reason: Option<String>,
 }
 
+/// Was the answer cut off by its output limit? Each format has its own name for
+/// that reason, and [`ProviderUsage::incomplete_reason`] keeps the provider's.
+pub fn is_output_limit(incomplete_reason: Option<&str>) -> bool {
+    matches!(
+        incomplete_reason,
+        // Responses, Anthropic, OpenAI chat, Google.
+        Some("max_output_tokens" | "max_tokens" | "length" | "MAX_TOKENS")
+    )
+}
+
 impl ProviderUsage {
     pub fn new(model: String, usage: Usage) -> Self {
         Self {

@@ -2,12 +2,14 @@ use crate::conversation::message::{Message, MessageContent};
 use crate::mcp_utils::extract_text_from_resource;
 use crate::model::ModelConfig;
 use crate::providers::base::{ProviderUsage, Usage};
+use crate::providers::errors::ProviderError;
+use crate::providers::formats::openai::{cut_off_call_error, parse_tool_call, tool_call_from_json};
 use crate::providers::utils::extract_reasoning_effort;
 use anyhow::{anyhow, Error};
 use async_stream::try_stream;
 use chrono;
 use futures::Stream;
-use rmcp::model::{object, CallToolRequestParams, RawContent, Role, Tool};
+use rmcp::model::{RawContent, Role, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ops::Deref;
@@ -833,6 +835,18 @@ fn mark_cache_breakpoint(block: &mut Value) {
     }
 }
 
+/// A tool request from one output item. `status` is the item's own: an
+/// `incomplete` item was cut off, so the model gets an error to read and the
+/// tool does not run.
+fn tool_request(id: String, name: String, arguments: &str, status: &str) -> MessageContent {
+    let call = if status == "incomplete" {
+        Err(cut_off_call_error(&id, arguments))
+    } else {
+        parse_tool_call(&id, name, arguments)
+    };
+    MessageContent::tool_request(id, call)
+}
+
 pub fn responses_api_to_message(response: &ResponsesApiResponse) -> anyhow::Result<Message> {
     let mut content = Vec::new();
 
@@ -843,6 +857,7 @@ pub fn responses_api_to_message(response: &ResponsesApiResponse) -> anyhow::Resu
             }
             ResponseOutputItem::Message {
                 content: msg_content,
+                status,
                 ..
             } => {
                 for block in msg_content {
@@ -853,34 +868,25 @@ pub fn responses_api_to_message(response: &ResponsesApiResponse) -> anyhow::Resu
                             }
                         }
                         ResponseContentBlock::ToolCall { id, name, input } => {
-                            content.push(MessageContent::tool_request(
-                                id.clone(),
-                                Ok(CallToolRequestParams::new(name.clone())
-                                    .with_arguments(object(input.clone()))),
-                            ));
+                            let call = if status == "incomplete" {
+                                Err(cut_off_call_error(id, &input.to_string()))
+                            } else {
+                                tool_call_from_json(id, name.clone(), input.clone())
+                            };
+                            content.push(MessageContent::tool_request(id.clone(), call));
                         }
                     }
                 }
             }
             ResponseOutputItem::FunctionCall {
                 id,
+                status,
                 call_id,
                 name,
                 arguments,
-                ..
             } => {
                 let request_id = call_id.as_ref().unwrap_or(id).clone();
-                let parsed_args = if arguments.is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_str(arguments).unwrap_or_else(|_| json!({}))
-                };
-
-                content.push(MessageContent::tool_request(
-                    request_id,
-                    Ok(CallToolRequestParams::new(name.clone())
-                        .with_arguments(object(parsed_args))),
-                ));
+                content.push(tool_request(request_id, name.clone(), arguments, status));
             }
         }
     }
@@ -915,7 +921,11 @@ fn process_streaming_output_items(
             ResponseOutputItemInfo::Reasoning { summary, .. } => {
                 content.extend(reasoning_from_summary(&summary));
             }
-            ResponseOutputItemInfo::Message { content: parts, .. } => {
+            ResponseOutputItemInfo::Message {
+                content: parts,
+                status,
+                ..
+            } => {
                 for part in parts {
                     match part {
                         ContentPart::OutputText { text, .. } => {
@@ -928,39 +938,20 @@ fn process_streaming_output_items(
                             name,
                             arguments,
                         } => {
-                            let parsed_args = if arguments.is_empty() {
-                                json!({})
-                            } else {
-                                serde_json::from_str(&arguments).unwrap_or_else(|_| json!({}))
-                            };
-
-                            content.push(MessageContent::tool_request(
-                                id,
-                                Ok(CallToolRequestParams::new(name)
-                                    .with_arguments(object(parsed_args))),
-                            ));
+                            content.push(tool_request(id, name, &arguments, &status));
                         }
                     }
                 }
             }
             ResponseOutputItemInfo::FunctionCall {
                 id,
+                status,
                 call_id,
                 name,
                 arguments,
-                ..
             } => {
                 let request_id = call_id.unwrap_or(id);
-                let parsed_args = if arguments.is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_str(&arguments).unwrap_or_else(|_| json!({}))
-                };
-
-                content.push(MessageContent::tool_request(
-                    request_id,
-                    Ok(CallToolRequestParams::new(name).with_arguments(object(parsed_args))),
-                ));
+                content.push(tool_request(request_id, name, &arguments, &status));
             }
         }
     }
@@ -1003,6 +994,10 @@ where
         let mut final_usage: Option<ProviderUsage> = None;
         let mut output_items: Vec<ResponseOutputItemInfo> = Vec::new();
         let mut is_text_response = false;
+        // The end mark came: `response.completed`, `response.incomplete` or
+        // `[DONE]`.
+        let mut finished = false;
+        let mut output_begun = false;
 
         'outer: while let Some(response) = stream.next().await {
             let response_str = response?;
@@ -1031,12 +1026,21 @@ where
             };
 
             if data_line == "[DONE]" {
+                finished = true;
                 break 'outer;
             }
 
             let Some(event) = parse_responses_stream_event(data_line)? else {
                 continue;
             };
+            output_begun |= !matches!(
+                event,
+                ResponsesStreamEvent::ResponseCreated { .. }
+                    | ResponsesStreamEvent::ResponseInProgress { .. }
+                    | ResponsesStreamEvent::Keepalive { .. }
+                    | ResponsesStreamEvent::ResponseFailed { .. }
+                    | ResponsesStreamEvent::Error { .. }
+            );
 
             match event {
                 ResponsesStreamEvent::ResponseCreated { response, .. } |
@@ -1118,6 +1122,7 @@ where
                         output_items = response.output;
                     }
 
+                    finished = true;
                     break 'outer;
                 }
 
@@ -1134,7 +1139,15 @@ where
                 // limit or 5xx reaches the agent as one (with the provider's
                 // requested wait) instead of as a dropped stream. The callers'
                 // `ProviderError::from_stream_failure` keeps the type.
+                //
+                // An error as the very first frame means "refused before it
+                // began" to the agent, which then gives the paid hold back.
+                // Calls and reasoning give no frame until the end, so one goes
+                // out here once the model has begun.
                 ResponsesStreamEvent::ResponseFailed { error, .. } => {
+                    if output_begun {
+                        yield (None, None);
+                    }
                     Err(anyhow::Error::new(
                         crate::providers::errors::ProviderError::from_stream_error_event(
                             "Responses API failed",
@@ -1144,6 +1157,9 @@ where
                 }
 
                 ResponsesStreamEvent::Error { error } => {
+                    if output_begun {
+                        yield (None, None);
+                    }
                     Err(anyhow::Error::new(
                         crate::providers::errors::ProviderError::from_stream_error_event(
                             "Responses API error",
@@ -1156,6 +1172,12 @@ where
                     // Ignore other event types (OutputItemAdded, ContentPartAdded, ContentPartDone)
                 }
             }
+        }
+
+        // Usage comes with the end mark only, so there is none to report here.
+        // The items stay unread: a tool call in them must not run.
+        if !finished {
+            Err(anyhow::Error::new(ProviderError::stream_ended_early()))?;
         }
 
         // Process final output items and yield usage data
@@ -1192,7 +1214,7 @@ mod tests {
     use crate::conversation::message::MessageContent;
     use crate::model::ModelConfig;
     use futures::StreamExt;
-    use rmcp::model::CallToolRequestParams;
+    use rmcp::model::{object, CallToolRequestParams};
     use rmcp::object;
 
     #[tokio::test]

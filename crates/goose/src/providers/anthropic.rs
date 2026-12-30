@@ -632,7 +632,7 @@ impl Provider for AnthropicProvider {
                     None => futures::StreamExt::next(&mut message_stream).await,
                 };
                 let Some(message) = next else { break };
-                let (message, usage) = message.map_err(ProviderError::stream_decode)?;
+                let (message, usage) = message.map_err(ProviderError::from_stream_failure)?;
                 budget.record(message.as_ref())?;
                 log.write(&message, usage.as_ref().map(|f| f.usage).as_ref())?;
                 yield (message, usage);

@@ -1026,7 +1026,7 @@ mod tests {
     /// than content while queued. Six `: keep-alive` lines, 400ms apart
     /// (2.4s total — more than double the 1s stall window below, so this
     /// proves EVERY keep-alive resets the clock, not just the first one),
-    /// then the connection ends cleanly with no content ever sent. None of
+    /// then the stream ends with `[DONE]` and no content ever sent. None of
     /// that may trip the stall — pre-R19b it would have, because
     /// `response_to_streaming_message` silently discards every one of these
     /// lines (they are not `data: …`) without ever yielding, so a budget
@@ -1050,14 +1050,13 @@ mod tests {
 
         let interval = std::time::Duration::from_millis(400);
         let body_stream = futures::stream::unfold(0u32, move |i| async move {
-            if i >= 6 {
-                return None;
-            }
+            let line = match i {
+                0..=5 => ": keep-alive\n",
+                6 => "data: [DONE]\n",
+                _ => return None,
+            };
             tokio::time::sleep(interval).await;
-            Some((
-                Ok::<_, std::io::Error>(bytes::Bytes::from(": keep-alive\n")),
-                i + 1,
-            ))
+            Some((Ok::<_, std::io::Error>(bytes::Bytes::from(line)), i + 1))
         });
         let body = reqwest::Body::wrap_stream(body_stream);
         let log = throwaway_log();

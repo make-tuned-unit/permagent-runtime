@@ -6,9 +6,10 @@ use crate::mcp_utils::extract_text_from_resource;
 use crate::model::ModelConfig;
 use crate::providers::base::Usage;
 use crate::providers::errors::ProviderError;
+use crate::providers::formats::openai::{cut_off_call_error, parse_tool_call};
 use crate::providers::utils::{convert_image, sanitize_tool_use_id, ImageFormat};
 use anyhow::{anyhow, Result};
-use rmcp::model::{object, CallToolRequestParams, ErrorCode, ErrorData, JsonObject, Role, Tool};
+use rmcp::model::{object, CallToolRequestParams, JsonObject, Role, Tool};
 use rmcp::object as json_object;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -298,6 +299,7 @@ const EVENT_MESSAGE_STOP: &str = "message_stop";
 const EVENT_CONTENT_BLOCK_START: &str = "content_block_start";
 const EVENT_CONTENT_BLOCK_DELTA: &str = "content_block_delta";
 const EVENT_CONTENT_BLOCK_STOP: &str = "content_block_stop";
+const EVENT_ERROR: &str = "error";
 
 /// Convert internal Message format to Anthropic's API message specification
 pub fn format_messages(messages: &[Message]) -> Vec<Value> {
@@ -1368,9 +1370,25 @@ where
         let mut served_model_conflicted = false;
         let mut message_id: Option<String> = None;
         let mut thinking: Option<ThinkingState> = None;
+        // The end mark came: a `stop_reason`, `message_stop` or `[DONE]`.
+        let mut finished = false;
+        let mut failure: Option<anyhow::Error> = None;
+        // The agent runs a tool call as soon as it gets one. So the first call
+        // and all that follows wait here until the answer is finished.
+        let mut held: Vec<Message> = Vec::new();
+        // The last block, when it is a call that came without arguments.
+        let mut empty_call: Option<String> = None;
+        let mut content_begun = false;
 
         while let Some(line_result) = stream.next().await {
-            let line = line_result?;
+            let line = match line_result {
+                Ok(line) => line,
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            };
+            let mut ready: Vec<Message> = Vec::new();
 
             // Skip empty lines and non-data lines
             // Note: SSE spec allows both "data: value" and "data:value" (space is optional)
@@ -1382,6 +1400,7 @@ where
 
             // Handle end of stream
             if data_part.trim() == "[DONE]" {
+                finished = true;
                 break;
             }
 
@@ -1424,6 +1443,8 @@ where
                     continue;
                 }
                 EVENT_CONTENT_BLOCK_START => {
+                    content_begun = true;
+                    empty_call = None;
                     if let Some(content_block) = event.data.get("content_block") {
                         match content_block.get(TYPE_FIELD).and_then(|v| v.as_str()) {
                             Some(TOOL_USE_TYPE) => {
@@ -1445,7 +1466,7 @@ where
                                     let mut message = Message::assistant()
                                         .with_redacted_thinking(data);
                                     message.id = message_id.clone();
-                                    yield (Some(message), None);
+                                    ready.push(message);
                                 } else {
                                     tracing::warn!("redacted_thinking block missing '{}' field", DATA_FIELD);
                                 }
@@ -1453,7 +1474,6 @@ where
                             _ => {}
                         }
                     }
-                    continue;
                 }
                 EVENT_CONTENT_BLOCK_DELTA => {
                     if let Some(delta) = event.data.get("delta") {
@@ -1461,7 +1481,7 @@ where
                             Ok(ContentDelta::TextDelta { text }) => {
                                 let mut message = Message::assistant().with_text(&text);
                                 message.id = message_id.clone();
-                                yield (Some(message), None);
+                                ready.push(message);
                             }
                             Ok(ContentDelta::InputJsonDelta { partial_json }) => {
                                 if let Some(tool_id) = &current_tool_id {
@@ -1485,7 +1505,6 @@ where
                             }
                         }
                     }
-                    continue;
                 }
                 EVENT_CONTENT_BLOCK_STOP => {
                     if let Some(state) = thinking.take() {
@@ -1493,52 +1512,29 @@ where
                             let mut message = Message::assistant()
                                 .with_thinking(state.text, state.signature);
                             message.id = message_id.clone();
-                            yield (Some(message), None);
+                            ready.push(message);
                         }
                     }
                     if let Some(tool_id) = current_tool_id.take() {
-                        // Tool call finished, yield complete tool call
                         if let Some((name, args)) = accumulated_tool_calls.remove(&tool_id) {
-                            let parsed_args = if args.is_empty() {
-                                json!({})
-                            } else {
-                                match serde_json::from_str::<Value>(&args) {
-                                    Ok(parsed) => parsed,
-                                    Err(_) => {
-                                        // If parsing fails, create an error tool request
-                                        let error = ErrorData::new(
-                                            ErrorCode::INVALID_PARAMS,
-                                            format!("Could not parse tool arguments: {}", args),
-                                            None,
-                                        );
-                                        let mut message = Message::new(
-                                            Role::Assistant,
-                                            chrono::Utc::now().timestamp(),
-                                            vec![MessageContent::tool_request(tool_id, Err(error))],
-                                        );
-                                        message.id = message_id.clone();
-                                        yield (Some(message), None);
-                                        continue;
-                                    }
-                                }
-                            };
-
-                            let tool_call = CallToolRequestParams::new(name).with_arguments(object(parsed_args));
-
-                            let mut message = Message::new(
-                                rmcp::model::Role::Assistant,
-                                chrono::Utc::now().timestamp(),
-                                vec![MessageContent::tool_request(tool_id, Ok(tool_call))],
-                            );
+                            if args.is_empty() {
+                                empty_call = Some(tool_id.clone());
+                            }
+                            let call = parse_tool_call(&tool_id, name, &args);
+                            let mut message = Message::assistant()
+                                .with_tool_request(tool_id, call);
                             message.id = message_id.clone();
-                            yield (Some(message), None);
+                            ready.push(message);
                         }
                     }
-                    continue;
                 }
                 EVENT_MESSAGE_DELTA => {
-                    if event.data.pointer("/delta/stop_reason").and_then(Value::as_str) == Some("max_tokens") {
-                        incomplete_reason = Some("max_tokens".to_string());
+                    let reason = event.data.pointer("/delta/stop_reason").and_then(Value::as_str);
+                    if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
+                        finished = true;
+                        if reason == "max_tokens" {
+                            incomplete_reason = Some("max_tokens".to_string());
+                        }
                     }
                     let event_model = event.data.get("model").and_then(|v| v.as_str());
                     observe_anthropic_served_model(
@@ -1603,9 +1599,9 @@ where
                                 }));
                         }
                     }
-                    continue;
                 }
                 EVENT_MESSAGE_STOP => {
+                    finished = true;
                     let event_model = event.data.get("model").and_then(|v| v.as_str());
                     observe_anthropic_served_model(
                         event_model,
@@ -1666,11 +1662,42 @@ where
                     }
                     break;
                 }
+                EVENT_ERROR => {
+                    let error = event.data.get("error").unwrap_or(&event.data);
+                    failure = Some(anyhow::Error::new(ProviderError::from_stream_error_event(
+                        "Anthropic stream error",
+                        error,
+                    )));
+                    break;
+                }
                 _ => {
                     // Unknown event type, log and continue
                     tracing::debug!("Unknown streaming event type: {}", event.event_type);
-                    continue;
                 }
+            }
+
+            for message in ready {
+                if held.is_empty() && !message.is_tool_call() {
+                    yield (Some(message), None);
+                } else {
+                    held.push(message);
+                    // A sign of life for the caller's stall clock.
+                    yield (None, None);
+                }
+            }
+        }
+
+        if failure.is_none() && !finished {
+            failure = Some(anyhow::Error::new(ProviderError::stream_ended_early()));
+        }
+        if failure.is_none() {
+            // The limit can only cut the last call.
+            if let (Some(_), Some(id), Some(last)) = (&incomplete_reason, empty_call, held.last_mut()) {
+                let error = cut_off_call_error(&id, "");
+                last.content = vec![MessageContent::tool_request(id, Err(error))];
+            }
+            for message in held {
+                yield (Some(message), None);
             }
         }
 
@@ -1690,6 +1717,14 @@ where
                 observed_served_model
             };
             yield (None, Some(usage));
+        }
+        if let Some(error) = failure {
+            if content_begun {
+                // An error as the very first frame means "refused before it
+                // began" to the caller, who then gives the paid hold back.
+                yield (None, None);
+            }
+            Err(error)?;
         }
     }
 }
