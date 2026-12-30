@@ -317,7 +317,12 @@ async fn live_fetch(provider_id: &str) -> FetchOutcome {
         return FetchOutcome::Refused("egress_refused");
     }
 
-    match tokio::time::timeout(PER_PROVIDER_TIMEOUT, provider.fetch_supported_models()).await {
+    let listed =
+        tokio::time::timeout(PER_PROVIDER_TIMEOUT, provider.fetch_supported_models()).await;
+    if provider.credentials_stale() {
+        return FetchOutcome::Refused("credentials_changed");
+    }
+    match listed {
         Err(_) => FetchOutcome::Failed(format!(
             "listing timed out after {}s",
             PER_PROVIDER_TIMEOUT.as_secs()

@@ -105,6 +105,10 @@ impl AgentManager {
         *self.default_provider.write().await = Some(provider);
     }
 
+    fn is_current(slot: &Option<Arc<dyn crate::providers::base::Provider>>) -> bool {
+        slot.as_ref().is_some_and(|p| !p.credentials_stale())
+    }
+
     /// Build the default provider from the persisted `GOOSE_PROVIDER` /
     /// `GOOSE_MODEL`. The provider id is used verbatim (built-in `deepseek` and
     /// a user-made `custom_deepseek` are both valid registry ids; there is no
@@ -209,15 +213,16 @@ impl AgentManager {
 
         if agent.provider().await.is_err() {
             // No boot-time default (config had no GOOSE_PROVIDER at startup, or
-            // the boot build failed): build one now from the persisted config
-            // so a fresh session never depends on a client calling
-            // /agent/update_provider first.
-            if self.default_provider.read().await.is_none() {
-                if let Some(built) = Self::build_default_from_config().await {
-                    let mut slot = self.default_provider.write().await;
-                    if slot.is_none() {
-                        *slot = Some(built);
-                    }
+            // the boot build failed), or its key was changed since: build one
+            // now from the persisted config so a fresh session never depends on
+            // a client calling /agent/update_provider first.
+            let current = Self::is_current(&*self.default_provider.read().await);
+            if !current {
+                let built = Self::build_default_from_config().await;
+                // Somebody may have set a newer one meanwhile.
+                let mut slot = self.default_provider.write().await;
+                if !Self::is_current(&slot) {
+                    *slot = built;
                 }
             }
             if let Some(provider) = &*self.default_provider.read().await {

@@ -114,6 +114,11 @@ impl Provider for NanoGptProvider {
         self.model.clone()
     }
 
+    /// Anybody can read this list, with or without a key.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        self.fetch_supported_models().await.map(|_| None)
+    }
+
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         let response = self
             .api_client
@@ -126,6 +131,7 @@ impl Provider for NanoGptProvider {
                     e
                 ))
             })?;
+        let response = handle_status_openai_compat(response).await?;
 
         let json: serde_json::Value = response.json().await.map_err(|e| {
             ProviderError::RequestFailed(format!(

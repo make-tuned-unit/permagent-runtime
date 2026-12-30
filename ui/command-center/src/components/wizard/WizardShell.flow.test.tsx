@@ -138,6 +138,21 @@ async function chooseAcmeAndTest(keyText: string) {
 }
 
 describe('WizardShell', () => {
+  it('a rejected key followed by Decide later leaves the saved provider as it was', async () => {
+    config.ACME_API_KEY = 'saved';
+    config.GOOSE_PROVIDER = 'acme';
+    config.GOOSE_MODEL = 'acme-swift';
+    const before = { ...config };
+    await start();
+    await submit();
+    m.checkProvider.mockRejectedValueOnce(new Error("Provider 'acme' check failed: The provider rejected this key."));
+    await chooseAcmeAndTest('bad-key');
+    expect(text()).toContain('The provider rejected this key. Your saved key was not changed.');
+    await click(radio('later'));
+    await submit();
+    expect(config).toEqual(before);
+  });
+
   it('announces provider discovery and preserves Decide later when the local default arrives', async () => {
     let resolveProviders!: (value: ReturnType<typeof providers>) => void;
     m.getProviders.mockReturnValue(new Promise<ReturnType<typeof providers>>(resolve => { resolveProviders = resolve; }));
@@ -167,17 +182,20 @@ describe('WizardShell', () => {
     expect(primaryLabel()).toBe('Continue');
     expect((container.querySelector('main form button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
 
-    m.checkProvider.mockRejectedValueOnce(new Error("Provider 'acme' check failed: the provider rejected this key (401 invalid)"));
+    m.checkProvider.mockRejectedValueOnce(new Error("Provider 'acme' check failed: The provider rejected this key."));
     await chooseAcmeAndTest('bad-key');
-    expect(m.upsertConfig).toHaveBeenCalledWith('ACME_API_KEY', 'bad-key', true);
-    expect(m.setProvider).toHaveBeenCalledWith('acme', 'acme-swift');
-    expect(text()).toContain('The provider rejected this key (401 invalid)');
+    expect(m.checkProvider).toHaveBeenCalledWith('acme', 'bad-key', '');
+    expect(m.upsertConfig).not.toHaveBeenCalled();
+    expect(m.setProvider).not.toHaveBeenCalled();
+    expect(text()).toContain('The provider rejected this key. Nothing was saved.');
     expect(primaryLabel()).toBe('Test key');
     expect(progress()).toBe('Step 2 of 6 · Model');
 
     await typeInto(container.querySelector('input[type="password"]') as HTMLInputElement, 'good-key');
     await submit();
     expect(text()).toContain('Key works · acme-swift');
+    expect(m.upsertConfig).toHaveBeenCalledWith('ACME_API_KEY', 'good-key', true);
+    expect(m.setProvider).toHaveBeenCalledWith('acme', 'acme-swift');
     expect(primaryLabel()).toBe('Continue');
     // The key no longer lives in the form once stored.
     expect((container.querySelector('input[type="password"]') as HTMLInputElement).value).toBe('');

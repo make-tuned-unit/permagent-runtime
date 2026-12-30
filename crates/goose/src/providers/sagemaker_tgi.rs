@@ -61,7 +61,20 @@ impl SageMakerTgiProvider {
         set_aws_env_vars(config.all_values());
         set_aws_env_vars(config.all_secrets());
 
-        let aws_config = aws_config::load_from_env().await;
+        // Read through `get_param` as well: a candidate being tested is in
+        // neither of the two maps above.
+        let set = |key: &str| {
+            let value = config.get_param::<String>(key).ok();
+            value.filter(|value| !value.is_empty())
+        };
+        let mut loader = aws_config::from_env();
+        if let Some(region) = set("AWS_REGION") {
+            loader = loader.region(aws_config::Region::new(region));
+        }
+        if let Some(profile) = set("AWS_PROFILE") {
+            loader = loader.profile_name(profile);
+        }
+        let aws_config = loader.load().await;
 
         // Validate credentials
         aws_config

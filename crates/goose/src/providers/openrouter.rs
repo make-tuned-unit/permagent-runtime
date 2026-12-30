@@ -197,6 +197,11 @@ impl Provider for OpenRouterProvider {
         self.model.clone()
     }
 
+    /// Anybody can read this list, with or without a key.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        self.fetch_supported_models().await.map(|_| None)
+    }
+
     /// Fetch supported models from OpenRouter API (only models with tool support)
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         let response = self
@@ -210,6 +215,7 @@ impl Provider for OpenRouterProvider {
                     e
                 ))
             })?;
+        let response = handle_status_openai_compat(response).await?;
 
         let json: serde_json::Value = response.json().await.map_err(|e| {
             ProviderError::RequestFailed(format!(

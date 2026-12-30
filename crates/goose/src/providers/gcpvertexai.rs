@@ -633,6 +633,12 @@ impl Provider for GcpVertexAIProvider {
         let filtered = self.filter_by_org_policy(models).await;
         Ok(filtered)
     }
+
+    /// Built in: the policy only shortens the list, and a sign-in that failed
+    /// leaves it whole.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

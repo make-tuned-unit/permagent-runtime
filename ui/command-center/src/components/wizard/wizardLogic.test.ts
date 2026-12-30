@@ -10,7 +10,7 @@ vi.mock('../../lib/api', () => ({ api: {}, apiFetch: vi.fn() }));
 import { keyProviders, hasLocalRuntime, splitStepLink, type ProviderEntry } from './providerChoices';
 import { effectiveName, greetingFor, toneById, TONES, FALLBACK_AGENT_NAME } from './persona';
 import { DRAFT_KEY, loadDraft, saveDraft, clearDraft } from './wizardDraft';
-import { describeCheck, friendlyCheckError } from './StepModel';
+import { describeCheck, describeRejection, friendlyCheckError } from '../settings/providerCheck';
 import { summarize } from './StepReview';
 
 function provider(name: string, display: string, keys: ProviderEntry['metadata']['config_keys'], extra: Partial<ProviderEntry> = {}): ProviderEntry {
@@ -58,9 +58,22 @@ describe('key check results', () => {
     expect(describeCheck(undefined).tone).toBe('warn');
   });
 
+  it('says "Saved" only after a save, and speaks of no key where there is none', () => {
+    const result = { live: false, model: 'm-1', models_available: 0, note: null };
+    expect(describeCheck(result).text).toMatch(/^Couldn't be confirmed live\. /);
+    expect(describeCheck(result, { saved: true }).text).toMatch(/^Saved, but it couldn't be confirmed live\. /);
+    expect(describeCheck({ ...result, live: true }, { keyless: true }).text).toBe('Connected · m-1');
+  });
+
   it('strips the route prefix and starts with a capital', () => {
     expect(friendlyCheckError("Provider 'acme' check failed: the provider rejected this key (401)"))
       .toBe('The provider rejected this key (401)');
+  });
+
+  it('says what happened to the saved key when a new one is rejected', () => {
+    const error = new Error("Provider 'acme' check failed: The provider rejected this key.");
+    expect(describeRejection(error, true)).toBe('The provider rejected this key. Your saved key was not changed.');
+    expect(describeRejection(error, false)).toBe('The provider rejected this key. Nothing was saved.');
   });
 });
 

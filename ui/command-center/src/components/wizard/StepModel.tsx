@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { font, radius, space, textSize, duration, ease } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { api, type ProviderCheckResult, type SecretBackendStatus } from '../../lib/api';
+import { api, type SecretBackendStatus } from '../../lib/api';
 import { recommendModel } from '../../lib/modelTiers';
+import { describeCheck, describeRejection, friendlyCheckError } from '../settings/providerCheck';
 import { REFERENCE_HINTS, buildSpec, suggestedManager, type SourceKind } from '../settings/secretSource';
 import { ChoiceCard, FieldLabel, GhostLink, Input, Panel, SecondaryButton, Select, StatusLine } from './atoms';
 import { StepFrame, type StepPrimary } from './StepFrame';
@@ -21,22 +22,6 @@ interface Props {
 interface PanelAction {
   primary: StepPrimary;
   run: () => unknown;
-}
-
-/** Strip the route's "Provider 'x' check failed: " prefix — the person already
- *  knows which provider they picked. */
-export function friendlyCheckError(message: string): string {
-  const text = message.replace(/^Provider '[^']*' check (?:failed|task failed):\s*/, '').trim() || message;
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-/** What a finished check says, as one line. */
-export function describeCheck(result: ProviderCheckResult | undefined): { tone: 'ok' | 'warn'; text: string } {
-  if (!result) {
-    return { tone: 'warn', text: "Saved. This version of the background service can't confirm keys live, so it will be tried on your first message." };
-  }
-  if (result.live) return { tone: 'ok', text: `Key works · ${result.model}` };
-  return { tone: 'warn', text: `Saved, but it couldn't be confirmed live${result.note ? `: ${result.note}` : '.'} You can continue and it will be tried on your first message.` };
 }
 
 /**
@@ -205,40 +190,41 @@ function HostedPanel({ providers, onAction, onDone }: {
     setPhase('idle'); setMessage(''); setShowHelp(false);
   };
 
+  /** What was typed has changed, so the answer to a running test no longer counts. */
+  const edited = () => { generation.current += 1; setPhase('idle'); };
+
   const test = async () => {
     if (!selected || !canTest) return false;
     const gen = ++generation.current;
     const current = () => generation.current === gen;
     setPhase('testing');
     setMessage('');
+    const spec = refSpec && 'spec' in refSpec ? refSpec.spec : null;
+    const newKey = useReference ? '' : key.trim();
+    let tested = false;
     try {
-      if (useReference && refSpec && 'spec' in refSpec && refSpec.spec) {
-        // Prove the reference resolves before committing to it.
-        const probe = await api.testSecretSource(selected.secretKey, refSpec.spec);
-        if (!current()) return false;
-        if (!probe.ok) throw new Error(probe.error || `Couldn't read that reference from ${manager?.displayName ?? 'your password manager'}.`);
-        await api.setSecretSource(selected.secretKey, refSpec.spec);
-      } else if (key.trim()) {
-        await api.upsertConfig(selected.secretKey, key.trim(), true);
-      }
+      // Test, then store, then make default: what is rejected changes nothing.
+      const result = await api.checkProvider(selected.name, newKey, spec ?? '');
+      if (!current()) return false;
+      tested = true;
+      if (spec) await api.setSecretSource(selected.secretKey, spec);
+      else if (newKey) await api.upsertConfig(selected.secretKey, newKey, true);
+      setSavedHere(prev => new Set(prev).add(selected.name));
       if (!current()) return false;
       if (selected.defaultModel) await api.setProvider(selected.name, selected.defaultModel);
       else await api.upsertConfig('GOOSE_PROVIDER', selected.name);
       if (!current()) return false;
-      const result = await api.checkProvider(selected.name);
-      if (!current()) return false;
-      const verdict = describeCheck(result);
+      const verdict = describeCheck(result, { saved: typed });
       setPhase(verdict.tone === 'ok' ? 'ok' : 'inconclusive');
       setMessage(verdict.text);
       // The key is stored; it does not need to live in this component any more.
       setKey(''); setReference('');
-      setSavedHere(prev => new Set(prev).add(selected.name));
       return true;
     } catch (e) {
       if (!current()) return false;
       console.error('Provider setup failed:', safeWizardError(e, 'provider setup failed'));
       setPhase('error');
-      setMessage(friendlyCheckError(e instanceof Error ? e.message : String(e)));
+      setMessage(typed && !tested ? describeRejection(e, selected.isConfigured) : friendlyCheckError(e));
       return false;
     }
   };
@@ -282,10 +268,10 @@ function HostedPanel({ providers, onAction, onDone }: {
           <div>
             <FieldLabel htmlFor={keyId}>{useReference ? `${manager?.displayName} reference` : 'API key'}</FieldLabel>
             {useReference ? (
-              <Input id={keyId} value={reference} onChange={v => { setReference(v); setPhase('idle'); }}
+              <Input id={keyId} value={reference} onChange={v => { setReference(v); edited(); }}
                 placeholder={REFERENCE_HINTS[managerKind].placeholder} describedBy={noteId} autoFocus />
             ) : (
-              <Input id={keyId} type="password" value={key} onChange={v => { setKey(v); if (phase !== 'testing') setPhase('idle'); }}
+              <Input id={keyId} type="password" value={key} onChange={v => { setKey(v); edited(); }}
                 placeholder={selected.isConfigured ? 'Key saved. Paste a new one to replace it.' : `Paste your ${selected.displayName} API key`}
                 describedBy={noteId} invalid={phase === 'error'} autoFocus />
             )}
@@ -307,7 +293,7 @@ function HostedPanel({ providers, onAction, onDone }: {
               <GhostLink onClick={() => setShowHelp(s => !s)}>{showHelp ? 'Hide key steps' : "Don't have a key?"}</GhostLink>
             )}
             {manager && (
-              <GhostLink onClick={() => { setUseReference(u => !u); setPhase('idle'); setMessage(''); }}>
+              <GhostLink onClick={() => { setUseReference(u => !u); edited(); setMessage(''); }}>
                 {useReference ? 'Paste a key instead' : `Use a ${manager.displayName} reference`}
               </GhostLink>
             )}
@@ -453,17 +439,18 @@ function LocalPanel({ onAction, onDone }: {
     setPhase('testing');
     setMessage('');
     try {
-      await api.setProvider(LOCAL_RUNTIME_PROVIDER, selected);
       const result = await api.checkProvider(LOCAL_RUNTIME_PROVIDER);
       if (!alive.current) return false;
       if (result && !result.live) throw new Error(result.note || 'Ollama did not list any models.');
+      await api.setProvider(LOCAL_RUNTIME_PROVIDER, selected);
+      if (!alive.current) return false;
       setPhase('ok');
       setMessage(`Ready · ${selected} runs on this Mac`);
       return true;
     } catch (e) {
       if (!alive.current) return false;
       setPhase('error');
-      setMessage(friendlyCheckError(e instanceof Error ? e.message : String(e)));
+      setMessage(friendlyCheckError(e));
       return false;
     }
   };

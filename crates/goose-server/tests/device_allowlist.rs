@@ -168,6 +168,7 @@ const DANGEROUS: &[(&str, &str)] = &[
     ("POST", "/config/remove"),
     ("POST", "/config/set_provider"),
     ("POST", "/config/secret-sources"),
+    ("POST", "/config/check_provider"),
     ("POST", "/agent/update_provider"),
     ("POST", "/schedule/create"),
     ("PUT", "/schedule/no-such-id"),

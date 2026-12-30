@@ -2752,18 +2752,18 @@ export const api = {
     }
   },
 
-  /** Validate a provider against stored config, optionally overlaying a typed
-   *  key for validate-without-save. The overlay is not persisted; a stored
-   *  keychain value still wins. Rejects when the provider cannot be built or
-   *  refuses the key. Resolves with what was proved: `live` is true only when
+  /** Check a provider with its stored key, or with a typed key or a password
+   *  manager reference (`source`) used instead of it. Stores nothing. Rejects
+   *  when the provider cannot be built or refuses the key. Resolves with what was proved: `live` is true only when
    *  the key answered an authenticated model listing. An older daemon answers
    *  with an empty body, which resolves `undefined` (built, not proved live). */
-  checkProvider: (provider: string, apiKey?: string): Promise<ProviderCheckResult | undefined> =>
+  checkProvider: (provider: string, apiKey?: string, source?: string): Promise<ProviderCheckResult | undefined> =>
     apiFetch<ProviderCheckResult | undefined>('/config/check_provider', {
       method: 'POST',
       body: JSON.stringify({
         provider,
         ...(apiKey ? { api_key: apiKey } : {}),
+        ...(source ? { source } : {}),
       }),
     }),
 
