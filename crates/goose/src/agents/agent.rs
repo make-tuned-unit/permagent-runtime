@@ -4197,6 +4197,8 @@ impl Agent {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Session {} has no conversation", session_config.id))?;
 
+        // The message is stored by now, so it is not lost when there is no key.
+        self.renew_stale_provider(&session_config.id).await?;
         let needs_auto_compact = check_if_compaction_needed(
             self.provider().await?.as_ref(),
             &conversation,
@@ -6114,7 +6116,7 @@ impl Agent {
                         Err(ref provider_err @ ProviderError::Authentication(_)) => {
                             #[cfg(feature = "telemetry")]
                             crate::posthog::emit_error(provider_err.telemetry_type(), &provider_err.to_string());
-                            error!("Error: {}", provider_err);
+                            error!("Error: {}", crate::privacy::redact_credentials(&provider_err.to_string()));
                             // Attribute a 401/auth failure to its ACTUAL source — the LLM
                             // provider's own credentials — so it is never misread (by the
                             // user or by a downstream model) as an auth problem with a
@@ -8450,6 +8452,67 @@ impl Agent {
         *self.current_goose_mode.lock().await
     }
 
+    /// Before a new turn or command: if the key of this chat's provider was
+    /// changed since the provider was built, build the same provider and model
+    /// again. Only the live provider changes, not the saved chat.
+    ///
+    /// When it cannot be built (the key was removed), the error is the sentence
+    /// for the person, and whoever starts the work must stop there: the old
+    /// provider stays, because a running turn may still read it.
+    pub async fn renew_stale_provider(&self, session_id: &str) -> Result<()> {
+        if crate::events::voice_origin::voice_provider_override(&self.provider, Some(session_id))
+            .await
+            .is_some()
+        {
+            return Ok(());
+        }
+        // A stand-in is compared by identity when the chat goes back to its own
+        // model, so go back first.
+        let stand_in_is_stale = self
+            .transient_failover
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|t| t.original.credentials_stale() || t.fallback.credentials_stale());
+        if stand_in_is_stale {
+            self.end_transient_failover(session_id, true).await;
+        }
+
+        // The key can change again during the build, and another turn can put its
+        // own provider there: look again each time, but not for ever.
+        for _ in 0..3 {
+            let live = self.provider.lock().await.clone();
+            let Some(live) = live.filter(|provider| provider.credentials_stale()) else {
+                break;
+            };
+            let name = live.get_name();
+            let extensions = self.get_extension_configs().await;
+            let model = live.get_model_config();
+            let rebuilt = crate::providers::credentials::rebuild(name, model, extensions).await;
+            if let Ok(provider) = &rebuilt {
+                let mode = self.goose_mode().await;
+                if let Err(e) = provider.update_mode(session_id, mode).await {
+                    warn!(provider = %name, error = e.telemetry_type(), "Provider rejected the chat's mode");
+                }
+            }
+
+            let mut slot = self.provider.lock().await;
+            if !slot.as_ref().is_some_and(|now| Arc::ptr_eq(now, &live)) {
+                continue;
+            }
+            let renewed = rebuilt.map_err(|sentence| anyhow!(sentence))?;
+            *slot = Some(Arc::clone(&renewed));
+            drop(slot);
+            // In a spoken turn a stand-in stays; its record must know the new one.
+            if let Some(record) = self.transient_failover.lock().await.as_mut() {
+                if Arc::ptr_eq(&record.fallback, &live) {
+                    record.fallback = renewed;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Restore the provider from session data or fall back to global config
     /// This is used when resuming a session to restore the provider state
     /// Returns true if the session's provider was replaced with a fallback.
@@ -8672,6 +8735,7 @@ impl Agent {
             .await;
 
         // Get model name from provider
+        self.renew_stale_provider(session_id).await?;
         let provider = self.provider().await.map_err(|e| {
             tracing::error!("Failed to get provider for recipe creation: {}", e);
             e
@@ -12852,6 +12916,9 @@ mod voice_borrow_tests {
         fn get_name(&self) -> &str {
             self.0
         }
+        fn credentials_stale(&self) -> bool {
+            self.0 == "gone"
+        }
         fn get_model_config(&self) -> crate::model::ModelConfig {
             crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
         }
@@ -12911,6 +12978,46 @@ mod voice_borrow_tests {
         ));
         agent.update_provider(fixture(name), &session.id).await?;
         Ok((directory, manager, session.id, agent))
+    }
+
+    /// "gone" is stale and cannot be built again, like a provider whose key
+    /// was removed: the turn ends with the sentence, the message is kept, and
+    /// so is the provider, which a running turn may still read.
+    #[tokio::test]
+    async fn a_turn_without_a_key_says_so_and_keeps_the_message() -> anyhow::Result<()> {
+        let (_d, manager, sid, agent) = session_agent("gone").await?;
+        let before = agent.provider().await?;
+        let config = SessionConfig {
+            id: sid.clone(),
+            schedule_id: None,
+            max_turns: None,
+            retry_config: None,
+        };
+        let message = Message::user().with_text("still here");
+        let error = agent
+            .reply(message, config.clone(), None)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("cannot be used now"), "{error}");
+        assert!(Arc::ptr_eq(&before, &agent.provider().await?));
+
+        // A command says it too, and does not use the old key.
+        let compact = Message::user().with_text("/compact");
+        let mut answer = agent.reply(compact, config, None).await?;
+        let Some(Ok(AgentEvent::Message(answer))) = answer.next().await else {
+            panic!("/compact did not answer");
+        };
+        assert!(answer.as_concat_text().contains("cannot be used now"));
+
+        let recipe = agent.create_recipe(&sid, Conversation::default()).await;
+        let error = recipe.err().unwrap();
+        assert!(error.to_string().contains("cannot be used now"), "{error}");
+
+        let saved = manager.get_session(&sid, true).await?;
+        let kept = saved.conversation.unwrap();
+        assert_eq!(kept.messages()[0].as_concat_text(), "still here");
+        Ok(())
     }
 
     /// (b) and "two transient failovers in one reply": whatever stand-in is

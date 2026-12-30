@@ -178,6 +178,7 @@ impl Agent {
         session_id: &str,
         cancel_token: &Option<CancellationToken>,
     ) -> Result<Option<Message>> {
+        self.renew_stale_provider(session_id).await?;
         let manager = self.config.session_manager.clone();
         let session = manager.get_session(session_id, false).await?;
         if self

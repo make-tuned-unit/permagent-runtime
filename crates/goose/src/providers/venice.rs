@@ -10,7 +10,7 @@ use super::base::{
 };
 use super::errors::ProviderError;
 use super::formats::openai::{parse_tool_call, tool_call_from_json};
-use super::openai_compatible::map_http_error_to_provider_error;
+use super::openai_compatible::{handle_status_openai_compat, map_http_error_to_provider_error};
 use super::retry::ProviderRetry;
 use crate::conversation::message::{Message, MessageContent};
 
@@ -248,12 +248,18 @@ impl Provider for VeniceProvider {
         self.model.clone()
     }
 
+    /// Anybody can read this list, with or without a key.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        self.fetch_supported_models().await.map(|_| None)
+    }
+
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         let response = self
             .api_client
             .request(None, &self.models_path)
             .response_get()
             .await?;
+        let response = handle_status_openai_compat(response).await?;
         let json: serde_json::Value = response.json().await?;
 
         let mut models = json["data"]

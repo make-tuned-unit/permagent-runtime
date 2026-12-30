@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useId, type CSSProperties } from 'react';
 import { FiEye, FiEyeOff } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
+import { describeCheck, describeRejection, friendlyCheckError, TONE_COLOR, type CheckTone } from './providerCheck';
 import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -32,7 +33,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
   const [showKey, setShowKey] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [result, setResult] = useState<{ tone: CheckTone; message: string } | null>(null);
   const [created, setCreated] = useState(false);
 
   const set = <K extends keyof CustomProviderForm>(key: K, value: CustomProviderForm[K]) =>
@@ -71,27 +72,29 @@ export function AddCustomProviderModal({ onClose }: Props) {
       return false;
     }
 
-    // The provider now exists — surface it in the list regardless of the check.
-    setCreated(true);
-    await loadProviders();
-
-    // Immediately validate the new endpoint so a bad URL/key is caught here.
-    let reachable = true;
+    // It has to exist to be checked, so one that is rejected is removed again.
+    let passed = true;
     try {
-      await api.checkProvider(providerName);
-      setResult({ ok: true, message: `"${built.payload.display_name}" was created and is ready to use.` });
+      const { tone, text } = describeCheck(await api.checkProvider(providerName), { saved: true, keyless: !built.payload.requires_auth });
+      setResult({ tone, message: `"${built.payload.display_name}" was created. ${text}` });
+      setCreated(true);
     } catch (e) {
-      const reason = e instanceof Error ? e.message : 'connection check failed';
-      reachable = false;
+      passed = false;
+      const removed = await api.removeCustomProvider(providerName).then(() => true, () => false);
       setResult({
-        ok: false,
-        message: `Created, but the connection check failed: ${reason}. Fix it via Configure, or remove it.`,
+        tone: 'error',
+        message: removed
+          ? describeRejection(e, false)
+          : `Created, but the check failed: ${friendlyCheckError(e)} Fix it via Configure, or remove it.`,
       });
+      setCreated(!removed);
     }
+    await loadProviders();
     setSubmitting(false);
-    return reachable;
+    return passed;
   };
 
+  const resultColor = colors[TONE_COLOR[result?.tone ?? 'ok']];
   const labelStyle = { fontFamily: font.body, color: colors.textMuted } as const;
 
   // C5: on the DetailModal shell (sheet corner, veil scrim, enter and exit,
@@ -257,11 +260,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
         {result && (
           <div
             className="text-xs rounded px-3 py-2 mt-4"
-            style={
-              result.ok
-                ? { color: colors.success, backgroundColor: alpha(colors.success, 0.102), border: `1px solid ${alpha(colors.success, 0.2)}` }
-                : { color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }
-            }
+            style={{ color: resultColor, backgroundColor: alpha(resultColor, 0.102), border: `1px solid ${alpha(resultColor, 0.2)}` }}
           >
             {result.message}
           </div>

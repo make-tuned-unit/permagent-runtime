@@ -1,3 +1,4 @@
+use crate::routes::config_management::credentials_changed;
 use crate::routes::errors::ErrorResponse;
 use crate::state::AppState;
 use axum::{routing::post, Json, Router};
@@ -44,6 +45,7 @@ async fn start_openrouter_setup() -> Result<Json<SetupResponse>, ErrorResponse> 
                     message: format!("Failed to configure OpenRouter: {}", e),
                 }));
             }
+            credentials_changed(&["openrouter"]).await;
 
             Ok(Json(SetupResponse {
                 success: true,
@@ -78,6 +80,7 @@ async fn start_tetrate_setup() -> Result<Json<SetupResponse>, ErrorResponse> {
                     message: format!("Failed to configure Tetrate Agent Router Service: {}", e),
                 }));
             }
+            credentials_changed(&["tetrate"]).await;
 
             Ok(Json(SetupResponse {
                 success: true,
@@ -109,6 +112,7 @@ async fn start_nanogpt_setup() -> Result<Json<SetupResponse>, ErrorResponse> {
                     message: format!("Failed to configure NanoGPT: {}", e),
                 }));
             }
+            credentials_changed(&["nano-gpt"]).await;
 
             Ok(Json(SetupResponse {
                 success: true,

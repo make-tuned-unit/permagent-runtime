@@ -1,5 +1,6 @@
 pub mod agent_identity;
 pub mod base;
+mod candidate;
 pub mod declarative_providers;
 pub mod dev_roots;
 mod experiments;
@@ -30,6 +31,7 @@ pub use base::{
     keyring_service, keyring_service_choice, keyring_service_choice_for, keyring_service_for_root,
     Config, ConfigError, KeyringServiceChoice, KEYRING_SERVICE_ENV,
 };
+pub use candidate::Candidates;
 pub use declarative_providers::DeclarativeProviderConfig;
 pub use declarative_providers::{DeclarativeCostTier, ProviderBillingOverride};
 pub use experiments::ExperimentManager;

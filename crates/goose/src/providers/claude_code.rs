@@ -711,6 +711,12 @@ impl Provider for ClaudeCodeProvider {
         Ok(extract_model_aliases(response.ok().flatten().as_ref()))
     }
 
+    /// The program on this Mac names its models; whether it is signed in shows
+    /// only with a message.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
+    }
+
     async fn update_mode(&self, _session_id: &str, mode: GooseMode) -> Result<(), ProviderError> {
         // Mode is baked into the subprocess at spawn; claude-acp replaces
         // this provider (#7801).

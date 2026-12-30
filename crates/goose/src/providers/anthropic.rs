@@ -430,6 +430,13 @@ impl Provider for AnthropicProvider {
         self.model.clone()
     }
 
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        match self.fetch_models_from_api().await {
+            Err(e) if e.is_endpoint_not_found() => Ok(None),
+            listed => listed.map(Some),
+        }
+    }
+
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         if let Some(custom_models) = &self.custom_models {
             match self.fetch_models_from_api().await {

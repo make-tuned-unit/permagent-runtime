@@ -1046,6 +1046,10 @@ impl Provider for ChatGptCodexProvider {
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         Ok(known_model_names().into_iter().map(String::from).collect())
     }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

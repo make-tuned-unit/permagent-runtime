@@ -784,10 +784,24 @@ impl Provider for CassetteProvider {
     // `complete`/`complete_fast`/`generate_session_name` are likewise left as
     // trait defaults so they funnel through the recorded/replayed `stream`.
 
+    fn credentials_stale(&self) -> bool {
+        match &self.mode {
+            CassetteProviderMode::Record { inner, .. } => inner.credentials_stale(),
+            CassetteProviderMode::Replay { .. } => false,
+        }
+    }
+
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         match &self.mode {
             CassetteProviderMode::Record { inner, .. } => inner.fetch_supported_models().await,
             CassetteProviderMode::Replay { .. } => Ok(vec![]),
+        }
+    }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        match &self.mode {
+            CassetteProviderMode::Record { inner, .. } => inner.fetch_account_models().await,
+            CassetteProviderMode::Replay { .. } => Ok(None),
         }
     }
 

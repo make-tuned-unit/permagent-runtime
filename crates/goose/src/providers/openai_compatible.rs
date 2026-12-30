@@ -384,15 +384,19 @@ pub fn map_http_error_with_retry_after(
     };
 
     if !status.is_success() {
-        tracing::warn!(
-            "Provider request failed with status: {}. Payload: {:?}. Returning error: {:?}",
-            status,
-            payload,
-            error
-        );
+        tracing::warn!("{}", failure_for_log(status, &payload, &error));
     }
 
     error
+}
+
+/// A provider that refuses a key can quote it, so then only the status is
+/// logged.
+fn failure_for_log(status: StatusCode, payload: &Option<Value>, error: &ProviderError) -> String {
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return format!("Provider request failed with status: {status}");
+    }
+    format!("Provider request failed with status: {status}. Payload: {payload:?}. Returning error: {error:?}")
 }
 
 pub async fn handle_status_openai_compat(response: Response) -> Result<Response, ProviderError> {
@@ -601,6 +605,22 @@ pub fn stream_openai_compat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_of_a_refused_key_holds_only_the_status() {
+        let payload = Some(serde_json::json!({"error": {"message": "bad key: sk-typed"}}));
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let error = map_http_error_to_provider_error(status, payload.clone());
+            assert!(error.to_string().contains("sk-typed"));
+            assert_eq!(
+                failure_for_log(status, &payload, &error),
+                format!("Provider request failed with status: {status}")
+            );
+        }
+        let status = StatusCode::BAD_GATEWAY;
+        let error = map_http_error_to_provider_error(status, payload.clone());
+        assert!(failure_for_log(status, &payload, &error).contains("Payload"));
+    }
 
     /// The Responses-API consumer reuses this wrapper; a connection that never
     /// sends a line must end in a typed first-byte stall, not wait forever.

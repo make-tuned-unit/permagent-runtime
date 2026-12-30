@@ -1265,6 +1265,10 @@ impl Config {
     /// - The value cannot be deserialized into the requested type
     /// - There is an error reading the config file
     pub fn get_param<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Result<T, ConfigError> {
+        if let Some(value) = super::candidate::candidate(key) {
+            return Ok(serde_json::from_value(value)?);
+        }
+
         let env_key = key.to_uppercase();
         if let Ok(val) = env::var(&env_key) {
             let value = Self::parse_env_value(&val)?;
@@ -1593,7 +1597,8 @@ impl Config {
 
     /// Get a secret value.
     ///
-    /// Resolution order:
+    /// Inside [`Candidates::scope`](super::Candidates::scope) a candidate for
+    /// the key is the answer. Otherwise the resolution order is:
     /// 1. The key's configured [`SecretSource`], if that source is an external
     ///    password manager. Its answer — success or failure — is FINAL.
     /// 2. Otherwise the built-in store (system keyring, or the secrets file).
@@ -1612,6 +1617,10 @@ impl Config {
     /// - The key's configured external source could not answer
     ///   ([`ConfigError::SecretSource`])
     pub fn get_secret<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Result<T, ConfigError> {
+        if let Some(value) = super::candidate::candidate(key) {
+            return Ok(serde_json::from_value(value)?);
+        }
+
         let source = self.secret_source_for(key)?;
 
         // An external manager's answer is final — including when the answer is
@@ -1695,13 +1704,25 @@ impl Config {
         // genuinely absent entry to an empty map, so anything that reaches
         // here as `Err` is a refusal, a timeout, or corruption — and reporting
         // it as "no keys" is the misdiagnosis this file exists to prevent.
-        let keychain_values = self.all_secrets()?;
-        let primary_in_keychain = keychain_values
-            .get(primary)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.is_empty());
+        //
+        // A candidate primary counts as stored: the group is then read as it
+        // will be once the candidate is saved. It does not come from the store,
+        // so a store that cannot be read must not lose it.
+        let primary_is_candidate = super::candidate::candidate(primary).is_some();
+        let keychain_values = match self.all_secrets() {
+            Err(_) if primary_is_candidate => HashMap::new(),
+            stored => stored?,
+        };
+        let primary_in_keychain = primary_is_candidate
+            || keychain_values
+                .get(primary)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty());
 
         let get_value = |key: &str| -> Result<String, ConfigError> {
+            if let Some(Value::String(value)) = super::candidate::candidate(key) {
+                return Ok(value);
+            }
             let source = self.secret_source_for(key)?;
             if source.backend().is_some() {
                 // Explicitly configured, so it wins over both the keychain and
@@ -2248,6 +2269,7 @@ mod side_effect_gate_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Candidates;
     use std::cell::Cell;
 
     // ── Keychain fault injection ────────────────────────────────────────
@@ -3572,6 +3594,117 @@ mod tests {
         let value: String = config.get_secret("MY_API_KEY").unwrap();
         assert_eq!(value, "from-1password");
         crate::config::secret_source::clear_cache();
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    #[serial]
+    async fn a_candidate_beats_every_source_and_is_gone_after_its_scope() {
+        crate::config::secret_source::clear_cache();
+        let dir = TempDir::new().unwrap();
+        let bin = op_stub(dir.path(), "printf 'from-1password'");
+        let _guard = env_lock::lock_env([
+            ("PERMAGENT_OP_BIN", Some(bin.to_str().unwrap())),
+            ("STORED_KEY", None),
+            ("MANAGED_KEY", None),
+            ("ENV_KEY", Some("from-env")),
+            ("ENV_PARAM", Some("from-env")),
+        ]);
+
+        let config = new_test_config();
+        config.set_secret("STORED_KEY", &"from-store").unwrap();
+        config
+            .set_secret_source("MANAGED_KEY", "op://Personal/OpenAI/credential")
+            .unwrap();
+        let read = || {
+            ["STORED_KEY", "MANAGED_KEY", "ENV_KEY"]
+                .map(|key| config.get_secret::<String>(key).unwrap())
+        };
+        let saved = ["from-store", "from-1password", "from-env"];
+        assert_eq!(read(), saved);
+
+        let typed = Candidates::new()
+            .with("STORED_KEY", "typed")
+            .with("MANAGED_KEY", "typed")
+            .with("ENV_KEY", "typed")
+            .with("ENV_PARAM", "typed");
+        assert!(!format!("{typed:?}").contains("typed"));
+        typed
+            .scope(async {
+                assert_eq!(read(), ["typed"; 3]);
+                assert_eq!(config.get_param::<String>("ENV_PARAM").unwrap(), "typed");
+                let group = config.get_secrets("STORED_KEY", &["MANAGED_KEY"]).unwrap();
+                assert_eq!(group["STORED_KEY"], "typed");
+                assert_eq!(group["MANAGED_KEY"], "typed");
+                // A save rewrites the whole store: no candidate may slip in.
+                config.set_secret("OTHER_KEY", &"other").unwrap();
+            })
+            .await;
+
+        assert_eq!(read(), saved);
+        assert_eq!(config.get_param::<String>("ENV_PARAM").unwrap(), "from-env");
+        crate::config::secret_source::clear_cache();
+    }
+
+    #[tokio::test]
+    async fn a_store_that_refuses_does_not_lose_the_candidate() {
+        let cfg = Config::new(
+            tempfile::NamedTempFile::new().unwrap().path(),
+            "refused-candidate-test",
+        )
+        .unwrap();
+        let _fault = InjectedKeyringFault::arm(macos_acl_refusal);
+        let read = || cfg.get_secrets("CANDIDATE_ONLY_KEY", &["CANDIDATE_ONLY_HEADERS"]);
+
+        let typed = Candidates::new().with("CANDIDATE_ONLY_KEY", "typed");
+        let group = typed.scope(async { read().unwrap() }).await;
+        assert_eq!(group["CANDIDATE_ONLY_KEY"], "typed");
+        assert_eq!(group.len(), 1);
+
+        assert!(matches!(read(), Err(ConfigError::KeyringError(_))));
+    }
+
+    #[tokio::test]
+    async fn a_candidate_does_not_outlive_a_panic_or_a_dropped_future() {
+        use futures::FutureExt;
+        let config = new_test_config();
+        let seen = || config.get_secret::<String>("CANDIDATE_ONLY_KEY").is_ok();
+        let typed = Candidates::new().with("CANDIDATE_ONLY_KEY", "typed");
+
+        let panicked = std::panic::AssertUnwindSafe(typed.clone().scope(async {
+            if seen() {
+                panic!("stopped in the middle");
+            }
+        }))
+        .catch_unwind()
+        .await;
+        assert!(panicked.is_err());
+        assert!(!seen());
+
+        let mut waiting = Box::pin(typed.scope(std::future::pending::<()>()));
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        assert!(!seen());
+        drop(waiting);
+        assert!(!seen());
+    }
+
+    #[tokio::test]
+    async fn two_candidates_at_the_same_time_do_not_mix() {
+        async fn read(config: &Config, both: &tokio::sync::Barrier, value: &str) -> String {
+            Candidates::new()
+                .with("CANDIDATE_ONLY_KEY", value)
+                .scope(async {
+                    both.wait().await;
+                    config.get_secret("CANDIDATE_ONLY_KEY").unwrap()
+                })
+                .await
+        }
+
+        let config = new_test_config();
+        let both = tokio::sync::Barrier::new(2);
+        let (first, second) =
+            tokio::join!(read(&config, &both, "one"), read(&config, &both, "two"));
+        assert_eq!((first.as_str(), second.as_str()), ("one", "two"));
     }
 
     /// The rule the whole feature stands on. A configured reference that cannot

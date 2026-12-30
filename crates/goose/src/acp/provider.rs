@@ -594,6 +594,10 @@ impl Provider for AcpProvider {
         let (_, available) = resolve_model_info(&self.name, &self.session.response)?;
         Ok(available)
     }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
+    }
 }
 
 impl Drop for AcpProvider {

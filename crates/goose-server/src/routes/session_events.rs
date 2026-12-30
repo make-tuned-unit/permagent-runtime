@@ -744,6 +744,10 @@ async fn admit_device_turn(
             .await
             .map_err(|e| ErrorResponse::conflict(format!("Could not load the chat model: {e}")))?;
         crate::chat_model::apply_chat_model(&agent, session_id).await;
+        // The next check must judge the provider that the turn will use.
+        if let Err(e) = agent.renew_stale_provider(session_id).await {
+            return Err(ErrorResponse::conflict(e.to_string()));
+        }
         if runs_own_tools(state, session_id).await {
             return Err(match approvals {
                 Some(_) => device_turn::approval_expired(),

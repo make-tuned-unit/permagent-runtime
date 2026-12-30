@@ -89,6 +89,18 @@ impl ProviderError {
         matches!(self, ProviderError::EndpointNotFound(_))
     }
 
+    /// The provider knows the key but does not let it make this call. Such a
+    /// key can still work in a chat.
+    pub fn is_missing_permission(&self) -> bool {
+        let ProviderError::Authentication(text) = self else {
+            return false;
+        };
+        let text = text.to_ascii_lowercase();
+        ["status: 403", "insufficient permissions", "missing scopes"]
+            .iter()
+            .any(|sign| text.contains(sign))
+    }
+
     /// Is this a PERMANENT client-side failure — one that will fail identically
     /// on every retry, no matter how long we wait?
     ///
@@ -744,6 +756,28 @@ impl GoogleErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_permission_is_told_from_a_wrong_key() {
+        let refused = |text: &str| ProviderError::Authentication(text.into());
+        for missing in [
+            "Authentication failed. Status: 403 Forbidden. Response: no",
+            "Authentication failed with status: 403 Forbidden",
+            "Status: 401 Unauthorized. Response: You have insufficient permissions for this operation.",
+            "Status: 401 Unauthorized. Response: Missing scopes: api.model.read",
+        ] {
+            assert!(refused(missing).is_missing_permission(), "{missing}");
+        }
+        for wrong in [
+            "Authentication failed. Status: 401 Unauthorized. Response: Incorrect API key",
+            // Google's text for every refusal.
+            "Please ensure your API keys are valid and have the required permissions. \
+             Status: 401 Unauthorized. Response: None",
+        ] {
+            assert!(!refused(wrong).is_missing_permission(), "{wrong}");
+        }
+        assert!(!ProviderError::ServerError("status: 403".into()).is_missing_permission());
+    }
 
     #[test]
     fn typed_not_sent_survives_anyhow_provider_conversion() {

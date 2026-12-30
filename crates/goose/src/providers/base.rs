@@ -1215,8 +1215,24 @@ pub trait Provider: Send + Sync {
         RetryConfig::default()
     }
 
+    /// Whether the key this provider was built with has been changed or
+    /// removed since. Answered by the wrapper every built provider gets; see
+    /// [`credentials`](super::credentials).
+    fn credentials_stale(&self) -> bool {
+        false
+    }
+
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         Ok(vec![])
+    }
+
+    /// The models the provider listed for these credentials, or `None` when
+    /// [`fetch_supported_models`](Self::fetch_supported_models) answers without
+    /// them (a built-in list, or one that anybody can read): such a list says
+    /// nothing about the key. A provider with such a list overrides this, and
+    /// a type that wraps a provider forwards it.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        self.fetch_supported_models().await.map(Some)
     }
 
     fn skip_canonical_filtering(&self) -> bool {

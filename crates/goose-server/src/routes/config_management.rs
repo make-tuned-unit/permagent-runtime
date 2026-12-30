@@ -15,7 +15,7 @@ use permagent::agents::self_knowledge::worker_gate_keys;
 use permagent::config::declarative_providers::LoadedProvider;
 use permagent::config::paths::Paths;
 use permagent::config::ExtensionEntry;
-use permagent::config::{Config, ConfigError, ModelRole, RoleModelSource};
+use permagent::config::{Candidates, Config, ConfigError, ModelRole, RoleModelSource};
 use permagent::model::ModelConfig;
 use permagent::providers::base::{ProviderMetadata, ProviderType};
 use permagent::providers::canonical::{
@@ -41,6 +41,12 @@ use tokio::time::Duration;
 use utoipa::ToSchema;
 
 const PROVIDER_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Shorter than the whole check, so that a slow list ends by itself and does
+/// not keep its thread.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(10);
+
+const CHECK_TOO_SLOW: &str = "The check did not finish in time.";
 
 #[derive(Serialize, ToSchema)]
 pub struct ExtensionResponse {
@@ -667,10 +673,13 @@ fn default_requires_auth() -> bool {
 #[derive(Deserialize, ToSchema)]
 pub struct CheckProviderRequest {
     pub provider: String,
-    /// Optional typed key for a validate-without-save check. Used only when no
-    /// keychain value exists (keychain wins over env). Never persisted.
+    /// A typed key to test. It is used instead of whatever is stored, and is
+    /// not stored itself.
     #[serde(default)]
     pub api_key: Option<String>,
+    /// A password manager reference to test the same way (`op://…`, `bw://…`).
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// What `/config/check_provider` proved.
@@ -691,45 +700,61 @@ pub struct ProviderCheckResult {
     pub note: Option<String>,
 }
 
+/// The key may be fine, but nothing has shown it.
+fn not_confirmed(model: String, note: &str) -> ProviderCheckResult {
+    ProviderCheckResult {
+        live: false,
+        model,
+        models_available: 0,
+        note: Some(note.to_string()),
+    }
+}
+
 /// Turn the live model-listing outcome into the check verdict.
 ///
 /// A rejected or out-of-credit key is a failure the person must fix, so it is
 /// an `Err`. Anything else that stops the live call (a provider that offers no
-/// model listing, a network blip, an endpoint without `/models`) is reported as
-/// "not confirmed" with the reason — the key may still be fine, and the caller
-/// decides whether to let the person continue.
+/// model listing, a key that may not list models, a network blip, an endpoint
+/// without `/models`) is reported as "not confirmed" with the reason — the key
+/// may still be fine, and the caller decides whether to let the person continue.
+///
+/// The text inside a `ProviderError` was written by the provider and can quote
+/// the key, so none of it is passed on or logged.
 fn classify_live_check(
     model: String,
-    listing: Result<Vec<String>, permagent::providers::errors::ProviderError>,
+    listing: Result<Option<Vec<String>>, permagent::providers::errors::ProviderError>,
 ) -> Result<ProviderCheckResult, String> {
     use permagent::providers::errors::ProviderError;
-    match listing {
-        Ok(models) if !models.is_empty() => Ok(ProviderCheckResult {
-            live: true,
-            model,
-            models_available: models.len(),
-            note: None,
-        }),
-        Ok(_) => Ok(ProviderCheckResult {
-            live: false,
-            model,
-            models_available: 0,
-            note: Some(
-                "The provider returned no models for this key, so it could not be confirmed without sending a message."
-                    .to_string(),
-            ),
-        }),
-        Err(ProviderError::Authentication(msg)) => {
-            Err(format!("the provider rejected this key ({msg})"))
+    let note = match listing {
+        Ok(Some(models)) if !models.is_empty() => {
+            return Ok(ProviderCheckResult {
+                live: true,
+                model,
+                models_available: models.len(),
+                note: None,
+            })
         }
-        Err(err @ ProviderError::CreditsExhausted { .. }) => Err(err.to_string()),
-        Err(err) => Ok(ProviderCheckResult {
-            live: false,
-            model,
-            models_available: 0,
-            note: Some(err.to_string()),
-        }),
-    }
+        Ok(_) => "This provider cannot confirm a key before a message is sent.",
+        Err(err) if err.is_missing_permission() => {
+            "The provider does not let this key list its models."
+        }
+        Err(ProviderError::Authentication(_)) => {
+            return Err("The provider rejected this key.".to_string())
+        }
+        Err(ProviderError::CreditsExhausted { .. }) => {
+            return Err("The provider says this account is out of credit.".to_string())
+        }
+        Err(ProviderError::NetworkError(_)) => "The provider could not be reached.",
+        Err(ProviderError::RateLimitExceeded { .. }) => {
+            "The provider is limiting requests right now."
+        }
+        Err(ProviderError::ServerError(_)) => "The provider has a problem of its own right now.",
+        Err(ProviderError::NotImplemented(_) | ProviderError::EndpointNotFound(_)) => {
+            "The provider offers no list of models."
+        }
+        Err(_) => "The provider gave no usable answer.",
+    };
+    Ok(not_confirmed(model, note))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -826,6 +851,7 @@ pub async fn upsert_config(
     }
     let config = Config::global();
     config.set(&query.key, &query.value, query.is_secret)?;
+    credentials_changed(&providers_using(&query.key).await).await;
 
     // A provider key, session model, Ollama host or per-role mapping changes
     // what the cost router can derive — drop its cached derived role map so the
@@ -842,6 +868,50 @@ pub async fn upsert_config(
     }
 
     Ok(Json(Value::String(format!("Upserted key {}", query.key))).into_response())
+}
+
+/// The providers that read `key` when they are built.
+async fn providers_using(key: &str) -> Vec<String> {
+    use permagent::config::secret_source::{SECRET_SOURCES_KEY, SECRET_SOURCE_DEFAULT_KEY};
+    let every_secret = [SECRET_SOURCES_KEY, SECRET_SOURCE_DEFAULT_KEY].contains(&key);
+    get_providers()
+        .await
+        .into_iter()
+        .map(|(metadata, _)| metadata)
+        .filter(|metadata| {
+            let mut keys = metadata.config_keys.iter();
+            keys.any(|k| k.name.eq_ignore_ascii_case(key) || (every_secret && k.secret))
+        })
+        .map(|metadata| metadata.name)
+        .collect()
+}
+
+/// Call this after a key or setting of these providers was stored, removed or
+/// given another source. What was built or listed with the old one is not used
+/// again: each open chat, the default for new chats and the voice model build
+/// their provider anew when they next need it. A running turn keeps its own.
+pub(crate) async fn credentials_changed<S: AsRef<str>>(providers: &[S]) {
+    if providers.is_empty() {
+        return;
+    }
+    for provider in providers {
+        permagent::providers::credentials::mark_changed(provider.as_ref());
+    }
+    permagent::cost_router::invalidate_derived_role_map();
+
+    let manager = permagent::session::session_manager::SessionManager::instance();
+    let forgotten = async {
+        let pool = manager.storage().pool_clone().await?;
+        for provider in providers {
+            permagent::providers::inventory::forget_models_in(&pool, provider.as_ref()).await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(error) = forgotten.await {
+        tracing::warn!(%error, "Could not forget the stored model lists");
+    }
+    // Reads the settings of every provider, so the request does not wait.
+    tokio::spawn(permagent::cost_router::discovered::warm_cache());
 }
 
 // ── What a paired device may change or read ─────────────────────────────────
@@ -996,6 +1066,7 @@ pub async fn remove_config(
     } else {
         config.delete(&query.key)?;
     }
+    credentials_changed(&providers_using(&query.key).await).await;
     if permagent::cost_router::config_key_affects_derived_map(&query.key, query.is_secret) {
         permagent::cost_router::invalidate_derived_role_map();
     }
@@ -1684,10 +1755,11 @@ pub async fn set_secret_source(
     // read from the OLD source. Without this the UI says "1Password" while chat
     // keeps using the keychain value, which is precisely the "reads as present,
     // behaves otherwise" failure this feature exists to remove.
+    credentials_changed(&providers_using(&req.key).await).await;
     tracing::info!(
         key = %req.key,
         source = %source.label(),
-        "Secret source changed; providers must be reloaded to pick it up"
+        "Secret source changed"
     );
 
     Ok(Json(SecretKeySource {
@@ -1823,7 +1895,9 @@ pub async fn get_provider_models(
 
     match models_result {
         Ok(models) => {
-            store_live_models(&name, &models).await;
+            if !provider.credentials_stale() {
+                store_live_models(&name, &models).await;
+            }
             Ok(Json(models))
         }
         // A stale list beats an error: the provider is unreachable right now
@@ -2148,6 +2222,7 @@ pub async fn create_custom_provider(
     )?;
 
     permagent::providers::refresh_custom_providers().await?;
+    credentials_changed(&[config.id()]).await;
 
     Ok(Json(CreateCustomProviderResponse {
         provider_name: config.id().to_string(),
@@ -2187,6 +2262,7 @@ pub async fn remove_custom_provider(Path(id): Path<String>) -> Result<Json<Strin
     permagent::config::declarative_providers::remove_custom_provider(&id)?;
 
     permagent::providers::refresh_custom_providers().await?;
+    credentials_changed(&[&id]).await;
 
     Ok(Json(format!("Removed custom provider: {}", id)))
 }
@@ -2206,6 +2282,7 @@ pub async fn cleanup_provider_cache(
     Path(name): Path<String>,
 ) -> Result<Json<String>, ErrorResponse> {
     permagent::providers::cleanup_provider(&name).await?;
+    credentials_changed(&[&name]).await;
     Ok(Json(format!("Cleaned up provider cache: {}", name)))
 }
 
@@ -2252,6 +2329,7 @@ pub async fn update_custom_provider(
     )?;
 
     permagent::providers::refresh_custom_providers().await?;
+    credentials_changed(&[&id]).await;
 
     Ok(Json(format!("Updated custom provider: {}", id)))
 }
@@ -2261,34 +2339,60 @@ pub async fn update_custom_provider(
     path = "/config/check_provider",
     request_body = CheckProviderRequest,
     responses(
-        (status = 200, description = "Provider built; `live` says whether the key answered a live call", body = ProviderCheckResult),
+        (status = 200, description = "Nothing speaks against the key; `live` says whether it answered a live call", body = ProviderCheckResult),
         (status = 400, description = "Provider could not be built, or rejected the key"),
     )
 )]
 pub async fn check_provider(
-    Json(CheckProviderRequest { provider, api_key }): Json<CheckProviderRequest>,
+    Json(CheckProviderRequest {
+        provider,
+        api_key,
+        source,
+    }): Json<CheckProviderRequest>,
 ) -> Result<Json<ProviderCheckResult>, ErrorResponse> {
-    let overlay = match api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(typed) => {
-            let entry = get_from_registry(&provider).await.map_err(|err| {
-                ErrorResponse::bad_request(format!("Provider '{}' check failed: {}", provider, err))
-            })?;
-            entry
-                .metadata()
-                .config_keys
-                .iter()
-                .find(|k| k.secret)
-                .map(|k| {
-                    let prev = std::env::var(&k.name).ok();
-                    std::env::set_var(&k.name, typed);
-                    EnvOverlay {
-                        name: k.name.clone(),
-                        prev,
-                    }
-                })
-        }
-        None => None,
+    let given = |text: Option<String>| {
+        text.map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
     };
+    let typed = match (given(api_key), given(source)) {
+        (Some(key), _) => Some(key),
+        // Its own, longer limit: the password manager may be waiting for a
+        // fingerprint, which says nothing about the provider.
+        (None, Some(spec)) => bounded_secret_work("Reading the reference", move || {
+            use permagent::config::secret_source::{SecretValue, READ_TIMEOUT};
+            use permagent::config::{SecretSource, SecretSourceError};
+            SecretSource::parse(&spec)
+                .and_then(|source| source.resolve(READ_TIMEOUT))
+                .map(|value| value.map(SecretValue::expose))
+                .map_err(|err| match err {
+                    // Quotes the text it was given, which may be a key.
+                    SecretSourceError::Malformed { .. } => {
+                        "This is not a 1Password or Bitwarden reference.".to_string()
+                    }
+                    err => err.to_string(),
+                })
+        })
+        .await?
+        .map_err(ErrorResponse::bad_request)?,
+        (None, None) => None,
+    };
+
+    let entry = get_from_registry(&provider).await.map_err(|err| {
+        ErrorResponse::bad_request(format!("Provider '{}' check failed: {}", provider, err))
+    })?;
+    let metadata = entry.metadata();
+    let default_model = metadata.default_model.clone();
+    let mut candidates = Candidates::new();
+    let secret_key = metadata.config_keys.iter().find(|k| k.secret);
+    if let (Some(typed), Some(key)) = (&typed, secret_key) {
+        if key.oauth_flow {
+            // The sign-in on disk would answer in its place, and building the
+            // provider can start a sign-in.
+            let note = "This provider uses a sign-in, so a typed key cannot be tested.";
+            return Ok(Json(not_confirmed(default_model, note)));
+        }
+        candidates = candidates.with(&key.name, typed.as_str());
+    }
 
     let runtime = tokio::runtime::Handle::current();
     let checked_provider = provider.clone();
@@ -2301,44 +2405,43 @@ pub async fn check_provider(
     // request timer remains schedulable. Dropping a timed-out JoinHandle cannot
     // cancel the OS call, but it does guarantee this HTTP request returns.
     let check = tokio::task::spawn_blocking(move || {
-        runtime.block_on(async {
+        runtime.block_on(candidates.scope(async {
             let built = create_with_default_model(&checked_provider, Vec::new())
                 .await
-                .map_err(|err| err.to_string())?;
+                .map_err(|err| match &typed {
+                    Some(typed) => err.to_string().replace(typed.as_str(), "<key>"),
+                    None => err.to_string(),
+                })?;
             let model = built.get_model_config().model_name;
             // One authenticated, inference-free call: list the models this key
             // can see. Costs nothing and is what tells a working key from a
             // well-formed wrong one.
-            classify_live_check(model, built.fetch_supported_models().await)
-        })
+            let listing = tokio::time::timeout(LISTING_TIMEOUT, built.fetch_account_models());
+            let Ok(listing) = listing.await else {
+                return Ok(not_confirmed(model, CHECK_TOO_SLOW));
+            };
+            if let Err(err) = &listing {
+                tracing::info!(
+                    provider = %checked_provider,
+                    kind = err.telemetry_type(),
+                    "Provider check could not list models"
+                );
+            }
+            classify_live_check(model, listing)
+        }))
     });
 
-    let result = await_provider_check(&provider, PROVIDER_CHECK_TIMEOUT, check).await;
-    drop(overlay);
-    result.map(Json)
+    await_provider_check(&provider, default_model, PROVIDER_CHECK_TIMEOUT, check)
+        .await
+        .map(Json)
 }
 
-/// Temporary env overlay for validate-without-save. Restored on drop so a
-/// typed key never leaks into later requests. Keychain still wins over env.
-struct EnvOverlay {
-    name: String,
-    prev: Option<String>,
-}
-
-impl Drop for EnvOverlay {
-    fn drop(&mut self) {
-        match &self.prev {
-            Some(v) => std::env::set_var(&self.name, v),
-            None => std::env::remove_var(&self.name),
-        }
-    }
-}
-
-async fn await_provider_check<T>(
+async fn await_provider_check(
     provider: &str,
+    model: String,
     timeout: Duration,
-    check: JoinHandle<Result<T, String>>,
-) -> Result<T, ErrorResponse> {
+    check: JoinHandle<Result<ProviderCheckResult, String>>,
+) -> Result<ProviderCheckResult, ErrorResponse> {
     match tokio::time::timeout(timeout, check).await {
         Ok(Ok(Ok(value))) => Ok(value),
         Ok(Ok(Err(err))) => Err(ErrorResponse::bad_request(format!(
@@ -2349,11 +2452,7 @@ async fn await_provider_check<T>(
             "Provider '{}' check task failed: {}",
             provider, err
         ))),
-        Err(_) => Err(ErrorResponse::service_unavailable(format!(
-            "Provider '{}' check timed out after {} seconds",
-            provider,
-            timeout.as_secs()
-        ))),
+        Err(_) => Ok(not_confirmed(model, CHECK_TOO_SLOW)),
     }
 }
 
@@ -2501,6 +2600,7 @@ pub async fn configure_provider_oauth(
     let configured_marker = format!("{}_configured", provider_name);
     let config = permagent::config::Config::global();
     config.set_param(&configured_marker, true)?;
+    credentials_changed(&[&provider_name]).await;
 
     Ok(Json("OAuth configuration completed".to_string()))
 }
@@ -3207,16 +3307,19 @@ mod tests {
 
     #[test]
     fn live_check_confirms_only_when_the_key_lists_models() {
-        let ok = classify_live_check("m-1".into(), Ok(vec!["m-1".into(), "m-2".into()]))
-            .expect("models listed is a pass");
+        let listed = vec!["m-1".to_string(), "m-2".to_string()];
+        let ok =
+            classify_live_check("m-1".into(), Ok(Some(listed))).expect("models listed is a pass");
         assert!(ok.live);
         assert_eq!(ok.models_available, 2);
         assert_eq!(ok.model, "m-1");
         assert_eq!(ok.note, None);
 
-        let empty = classify_live_check("m-1".into(), Ok(vec![])).expect("not a rejection");
-        assert!(!empty.live, "an empty listing proves nothing about the key");
-        assert!(empty.note.is_some());
+        for proves_nothing in [Some(vec![]), None] {
+            let check = classify_live_check("m-1".into(), Ok(proves_nothing)).expect("no verdict");
+            assert!(!check.live, "an empty or built-in list proves nothing");
+            assert!(check.note.is_some());
+        }
     }
 
     #[test]
@@ -3224,19 +3327,261 @@ mod tests {
         use permagent::providers::errors::ProviderError;
         let err = classify_live_check(
             "m".into(),
-            Err(ProviderError::Authentication("invalid x-api-key".into())),
+            Err(ProviderError::Authentication("bad key: sk-typed".into())),
         )
         .expect_err("a refused key must block");
-        assert!(err.contains("rejected"), "{err}");
-        assert!(err.contains("invalid x-api-key"), "{err}");
+        assert_eq!(err, "The provider rejected this key.");
+        let err = classify_live_check(
+            "m".into(),
+            Err(ProviderError::CreditsExhausted {
+                details: "sk-typed".into(),
+                top_up_url: None,
+            }),
+        )
+        .expect_err("an account without credit must block");
+        assert_eq!(err, "The provider says this account is out of credit.");
 
         let inconclusive = classify_live_check(
             "m".into(),
-            Err(ProviderError::NetworkError("connection reset".into())),
+            Err(ProviderError::NetworkError("reset: sk-typed".into())),
         )
         .expect("a network blip is not a verdict on the key");
         assert!(!inconclusive.live);
-        assert!(inconclusive.note.unwrap().contains("connection reset"));
+        assert_eq!(
+            inconclusive.note.as_deref(),
+            Some("The provider could not be reached.")
+        );
+    }
+
+    /// A custom provider on a stand-in server that takes only the key
+    /// `accepted`. Returns the server, the provider and the name of its key.
+    async fn stand_in(
+        display_name: &str,
+        stored: &str,
+        accepted: &str,
+    ) -> (wiremock::MockServer, String, String) {
+        use wiremock::matchers::{header, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(header("authorization", format!("Bearer {accepted}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"id": "m-1"}]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("no such key: wrong-key"))
+            .with_priority(9)
+            .mount(&server)
+            .await;
+        let (provider, key) = custom_provider(display_name, &server.uri(), stored).await;
+        (server, provider, key)
+    }
+
+    async fn custom_provider(display_name: &str, url: &str, stored: &str) -> (String, String) {
+        let request = serde_json::json!({
+            "engine": "openai_compatible",
+            "display_name": display_name,
+            "api_url": url,
+            "api_key": stored,
+            "models": ["m-1"],
+        });
+        let created = create_custom_provider(Json(serde_json::from_value(request).unwrap())).await;
+        let provider = created.expect("provider is created").0.provider_name;
+        let entry = get_from_registry(&provider).await.unwrap();
+        let key = entry.metadata().config_keys.iter().find(|k| k.secret);
+        (provider, key.unwrap().name.clone())
+    }
+
+    async fn check(
+        provider: &str,
+        typed: Option<&str>,
+    ) -> Result<ProviderCheckResult, ErrorResponse> {
+        check_provider(Json(CheckProviderRequest {
+            provider: provider.to_string(),
+            api_key: typed.map(str::to_string),
+            source: None,
+        }))
+        .await
+        .map(|Json(result)| result)
+    }
+
+    async fn store(key: &str, value: &str) {
+        let query = UpsertConfigQuery {
+            key: key.to_string(),
+            value: Value::from(value),
+            is_secret: true,
+        };
+        upsert_config(Some(Extension(AuthPrincipal::Master)), None, Json(query))
+            .await
+            .expect("key is stored");
+    }
+
+    fn pinned_root() -> env_lock::EnvGuard<'static> {
+        let root = crate::test_support::test_root();
+        env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap()))])
+    }
+
+    #[tokio::test]
+    async fn a_rejected_key_changes_nothing_and_a_typed_key_beats_the_stored_one() {
+        let _root = pinned_root();
+        let (_server, provider, key) = stand_in("Candidate Check", "old-key", "new-key").await;
+        let config = Config::global();
+
+        let rejected = check(&provider, Some("wrong-key")).await.unwrap_err();
+        assert!(rejected.message.contains("The provider rejected this key."));
+        assert!(
+            !rejected.message.contains("wrong-key"),
+            "{}",
+            rejected.message
+        );
+
+        assert!(check(&provider, Some("new-key")).await.unwrap().live);
+        assert!(
+            check(&provider, None).await.is_err(),
+            "the stored key is the old one"
+        );
+
+        assert_eq!(config.get_secret::<String>(&key).unwrap(), "old-key");
+        assert_ne!(config.get_goose_provider().ok(), Some(provider));
+        assert!(std::env::var(&key).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_key_that_may_not_list_models_is_not_confirmed_and_can_be_stored() {
+        use wiremock::matchers::header;
+        use wiremock::{Mock, ResponseTemplate};
+        let _root = pinned_root();
+        let (server, provider, key) = stand_in("Candidate Limited", "old-key", "new-key").await;
+        for (typed, status, text) in [
+            ("chat-only", 403u16, "chat-only may not do this"),
+            ("scoped", 401, "Missing scopes: api.model.read"),
+        ] {
+            let body = serde_json::json!({"error": {"message": text}});
+            Mock::given(header("authorization", format!("Bearer {typed}")))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            let result = check(&provider, Some(typed)).await.expect("not rejected");
+            assert!(!result.live);
+            assert_eq!(
+                result.note.as_deref(),
+                Some("The provider does not let this key list its models.")
+            );
+            store(&key, typed).await;
+            let stored = Config::global().get_secret::<String>(&key).unwrap();
+            assert_eq!(stored, typed);
+        }
+    }
+
+    /// What is on disk from a sign-in would answer in place of the typed value.
+    #[tokio::test]
+    async fn a_value_typed_for_a_sign_in_is_not_tested() {
+        let _root = pinned_root();
+        let mut seen = 0;
+        for (metadata, _) in get_providers().await {
+            let key = metadata.config_keys.iter().find(|k| k.secret);
+            if key.is_some_and(|k| k.oauth_flow) {
+                let result = check(&metadata.name, Some("typed")).await.unwrap();
+                assert!(!result.live);
+                assert!(result.note.unwrap().contains("sign-in"));
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+    }
+
+    /// The server answers nobody before all three requests are there.
+    #[tokio::test]
+    async fn two_checks_at_once_each_send_their_own_key() {
+        let _root = pinned_root();
+        let all_here = Arc::new(tokio::sync::Barrier::new(3));
+        let answer = move |headers: axum::http::HeaderMap| {
+            let all_here = Arc::clone(&all_here);
+            async move {
+                let met = tokio::time::timeout(Duration::from_secs(5), all_here.wait()).await;
+                if met.is_ok() && headers["authorization"] == "Bearer key-a" {
+                    (StatusCode::OK, r#"{"data": [{"id": "m-1"}]}"#)
+                } else {
+                    (StatusCode::UNAUTHORIZED, "{}")
+                }
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(answer))
+                .await
+                .unwrap();
+        });
+
+        let (provider, _) = custom_provider("Candidate Pair", &url, "old-key").await;
+        let (a, b, a_again) = tokio::join!(
+            check(&provider, Some("key-a")),
+            check(&provider, Some("key-b")),
+            check(&provider, Some("key-a")),
+        );
+        assert!(a.unwrap().live && a_again.unwrap().live);
+        assert!(b.is_err());
+    }
+
+    /// The order the page goes through, on one open chat: a new key, no key, a
+    /// key again.
+    #[tokio::test]
+    async fn an_open_chat_follows_its_key_and_the_old_account_s_models_are_forgotten() {
+        use permagent::providers::inventory::discovered_snapshot;
+        let _root = pinned_root();
+        let (_server, provider, key) = stand_in("Candidate Chat", "old-key", "new-key").await;
+        let model = ModelConfig::new("m-1").unwrap();
+        let first = permagent::providers::create(&provider, model, Vec::new())
+            .await
+            .unwrap();
+        let agent = permagent::agents::Agent::new();
+        agent.switch_provider_in_memory(first).await;
+        let running = agent.provider().await.unwrap();
+        agent.renew_stale_provider("chat").await.unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &running,
+            &agent.provider().await.unwrap()
+        ));
+
+        store_live_models(&provider, &["old-account-model".to_string()]).await;
+        assert!(discovered_snapshot(&provider).await.is_some());
+        store(&key, "new-key").await;
+        assert!(discovered_snapshot(&provider).await.is_none());
+
+        // The running turn holds what it had; the next one has the new key.
+        assert!(running.fetch_supported_models().await.is_err());
+        agent.renew_stale_provider("chat").await.unwrap();
+        let renewed = agent.provider().await.unwrap();
+        assert_eq!(renewed.fetch_supported_models().await.unwrap(), ["m-1"]);
+        assert_eq!(renewed.get_model_config().model_name, "m-1");
+
+        let query = ConfigKeyQuery {
+            key: key.clone(),
+            is_secret: true,
+        };
+        let Json(removed) = remove_config(Json(query)).await.unwrap();
+        assert_eq!(removed, format!("Removed key {key}"));
+        for _ in 0..2 {
+            let missing = agent.renew_stale_provider("chat").await.unwrap_err();
+            assert!(
+                missing.to_string().contains("its key was removed"),
+                "{missing}"
+            );
+            // A turn that is running goes on with what it has.
+            let still = agent.provider().await.unwrap();
+            assert!(Arc::ptr_eq(&renewed, &still));
+        }
+
+        store(&key, "new-key").await;
+        agent.renew_stale_provider("chat").await.unwrap();
+        let back = agent.provider().await.unwrap();
+        assert!(!Arc::ptr_eq(&renewed, &back));
+        assert_eq!(back.fetch_supported_models().await.unwrap(), ["m-1"]);
     }
 
     /// 2026-11-06, flow-tests Area 3 B1: without the opt-in the projection
@@ -3278,19 +3623,18 @@ mod tests {
 
     #[tokio::test]
     async fn provider_check_times_out_even_when_blocking_work_hangs() {
-        let check = tokio::task::spawn_blocking(|| -> Result<(), String> {
+        let check = tokio::task::spawn_blocking(|| -> Result<ProviderCheckResult, String> {
             std::thread::sleep(std::time::Duration::from_millis(250));
-            Ok(())
+            Err("too late".to_string())
         });
         let started = std::time::Instant::now();
 
-        let error = await_provider_check("moonshot", Duration::from_millis(20), check)
+        let limit = Duration::from_millis(20);
+        let result = await_provider_check("moonshot", "kimi".into(), limit, check)
             .await
-            .expect_err("blocking provider check must time out");
+            .expect("a slow check says nothing against the key");
 
-        assert_eq!(error.status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        assert!(error.message.contains("moonshot"));
-        assert!(error.message.contains("timed out"));
+        assert_eq!(result, not_confirmed("kimi".into(), CHECK_TOO_SLOW));
         assert!(
             started.elapsed() < std::time::Duration::from_millis(200),
             "handler waited for the blocking provider check to finish"

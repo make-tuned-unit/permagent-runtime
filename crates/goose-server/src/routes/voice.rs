@@ -267,8 +267,13 @@ async fn resolve_voice_provider(
     let cache = voice_provider_cache().await;
     let mut cached = cache.lock().await;
     let provider = match cached.as_ref() {
-        Some((cached_route, provider)) if *cached_route == route => Arc::clone(provider),
+        Some((cached_route, provider))
+            if *cached_route == route && !provider.credentials_stale() =>
+        {
+            Arc::clone(provider)
+        }
         _ => {
+            *cached = None;
             let model_config = voice_model_config(&route)?;
             let extensions = agent.get_extension_configs().await;
             match permagent::providers::create(&route.provider, model_config, extensions).await {

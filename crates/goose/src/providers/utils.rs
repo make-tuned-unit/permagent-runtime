@@ -469,7 +469,7 @@ impl RequestLog {
         E: Display,
     {
         self.write_json(&serde_json::json!({
-            "error": format!("{}", error),
+            "error": crate::privacy::redact_credentials(&error.to_string()),
         }))
     }
 

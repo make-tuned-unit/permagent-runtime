@@ -515,6 +515,10 @@ impl Provider for LocalInferenceProvider {
         Ok(all_models)
     }
 
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
+    }
+
     async fn stream(
         &self,
         model_config: &ModelConfig,
