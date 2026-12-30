@@ -172,15 +172,11 @@ impl AppState {
         // in-process headless agents (scheduled jobs) are excluded agent-side.
         permagent::decisions::mark_process_serves_inbox();
 
-        let agent_manager = match agent_manager {
-            Some(manager) => manager,
-            None => AgentManager::instance().await?,
-        };
-        let tunnel_manager = Arc::new(TunnelManager::new(tls));
-        let gateway_manager = Arc::new(GatewayManager::new(agent_manager.clone())?);
-
         // ── Pre-migration backup: spectral/permagent.db ──
-        // pool_clone() triggers lazy schema migration, so snapshot BEFORE it.
+        // The first open of the database runs the schema migration, and building
+        // the AgentManager opens it (the scheduler's claim sweep), so this copy
+        // has to come first. If a migration is due this is its pre-migration
+        // copy, and SessionStorage reuses it instead of taking another.
         {
             let source = permagent::config::paths::Paths::spectral_db();
             let backup_root = permagent::config::paths::Paths::data_dir().join("backups");
@@ -193,13 +189,20 @@ impl AppState {
                 // the desktop shell's health-wait budget.
                 crate::backup::SnapshotMode::Fast,
             ) {
-                tracing::error!(
+                tracing::warn!(
                     target: "permagentd::backup",
                     error = %e,
                     "Startup backup of spectral/permagent.db failed (non-fatal)"
                 );
             }
         }
+
+        let agent_manager = match agent_manager {
+            Some(manager) => manager,
+            None => AgentManager::instance().await?,
+        };
+        let tunnel_manager = Arc::new(TunnelManager::new(tls));
+        let gateway_manager = Arc::new(GatewayManager::new(agent_manager.clone())?);
 
         // Initialize TaskLogger with the same Spectral DB pool
         if let Ok(pool) = agent_manager.session_manager().pool_clone().await {

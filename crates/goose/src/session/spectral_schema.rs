@@ -96,6 +96,17 @@ use tracing::{info, warn};
 /// on fresh installs — `verify_schema_version` only *warns* on the mismatch.
 pub const SPECTRAL_SCHEMA_VERSION: i32 = 14;
 
+/// The version the last numbered step in `SessionStorage::pool` stamps. A
+/// database below it is about to be migrated, or half-way through, and a copy
+/// that holds a lower version is never a routine backup (see
+/// `backup::request_snapshot`). Two rules for every new step:
+///
+///   * raise this constant in the same change that adds a step;
+///     `pre_migration_snapshot_tests` fails otherwise;
+///   * the top step writes its stamp as its LAST write. Stamped any earlier, a
+///     half-done step would pass for a finished database.
+pub const SPECTRAL_LADDER_VERSION: i32 = 64;
+
 /// Initialize the Spectral database schema from scratch.
 /// Creates all tables, indexes, FTS virtual tables, triggers, and views.
 /// Inserts the default user row for Phase 1 single-user operation.
