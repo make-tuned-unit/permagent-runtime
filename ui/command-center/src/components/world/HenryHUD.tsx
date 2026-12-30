@@ -9,6 +9,8 @@ import { HudShell, Section, StatRow, useTabReset } from './HudShell';
 import type { HudTab } from './HudShell';
 import { HenryIdentityTab } from './HenryIdentityTab';
 import { useOrchestratorName } from './shared/useOrchestratorName';
+import { subscribeHenryStatus } from './shared/henryStatusPoll';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 
 import { Tooltip } from '../common/Tooltip';
 
@@ -25,8 +27,8 @@ interface HenryStatus {
   current_tool: string | null;
   tasks_in_flight: number;
   recent_tasks: { id: string; description: string; status: string; tool_used: string | null; completed_at: string | null }[];
-  today_totals: { messages_sent: number; tasks_dispatched: number; scheduled_fires: number; memories_formed: number };
-  lifetime_stats: { total_memories: number; total_sessions: number; days_active: number; first_active: string | null };
+  today_totals: { messages_sent: number | null; tasks_dispatched: number | null; scheduled_fires: number | null; memories_formed: number | null };
+  lifetime_stats: { total_memories: number | null; total_sessions: number | null; days_active: number | null; first_active: string | null };
   next_scheduled: { id: string; cron: string; currently_running: boolean } | null;
   /** Unread reports from the worker agents — the same list, in the same
    *  severity order, that Henry sees in his own brief. Optional so an older
@@ -82,8 +84,10 @@ function relativeTime(iso: string): string {
   return `${days}d ago`;
 }
 
+const NOT_COUNTED = '—';
+
 function formatDate(iso: string | null): string {
-  if (!iso) return '—';
+  if (!iso) return NOT_COUNTED;
   const d = new Date(iso);
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
@@ -105,23 +109,12 @@ export function HenryHUD({ visible, onClose }: HenryHUDProps) {
   const [activeTab, setActiveTab] = useTabReset(visible, 'status');
   const orchestratorName = useOrchestratorName();
 
-  // Poll /api/henry/status at 1s
+  const onScreen = useWorkspaceVisible();
   useEffect(() => {
-    if (!visible) return;
-
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const s = await api.getHenryStatus();
-        if (!cancelled) setStatus(s as HenryStatus);
-      } catch {
-        // silently retry next tick
-      }
-    };
-    poll();
-    const id = setInterval(poll, 1000);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [visible]);
+    if (!visible || !onScreen) return;
+    // No answer: the last one stays.
+    return subscribeHenryStatus((s) => { if (s) setStatus(s as HenryStatus); });
+  }, [visible, onScreen]);
 
   if (!visible) return null;
 
@@ -268,17 +261,17 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
 
       {/* Today */}
       <Section title="Today" trimColor={COLORS.neonAmber}>
-        <StatRow label="Messages sent" value={today.messages_sent} />
-        <StatRow label="Tasks dispatched" value={today.tasks_dispatched} />
-        <StatRow label="Scheduled fires" value={today.scheduled_fires} />
-        <StatRow label="Memories formed" value={today.memories_formed} />
+        <StatRow label="Messages sent" value={today.messages_sent ?? NOT_COUNTED} />
+        <StatRow label="Tasks dispatched" value={today.tasks_dispatched ?? NOT_COUNTED} />
+        <StatRow label="Scheduled fires" value={today.scheduled_fires ?? NOT_COUNTED} />
+        <StatRow label="Memories formed" value={today.memories_formed ?? NOT_COUNTED} />
       </Section>
 
       {/* Lifetime */}
       <Section title="Lifetime" trimColor={COLORS.marbleVeining}>
-        <StatRow label="Total memories" value={lt.total_memories} />
-        <StatRow label="Total sessions" value={lt.total_sessions} />
-        <StatRow label="Days active" value={lt.days_active} />
+        <StatRow label="Total memories" value={lt.total_memories ?? NOT_COUNTED} />
+        <StatRow label="Total sessions" value={lt.total_sessions ?? NOT_COUNTED} />
+        <StatRow label="Days active" value={lt.days_active ?? NOT_COUNTED} />
         <StatRow label="Member since" value={formatDate(lt.first_active)} />
       </Section>
 

@@ -3,13 +3,16 @@ use axum::{
     extract::State,
     http::StatusCode,
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use chrono::{NaiveTime, Utc};
 use permagent::scheduler::ScheduledJob;
 use permagent::session::session_manager::SessionType;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+pub mod numbers;
+use numbers::{KeptTotals, Totals};
 
 #[derive(Serialize)]
 struct Identity {
@@ -26,7 +29,7 @@ struct ActiveSession {
 }
 
 #[derive(Serialize)]
-struct RecentTask {
+pub struct RecentTask {
     id: String,
     description: String,
     status: String,
@@ -34,19 +37,22 @@ struct RecentTask {
     completed_at: Option<String>,
 }
 
+// `null` in these two says "not counted yet", where a zero would be believed. Both
+// objects are always there: an older page reads their fields without asking.
+
 #[derive(Serialize)]
 struct TodayTotals {
-    messages_sent: usize,
-    tasks_dispatched: usize,
-    scheduled_fires: usize,
-    memories_formed: usize,
+    messages_sent: Option<usize>,
+    tasks_dispatched: Option<usize>,
+    scheduled_fires: Option<usize>,
+    memories_formed: Option<usize>,
 }
 
 #[derive(Serialize)]
 struct LifetimeStats {
-    total_memories: usize,
-    total_sessions: usize,
-    days_active: usize,
+    total_memories: Option<usize>,
+    total_sessions: Option<usize>,
+    days_active: Option<usize>,
     first_active: Option<String>,
 }
 
@@ -83,9 +89,12 @@ struct HenryStatusResponse {
     briefings: Vec<BriefingSummary>,
 }
 
-async fn henry_status(State(state): State<Arc<AppState>>) -> Json<HenryStatusResponse> {
+async fn henry_status(
+    State(state): State<Arc<AppState>>,
+    Extension(kept): Extension<Arc<KeptTotals>>,
+) -> Json<HenryStatusResponse> {
     let now = Utc::now();
-    let today_midnight = now.date_naive().and_time(NaiveTime::MIN).and_utc();
+    let today_midnight = day_start(&now.with_timezone(&chrono::Local));
     let two_min_ago = now - chrono::Duration::seconds(120);
 
     // Identity from persona
@@ -97,9 +106,9 @@ async fn henry_status(State(state): State<Arc<AppState>>) -> Json<HenryStatusRes
     };
     drop(persona);
 
-    // Sessions active in the last two minutes. The HUD polls every second, so
-    // read only those rows through the `updated_at` index (totals come from
-    // the spectral stats below), not the whole sessions table.
+    // Sessions active in the last two minutes. The page asks every two seconds,
+    // so read only those rows through the `updated_at` index (totals come from
+    // the kept count below), not the whole sessions table.
     let sessions = state
         .session_manager()
         .list_session_activity_since(two_min_ago, false)
@@ -140,26 +149,34 @@ async fn henry_status(State(state): State<Arc<AppState>>) -> Json<HenryStatusRes
     )
     .to_string();
 
-    // Spectral DB queries (tasks, messages, session stats)
-    let today_str = today_midnight.format("%Y-%m-%dT%H:%M:%S").to_string();
-    let (
+    let pool = state.session_manager().pool_clone().await.ok();
+    let numbers::Now {
         tasks_in_flight,
         recent_tasks,
-        tasks_today,
-        messages_today,
-        first_active,
-        total_sessions_all,
-        days_active,
-    ) = tokio::task::spawn_blocking(move || query_spectral_stats(&today_str))
-        .await
-        .unwrap_or_else(|_| (0, vec![], 0, 0, None, 0, 0));
+        briefings,
+    } = match &pool {
+        Some(pool) => numbers::read_now(pool).await,
+        None => numbers::Now::default(),
+    };
+
+    let counted = pool.and_then(|pool| {
+        let scheduler = state.scheduler();
+        kept.get(today_midnight, move || async move {
+            let mut totals = numbers::count(&pool, today_midnight).await;
+            totals.jobs = scheduler.list_scheduled_jobs().await;
+            totals
+        })
+    });
 
     // Scheduled jobs. This is HENRY's status, so it reports only jobs Henry
     // owns. A job carrying a `worker_persona` belongs to that agent — the
     // Steward's `git-steward` recipe being the case that surfaced this: with no
     // ownership filter, the globally-oldest job won `next_scheduled` regardless
     // of whose it was, and Henry's HUD announced the Steward's cron as his own.
-    let jobs = state.scheduler().list_scheduled_jobs().await;
+    let jobs = counted
+        .as_deref()
+        .map(|t| t.jobs.as_slice())
+        .unwrap_or_default();
     let henry_owned = || jobs.iter().filter(|j| j.worker_persona.is_none());
 
     let scheduled_fires_today = henry_owned()
@@ -168,30 +185,21 @@ async fn henry_status(State(state): State<Arc<AppState>>) -> Json<HenryStatusRes
 
     let next_scheduled = next_scheduled(henry_owned());
 
-    // Memory stats from Brain SQLite
-    let today_str2 = today_midnight.format("%Y-%m-%d").to_string();
-    let (total_memories, memories_today) =
-        tokio::task::spawn_blocking(move || query_brain_memory_stats(&today_str2))
-            .await
-            .unwrap_or((0, 0));
+    let (today_totals, lifetime_stats) =
+        totals_in_answer(counted.as_deref(), today_midnight, scheduled_fires_today);
 
-    // Unread agent reports. Same source and ordering Henry sees in his own
-    // brief — severity first — so the HUD and the agent never disagree about
-    // what is outstanding.
-    let briefings = match state.session_manager().pool_clone().await {
-        Ok(pool) => permagent::briefings::unacknowledged(&pool, 20)
-            .await
-            .into_iter()
-            .map(|b| BriefingSummary {
-                id: b.id,
-                from: permagent::briefings::display_name_for(&b.from_agent),
-                severity: b.severity.render().to_string(),
-                summary: b.summary,
-                created_at: b.created_at,
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+    let roster = state.agent_config.read().await;
+    let briefings = briefings
+        .into_iter()
+        .map(|b| BriefingSummary {
+            from: permagent::briefings::display_name_in(&roster, &b.from_agent),
+            id: b.id,
+            severity: b.severity.render().to_string(),
+            summary: b.summary,
+            created_at: b.created_at,
+        })
+        .collect();
+    drop(roster);
 
     Json(HenryStatusResponse {
         identity,
@@ -200,18 +208,8 @@ async fn henry_status(State(state): State<Arc<AppState>>) -> Json<HenryStatusRes
         current_tool,
         tasks_in_flight,
         recent_tasks,
-        today_totals: TodayTotals {
-            messages_sent: messages_today,
-            tasks_dispatched: tasks_today,
-            scheduled_fires: scheduled_fires_today,
-            memories_formed: memories_today,
-        },
-        lifetime_stats: LifetimeStats {
-            total_memories,
-            total_sessions: total_sessions_all,
-            days_active,
-            first_active,
-        },
+        today_totals,
+        lifetime_stats,
         next_scheduled,
         briefings,
     })
@@ -272,135 +270,43 @@ async fn find_current_tool(state: &AppState, active_sessions: &[ActiveSession]) 
     None
 }
 
-/// Query the Spectral DB (permagent.db) for tasks, messages, and session stats.
-/// Runs on a blocking thread because rusqlite is synchronous.
-fn query_spectral_stats(
-    today_str: &str,
-) -> (
-    usize,
-    Vec<RecentTask>,
-    usize,
-    usize,
-    Option<String>,
-    usize,
-    usize,
-) {
-    let db_path = permagent::config::paths::Paths::spectral_db();
-    let conn = match rusqlite::Connection::open_with_flags(
-        &db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) {
-        Ok(c) => c,
-        Err(_) => return (0, vec![], 0, 0, None, 0, 0),
-    };
-
-    // Tasks in flight
-    let tasks_in_flight: usize = conn
-        .query_row(
-            "SELECT COUNT(*) FROM tasks WHERE status = 'running'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-
-    // Recent completed tasks
-    let recent_tasks = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, description, status, tool_used, completed_at FROM tasks \
-                 WHERE status IN ('completed', 'failed') \
-                 ORDER BY completed_at DESC LIMIT 5",
-            )
-            .unwrap();
-        stmt.query_map([], |row| {
-            Ok(RecentTask {
-                id: row.get(0)?,
-                description: row.get(1)?,
-                status: row.get(2)?,
-                tool_used: row.get(3)?,
-                completed_at: row.get(4)?,
-            })
+/// The moment the owner's day began: midnight on the clock of this Mac, or the
+/// first moment after it where a change of the clock skips midnight.
+fn day_start<Tz: chrono::TimeZone>(now: &chrono::DateTime<Tz>) -> chrono::DateTime<Utc> {
+    let midnight = now.date_naive().and_time(NaiveTime::MIN);
+    let zone = now.timezone();
+    (0..=12)
+        .find_map(|quarter| {
+            zone.from_local_datetime(&(midnight + chrono::Duration::minutes(15 * quarter)))
+                .earliest()
         })
-        .map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>())
-        .unwrap_or_default()
-    };
-
-    // Tasks dispatched today
-    let tasks_today: usize = conn
-        .query_row(
-            "SELECT COUNT(*) FROM tasks WHERE created_at >= ?1",
-            [today_str],
-            |r| r.get(0),
+        .map_or_else(
+            || now.with_timezone(&Utc),
+            |start| start.with_timezone(&Utc),
         )
-        .unwrap_or(0);
-
-    // Messages sent today (role = 'assistant')
-    let messages_today: usize = conn
-        .query_row(
-            "SELECT COUNT(*) FROM messages WHERE role = 'assistant' AND created_at >= ?1",
-            [today_str],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-
-    // First active session
-    let first_active: Option<String> = conn
-        .query_row(
-            "SELECT MIN(created_at) FROM sessions WHERE session_type IN ('user', 'scheduled')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(None);
-
-    // Total sessions
-    let total_sessions: usize = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sessions WHERE session_type IN ('user', 'scheduled')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-
-    // Days active
-    let days_active: usize = conn
-        .query_row(
-            "SELECT COUNT(DISTINCT date(created_at)) FROM sessions WHERE session_type IN ('user', 'scheduled')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-
-    (
-        tasks_in_flight,
-        recent_tasks,
-        tasks_today,
-        messages_today,
-        first_active,
-        total_sessions,
-        days_active,
-    )
 }
 
-/// Query Brain's memory.db for total memories and memories created today.
-fn query_brain_memory_stats(today_str: &str) -> (usize, usize) {
-    let conn = match crate::brain_ops::read_only_brain_conn() {
-        Ok(c) => c,
-        Err(_) => return (0, 0),
-    };
-
-    let total: usize = conn
-        .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
-        .unwrap_or(0);
-
-    let today: usize = conn
-        .query_row(
-            "SELECT COUNT(*) FROM memories WHERE created_at >= ?1",
-            [today_str],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-
-    (total, today)
+/// The counts as the answer shows them. Those of an earlier day are not of today.
+fn totals_in_answer(
+    counted: Option<&Totals>,
+    today: chrono::DateTime<Utc>,
+    scheduled_fires: usize,
+) -> (TodayTotals, LifetimeStats) {
+    let of_today = counted.filter(|t| t.day_start == today);
+    (
+        TodayTotals {
+            messages_sent: of_today.and_then(|t| t.messages_today),
+            tasks_dispatched: of_today.and_then(|t| t.tasks_today),
+            scheduled_fires: of_today.map(|_| scheduled_fires),
+            memories_formed: of_today.and_then(|t| t.memories_today),
+        },
+        LifetimeStats {
+            total_memories: counted.and_then(|t| t.total_memories),
+            total_sessions: counted.and_then(|t| t.total_sessions),
+            days_active: counted.and_then(|t| t.days_active),
+            first_active: counted.and_then(|t| t.first_active.clone()),
+        },
+    )
 }
 
 #[derive(Deserialize)]
@@ -435,6 +341,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/henry/status", get(henry_status))
         .route("/api/henry/briefings/ack", post(ack_briefings))
+        .layer(Extension(Arc::new(KeptTotals::default())))
         .with_state(state)
 }
 
@@ -499,5 +406,184 @@ mod tests {
             derive_henry_state(Some(AgentRuntimeState::Error), true),
             "tool_call"
         );
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+    use chrono::{DateTime, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
+
+    /// A clock `BEFORE` hours from UTC until the second `CHANGE`, then `AFTER` hours.
+    #[derive(Clone, Debug)]
+    struct Zone<const BEFORE: i32, const AFTER: i32, const CHANGE: i64>;
+
+    impl<const BEFORE: i32, const AFTER: i32, const CHANGE: i64> TimeZone
+        for Zone<BEFORE, AFTER, CHANGE>
+    {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Zone
+        }
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            let changed = utc.and_utc().timestamp() >= CHANGE;
+            let hours = if changed { AFTER } else { BEFORE };
+            FixedOffset::east_opt(hours * 3600).unwrap()
+        }
+        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<FixedOffset> {
+            let fits: Vec<FixedOffset> = [BEFORE, AFTER]
+                .into_iter()
+                .map(|hours| FixedOffset::east_opt(hours * 3600).unwrap())
+                .filter(|offset| self.offset_from_utc_datetime(&(*local - *offset)) == *offset)
+                .collect();
+            match fits[..] {
+                [] => LocalResult::None,
+                [one] => LocalResult::Single(one),
+                [first, second, ..] => LocalResult::Ambiguous(first, second),
+            }
+        }
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_time(NaiveTime::MIN))
+        }
+        fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_time(NaiveTime::MIN))
+        }
+    }
+
+    fn utc(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_day_begins_at_the_owners_midnight() {
+        let start = |zone: FixedOffset, now: &str| day_start(&utc(now).with_timezone(&zone));
+        let halifax = FixedOffset::west_opt(4 * 3600).unwrap();
+        // 21:00 on the 28th, when UTC already has the 29th.
+        assert_eq!(
+            start(halifax, "2026-12-29T01:00:00Z"),
+            utc("2026-12-28T04:00:00Z")
+        );
+        assert_eq!(
+            start(halifax, "2026-12-29T04:00:00Z"),
+            utc("2026-12-29T04:00:00Z")
+        );
+    }
+
+    #[test]
+    fn the_day_begins_at_midnight_when_the_clock_changes() {
+        // Halifax, 8 March 2026, 02:00 becomes 03:00: a day of 23 hours.
+        let spring = Zone::<-4, -3, 1_772_949_600>;
+        let noon = utc("2026-03-08T15:00:00Z").with_timezone(&spring);
+        assert_eq!(day_start(&noon), utc("2026-03-08T04:00:00Z"));
+        let next = utc("2026-03-09T15:00:00Z").with_timezone(&spring);
+        assert_eq!(day_start(&next), utc("2026-03-09T03:00:00Z"));
+
+        // Halifax, 1 November 2026, 02:00 becomes 01:00: a day of 25 hours.
+        let autumn = Zone::<-3, -4, 1_793_509_200>;
+        let evening = utc("2026-11-02T03:30:00Z").with_timezone(&autumn);
+        assert_eq!(day_start(&evening), utc("2026-11-01T03:00:00Z"));
+
+        // Santiago, 6 September 2026: midnight becomes 01:00 and does not exist.
+        let skipped = Zone::<-4, -3, 1_788_667_200>;
+        let noon = utc("2026-09-06T15:00:00Z").with_timezone(&skipped);
+        assert_eq!(day_start(&noon), utc("2026-09-06T04:00:00Z"));
+
+        // Havana, 1 November 2026: 01:00 becomes midnight, for the second time.
+        let twice = Zone::<-4, -5, 1_793_509_200>;
+        let noon = utc("2026-11-01T17:00:00Z").with_timezone(&twice);
+        assert_eq!(day_start(&noon), utc("2026-11-01T04:00:00Z"));
+    }
+
+    #[test]
+    fn yesterdays_counts_are_not_shown_as_todays() {
+        let counted = Totals {
+            day_start: utc("2026-12-28T04:00:00Z"),
+            messages_today: Some(40),
+            tasks_today: Some(7),
+            memories_today: Some(3),
+            total_memories: Some(900),
+            ..Totals::default()
+        };
+        let answer = |today: &str| {
+            let (today, lifetime) = totals_in_answer(Some(&counted), utc(today), 2);
+            serde_json::json!([today, lifetime])
+        };
+        let same_day = answer("2026-12-28T04:00:00Z");
+        assert_eq!(same_day[0]["messages_sent"], 40);
+        assert_eq!(same_day[0]["tasks_dispatched"], 7);
+        assert_eq!(same_day[0]["scheduled_fires"], 2);
+        let next_day = answer("2026-12-29T04:00:00Z");
+        assert!(next_day[0]["messages_sent"].is_null());
+        assert!(next_day[0]["tasks_dispatched"].is_null());
+        assert!(next_day[0]["memories_formed"].is_null());
+        // The list of the jobs is as old as the counts.
+        assert!(next_day[0]["scheduled_fires"].is_null());
+        assert_eq!(next_day[1]["total_memories"], 900);
+    }
+
+    /// The first answer waits for no count: every field is there, the counts are
+    /// `null` and not zero. A later answer has them.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn the_first_answer_says_not_counted_yet() {
+        use axum::body::{to_bytes, Body};
+        use tower::ServiceExt;
+
+        crate::test_support::test_root();
+        let root = tempfile::tempdir().unwrap();
+        let manager = permagent::execution::manager::AgentManager::new(
+            Arc::new(permagent::session::SessionManager::new(
+                root.path().to_owned(),
+            )),
+            root.path().join("schedules.json"),
+            None,
+            permagent::config::GooseMode::default(),
+        )
+        .await
+        .unwrap();
+        let state = AppState::with_agent_manager(true, Some(Arc::new(manager)))
+            .await
+            .unwrap();
+        let app = routes(state);
+        let ask = || async {
+            let request = axum::http::Request::builder()
+                .uri("/api/henry/status")
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+
+        let first = ask().await;
+        assert!(first["current_state"].is_string());
+        assert!(first["recent_tasks"].is_array());
+        assert_eq!(
+            first["today_totals"],
+            serde_json::json!({
+                "messages_sent": null, "tasks_dispatched": null,
+                "scheduled_fires": null, "memories_formed": null,
+            })
+        );
+        assert_eq!(
+            first["lifetime_stats"],
+            serde_json::json!({
+                "total_memories": null, "total_sessions": null,
+                "days_active": null, "first_active": null,
+            })
+        );
+
+        let mut later = first;
+        for _ in 0..200 {
+            if later["today_totals"]["messages_sent"].is_number() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            later = ask().await;
+        }
+        assert_eq!(later["today_totals"]["messages_sent"], 0);
+        assert_eq!(later["today_totals"]["scheduled_fires"], 0);
     }
 }

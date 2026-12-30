@@ -3492,7 +3492,8 @@ export const api = {
       last_error: string | null;
     }>('/api/librarian/run-status'),
 
-  getHenryStatus: () =>
+  /** In the two totals `null` is "not counted yet", never zero. */
+  getHenryStatus: (signal?: AbortSignal) =>
     apiFetch<{
       identity: { name: string; traits: string[]; tone: string };
       current_state: string;
@@ -3500,10 +3501,10 @@ export const api = {
       current_tool: string | null;
       tasks_in_flight: number;
       recent_tasks: { id: string; description: string; status: string; tool_used: string | null; completed_at: string | null }[];
-      today_totals: { messages_sent: number; tasks_dispatched: number; scheduled_fires: number; memories_formed: number };
-      lifetime_stats: { total_memories: number; total_sessions: number; days_active: number; first_active: string | null };
+      today_totals: { messages_sent: number | null; tasks_dispatched: number | null; scheduled_fires: number | null; memories_formed: number | null };
+      lifetime_stats: { total_memories: number | null; total_sessions: number | null; days_active: number | null; first_active: string | null };
       next_scheduled: { id: string; cron: string; currently_running: boolean } | null;
-    }>('/api/henry/status'),
+    }>('/api/henry/status', { signal }),
 
   // World View "Carved Cave" depth strata — real memory history sliced by time.
   // N is clamped to 1..6 by the daemon (the depth curve). Honest-empty on read

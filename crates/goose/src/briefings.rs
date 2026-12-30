@@ -84,7 +84,18 @@ impl Severity {
 /// capitalized — an unknown agent still reports under a readable name rather
 /// than being dropped or mislabelled as a known one.
 pub fn display_name_for(agent_key: &str) -> String {
-    let config = crate::config::agent_identity::load_agent_config();
+    display_name_in(
+        &crate::config::agent_identity::load_agent_config(),
+        agent_key,
+    )
+}
+
+/// [`display_name_for`] in a roster the caller holds. The other one reads
+/// `agent.yaml` for every name.
+pub fn display_name_in(
+    config: &crate::config::agent_identity::AgentConfig,
+    agent_key: &str,
+) -> String {
     if let Some(worker) = config.workers.get(agent_key) {
         return worker.display_name();
     }
@@ -234,11 +245,10 @@ pub async fn unacknowledged(pool: &Pool<Sqlite>, limit: i64) -> Vec<Briefing> {
     }
 }
 
-/// Fallible read for callers that must distinguish "nothing pending" from
-/// "the briefing store could not be queried" (notably app perception).
-pub async fn try_unacknowledged(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<Briefing>> {
-    let rows = sqlx::query(
-        "SELECT id, from_agent, kind, severity, summary, detail, ref_kind, ref_id,
+/// The statement of [`try_unacknowledged`]. Public so that the test of the status
+/// route, which runs it every two seconds, can ask SQLite how it is answered.
+pub const UNACKNOWLEDGED_SQL: &str =
+    "SELECT id, from_agent, kind, severity, summary, detail, ref_kind, ref_id,
                 created_at, acknowledged_at
            FROM agent_briefings
           WHERE acknowledged_at IS NULL
@@ -248,11 +258,15 @@ pub async fn try_unacknowledged(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<B
                      ELSE 2
                    END,
                    created_at DESC
-          LIMIT ?",
-    )
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+          LIMIT ?";
+
+/// Fallible read for callers that must distinguish "nothing pending" from
+/// "the briefing store could not be queried" (notably app perception).
+pub async fn try_unacknowledged(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<Briefing>> {
+    let rows = sqlx::query(UNACKNOWLEDGED_SQL)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
 
     Ok(rows.into_iter().map(row_to_briefing).collect())
 }
