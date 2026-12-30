@@ -296,9 +296,9 @@ export function ConfigureProviderModal({
       onClose={close}
       width="min(448px, 92vw)"
       stopEscapePropagation
-      footerStyle={{ justifyContent: 'space-between' }}
+      footerStyle={{ justifyContent: 'space-between', flexWrap: 'wrap' }}
       footer={<>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
           {!hasNew && <Button size="regular"
             colors={colors}
             variant="ghostOn"
@@ -313,7 +313,7 @@ export function ConfigureProviderModal({
             {testing ? 'Testing…' : 'Test connection'}
           </Button>}
           {rejected && (
-            <Button size="legacy"
+            <Button size="regular"
               colors={colors}
               variant="bare"
               className="hover:underline"

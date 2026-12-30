@@ -1527,16 +1527,15 @@ enum ChatConnection {
     }
 }
 
-// ── The empty-state greeting ─────────────────────────────────────────────────
+/// Only show a conversation start after the hub has resolved its privacy.
+/// A live turn or approval already has its own place in the transcript.
+enum ChatStart: Equatable {
+    case conversation, privateMedia
 
-enum ChatGreeting {
-    static func forHour(_ hour: Int) -> String {
-        switch hour {
-        case 5..<12: return "Morning thoughts?"
-        case 12..<17: return "What's on deck?"
-        case 17..<22: return "Evening plans?"
-        default: return "Moonlit chat?"
-        }
+    static func resolve(privacyKnown: Bool, isPrivate: Bool, opening: Bool,
+                        busy: Bool, hasActions: Bool) -> ChatStart? {
+        guard privacyKnown, !opening, !busy, !hasActions else { return nil }
+        return isPrivate ? .privateMedia : .conversation
     }
 }
 

@@ -467,11 +467,13 @@ export function MessageList() {
               </div>
             </div>
           ) : (
-            <div className="pa-empty-chat" style={{ color: colors.textMuted, fontFamily: font.body,
-              fontSize: textSize.caption, display: 'flex', alignItems: 'flex-end', height: '100%' }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.lg, paddingBottom: space.sm }}>
+            <div className="pa-chat-start" style={{ fontFamily: font.body, color: colors.text }}>
+              <img src={`${import.meta.env.BASE_URL}mobius-idle/frame_00.webp`}
+                width={80} height={45} alt="" draggable={false} />
+              <h2 style={{ fontSize: textSize.title, fontWeight: 600, lineHeight: 1.25 }}>New conversation</h2>
+              <div className="pa-empty-chat" style={{ fontSize: textSize.caption, color: colors.textMuted }}>
                 <span><kbd>Enter</kbd> to send</span>
-                <span><kbd>Shift + Enter</kbd> for a new line</span>
+                <span><kbd>Shift</kbd> <kbd>Enter</kbd> for a new line</span>
               </div>
             </div>
           )

@@ -1859,16 +1859,15 @@ struct ChatView: View {
 
     // ── Chrome ──────────────────────────────────────────────────────────────
 
-    /// The header people already know how to use: hamburger top-left opens
-    /// the conversation list; compose top-right starts a new one.
     private var header: some View {
         HStack {
             Button {
                 composerFocused = false
                 showHistory = true
             } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 16, weight: .semibold))
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.body.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .foregroundStyle(ChatSurface.text)
                     .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                     .glassChrome(in: Circle(), interactive: true)
@@ -1880,8 +1879,13 @@ struct ChatView: View {
 
             Button { showingModelPicker = true } label: {
                 HStack(spacing: 6) {
-                    Text(isPrivateMedia ? "Private media" : identity.nameCapitalized).font(.brandHeadline)
-                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    Text(isPrivateMedia ? "Private media" : identity.nameCapitalized)
+                        .font(.brandHeadline)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                    if !isPrivateMedia && !privateEntryPending {
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    }
                 }
                 .foregroundStyle(ChatSurface.text)
                 .frame(minHeight: DesignPolicy.controlSize)
@@ -1900,7 +1904,8 @@ struct ChatView: View {
                 newConversation()
             } label: {
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.body.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .foregroundStyle(ChatSurface.text)
                     .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                     .glassChrome(in: Circle(), interactive: true)
@@ -1914,11 +1919,49 @@ struct ChatView: View {
         .padding(.bottom, 2)
     }
 
-    /// Centered spark + a quiet serif greeting, sized to the hour.
-    private var emptyState: some View {
-        SparkEmptyState(line: ChatGreeting.forHour(Calendar.current.component(.hour, from: Date())))
-            .padding(.top, 100)
-            .padding(.bottom, 28)
+    // Use a single local frame. No animation or frame sequence on chat startup.
+    private static let conversationMark: UIImage? = {
+        guard let url = Bundle.main.url(forResource: "mobius_00", withExtension: "webp") else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }()
+
+    @ViewBuilder private var emptyState: some View {
+        if sessionError == nil, let start = ChatStart.resolve(
+            privacyKnown: privacyKnown, isPrivate: isPrivateMedia,
+            opening: openingChat || privateEntryPending, busy: turnRunning || model.isWorking,
+            hasActions: !model.blockedActions.isEmpty
+        ) {
+            VStack(spacing: 12) {
+                if start == .privateMedia {
+                    Image(systemName: "lock.rectangle.stack")
+                        .font(.title)
+                        .foregroundStyle(ChatSurface.muted)
+                        .accessibilityHidden(true)
+                } else if transcriptHeight >= 220, let mark = Self.conversationMark {
+                    Image(uiImage: mark)
+                        .resizable().scaledToFit()
+                        .frame(width: 88, height: 42)
+                        .accessibilityHidden(true)
+                }
+                Text(start == .privateMedia ? "Private media" : "New conversation")
+                    .font(.brandTitle)
+                    .foregroundStyle(ChatSurface.text)
+                    .accessibilityAddTraits(.isHeader)
+                if start == .conversation && !composerFocused && !hasDraft {
+                    Button {
+                        showHistory = true
+                    } label: {
+                        Label("Past conversations", systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(ChatSurface.muted)
+                            .frame(minHeight: DesignPolicy.controlSize)
+                    }
+                    .buttonStyle(.pressable)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, minHeight: max(0, transcriptHeight - 24))
+        }
     }
 
     /// The one working indicator. While this phone streams the reply it is
@@ -1995,10 +2038,33 @@ struct ChatView: View {
 
     // ── Composer ────────────────────────────────────────────────────────────
 
-    /// One rounded card: the field on top, controls beneath. Send lives on
-    /// the LEFT (beside the plus), appearing when there is something to send;
-    /// dictate and voice hold the far right, always — the thumb geography the
-    /// familiar chat apps trained everyone on.
+    /// At accessibility sizes the model name gets its own line above the actions.
+    @ViewBuilder private var modelControl: some View {
+        if !isPrivateMedia && !privateEntryPending {
+            Button {
+                showingModelPicker = true
+            } label: {
+                HStack(spacing: 5) {
+                    Text(modelSelection.chatModel.isEmpty
+                        ? "Choose model"
+                        : modelSelection.chatModel)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(ChatSurface.muted)
+                .padding(.horizontal, 12)
+                .frame(minHeight: DesignPolicy.controlSize)
+                .background(ChatSurface.control, in: Capsule())
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel(modelSelection.accessibilityLabel(scope: .chat))
+            .accessibilityHint("Applies to the next chat turn.")
+        }
+    }
+
     private var composer: some View {
         VStack(spacing: 10) {
             if changesAllowed {
@@ -2009,13 +2075,16 @@ struct ChatView: View {
             TextField(isPrivateMedia ? "Ask about your media" : "Chat with \(identity.nameCapitalized)", text: typedDraft, axis: .vertical)
                 .autocorrectionDisabled(isPrivateMedia || privateEntryPending)
                 .disabled(openingChat || privateEntryPending || lockField)
-                .lineLimit(1...5)
-                .font(.system(size: 16))
+                .lineLimit(1...(dynamicTypeSize.isAccessibilitySize ? 2 : 5))
+                .font(.body)
                 .foregroundStyle(ChatSurface.text)
                 .tint(ChatSurface.spark)
                 .focused($composerFocused)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 10) {
+            if dynamicTypeSize.isAccessibilitySize {
+                modelControl.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 8) {
                 Menu {
                     if allowWorkRequests && !PrivateMediaChat.isCommand(draft) {
                         Button {
@@ -2045,35 +2114,14 @@ struct ChatView: View {
                     }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.body.weight(.medium))
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .foregroundStyle(ChatSurface.text)
                         .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                 }
                 .buttonStyle(.pressable)
                 .accessibilityLabel("Conversation actions")
-                if !isPrivateMedia && !privateEntryPending {
-                    Button {
-                        showingModelPicker = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(modelSelection.chatModel.isEmpty
-                                ? "Choose model"
-                                : modelSelection.chatModel)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                        }
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(ChatSurface.muted)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: DesignPolicy.controlSize)
-                        .background(ChatSurface.control, in: Capsule())
-                    }
-                    .buttonStyle(.pressable)
-                    .accessibilityLabel(modelSelection.accessibilityLabel(scope: .chat))
-                    .accessibilityHint("Applies to the next chat turn.")
-                }
+                if !dynamicTypeSize.isAccessibilitySize { modelControl }
                 Spacer()
                 // The trailing control is one slot with two jobs: talk to
                 // Henry when there is nothing to send, send when there is.
@@ -2083,7 +2131,8 @@ struct ChatView: View {
                 if hasDraft {
                     Button { send() } label: {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.body.weight(.semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .foregroundStyle(ChatSurface.onSpark)
                             .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                             .background(ChatSurface.spark, in: Circle())
@@ -2096,7 +2145,8 @@ struct ChatView: View {
                     dictateButton
                     Button { AppRoute.shared.talk() } label: {
                         Image(systemName: "waveform")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.body.weight(.semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .foregroundStyle(ChatSurface.onSpark)
                             .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                             .background(ChatSurface.spark, in: Circle())

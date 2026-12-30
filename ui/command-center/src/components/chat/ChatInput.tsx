@@ -1,13 +1,13 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
-import { FiSend, FiLoader, FiPaperclip } from 'react-icons/fi';
+import { FiArrowUp, FiLoader, FiPaperclip } from 'react-icons/fi';
 import { chatDraftKey, useCommandCenter } from '../../lib/store';
 import { CHAT_SETUP_INTENT_EVENT, CHAT_SETUP_INTENT_KEY, adoptChatSetupIntentRecord, discardChatSetupIntent, peekChatSetupIntentRecord, peekWizardIntent, takeChatSetupIntent, takeWizardIntent, type ChatSetupIntentRecord } from '../../lib/wizardIntent';
-import { control, font, space, textSize, alpha, shape, type } from '../../styles/tokens';
+import { control, font, space, textSize, alpha, shape, type, radius } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { AttachmentChip } from './AttachmentChip';
 import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
-import { TextArea } from '../common/Field';
+import { FieldGroup, TextArea } from '../common/Field';
 import { VoiceTurnBar } from '../voice/VoiceTurnBar';
 import { VoiceButton } from '../voice/VoiceButton';
 import { useOrchestratorName } from '../world/shared/useOrchestratorName';
@@ -19,8 +19,7 @@ import { Tooltip } from '../common/Tooltip';
 const EMPTY_DRAFT = { text: '', files: [] as File[] };
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
-/** The composer's controls are square and share the text field's height, so the
- *  row reads as one control rather than three sizes stacked beside a field. */
+/** Keep a one-line draft and the toolbar on the same control scale. */
 const composerControl = () => control.extraLarge.height;
 /** The composer's square controls: the xl control height (36 at 100% text
  *  size, read at render so it follows the text scale, C7), the control corner
@@ -324,7 +323,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   }, [addFiles]);
 
   return (
-    <div className="p-3 pa-chat-composer" style={{ borderTop: `1px solid ${colors.border}`, backgroundColor: colors.surface }}>
+    <div className="p-3 pa-chat-composer">
       {!handoffReady && <div role="status" style={{ marginBottom: space.sm, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.caption }}>Restoring your unsent draft…</div>}
       {pendingSetup && (input || pendingFiles.length > 0) && input.trim() !== pendingSetup.text.trim() && (
         <details style={{ marginBottom: space.md, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.caption }}>
@@ -367,72 +366,18 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         </div>
       )}
       <VoiceTurnBar />
-      <div className="flex items-end" style={{ gap: space.md }}>
-        {/* R2-L: each tooltip span is a tab stop ONLY while its button is
-            disabled (to keep the tip reachable); otherwise the button is the
-            stop and the span would be a second one in front of it. */}
-        <Tooltip content="Attach files">
-          <span tabIndex={disabled ? 0 : -1} style={{ display: 'inline-flex' }}>
-            <IconButton
-              colors={colors}
-              onClick={() => fileInputRef.current?.click()}
-              disabled={disabled}
-              label="Attach files"
-              style={{
-                ...composerBox(),
-                '--pa-btn-bg': colors.inputBg,
-                '--pa-btn-border': colors.border,
-                '--pa-btn-border-hover': colors.borderHi,
-              } as CSSProperties}
-            >
-              <FiPaperclip size={13} style={{ display: 'block' }} />
-            </IconButton>
-          </span>
-        </Tooltip>
-        <VoiceButton />
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={e => {
-            if (e.target.files) {
-              addFiles(Array.from(e.target.files));
-              e.target.value = '';
-            }
-          }}
-        />
-        {/* The placeholder is DRAWN, not set on the textarea.
-            A textarea's native placeholder wraps, and in the docked composer
-            "Message your agent..." wrapped to a second line that then spilled
-            out of the field's 36px box — reported twice (QA 2026-09-20). No
-            width, no agent name and no translation can wrap this one: it is a
-            single line that truncates with an ellipsis. The textarea keeps the
-            accessible name, so a screen reader is unaffected. */}
-        <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
-          {!input && (
-            <span
-              aria-hidden="true"
-              style={{
-                // The field's own text inset (its side padding; the rim is a
-                // box-shadow, not a border), so the drawn placeholder starts
-                // exactly where typing does.
-                position: 'absolute', left: space.xl,
-                right: space.xl, top: '50%',
-                transform: 'translateY(-50%)', pointerEvents: 'none',
-                whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.2,
-                color: colors.textDim,
-              }}
-            >{placeholder}</span>
-          )}
-        {/* C3: the composer is the Field primitive's TextArea — its rim,
-            hover rim, disabled state and the global focus ring (text entry:
-            hard against the edge). It was a Tailwind box with its ring
-            suppressed (outline-none) and a JS focus glow (borderHi border +
-            0 0 8px cyanGlow) standing in for it. Auto-grow is unchanged: the
-            effect writes an inline height, which beats the recipe. */}
-        <TextArea
+      <FieldGroup className="pa-draft" style={{ borderRadius: radius.xl }}>
+        {/* Both elements share the same grid cell. Long names truncate without
+            wrapping the placeholder or competing with the voice controls. */}
+        {!input && (
+          <span aria-hidden="true" style={{
+            gridArea: 'entry', alignSelf: 'start', minWidth: 0, pointerEvents: 'none',
+            whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden',
+            padding: `${space.md}px ${space.sm}px`, color: colors.textMuted,
+            fontFamily: font.body, ...type.body, lineHeight: 1.45,
+          }}>{placeholder}</span>
+        )}
+        <TextArea grouped
           ref={textareaRef}
           value={input}
           onChange={e => {
@@ -447,25 +392,52 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           disabled={disabled}
           rows={1}
           style={{
-            flex: 1, minWidth: 0, resize: 'none',
-            padding: `${space.md}px ${space.xl}px`,
-            fontFamily: font.body, ...type.body,
-            // The composer's controls are 36px with the control corner; the
-            // field matches them so the row reads as one group.
-            borderRadius: shape.control,
-            caretColor: colors.cyan,
-            minHeight: composerControl(),
-            maxHeight: '120px',
+            gridArea: 'entry', width: '100%', minHeight: composerControl(), maxHeight: 120,
+            padding: `${space.md}px ${space.sm}px`, color: colors.text,
+            fontFamily: font.body, ...type.body, lineHeight: 1.45, caretColor: colors.accentText,
           }}
         />
-        </div>
+        {/* R2-L: each tooltip span is a tab stop ONLY while its button is
+            disabled (to keep the tip reachable); otherwise the button is the
+            stop and the span would be a second one in front of it. */}
+        <Tooltip content="Attach files">
+          <span tabIndex={disabled ? 0 : -1} style={{ gridArea: 'attach', display: 'inline-flex' }}>
+            <IconButton
+              colors={colors}
+              onClick={() => fileInputRef.current?.click()}
+              disabled={disabled}
+              label="Attach files"
+              style={{
+                ...composerBox(),
+                '--pa-btn-bg': 'transparent',
+                '--pa-btn-border': 'transparent',
+                '--pa-btn-border-hover': colors.borderHi,
+              } as CSSProperties}
+            >
+              <FiPaperclip size={16} style={{ display: 'block' }} />
+            </IconButton>
+          </span>
+        </Tooltip>
+        <div className="pa-composer-voice"><VoiceButton /></div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={e => {
+            if (e.target.files) {
+              addFiles(Array.from(e.target.files));
+              e.target.value = '';
+            }
+          }}
+        />
         {isStreaming ? (
           // Every-turn escape hatch: while a turn streams, the Send button
           // becomes a Stop button that cancels the in-flight request. Danger-
           // outlined so it reads as an interrupt and stays legible on every
           // theme (dark's coral + silver's red both contrast on the inset).
           <Tooltip content={stopFailed ? "Couldn't stop the reply — try again" : 'Stop generating'}>
-            <span tabIndex={stopping ? 0 : -1} style={{ display: 'inline-flex' }}>
+            <span tabIndex={stopping ? 0 : -1} style={{ gridArea: 'send', display: 'inline-flex' }}>
               <IconButton
                 key="stop"
                 colors={colors}
@@ -503,7 +475,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           </Tooltip>
         ) : (
           <Tooltip content="Send message">
-            <span tabIndex={canSend ? -1 : 0} style={{ display: 'inline-flex' }}>
+            <span tabIndex={canSend ? -1 : 0} style={{ gridArea: 'send', display: 'inline-flex' }}>
               <Button
                 // Distinct key from Stop: same component type in the same slot, so
                 // without one React would carry the Send button's in-flight state
@@ -546,14 +518,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                   gap: 0,
                 } as CSSProperties}
               >
-                {/* The paper plane's mass sits to its right, so it reads
-                    off-centre in a square box until it is nudged back. */}
-                <FiSend size={14} style={{ display: 'block', transform: 'translateX(-0.5px)' }} />
+                <FiArrowUp size={18} strokeWidth={2.25} style={{ display: 'block' }} />
               </Button>
             </span>
           </Tooltip>
         )}
-      </div>
+      </FieldGroup>
     </div>
   );
 });

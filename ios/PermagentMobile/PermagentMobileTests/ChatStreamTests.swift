@@ -271,17 +271,23 @@ final class ChatConnectionTests: XCTestCase {
     }
 }
 
-final class ChatGreetingTests: XCTestCase {
-    func testGreetingBuckets() {
-        XCTAssertEqual(ChatGreeting.forHour(5), "Morning thoughts?")
-        XCTAssertEqual(ChatGreeting.forHour(11), "Morning thoughts?")
-        XCTAssertEqual(ChatGreeting.forHour(12), "What's on deck?")
-        XCTAssertEqual(ChatGreeting.forHour(16), "What's on deck?")
-        XCTAssertEqual(ChatGreeting.forHour(17), "Evening plans?")
-        XCTAssertEqual(ChatGreeting.forHour(21), "Evening plans?")
-        XCTAssertEqual(ChatGreeting.forHour(22), "Moonlit chat?")
-        XCTAssertEqual(ChatGreeting.forHour(0), "Moonlit chat?")
-        XCTAssertEqual(ChatGreeting.forHour(4), "Moonlit chat?")
+final class ChatStartTests: XCTestCase {
+    func testResolvedChatHonorsPrivacy() {
+        XCTAssertEqual(ChatStart.resolve(privacyKnown: true, isPrivate: true, opening: false,
+                                         busy: false, hasActions: false), .privateMedia)
+        XCTAssertEqual(ChatStart.resolve(privacyKnown: true, isPrivate: false, opening: false,
+                                         busy: false, hasActions: false), .conversation)
+    }
+
+    func testNoWelcomeWhileRestoringSwitchingWorkingOrWaitingForApproval() {
+        XCTAssertNil(ChatStart.resolve(privacyKnown: false, isPrivate: false, opening: false,
+                                       busy: false, hasActions: false))
+        XCTAssertNil(ChatStart.resolve(privacyKnown: true, isPrivate: false, opening: true,
+                                       busy: false, hasActions: false))
+        XCTAssertNil(ChatStart.resolve(privacyKnown: true, isPrivate: false, opening: false,
+                                       busy: true, hasActions: false))
+        XCTAssertNil(ChatStart.resolve(privacyKnown: true, isPrivate: true, opening: false,
+                                       busy: false, hasActions: true))
     }
 }
 

@@ -102,7 +102,7 @@ it('FieldGroup: a multi-line field that draws the ring for the textarea it holds
   act(() => {
     root.render(
       <FieldGroup invalid style={{ padding: 6 }}>
-        <textarea className="pa-field__input" aria-label="Message" style={{ height: 60 }} />
+        <TextArea grouped aria-label="Message" style={{ height: 60 }} />
         <button type="button">Send</button>
       </FieldGroup>,
     );
@@ -111,6 +111,7 @@ it('FieldGroup: a multi-line field that draws the ring for the textarea it holds
   expect(group.classList.contains('pa-field--multiline')).toBe(true);
   expect(group.dataset.invalid).toBe('true');
   expect(group.style.getPropertyValue('--pa-field-bg')).toBe(colors.inputBg);
+  expect(group.querySelector(':scope > textarea')?.className).toBe('pa-field__input');
   // The caller's auto-grow height stays inline, where it beats the recipe.
   expect(q<HTMLTextAreaElement>('textarea').style.height).toBe('60px');
   const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');

@@ -30,45 +30,47 @@ struct WatchVoiceView: View {
             ChatSurface.bg.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 6) {
+                    let size: CGFloat = client.transcript.isEmpty && client.reply.isEmpty ? 64 : 44
                     Button { client.orbTapped() } label: {
                         VoiceOrbView(level: orbLevel, speaking: client.phase == .speaking,
                                      thinking: thinking, listening: client.phase == .listening)
-                            .frame(width: 84, height: 84)
+                            .frame(width: size, height: size)
                     }
-                    .buttonStyle(.pressable)
-                    .accessibilityLabel(orbHint)
+                    .buttonStyle(.pressableUndimmed)
+                    .disabled(orbHint == nil)
+                    .accessibilityHidden(orbHint == nil)
+                    .accessibilityLabel(orbHint ?? client.phase.label)
 
                     Text(client.phase.label)
-                        .font(.brandCaption)
+                        .font(.caption)
                         .foregroundStyle(ChatSurface.muted)
                         .accessibilityIdentifier("watchVoiceState")
 
                     if client.phase == .listening && client.transcript.isEmpty && client.reply.isEmpty && client.toast == nil {
-                        Text("Try “Send to Home, project Cedar, add a note…”")
-                            .font(.brandCaption)
+                        Text("Pause or tap the orb to send.")
+                            .font(.caption)
                             .foregroundStyle(ChatSurface.muted)
                             .multilineTextAlignment(.center)
                     }
                     if !client.transcript.isEmpty {
                         Text(client.transcript)
-                            .font(.brandCaption)
+                            .font(.caption)
                             .foregroundStyle(ChatSurface.muted)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("watchVoiceTranscript")
                             .transition(.enterScaleFade)
                     }
                     if !client.reply.isEmpty {
                         Text(client.reply)
-                            .font(.brandCaption)
+                            .font(.body)
                             .foregroundStyle(ChatSurface.text)
-                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("watchVoiceReply")
                             .transition(.enterScaleFade)
                     }
                     if let toast = client.toast {
                         Text(toast)
-                            .font(.brandCaption)
+                            .font(.caption)
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
                             .accessibilityIdentifier("watchVoiceToast")
@@ -77,14 +79,14 @@ struct WatchVoiceView: View {
                     if client.directUnavailable {
                         Group {
                         Button("Retry") { client.retry() }
-                            .font(.brandCaption)
+                            .font(.caption)
                             .tint(ChatSurface.spark)
                         if relay.paired {
                             Button("Use iPhone") {
                                 client.finish()
                                 useRelay()
                             }
-                            .font(.brandCaption)
+                            .font(.caption)
                             .tint(ChatSurface.ember)
                         }
                         }
@@ -96,10 +98,10 @@ struct WatchVoiceView: View {
                         dismiss()
                     } label: {
                         Label("Finish", systemImage: "stop.fill")
-                            .font(.brandHeadline)
-                            .foregroundStyle(ChatSurface.onSpark)
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                            .background(ChatSurface.spark, in: Capsule())
+                            .font(.headline)
+                            .foregroundStyle(ChatSurface.text)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(ChatSurface.raised, in: Capsule())
                     }
                     .buttonStyle(.pressable)
                     .accessibilityLabel("Finish conversation")
@@ -129,13 +131,13 @@ struct WatchVoiceView: View {
         }
     }
 
-    private var orbHint: String {
+    private var orbHint: String? {
         switch client.phase {
         case .ready: return "Talk"
         case .listening: return "Send now"
         case .speaking: return "Stop speaking"
         case .failed: return "Reconnect"
-        default: return "Orb"
+        default: return nil
         }
     }
 }
