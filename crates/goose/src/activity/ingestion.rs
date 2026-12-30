@@ -30,6 +30,7 @@ use spectral::{DeviceId, ReinforceOpts, RememberOpts, Visibility};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use tracing::{debug, error, warn};
+use url::{Position, Url};
 
 /// Tracks the user's currently-active project for wing classification.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -113,29 +114,29 @@ fn should_ingest_activity(content: &str, activity_type: &str) -> bool {
     true
 }
 
-/// Extract domain from rendered browser_navigated content.
+/// The address in a recorded navigation, "Navigated to <title> (<url>) in tab
+/// <id>." (see [`render_content`]).
 ///
-/// Content format: "Navigated to <title> (<url>) in tab <id>."
-/// We extract the domain from the URL between parentheses.
-fn extract_domain_from_content(content: &str) -> Option<String> {
-    // Find URL in parentheses: "(<url>)"
-    let start = content.find("(http")?;
-    let url_start = start + 1;
-    let rest = content.get(url_start..)?;
-    let end = rest.find(')')?;
-    let url = rest.get(..end)?;
+/// Read from the end: an address has no spaces, but a title may hold anything,
+/// also the address of another site.
+pub(super) fn navigation_address(content: &str) -> Option<&str> {
+    let (visit, _tab) = content.rsplit_once(") in tab ")?;
+    let (_title, address) = visit.rsplit_once(" (")?;
+    Some(address)
+}
 
-    // Extract domain: skip scheme, take until '/' or end
-    let after_scheme = url.find("://").and_then(|pos| url.get(pos + 3..))?;
+/// `address`, if it is that of a web page.
+pub(super) fn web_address(address: &str) -> Option<Url> {
+    Url::parse(address)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+}
 
-    let domain_end = after_scheme.find('/').unwrap_or(after_scheme.len());
-    let domain = after_scheme.get(..domain_end)?;
-
-    if domain.is_empty() {
-        None
-    } else {
-        Some(domain.to_lowercase())
-    }
+/// The site of a recorded navigation: the host of its web address, and the port
+/// if it is not the usual one. Never a user name or password.
+pub(super) fn extract_domain_from_content(content: &str) -> Option<String> {
+    let url = web_address(navigation_address(content)?)?;
+    Some(url[Position::BeforeHost..Position::AfterPort].to_string())
 }
 
 /// Check if a memory with the same domain was ingested within the last 24 hours.
@@ -557,7 +558,10 @@ fn event_project_id(event: &ActivityEvent) -> Option<&str> {
 /// An event with no project id falls back to the instant key: with no subject
 /// there is nothing stable to key on, and inventing a bucket would merge
 /// unrelated selections.
-fn brain_key(event: &ActivityEvent) -> String {
+///
+/// The startup cleanup recognises noise by this key and by [`render_content`]
+/// (`cleanup.rs`), and deletes what it recognises: change them together.
+pub(super) fn brain_key(event: &ActivityEvent) -> String {
     if event.event_type == ActivityEventType::ProjectSelected {
         if let Some(project_id) = event_project_id(event) {
             return format!("activity:project_selected:{}", project_id);
@@ -610,7 +614,7 @@ fn event_type_str(t: &ActivityEventType) -> &'static str {
     }
 }
 
-fn render_content(event: &ActivityEvent) -> String {
+pub(super) fn render_content(event: &ActivityEvent) -> String {
     let p = &event.payload;
     match event.event_type {
         ActivityEventType::ChatTurnCompleted => {
@@ -1029,6 +1033,16 @@ mod tests {
         assert_eq!(
             extract_domain_from_content(content),
             Some("mail.google.com".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_domain_ignores_an_address_in_the_title() {
+        let content = "Navigated to Guide (https://docs.example/) in tab 1 \
+                       (https://real.example/x) in tab t1.";
+        assert_eq!(
+            extract_domain_from_content(content),
+            Some("real.example".to_string())
         );
     }
 

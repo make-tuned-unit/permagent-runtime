@@ -1,10 +1,12 @@
-//! One-time Brain cleanup routines: noise pruning and cluster consolidation.
+//! Brain cleanup routines: noise pruning and cluster consolidation.
 //!
-//! Both functions operate directly on the Brain's SQLite database via rusqlite.
-//! They are designed to run once at daemon startup (spawn_blocking) after the
-//! Brain is mounted.
+//! Both functions select rows directly from the Brain's SQLite database via
+//! rusqlite and delete them through the Brain, for good. They run at every
+//! daemon start (spawn_blocking), after the Brain is mounted.
 
+use super::ingestion::{extract_domain_from_content, navigation_address, web_address};
 use anyhow::Result;
+use std::collections::BTreeMap;
 use tracing::{debug, info, warn};
 
 /// Episode for every consolidated browser-navigation summary (R45). Stable
@@ -36,21 +38,89 @@ fn open_cleanup_conn(db_path: &std::path::Path) -> Result<rusqlite::Connection> 
     Ok(conn)
 }
 
-// SQL WHERE clause matching noise memories (used by prune + FK child cleanup).
-const NOISE_FILTER: &str = "\
-    content LIKE '%about:blank%' \
-    OR content LIKE '%doubleclick%' \
-    OR content LIKE '%crwdcntrl%' \
-    OR content LIKE '%recaptcha%' \
-    OR content LIKE '%adtrafficquality%' \
-    OR content LIKE '%ogs.google.com%' \
-    OR content LIKE '%googleads%' \
-    OR content LIKE 'Chat turn completed%' \
-    OR (key LIKE 'activity:%' AND content LIKE 'Navigated to%' AND LENGTH(content) < 100)";
+/// SQL condition for a browser navigation that the activity recorder wrote
+/// (`ingestion.rs`: `brain_key`, `render_content`).
+///
+/// Every part is needed. `source` says who wrote the row; the key does not,
+/// because other writers choose their own. The event type is matched as a key
+/// segment of its own, because a `project_selected` key ends in a project id,
+/// which may contain any word. The text is matched because the Brain keeps the
+/// first `source` of a row when another writer reuses its key.
+const RECORDED_NAVIGATION: &str = "(source = 'permagent.activity' \
+    AND key GLOB 'activity:[0-9]*:browser_navigated:*' \
+    AND content LIKE 'Navigated to %')";
+
+/// The same for a completed chat turn (token counts, not the turn's text).
+const RECORDED_CHAT_TURN: &str = "(source = 'permagent.activity' \
+    AND key GLOB 'activity:[0-9]*:chat_turn_completed:*' \
+    AND content LIKE 'Chat turn completed%')";
+
+/// Whether a key has the recorder's form, `activity:<seconds>:<event type>:...`.
+/// The GLOB patterns above only come near: they ask for one digit, and their `*`
+/// also takes colons.
+fn has_recorder_form(key: &str) -> bool {
+    let mut parts = key.split(':').skip(1);
+    let is_time = |time: &str| !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit());
+    parts.next().is_some_and(is_time)
+        && matches!(
+            parts.next(),
+            Some("browser_navigated" | "chat_turn_completed")
+        )
+}
+
+/// Words in the addresses of ads, trackers and captchas, in lower case.
+const NOISE_WORDS: &[&str] = &[
+    "doubleclick",
+    "crwdcntrl",
+    "recaptcha",
+    "adtrafficquality",
+    "ogs.google.com",
+    "googleads",
+];
+
+/// Whether a recorded navigation went to an empty tab or to an address with one
+/// of the [`NOISE_WORDS`]. Its title does not count: that may be a page about them.
+fn is_noise_address(content: &str) -> bool {
+    let Some(address) = navigation_address(content) else {
+        return false;
+    };
+    address.to_ascii_lowercase().starts_with("about:blank")
+        || web_address(address).is_some_and(|url| {
+            let url = url.as_str().to_ascii_lowercase();
+            NOISE_WORDS.iter().any(|word| url.contains(word))
+        })
+}
+
+/// Keys of the noise among the recorder's own rows. The words name addresses,
+/// so they count in browser navigations only: a chat, a document or a terminal
+/// command that mentions one is not noise.
+fn noise_memory_keys(conn: &rusqlite::Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT key, content, {RECORDED_CHAT_TURN} OR LENGTH(content) < 100 \
+         FROM memories \
+         WHERE {RECORDED_CHAT_TURN} OR {RECORDED_NAVIGATION}"
+    ))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
+    })?;
+
+    let mut keys = Vec::new();
+    for row in rows {
+        let (key, content, is_noise) = row?;
+        if has_recorder_form(&key) && (is_noise || is_noise_address(&content)) {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
 
 /// Delete pure-noise memories from the Brain corpus.
 ///
-/// Targets:
+/// Targets, all of them rows the activity recorder wrote:
 /// - about:blank navigations
 /// - ad/tracking URLs (doubleclick, crwdcntrl, etc.)
 /// - chat_turn_completed token-count entries
@@ -63,14 +133,7 @@ pub fn prune_noise_memories() -> Result<usize> {
     // this connection never writes and needs no FK enforcement of its own.
     let conn = open_cleanup_conn(&db_path)?;
 
-    let keys: Vec<String> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT key FROM memories WHERE {f}",
-            f = NOISE_FILTER
-        ))?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
+    let keys = noise_memory_keys(&conn)?;
     // Release the reader before the Brain writes — SQLite serializes writers
     // and a second live handle only invites SQLITE_BUSY.
     drop(conn);
@@ -240,6 +303,65 @@ pub fn forget_memories(
     report
 }
 
+/// The recorded navigations to one site.
+struct NavigationCluster {
+    /// `extract_domain_from_content`: the host, with a port that is not the usual one.
+    domain: String,
+    /// The rows that were counted, and so the only ones the summary replaces.
+    keys: Vec<String>,
+    first_seen: String,
+    last_seen: String,
+}
+
+/// Domains with 3+ recorded navigations, most visited first.
+///
+/// The keys come from the same read as the count. Looking the rows up again by
+/// domain would not find the same set: `x.com` is also part of `netflix.com`,
+/// `_` and `%` are wildcards in a LIKE pattern, and the recorder keeps writing.
+fn navigation_clusters(conn: &rusqlite::Connection) -> Result<Vec<NavigationCluster>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT key, content, created_at \
+         FROM memories \
+         WHERE {RECORDED_NAVIGATION} \
+         ORDER BY created_at"
+    ))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+
+    let mut by_domain: BTreeMap<String, NavigationCluster> = BTreeMap::new();
+    for (key, content, seen) in rows.filter_map(|r| r.ok()) {
+        if !has_recorder_form(&key) {
+            continue;
+        }
+        // A navigation without a web address belongs to no site and stays.
+        let Some(domain) = extract_domain_from_content(&content) else {
+            continue;
+        };
+        let cluster = by_domain
+            .entry(domain.clone())
+            .or_insert_with(|| NavigationCluster {
+                domain,
+                keys: Vec::new(),
+                first_seen: seen.clone(),
+                last_seen: String::new(),
+            });
+        cluster.keys.push(key);
+        cluster.last_seen = seen;
+    }
+
+    let mut clusters: Vec<NavigationCluster> = by_domain
+        .into_values()
+        .filter(|c| c.keys.len() > 2)
+        .collect();
+    clusters.sort_by_key(|c| std::cmp::Reverse(c.keys.len()));
+    Ok(clusters)
+}
+
 /// Find clusters of redundant browser_navigated memories and consolidate them.
 ///
 /// A cluster is defined as 3+ memories with the same domain in browser_navigated
@@ -252,50 +374,9 @@ pub fn consolidate_clusters_blocking() -> Result<usize> {
     // Read-only: the originals are deleted through the Brain (`forget_memories`).
     let conn = open_cleanup_conn(&db_path)?;
 
-    // Find domain clusters from browser_navigated activity events.
-    // Content format: "Navigated to <title> (<url>) in tab <id>."
-    // We extract the domain from the URL portion between '(' and ')'.
-    // GROUP BY domain HAVING COUNT > 2 to find clusters.
-    let mut stmt = conn.prepare(
-        "SELECT \
-           SUBSTR( \
-             content, \
-             INSTR(content, '://') + 3, \
-             INSTR(SUBSTR(content, INSTR(content, '://') + 3), '/') - 1 \
-           ) AS domain, \
-           COUNT(*) AS cnt, \
-           MIN(created_at) AS first_seen, \
-           MAX(created_at) AS last_seen \
-         FROM memories \
-         WHERE key LIKE 'activity:%browser_navigated%' \
-           AND content LIKE 'Navigated to%' \
-           AND content LIKE '%://%' \
-         GROUP BY domain \
-         HAVING cnt > 2 \
-         ORDER BY cnt DESC",
-    )?;
-
-    struct Cluster {
-        domain: String,
-        count: usize,
-        first_seen: String,
-        last_seen: String,
-    }
-
-    let clusters: Vec<Cluster> = stmt
-        .query_map([], |row| {
-            Ok(Cluster {
-                domain: row.get(0)?,
-                count: row.get(1)?,
-                first_seen: row.get(2)?,
-                last_seen: row.get(3)?,
-            })
-        })?
-        .filter_map(|r| r.ok())
-        .filter(|c| !c.domain.is_empty())
-        .collect();
-
-    drop(stmt);
+    let clusters = navigation_clusters(&conn)?;
+    // Release the reader before the Brain writes, as in `prune_noise_memories`.
+    drop(conn);
 
     if clusters.is_empty() {
         info!(target: "permagent::cleanup", "No browser navigation clusters to consolidate");
@@ -324,10 +405,24 @@ pub fn consolidate_clusters_blocking() -> Result<usize> {
     let deadline = std::time::Instant::now() + STARTUP_FORGET_BUDGET;
     let mut consolidated = 0;
 
-    for cluster in &clusters {
+    for (i, cluster) in clusters.iter().enumerate() {
+        // A summary without its deletions counts visits that are still there, and
+        // the next start would write it again.
+        if std::time::Instant::now() >= deadline {
+            warn!(
+                target: "permagent::cleanup",
+                remaining = clusters.len() - i,
+                "Delete budget exhausted — the other clusters are left for the next pass"
+            );
+            break;
+        }
+
         let summary_content = format!(
             "{} — visited {} times between {} and {}. Regular usage pattern.",
-            cluster.domain, cluster.count, cluster.first_seen, cluster.last_seen
+            cluster.domain,
+            cluster.keys.len(),
+            cluster.first_seen,
+            cluster.last_seen
         );
 
         let summary_key = format!("activity:consolidated:browser_navigated:{}", cluster.domain);
@@ -353,21 +448,8 @@ pub fn consolidate_clusters_blocking() -> Result<usize> {
 
         match result {
             Ok(_) => {
-                let original_keys = {
-                    let mut stmt = conn.prepare(
-                        "SELECT key FROM memories \
-                         WHERE key LIKE 'activity:%browser_navigated%' \
-                           AND content LIKE '%' || ?1 || '%' \
-                           AND key != ?2",
-                    )?;
-                    let rows = stmt
-                        .query_map(rusqlite::params![cluster.domain, summary_key], |row| {
-                            row.get::<_, String>(0)
-                        })?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()?
-                };
                 let originals_deleted =
-                    forget_memories(&original_keys, "cluster consolidation", deadline)
+                    forget_memories(&cluster.keys, "cluster consolidation", deadline)
                         .forgotten
                         .len();
 
@@ -661,10 +743,10 @@ pub fn mark_migration(conn: &rusqlite::Connection, name: &str) -> Result<()> {
     mark_migration_applied(conn, name)
 }
 
-// Note: prune_noise_memories and consolidate_clusters_blocking use Paths::brain_dir()
-// which can't be overridden in unit tests. The SQL correctness is validated
-// by the daemon at startup. The ingest filter tests in ingestion.rs cover
-// the filtering logic independently.
+// Note: what prune_noise_memories and consolidate_clusters_blocking select is
+// tested below on an in-memory database (`noise_memory_keys`,
+// `navigation_clusters` take the connection). The two functions themselves need
+// the process-wide Brain and have no unit test.
 
 // ── Consolidation migration ─────────────────────────────────────
 
@@ -1040,7 +1122,309 @@ pub fn run_consolidate_into_migration_sql(
 
 #[cfg(test)]
 mod tests {
+    use super::super::ingestion::{brain_key, render_content};
     use super::*;
+    use crate::events::activity::{ActivityEvent, ActivityEventType, SourceSurface};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    /// Key, source and text of a memory.
+    type Row = (String, Option<&'static str>, String);
+
+    fn row(key: &str, source: Option<&'static str>, content: &str) -> Row {
+        (key.to_string(), source, content.to_string())
+    }
+
+    /// A row as the activity recorder writes it.
+    fn recorded(event_type: ActivityEventType, payload: serde_json::Value) -> Row {
+        let mut event = ActivityEvent::new(event_type, SourceSurface::External, payload);
+        // The key holds the first 8 characters of the id, and those of the
+        // default (time-ordered) id are the same for a minute.
+        event.event_id = uuid::Uuid::new_v4().to_string();
+        (
+            brain_key(&event),
+            Some("permagent.activity"),
+            render_content(&event),
+        )
+    }
+
+    /// Long enough that a visit is not noise for being short.
+    const LONG_TITLE: &str = "A page whose title is long enough that its row is \
+        not noise for being short, about city gardens";
+
+    fn navigation(title: &str, url: &str) -> Row {
+        recorded(
+            ActivityEventType::BrowserNavigated,
+            json!({ "title": title, "url": url, "tab_id": "tab-1" }),
+        )
+    }
+
+    fn visits<const N: usize>(urls: [&str; N]) -> Vec<Row> {
+        urls.map(|url| navigation(LONG_TITLE, url)).to_vec()
+    }
+
+    /// Domain and rows of every cluster, in order. The rows must also outlive
+    /// the noise prune, which runs first at a start.
+    fn clusters_of(conn: &rusqlite::Connection) -> Vec<(String, BTreeSet<String>)> {
+        assert!(noise_memory_keys(conn).unwrap().is_empty());
+        navigation_clusters(conn)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.domain, c.keys.into_iter().collect()))
+            .collect()
+    }
+
+    /// The columns of the Brain's `memories` table that the startup passes
+    /// read. Rows are one minute apart, in the order given.
+    fn memories(rows: &[Row]) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memories (
+                 key TEXT NOT NULL UNIQUE,
+                 source TEXT DEFAULT NULL,
+                 content TEXT NOT NULL,
+                 created_at TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        for (minute, (key, source, content)) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO memories (key, source, content, created_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    key,
+                    source,
+                    content,
+                    format!("2026-01-01T00:{minute:02}:00Z")
+                ],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    fn keys(rows: &[Row]) -> BTreeSet<String> {
+        rows.iter().map(|row| row.0.clone()).collect()
+    }
+
+    /// The prune runs at every start and deletes for good, so it may take only
+    /// the recorder's own noise, whatever words other memories contain.
+    #[test]
+    fn noise_is_only_the_recorders_own_rows() {
+        let mut noise = visits([
+            "about:blank",
+            "ABOUT:BLANK#2",
+            "https://ad.doubleclick.net/1",
+            "https://sync.crwdcntrl.net/1",
+            "https://www.google.com/recaptcha/1",
+            "https://www.google.com/reCAPTCHA/2",
+            "https://ep1.adtrafficquality.google/1",
+            "https://ogs.google.com/1",
+            "https://www.googleadservices.com/googleads/1",
+        ]);
+        assert!(noise.iter().all(|row| row.2.len() >= 100));
+        noise.push(navigation("Short", "https://example.com/"));
+        noise.push(recorded(
+            ActivityEventType::ChatTurnCompleted,
+            json!({ "duration_ms": 500, "input_tokens": 100, "output_tokens": 50 }),
+        ));
+
+        let kept = vec![
+            row("chat-s1-1", Some("chat"), "How do I add recaptcha?"),
+            row("chat-s1-2", Some("chat"), "Chat turn completed, it says."),
+            row(
+                "doc:project:acme:docs/ads.md",
+                Some("permagent.reader"),
+                "We pay googleads per click.",
+            ),
+            row(
+                "reader:file:0a1b2c3d",
+                Some("permagent.reader"),
+                "The report names doubleclick.",
+            ),
+            row(
+                "meeting:m1:record",
+                Some("permagent.meeting"),
+                "The shared tab showed about:blank.",
+            ),
+            row(
+                "note:project:acme:n1",
+                Some("permagent.note"),
+                "Block ogs.google.com and crwdcntrl.",
+            ),
+            navigation(LONG_TITLE, "https://example.com/"),
+            // Pages about the words: only the title has them.
+            navigation(
+                "reCAPTCHA or not? What doubleclick, googleads and about:blank do to a page",
+                "https://blog.example/captcha",
+            ),
+            navigation(
+                "How to open (https://ad.doubleclick.net/1) in tab 2, or (about:blank) in tab 3",
+                "https://blog.example/tabs",
+            ),
+            // No address can be read from this one.
+            row(
+                "activity:1767000002:browser_navigated:0a1b2c3d",
+                Some("permagent.activity"),
+                &format!("Navigated to recaptcha. {LONG_TITLE}"),
+            ),
+            // The second part of a recorder key is a number.
+            row(
+                "activity:2026-review:browser_navigated:0a1b2c3d",
+                Some("permagent.activity"),
+                "Navigated to Test (https://www.google.com/recaptcha/1) in tab 1.",
+            ),
+            row(
+                "activity:2026-review:chat_turn_completed:0a1b2c3d",
+                Some("permagent.activity"),
+                "Chat turn completed.",
+            ),
+            // The third part is the event type.
+            row(
+                "activity:1767000003:other:browser_navigated:0a1b2c3d",
+                Some("permagent.activity"),
+                "Navigated to my appointment.",
+            ),
+            // The recorder's rows about something else.
+            recorded(
+                ActivityEventType::TerminalCommandCompleted,
+                json!({ "command": "rg recaptcha", "working_directory": "/src", "exit_code": 0 }),
+            ),
+            recorded(
+                ActivityEventType::FileEdited,
+                json!({ "path": "src/googleads.rs", "lines_changed": 3 }),
+            ),
+            recorded(
+                ActivityEventType::ProjectSelected,
+                json!({ "project_id": "browser_navigated", "project_name": "recaptcha" }),
+            ),
+            // Keys that another writer chose to look like the recorder's.
+            row(
+                "activity:1767000000:browser_navigated:0a1b2c3d",
+                Some("rlm"),
+                "Navigated to the recaptcha page (https://example.com/).",
+            ),
+            row(
+                "activity:1767000000:chat_turn_completed:0a1b2c3d",
+                None,
+                "Chat turn completed.",
+            ),
+            row(
+                "activity:errands",
+                Some("import-daily"),
+                "Navigated to the harbour.",
+            ),
+            // A recorder key that another writer reused: the source stays.
+            row(
+                "activity:1767000001:browser_navigated:0a1b2c3d",
+                Some("permagent.activity"),
+                "The recaptcha key expires in May.",
+            ),
+        ];
+
+        let conn = memories(&[noise.clone(), kept].concat());
+        let found: BTreeSet<String> = noise_memory_keys(&conn).unwrap().into_iter().collect();
+        assert_eq!(found, keys(&noise));
+    }
+
+    /// A summary replaces the rows it counted. Any other row that goes with
+    /// them is a visit, or a whole summary, that is lost without a trace.
+    #[test]
+    fn a_cluster_is_exactly_the_rows_that_were_counted() {
+        let x = visits(["https://x.com/1", "https://x.com/2", "https://x.com/3"]);
+        let netflix = visits([
+            "https://netflix.com/1",
+            "https://netflix.com/2",
+            "https://netflix.com/3",
+            "https://netflix.com/4",
+        ]);
+        let underscore = visits([
+            "https://a_b.example/1",
+            "https://a_b.example/2",
+            "https://a_b.example/3",
+        ]);
+        let rest = vec![
+            // Two visits are no cluster; as a LIKE pattern `a_b` finds them.
+            navigation(LONG_TITLE, "https://axb.example/1"),
+            navigation(LONG_TITLE, "https://axb.example/2"),
+            navigation(LONG_TITLE, "https://blog.example/x.com"),
+            row(
+                "activity:consolidated:browser_navigated:netflix.com",
+                Some("permagent.cleanup"),
+                "netflix.com — visited 9 times between 2025-12-01 and 2025-12-31. \
+                 Regular usage pattern.",
+            ),
+        ];
+
+        let conn = memories(&[x.clone(), netflix.clone(), underscore.clone(), rest].concat());
+        assert_eq!(
+            clusters_of(&conn),
+            [
+                ("netflix.com".to_string(), keys(&netflix)),
+                ("a_b.example".to_string(), keys(&underscore)),
+                ("x.com".to_string(), keys(&x)),
+            ]
+        );
+        // The netflix.com rows are the fourth to the seventh.
+        let clusters = navigation_clusters(&conn).unwrap();
+        assert_eq!(clusters[0].first_seen, "2026-01-01T00:03:00Z");
+        assert_eq!(clusters[0].last_seen, "2026-01-01T00:06:00Z");
+    }
+
+    /// Three pages on three sites that name the same address in their titles are
+    /// not three visits to it.
+    #[test]
+    fn an_address_in_a_title_groups_nothing() {
+        for title in [
+            "Guide https://docs.example/ and more",
+            "Guide (https://docs.example/) in tab 1, and more",
+        ] {
+            let title = format!("{title}. {LONG_TITLE}");
+            let conn = memories(&[
+                navigation(&title, "https://one.example/"),
+                navigation(&title, "https://two.example/"),
+                navigation(&title, "https://three.example/"),
+            ]);
+            assert!(clusters_of(&conn).is_empty(), "{title}");
+        }
+    }
+
+    #[test]
+    fn visits_are_grouped_by_host_and_port() {
+        let no_path = visits([
+            "https://bare.example",
+            "https://bare.example?q=1",
+            "http://BARE.example#top",
+        ]);
+        let user = visits([
+            "https://ada:secret@login.example/1",
+            "https://ada@login.example/2",
+            "https://login.example:443/3",
+        ]);
+        let port = visits([
+            "http://localhost:3000/1",
+            "http://localhost:3000/2",
+            "http://localhost:3000/3",
+        ]);
+        let rest = visits([
+            "http://localhost:8080/1",
+            "http://localhost:8080/2",
+            // Not the web: these belong to no site.
+            "chrome://settings/1",
+            "chrome://settings/2",
+            "chrome://settings/3",
+        ]);
+
+        let conn = memories(&[no_path.clone(), user.clone(), port.clone(), rest].concat());
+        assert_eq!(
+            clusters_of(&conn),
+            [
+                ("bare.example".to_string(), keys(&no_path)),
+                ("localhost:3000".to_string(), keys(&port)),
+                ("login.example".to_string(), keys(&user)),
+            ]
+        );
+    }
 
     /// #122 regression: a cleanup connection must wait out the write lock held
     /// by another connection (the Brain at startup) instead of failing
