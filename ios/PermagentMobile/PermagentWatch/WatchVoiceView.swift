@@ -136,6 +136,7 @@ struct WatchVoiceView: View {
         case .ready: return "Talk"
         case .listening: return "Send now"
         case .speaking: return "Stop speaking"
+        case .paused: return "Resume voice"
         case .failed: return "Reconnect"
         default: return nil
         }

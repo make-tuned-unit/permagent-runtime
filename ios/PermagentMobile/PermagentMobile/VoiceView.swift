@@ -244,6 +244,7 @@ enum AudioSetupError: LocalizedError {
 final class VoiceEngine: ObservableObject {
     enum ConvState: Equatable {
         case idle
+        case paused
         case connecting
         case ready        // socket open, server said ready — waiting for a turn
         case listening    // capturing + streaming mic frames
@@ -324,6 +325,7 @@ final class VoiceEngine: ObservableObject {
     /// next non-listening frame so an open turn's clocks are never clobbered.
     private var pendingVADConfig: VoiceVAD.Config?
     private var routeObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
     private var routeApplyTask: Task<Void, Never>?
     /// True while taps are installed — `removeTap` throws if they are not.
     private var graphBuilt = false
@@ -435,9 +437,12 @@ final class VoiceEngine: ObservableObject {
         // `NSInternalInconsistencyException` on the second — an ObjC exception
         // Swift cannot catch, i.e. an instant crash. Set synchronously, before
         // the first `await`, so the window does not exist.
-        guard !active, !starting else { return }
+        guard !active, !starting, !Task.isCancelled else { return }
+        let epoch = connectEpoch
         starting = true
-        defer { starting = false }
+        defer { if epoch == connectEpoch { starting = false } }
+        notice = nil
+        turnFeedback = .none
         state = .connecting
 
         // Startup used to be strictly serial — session round trip, THEN the
@@ -454,7 +459,9 @@ final class VoiceEngine: ObservableObject {
 
         // Audio first once permission lands: it is the piece that must be
         // live before the user speaks.
-        guard await micGranted else {
+        let granted = await micGranted
+        guard epoch == connectEpoch, !Task.isCancelled else { return }
+        guard granted else {
             state = .failed("Microphone access is off for Permagent — enable it in Settings to talk with \(AgentIdentity.shared.name).")
             return
         }
@@ -464,13 +471,17 @@ final class VoiceEngine: ObservableObject {
             // Carry the reason through. The old blanket message sent Jesse
             // hunting a missing on-device voice model that does not exist —
             // STT/TTS both run on the hub, over the /voice socket.
+            stop()
             state = .failed("Couldn't start audio — \(error.localizedDescription)")
             return
         }
 
-        guard let resolved = await sessionTask else {
-            state = .failed("Couldn't open a conversation on your hub.")
+        let session = await sessionTask
+        guard epoch == connectEpoch else { return }
+        guard !Task.isCancelled else { stop(); return }
+        guard let resolved = session else {
             stop()
+            state = .failed("Couldn't open a conversation on your hub.")
             return
         }
         self.sessionId = resolved
@@ -492,6 +503,8 @@ final class VoiceEngine: ObservableObject {
         followCurrentChat = nil
         CurrentChatMonitor.shared.setBusy("voice", false)
         active = false
+        starting = false
+        serverReady = false
         clearCapture()
         automaticQuietTask?.cancel()
         automaticQuietTask = nil
@@ -500,6 +513,10 @@ final class VoiceEngine: ObservableObject {
         if let routeObserver {
             NotificationCenter.default.removeObserver(routeObserver)
             self.routeObserver = nil
+        }
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
         }
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
@@ -631,10 +648,43 @@ final class VoiceEngine: ObservableObject {
         if routeObserver == nil {
             routeObserver = NotificationCenter.default.addObserver(
                 forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in self?.scheduleRouteApply() }
+            ) { [weak self] note in
+                let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+                MainActor.assumeIsolated { self?.routeChanged(raw) }
             }
         }
+        if interruptionObserver == nil {
+            interruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+                MainActor.assumeIsolated { self?.pauseCapture() }
+            }
+        }
+    }
+
+    private func routeChanged(_ raw: UInt) {
+        let reason = AVAudioSession.RouteChangeReason(rawValue: raw)
+        if state == .listening && (reason == .oldDeviceUnavailable || reason == .newDeviceAvailable) {
+            pauseCapture()
+            return
+        }
+        scheduleRouteApply()
+    }
+
+    /// A stop frame asks the hub to process the audio. Close the socket
+    /// without one and invalidate the old capture before offering a retry.
+    private func pauseCapture() {
+        guard state == .listening || state == .ready || state == .connecting else { return }
+        let wasListening = state == .listening
+        vad.noteTurnEnded()
+        stop()
+        transcriptBuffer.reset()
+        transcriptPartial = ""
+        turnFeedback = .none
+        notice = wasListening ? "Recording interrupted. Please repeat your question." : nil
+        state = .paused
     }
 
     private func buildGraph() throws {
@@ -910,10 +960,6 @@ final class VoiceEngine: ObservableObject {
         applySpeakerOverride()
         applyVADConfigForCurrentRoute()
         sendHello(incrementRevision: true)
-        if state == .listening {
-            endTurn(reason: .routeChange)
-            return
-        }
         if state == .feedback {
             cancelFeedbackPlayback(turnID: activeFeedbackTurnID)
         }
@@ -928,6 +974,7 @@ final class VoiceEngine: ObservableObject {
         ).voiceProcessing
         let fmt = engine.inputNode.inputFormat(forBus: 0)
         if fmt.sampleRate <= 0 || fmt.channelCount == 0 {
+            if state == .listening { pauseCapture(); return }
             scheduleRouteApply()
             return
         }
@@ -939,6 +986,7 @@ final class VoiceEngine: ObservableObject {
             liveSampleRate: fmt.sampleRate,
             liveChannels: fmt.channelCount
         ) {
+            if state == .listening { pauseCapture(); return }
             try? rebuildGraphPreservingPlayback()
         }
     }
@@ -1042,6 +1090,7 @@ final class VoiceEngine: ObservableObject {
         #if DEBUG
         if injectFeeding && !injected { return }
         #endif
+        guard active, state != .paused, state != .idle else { return }
         droppedTapStreak = 0
         if let cfg = pendingVADConfig, state != .listening {
             vad = VoiceVAD(config: cfg)
@@ -1435,6 +1484,7 @@ final class VoiceEngine: ObservableObject {
     // ── WebSocket ────────────────────────────────────────────────────────────
 
     private func connect() async {
+        guard active else { return }
         let epoch = connectEpoch
         state = .connecting
         serverReady = false
@@ -1442,8 +1492,8 @@ final class VoiceEngine: ObservableObject {
               var comps = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false)
         else {
             guard epoch == connectEpoch, active else { return }
+            stop()
             state = .failed("Not paired with a hub yet — pair from Settings → Devices on your Mac first.")
-            active = false
             return
         }
         guard epoch == connectEpoch, active else { return }
@@ -1455,8 +1505,8 @@ final class VoiceEngine: ObservableObject {
             URLQueryItem(name: "client", value: "ios_voice"),
         ]
         guard let url = comps.url else {
+            stop()
             state = .failed("Bad hub URL — re-pair with your hub.")
-            active = false
             return
         }
         let task = URLSession.shared.webSocketTask(with: url)
@@ -2188,6 +2238,7 @@ struct VoiceView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var engine = VoiceEngine()
     @State private var pressing = false
+    @State private var resumeAttempt = 0
     @State private var showingModelPicker = false
     @State private var showingAgentControls = false
     @ObservedObject private var modelSelection = ModelSelectionStore.shared
@@ -2220,15 +2271,22 @@ struct VoiceView: View {
             }
             .padding(.horizontal, 24)
         }
-        .task {
+        .task(id: resumeAttempt) {
             #if DEBUG
             if DesignPreview.enabled {
                 engine.prepareDesignPreview()
                 return
             }
             #endif
-            await modelSelection.refresh(scope: .voice)
             await engine.start(sessionId: sessionId)
+        }
+        // The header needs the configured model name. Audio and the voice
+        // socket can start even if this independent request is slow.
+        .task {
+            #if DEBUG
+            if DesignPreview.enabled { return }
+            #endif
+            await modelSelection.refresh(scope: .voice)
         }
         .onDisappear { engine.stop() }
         .sheet(isPresented: $showingModelPicker) {
@@ -2264,7 +2322,13 @@ struct VoiceView: View {
         // A Button underneath, so the PRESS answers (scale 0.97), not the release.
         .pressable {
             if engine.teachWord != nil { return }
-            engine.interrupt()
+            switch engine.state {
+            case .paused, .failed:
+                pressing = false
+                resumeAttempt &+= 1
+            default:
+                engine.interrupt()
+            }
         }
         .accessibilityLabel(orbAccessibility)
         .accessibilityAddTraits(.isButton)
@@ -2510,7 +2574,7 @@ struct VoiceView: View {
 
     private var interactable: Bool {
         switch engine.state {
-        case .idle, .connecting, .failed: return false
+        case .idle, .connecting, .paused, .failed: return false
         default: return true
         }
     }
@@ -2528,13 +2592,14 @@ struct VoiceView: View {
         }
         switch engine.state {
         case .idle: return "STARTING…"
+        case .paused: return "VOICE PAUSED — TAP THE ORB TO RESUME"
         case .connecting: return "CONNECTING…"
         case .ready: return engine.handsFree ? "LISTENING FOR YOU" : "HOLD TO TALK"
         case .listening: return "LISTENING…"
         case .thinking: return "THINKING… TAP THE ORB TO CANCEL"
         case .speaking: return "SPEAKING — TAP THE ORB TO INTERRUPT"
         case .feedback: return "PLAYING FEEDBACK — TAP TO TALK"
-        case .failed: return "VOICE UNAVAILABLE"
+        case .failed: return "TAP THE ORB TO TRY AGAIN"
         }
     }
 
@@ -2553,6 +2618,8 @@ struct VoiceView: View {
             return "Say \(word). \(AgentIdentity.shared.nameCapitalized) is listening for the pronunciation."
         }
         switch engine.state {
+        case .paused: return "Resume voice"
+        case .failed: return "Retry voice"
         case .speaking: return "\(AgentIdentity.shared.nameCapitalized) is speaking. Tap to interrupt."
         case .thinking: return "\(AgentIdentity.shared.nameCapitalized) is thinking. Tap to cancel."
         default: return AgentIdentity.shared.displayName

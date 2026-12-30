@@ -126,9 +126,12 @@ struct WatchChatView: View {
                         speaking: false,
                         thinking: relay.chatThinking || (relay.chatBusy && !recorder.isRecording),
                         listening: recorder.isRecording,
-                        enabled: recorder.isRecording,
+                        enabled: recorder.isRecording || recorder.interrupted || listenError != nil,
                         size: relay.chatText.isEmpty ? 64 : 44
-                    ) { if recorder.isRecording { recorder.stop() } }
+                    ) {
+                        if recorder.isRecording { recorder.stop() }
+                        else { beginListening() }
+                    }
 
                     Text(statusLine)
                         .font(.caption)
@@ -154,6 +157,13 @@ struct WatchChatView: View {
                             .foregroundStyle(ChatSurface.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .transition(.enterScaleFade)
+                    }
+                    if let error = relay.chatError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(Brand.warning)
+                            .multilineTextAlignment(.center)
+                            .transition(.enterScaleFade)
                     } else if denied {
                         Text("Microphone access is off in Settings.")
                             .font(.caption)
@@ -166,7 +176,7 @@ struct WatchChatView: View {
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
                             .transition(.enterScaleFade)
-                    } else if let notice = relay.notice {
+                    } else if relay.chatText.isEmpty, let notice = relay.notice {
                         Text(notice)
                             .font(.caption)
                             .foregroundStyle(Brand.warning)
@@ -175,6 +185,7 @@ struct WatchChatView: View {
                     }
                 }
                 .padding(.horizontal, 6)
+                .motion(Motion.enter, value: relay.chatError)
                 .motion(Motion.enter, value: relay.chatText.isEmpty)
                 .motion(Motion.enter, value: relay.chatUserText.isEmpty)
                 .motion(Motion.enter, value: denied)
@@ -197,7 +208,7 @@ struct WatchChatView: View {
             recorder.cancel()
         }
         .onChange(of: relay.chatBusy) { _, busy in
-            if !busy && active { beginListening() }
+            if !busy && active && !recorder.interrupted { beginListening() }
         }
     }
 
@@ -210,7 +221,8 @@ struct WatchChatView: View {
     private var statusLine: String {
         if recorder.isRecording { return "Listening…" }
         if relay.chatThinking || relay.chatBusy { return "Thinking…" }
-        if denied || listenError != nil { return "Microphone unavailable" }
+        if denied { return "Microphone unavailable" }
+        if recorder.interrupted || listenError != nil { return "Paused. Tap to try again." }
         return "Preparing microphone…"
     }
 
@@ -452,7 +464,7 @@ private struct WatchOrbButton: View {
         }
         .buttonStyle(.pressableUndimmed)
         .disabled(!enabled)
-        .accessibilityLabel("Send now")
+        .accessibilityLabel(listening ? "Send now" : "Resume voice")
         .accessibilityHidden(!enabled)
     }
 }

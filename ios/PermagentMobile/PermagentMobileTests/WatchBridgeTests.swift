@@ -104,6 +104,107 @@ final class WatchBridgeTests: XCTestCase {
         XCTAssertFalse(try WatchClip.reserveRoute(for: wav, home: false))
     }
 
+    private func withInbox(_ test: (URL) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try test(dir)
+    }
+
+    func testInterruptedCaptureClearsPartialWordsButKeepsPreviousAnswerThroughSilence() {
+        var text = WatchTurnText()
+        text.receiveTranscript("First question")
+        text.receiveReply("First answer", final: true)
+        text.beginListening()
+        text.discardPartial()
+        XCTAssertEqual(text.reply, "First answer")
+        XCTAssertEqual(text.transcript, "First question")
+        text.beginListening()
+        text.receiveTranscript("Unfinished")
+        text.discardPartial()
+        XCTAssertEqual(text, WatchTurnText())
+    }
+
+    func testChatCrashBeforeAndAfterAcceptance() throws {
+        try withInbox { dir in
+            let clip = WatchClip(id: UUID().uuidString, kind: "chat", device: UUID())
+            let wav = dir.appendingPathComponent(clip.filename)
+            try Data([1, 2, 3]).write(to: wav)
+            XCTAssertEqual(WatchChatHandoff.recovery(for: wav), .process)
+            XCTAssertTrue(try WatchClip.reserveRoute(for: wav, home: false))
+            // The POST may never have left, or its acknowledgement may have been lost.
+            XCTAssertEqual(WatchChatHandoff.recovery(for: wav), .review)
+            XCTAssertEqual(try Data(contentsOf: wav), Data([1, 2, 3]))
+            XCTAssertTrue(WatchChatHandoff.recordCompletion(for: wav))
+            XCTAssertEqual(WatchChatHandoff.recovery(for: wav), .complete)
+            try FileManager.default.removeItem(at: WatchClip.routeMarker(for: wav))
+            // Redelivery after cleanup, and the same ID on a different phone pairing.
+            XCTAssertEqual(WatchChatHandoff.recovery(for: wav), .complete)
+            let other = WatchClip(id: clip.id, kind: "chat", device: UUID())
+            XCTAssertEqual(WatchChatHandoff.recovery(for: dir.appendingPathComponent(other.filename)), .process)
+        }
+    }
+
+    func testChatRecoveryDoesNotInterfereWithNotesOrHome() throws {
+        try withInbox { dir in
+            let clip = WatchClip(id: UUID().uuidString, kind: "chat", device: UUID())
+            let chat = dir.appendingPathComponent(clip.filename)
+            XCTAssertTrue(try WatchClip.reserveRoute(for: chat, home: true))
+            XCTAssertEqual(WatchChatHandoff.recovery(for: chat), .process)
+            let note = WatchClip(id: clip.id, kind: "note", device: clip.device)
+            let file = dir.appendingPathComponent(note.filename)
+            XCTAssertFalse(WatchChatHandoff.recordCompletion(for: file))
+            XCTAssertEqual(WatchChatHandoff.recovery(for: file), .process)
+            try Data("broken".utf8).write(to: WatchClip.routeMarker(for: chat))
+            XCTAssertEqual(WatchChatHandoff.recovery(for: chat), .review)
+        }
+    }
+
+    func testWatchChatReceiptHistoryIsBoundedAndDeduplicated() throws {
+        try withInbox { dir in
+            let phone = UUID()
+            let urls = (0..<129).map { _ in
+                dir.appendingPathComponent(WatchClip(id: UUID().uuidString, kind: "chat", device: phone).filename)
+            }
+            for url in urls {
+                XCTAssertTrue(WatchChatHandoff.recordCompletion(for: url))
+                XCTAssertTrue(WatchChatHandoff.recordCompletion(for: url))
+            }
+            let data = try Data(contentsOf: dir.appendingPathComponent("chat-receipts.json"))
+            let stored = try JSONDecoder().decode([String].self, from: data)
+            XCTAssertEqual(stored, urls.dropFirst().map(\.lastPathComponent))
+            XCTAssertEqual(WatchChatHandoff.recovery(for: urls[0]), .process)
+            XCTAssertEqual(WatchChatHandoff.recovery(for: urls[1]), .complete)
+        }
+    }
+
+    func testUnreadableChatReceiptsCannotTriggerAnotherSubmission() throws {
+        try withInbox { dir in
+            let wav = dir.appendingPathComponent(WatchClip(id: UUID().uuidString, kind: "chat", device: UUID()).filename)
+            let receipts = dir.appendingPathComponent("chat-receipts.json")
+            try Data("broken".utf8).write(to: receipts)
+            XCTAssertEqual(WatchChatHandoff.recovery(for: wav), .review)
+            XCTAssertFalse(WatchChatHandoff.recordCompletion(for: wav))
+            XCTAssertEqual(try Data(contentsOf: receipts), Data("broken".utf8))
+        }
+    }
+
+    func testChatTurnOnlyAcceptsTheLatestUnfinishedWatchQuestion() throws {
+        let suite = "WatchChatTurn.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var turn = WatchChatTurn(defaults: defaults)
+        XCTAssertFalse(turn.matches(""))
+        turn.begin("old")
+        XCTAssertTrue(turn.matches("old"))
+        turn.begin("new")
+        var restored = WatchChatTurn(defaults: defaults)
+        XCTAssertFalse(restored.matches("old"))
+        XCTAssertTrue(restored.matches("new"))
+        restored.clear()
+        XCTAssertFalse(WatchChatTurn(defaults: defaults).matches("new"))
+    }
+
     func testRoundTripEnvelope() throws {
         let req = WatchRequest(op: .saveNote, id: "abc", text: "hello", projectId: "1")
         let data = try JSONEncoder().encode(req)

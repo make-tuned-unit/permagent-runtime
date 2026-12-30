@@ -228,9 +228,21 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         }
     }
 
-    /// Returns true once the hub has the turn (finished, or still running
-    /// after the connection dropped) — i.e. nothing is lost if the caller
-    /// throws its input away.
+    /// A recording which the hub may not have received stays available
+    /// locally. It must never become an automatic turn in a different chat.
+    private func keepQuestion(_ recording: URL?, id: String, reason: String) -> Bool {
+        guard let recording else {
+            send(.fail(id, op: "chatDelta", reason))
+            return false
+        }
+        let kept = RecordingStore.shared.keepStranded(clipAt: recording) != nil
+        let detail = kept ? "Recording saved on iPhone." : "Check the iPhone recording inbox."
+        send(.fail(id, op: "chatDelta", "\(reason) \(detail)"))
+        return kept
+    }
+
+    /// True means the staged input can be retired. A socket error alone
+    /// never establishes that the Mac accepted the turn.
     @discardableResult
     private func streamChat(id: String, text: String, pairing: MeetingPairing, recording: URL? = nil) async -> Bool {
         if recording != nil {
@@ -272,9 +284,15 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             send(.fail(id, op: "chatDelta", answer))
             return true
         }
+        // A previous transcription attempt failed before it could pin a
+        // conversation. Never replay it into the chat that happens to be open.
+        if let recording, FileManager.default.fileExists(atPath: Self.retryMarker(for: recording).path) {
+            return keepQuestion(recording, id: id, reason: "This older question wasn't sent.")
+        }
         var acc = AssistantAccumulator()
         var blocked = false
         var chat: String?
+        var accepted = false
         do {
             // Watch chat joins the suite-wide current chat (shared with the
             // phone chat and voice views, the desktop and the Orb).
@@ -282,6 +300,12 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             chat = sid
             var lastSent = Date.distantPast
             for try await delta in APIClient.shared.replyStream(text, sessionId: sid, expected: pairing) {
+                if delta.accepted {
+                    accepted = true
+                    // Save the receipt before suspending for the next frame.
+                    // A crash during the reply must not resubmit the question.
+                    if let recording { WatchChatHandoff.recordCompletion(for: recording) }
+                }
                 acc.apply(delta)
                 if !delta.blockedActions.isEmpty { blocked = true }
                 if let approval = delta.awaitingApproval {
@@ -304,13 +328,15 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                 payload.thinking = true
                 send(payload, durable: false)
             }
+            try Task.checkCancellation()
+            guard accepted else { throw URLError(.networkConnectionLost) }
             var done = WatchResponse.ack(id, op: "chatDelta")
             done.done = true
             done.text = ChatConnection.watchDone(acc.text, blocked: blocked)
             send(done)
             return true
         } catch APIError.daemon(let message)
-            where message == ChatConnection.needsPhone || message == ChatConnection.chatOnMacOnly {
+            where !accepted && (message == ChatConnection.needsPhone || message == ChatConnection.chatOnMacOnly) {
             // The relay never signs and cannot move chats, so sending again
             // cannot help. The words wait with the chat they were meant for.
             let macOnly = message == ChatConnection.chatOnMacOnly
@@ -319,32 +345,32 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             send(.fail(id, op: "chatDelta", WatchDraft.load().answer(for: id) ?? message))
             return true
         } catch APIError.daemon(let message) {
-            // 2026-11-06 (F7 repair): the hub answered — e.g. "still working
-            // on your last message" — so say what it said, not "Couldn't
-            // reach the hub". The hub refused the turn, so keep the input.
-            // An error from the hub releases what was written after the last
-            // tool call, as the desktop and the phone do.
+            guard accepted else { return keepQuestion(recording, id: id, reason: message) }
             var failure = WatchResponse.fail(id, op: "chatDelta", message)
             if !acc.tail.isEmpty { failure.text = acc.tail }
             send(failure)
-            return false
+            return true
         } catch {
-            let hubHasIt = ChatConnection.isLoss(error)
-            // No text on a lost connection: a brief relay drop must not end the
-            // wrist's turn on a partial answer, and the relay has no 20 s
-            // reattach. The answer is on the phone and desktop once the hub
-            // finishes. (Phone chat holds 20 s and then shows the tail.)
-            send(WatchResponse.fail(id, op: "chatDelta",
-                                    hubHasIt
-                                    ? "Connection dropped; the hub is still working."
-                                    : "Couldn't reach the hub."))
-            return hubHasIt
+            guard accepted else {
+                return keepQuestion(recording, id: id, reason: "Couldn't confirm delivery.")
+            }
+            // Acceptance proves delivery, not that the answer finished.
+            send(.fail(id, op: "chatDelta", "Your Mac received the question. Check Chat for the reply."))
+            return true
         }
     }
 
     /// Returns true when the recording no longer needs to be kept: the hub
     /// transcribed it (and, for chat, took the turn), or the file is gone.
     private func transcribeFile(at url: URL, requestId: String, kind: String) async -> Bool {
+        switch WatchChatHandoff.recovery(for: url) {
+        case .complete:
+            return true
+        case .review:
+            return keepQuestion(url, id: requestId, reason: "Check Chat before sending again.")
+        case .process:
+            break
+        }
         guard let pairing = await APIClient.shared.meetingPairing(),
               WatchClip(file: url)?.matches(pairing.deviceId) == true else {
             let kept = RecordingStore.shared.keepStranded(clipAt: url) != nil
@@ -389,7 +415,10 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                                     "No local dictation model on the hub. The iPhone kept the recording."))
             return false
         } catch {
-            send(WatchResponse.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
+            if kind == "chat" {
+                return keepQuestion(url, id: requestId, reason: "Couldn't transcribe the question.")
+            }
+            send(WatchResponse.fail(requestId, op: "transcript",
                                     "Transcription failed. The iPhone kept the recording and will retry."))
             return false
         }
@@ -433,9 +462,12 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         defer {
             processingFiles.remove(url)
             if delivered {
+                let recorded = kind != "chat" || WatchChatHandoff.recordCompletion(for: url)
                 try? FileManager.default.removeItem(at: url)
                 try? FileManager.default.removeItem(at: Self.retryMarker(for: url))
-                try? FileManager.default.removeItem(at: WatchClip.routeMarker(for: url))
+                if recorded && !FileManager.default.fileExists(atPath: url.path) {
+                    try? FileManager.default.removeItem(at: WatchClip.routeMarker(for: url))
+                }
             } else {
                 Self.markForRetry(url)
             }

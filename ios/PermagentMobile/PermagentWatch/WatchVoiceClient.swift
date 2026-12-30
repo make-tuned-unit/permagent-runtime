@@ -132,7 +132,7 @@ final class WatchVoiceClient: ObservableObject {
             replyMuted = true
             dropPlayback()
             maybeFinishTurn()
-        case .failed:
+        case .paused, .failed:
             retry()
         default:
             break
@@ -251,13 +251,21 @@ final class WatchVoiceClient: ObservableObject {
         })
     }
 
+    /// The hub treats a stop frame as a submission, even on an interruption.
+    /// Close this capture and require a deliberate tap for the next one.
+    private func pauseCapture() {
+        let wasListening = phase == .listening
+        finish()
+        if wasListening { exchange.discardPartial() }
+        toast = wasListening ? "Recording interrupted. Tap to try again." : "Tap to resume voice."
+        setPhase(.paused)
+    }
+
     private func routeChanged(_ raw: UInt) {
         guard active, let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
               reason == .oldDeviceUnavailable || reason == .newDeviceAvailable else { return }
         watchVoiceLog.info("watch_voice_route_change reason=\(raw, privacy: .public) phase=\(self.phase.label, privacy: .public)")
-        // AirPods in or out: submit what was said so far, then rebuild the
-        // graph for the new input/output format.
-        if phase == .listening { endTurn(reason: "route_change") }
+        if phase == .listening { pauseCapture(); return }
         if phase == .speaking { toast = "Audio moved — reply text is on screen." }
         rebuildGraph()
         maybeFinishTurn()
@@ -267,7 +275,13 @@ final class WatchVoiceClient: ObservableObject {
         guard active, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            if phase == .listening { endTurn(reason: "interruption") }
+            if phase == .ready || phase == .listening || phase == .connecting {
+                pauseCapture()
+                return
+            }
+            // A submitted question can still finish as text during a call.
+            // Do not automatically reopen the mic when the reply ends.
+            replyMuted = true
             dropPlayback()
             engine?.pause()
             maybeFinishTurn()

@@ -72,6 +72,84 @@ struct WatchClip: Equatable, Sendable {
     }
 }
 
+/// A pre-existing chat reservation means the phone may have gone away
+/// anywhere between choosing the session and receiving the HTTP response.
+/// Only the hub's acceptance allows us to retire that audio without review.
+enum WatchChatHandoff {
+    enum Recovery: Equatable { case process, review, complete }
+
+    private static func ledger(for wav: URL) -> URL {
+        wav.deletingLastPathComponent().appendingPathComponent("chat-receipts.json")
+    }
+
+    private static func receipts(for wav: URL) throws -> [String] {
+        do {
+            return try JSONDecoder().decode([String].self, from: Data(contentsOf: ledger(for: wav)))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    static func recovery(for wav: URL) -> Recovery {
+        guard let clip = WatchClip(file: wav), clip.kind == "chat" else { return .process }
+        guard clip.device != nil else { return .review }
+        do {
+            if try receipts(for: wav).contains(clip.filename) { return .complete }
+            let route = try Data(contentsOf: WatchClip.routeMarker(for: wav))
+            // Home has its own stable submission id and can retry safely.
+            return route == Data("home".utf8) ? .process : .review
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return .process
+        } catch {
+            return .review
+        }
+    }
+
+    /// Called serially by the main-actor relay, before waiting for another
+    /// reply frame. Only opaque clip and device IDs go into the inbox ledger.
+    /// If it cannot be written, leave the route reservation in place.
+    @discardableResult
+    static func recordCompletion(for wav: URL) -> Bool {
+        guard let clip = WatchClip(file: wav), clip.kind == "chat", clip.device != nil else { return false }
+        do {
+            var recent = try receipts(for: wav)
+            if recent.contains(clip.filename) { return true }
+            recent.append(clip.filename)
+            try JSONEncoder().encode(Array(recent.suffix(128))).write(to: ledger(for: wav), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+/// A timeout releases the UI but leaves this ID eligible for a late final
+/// answer. Starting another question, completing or resetting supersedes it.
+struct WatchChatTurn {
+    private static let key = "watchRelay.pendingChat.v1"
+    private let defaults: UserDefaults
+    private(set) var id: String?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        id = defaults.string(forKey: Self.key)
+    }
+
+    mutating func begin(_ id: String) {
+        self.id = id
+        defaults.set(id, forKey: Self.key)
+    }
+
+    func matches(_ candidate: String) -> Bool {
+        !candidate.isEmpty && id == candidate
+    }
+
+    mutating func clear() {
+        id = nil
+        defaults.removeObject(forKey: Self.key)
+    }
+}
+
 struct WatchProject: Codable, Equatable, Sendable {
     var id: String
     var name: String
@@ -200,6 +278,13 @@ struct WatchTurnText: Equatable, Sendable {
 
     mutating func beginListening() {
         waitingForSpeech = true
+    }
+
+    /// Discard words from an unfinished take. Silence after an answer
+    /// leaves the last completed exchange on screen.
+    mutating func discardPartial() {
+        if !waitingForSpeech { self = WatchTurnText() }
+        waitingForSpeech = false
     }
 
     mutating func heardSpeech() {
