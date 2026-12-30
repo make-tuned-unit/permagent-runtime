@@ -24,7 +24,7 @@ export function availableSources(workspaces: WorkspaceState[], detached: boolean
   });
 }
 
-type Job = { id: string; display_name?: string; description?: string; paused: boolean; currently_running: boolean; requires_approval?: boolean };
+type Job = { id: string; display_name?: string; description?: string; paused: boolean; currently_running: boolean; requires_approval?: boolean; held?: boolean };
 type Person = { entity_uuid: string; display_name: string; role?: string; company?: string };
 function rows<T>(data: unknown): T[] {
   if (!Array.isArray(data)) throw new Error('Invalid list');
@@ -71,7 +71,7 @@ async function lookup(source: Source, q: string, signal: AbortSignal): Promise<H
       const data = await apiFetch<{ jobs: Job[] }>('/schedule/list', { signal });
       return data.jobs.filter(job => matches(job.id, job.display_name, job.description))
         .map(job => ({ id: job.id, title: job.display_name || job.id,
-          detail: job.currently_running ? 'Running' : job.requires_approval ? 'Needs approval' : job.paused ? 'Paused' : 'Scheduled' }));
+          detail: job.currently_running ? 'Running' : job.requires_approval ? 'Needs approval' : job.paused ? 'Paused' : job.held ? 'Not scheduled' : 'Scheduled' }));
     }
   }
 }

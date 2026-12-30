@@ -671,7 +671,8 @@ pub struct SchedulerRollup {
     pub paused_since: Option<String>,
     /// Jobs that are NOT paused but have failed [`FAILING_AFTER`] fires in a
     /// row. One healthy job's success clears the agent row's streak, so a job
-    /// that keeps failing is surfaced from live job state instead.
+    /// that keeps failing is surfaced from live job state instead. A held job
+    /// does not keep failing: it fires no more, and would count until deleted.
     pub failing_jobs: usize,
     pub max_active_failures: u32,
     pub failing_class: Option<ErrorClass>,
@@ -685,7 +686,7 @@ pub fn scheduler_rollup(jobs: &[crate::scheduler::ScheduledJob]) -> SchedulerRol
     for job in jobs {
         success = success.max(job.last_success);
         run = run.max(job.last_run);
-        if !job.paused && job.consecutive_failures >= FAILING_AFTER {
+        if !job.paused && !job.held && job.consecutive_failures >= FAILING_AFTER {
             out.failing_jobs += 1;
             out.max_active_failures = out.max_active_failures.max(job.consecutive_failures);
             out.failing_class = job
@@ -1622,10 +1623,15 @@ mod tests {
             id: "fine".into(),
             ..Default::default()
         };
+        let held = ScheduledJob {
+            held: true,
+            ..flaky.clone()
+        };
         let roll = scheduler_rollup(&[fine, flaky]);
         assert_eq!(roll.failing_jobs, 1);
         assert_eq!(roll.max_active_failures, 2);
         assert_eq!(roll.failing_class, Some(ErrorClass::ProviderError));
+        assert_eq!(scheduler_rollup(&[held]), SchedulerRollup::default());
     }
 
     #[test]

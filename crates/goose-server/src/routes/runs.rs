@@ -192,9 +192,11 @@ fn schedule_run_name(job: &permagent::scheduler::ScheduledJob) -> String {
 
 /// True when the job was resumed after the run that failed. `last_run` is
 /// stamped when that run started, so a resume after it is a resume after the
-/// failure.
+/// failure. Never for a held job: a resume ends its pause, but no run is to come,
+/// so the failure is still its current state.
 fn error_predates_resume(job: &permagent::scheduler::ScheduledJob) -> bool {
-    matches!((job.resumed_at, job.last_run), (Some(resumed), Some(ran)) if resumed > ran)
+    !job.held
+        && matches!((job.resumed_at, job.last_run), (Some(resumed), Some(ran)) if resumed > ran)
 }
 
 /// The job's last error: the live field, else the one its pause episode froze.
@@ -343,6 +345,19 @@ mod tests {
             schedule_run_detail(&job),
             "Paused after 3 failed runs: provider timeout"
         );
+    }
+
+    /// A resume makes the failure of an armed job history. A held job waits for
+    /// no run, so its failure stays its state.
+    #[test]
+    fn a_resume_does_not_make_the_failure_of_a_held_job_history() {
+        let ran = Utc::now();
+        let mut job = failed_job(0, "provider timeout");
+        job.last_run = Some(ran);
+        job.resumed_at = Some(ran + chrono::Duration::hours(1));
+        assert!(error_predates_resume(&job));
+        job.held = true;
+        assert!(!error_predates_resume(&job));
     }
 
     fn job_at(source: &str) -> permagent::scheduler::ScheduledJob {

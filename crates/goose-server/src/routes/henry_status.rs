@@ -6,6 +6,7 @@ use axum::{
     Json, Router,
 };
 use chrono::{NaiveTime, Utc};
+use permagent::scheduler::ScheduledJob;
 use permagent::session::session_manager::SessionType;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -165,14 +166,7 @@ async fn henry_status(State(state): State<Arc<AppState>>) -> Json<HenryStatusRes
         .filter(|j| j.last_run.map(|lr| lr >= today_midnight).unwrap_or(false))
         .count();
 
-    let next_scheduled = henry_owned()
-        .filter(|j| !j.paused)
-        .min_by_key(|j| j.last_run)
-        .map(|j| NextScheduled {
-            id: j.id.clone(),
-            cron: j.cron.clone(),
-            currently_running: j.currently_running,
-        });
+    let next_scheduled = next_scheduled(henry_owned());
 
     // Memory stats from Brain SQLite
     let today_str2 = today_midnight.format("%Y-%m-%d").to_string();
@@ -221,6 +215,18 @@ async fn henry_status(State(state): State<Arc<AppState>>) -> Json<HenryStatusRes
         next_scheduled,
         briefings,
     })
+}
+
+/// The job the HUD names as next. A paused or held job has no fire of its own
+/// ahead, only one that a person starts.
+fn next_scheduled<'a>(jobs: impl Iterator<Item = &'a ScheduledJob>) -> Option<NextScheduled> {
+    jobs.filter(|j| !j.paused && !j.held)
+        .min_by_key(|j| j.last_run)
+        .map(|j| NextScheduled {
+            id: j.id.clone(),
+            cron: j.cron.clone(),
+            currently_running: j.currently_running,
+        })
 }
 
 /// Henry's coarse runtime state, derived ONLY from in-flight work.
@@ -434,8 +440,23 @@ pub fn routes(state: Arc<AppState>) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::derive_henry_state;
+    use super::{derive_henry_state, next_scheduled};
     use permagent::events::AgentRuntimeState;
+    use permagent::scheduler::ScheduledJob;
+
+    #[test]
+    fn a_held_job_is_never_next_scheduled() {
+        let job = |id: &str, held: bool, ran: i64| ScheduledJob {
+            id: id.to_string(),
+            held,
+            last_run: chrono::DateTime::from_timestamp(ran, 0),
+            ..Default::default()
+        };
+        // The held job ran longest ago, so nothing but the filter passes it over.
+        let jobs = [job("held", true, 0), job("next", false, 60)];
+        assert_eq!(next_scheduled(jobs.iter()).unwrap().id, "next");
+        assert!(next_scheduled(jobs[..1].iter()).is_none());
+    }
 
     #[test]
     fn blank_session_is_not_working() {

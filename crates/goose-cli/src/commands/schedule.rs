@@ -1,10 +1,8 @@
 use anyhow::{bail, Context, Result};
 use permagent::scheduler::{
-    get_default_scheduled_recipes_dir, get_default_scheduler_storage_path, ScheduledJob, Scheduler,
-    SchedulerError,
+    get_default_scheduler_storage_path, ScheduledJob, Scheduler, SchedulerError,
 };
 use permagent::session::SessionManager;
-use std::path::Path;
 use std::sync::Arc;
 
 fn validate_cron_expression(cron: &str) -> Result<()> {
@@ -105,21 +103,15 @@ pub async fn handle_schedule_add(
 
     match scheduler.add_scheduled_job(job, true).await {
         Ok(_) => {
-            // The scheduler has copied the recipe to its internal directory.
-            // We can reconstruct the likely path for display if needed, or adjust success message.
-            let scheduled_recipes_dir = get_default_scheduled_recipes_dir()
-                .unwrap_or_else(|_| Path::new("./.goose_scheduled_recipes").to_path_buf()); // Fallback for display
-            let extension = Path::new(&recipe_source_arg)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .unwrap_or("yaml");
-            let final_recipe_path =
-                scheduled_recipes_dir.join(format!("{}.{}", schedule_id, extension));
-
-            println!(
-                "Scheduled job '{}' added. Recipe expected at {:?}",
-                schedule_id, final_recipe_path
-            );
+            // The scheduler chose the name of its copy: `<id>` may have been taken.
+            let jobs = scheduler.list_scheduled_jobs().await;
+            match jobs.iter().find(|job| job.id == schedule_id) {
+                Some(job) => println!(
+                    "Scheduled job '{}' added. Its recipe is at {}",
+                    schedule_id, job.source
+                ),
+                None => println!("Scheduled job '{}' added.", schedule_id),
+            }
             Ok(())
         }
         Err(e) => {

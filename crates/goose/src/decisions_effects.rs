@@ -1805,7 +1805,8 @@ pub fn answer_effects_for_goal(
             "unblock" if reason == decisions::CONSECUTIVE_FAILURE_LIMIT => vec![
                 (
                     "approve",
-                    "Turns the scheduled job back on; it runs again at its next scheduled time."
+                    "Turns the scheduled job back on; it runs again at its next scheduled time. If \
+                 its only time has passed, it waits for Run Now or a new time."
                         .into(),
                 ),
                 (

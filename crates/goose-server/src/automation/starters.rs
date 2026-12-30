@@ -5,6 +5,7 @@
 //! startups, reconciles embedded recipe content against on-disk copies,
 //! silently upgrading pristine starters and preserving user edits.
 
+use permagent::agents::platform_extensions::recipe_author::create_scheduled_recipe;
 use permagent::events::activity;
 use permagent::recipe::Recipe;
 use permagent::scheduler::{get_default_scheduled_recipes_dir, ScheduledJob, SchedulerError};
@@ -206,30 +207,12 @@ pub async fn seed_starter_recipes(scheduler: &dyn SchedulerTrait) {
             }
         };
 
-        let recipes_dir = match get_default_scheduled_recipes_dir() {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::error!("Failed to get recipes dir: {}", e);
-                continue;
-            }
-        };
-
-        let recipe_path = recipes_dir.join(format!("{}.yaml", starter.id));
-        if let Err(e) = std::fs::write(&recipe_path, starter.yaml) {
-            tracing::error!("Failed to write starter recipe '{}': {}", starter.id, e);
-            continue;
-        }
-        if let Err(e) = sync_starter_assets(starter, &recipe_path) {
-            tracing::error!("Failed to write assets for starter '{}': {}", starter.id, e);
-            continue;
-        }
-
         let version = extract_version(starter.yaml);
         let hash = content_hash(starter.yaml);
 
         let job = ScheduledJob {
             id: starter.id.to_string(),
-            source: recipe_path.to_string_lossy().into_owned(),
+            source: String::new(), // filled by create_scheduled_recipe
             cron: starter.cron.to_string(),
             last_run: None,
             currently_running: false,
@@ -245,8 +228,17 @@ pub async fn seed_starter_recipes(scheduler: &dyn SchedulerTrait) {
             ..Default::default()
         };
 
-        match scheduler.add_scheduled_job(job, false).await {
-            Ok(()) => {
+        // Before the job is listed, because it cannot run without them.
+        let assets = get_default_scheduled_recipes_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|dir| sync_starter_assets(starter, &dir.join(starter.id)));
+        if let Err(e) = assets {
+            tracing::error!("Failed to write assets for starter '{}': {}", starter.id, e);
+            continue;
+        }
+
+        match create_scheduled_recipe(scheduler, job, starter.yaml).await {
+            Ok(_) => {
                 tracing::info!(
                     target: "permagentd::automation",
                     "Installed starter recipe: {} ({})",
@@ -269,6 +261,12 @@ pub async fn seed_starter_recipes(scheduler: &dyn SchedulerTrait) {
 
 /// Reconcile existing starter recipes against embedded content.
 ///
+/// Only a job whose `starter_id` is the starter's is touched. The id alone does
+/// not say whose job it is: an owner who deleted a built-in automation can create
+/// their own under its title, and a new version can bring a built-in one whose id
+/// the owner already uses. A job without a `starter_id` is adopted only if its
+/// file is the embedded recipe to the byte.
+///
 /// Two-pass approach:
 ///   Pass 1 — Detect user edits: if on-disk hash differs from stored hash,
 ///            mark as user_customized and skip upgrade.
@@ -282,6 +280,18 @@ async fn reconcile_starter_recipes(scheduler: &dyn SchedulerTrait) {
             Some(j) => j,
             None => continue, // Not installed (disabled or new-install just handled)
         };
+
+        let is_starter = job.starter_id.as_deref() == Some(starter.id);
+        let is_unmarked_starter = job.starter_id.is_none()
+            && std::fs::read(&job.source).is_ok_and(|file| file == starter.yaml.as_bytes());
+        if !is_starter && !is_unmarked_starter {
+            tracing::info!(
+                target: "permagentd::automation",
+                "Automation '{}' has the id of a starter but is not one, leaving it alone",
+                starter.id
+            );
+            continue;
+        }
 
         // Assets are runtime dependencies rather than editable recipe text.
         // Sync them even when the YAML is current or user-customized so a
@@ -297,8 +307,26 @@ async fn reconcile_starter_recipes(scheduler: &dyn SchedulerTrait) {
 
         let embedded_version = extract_version(starter.yaml);
         let embedded_hash = content_hash(starter.yaml);
+        let starter_id_val = Some(starter.id.to_string());
 
-        // Backfill: existing starters without versioning fields get them now
+        if is_unmarked_starter {
+            tracing::info!(
+                target: "permagentd::automation",
+                "Backfilling version metadata for starter '{}'",
+                starter.id
+            );
+            scheduler
+                .update_starter_fields(
+                    &job.id,
+                    starter_id_val,
+                    Some(embedded_version),
+                    Some(embedded_hash),
+                    false,
+                )
+                .await;
+            continue;
+        }
+
         let stored_hash = job.starter_content_hash.clone();
         let stored_version = job.starter_version.clone();
         let mut is_customized = job.user_customized.unwrap_or(false);
@@ -316,8 +344,6 @@ async fn reconcile_starter_recipes(scheduler: &dyn SchedulerTrait) {
             }
         };
         let on_disk_hash = content_hash(&on_disk_content);
-
-        let starter_id_val = Some(starter.id.to_string());
 
         // ── Pass 0: a recipe the scheduler cannot run is not a user edit ──
         // A hash mismatch alone was read as "the user edited it". When a test
@@ -386,29 +412,8 @@ async fn reconcile_starter_recipes(scheduler: &dyn SchedulerTrait) {
             }
         }
 
-        // ── Backfill starters that predate the versioning system ──
-        if stored_hash.is_none() {
-            tracing::info!(
-                target: "permagentd::automation",
-                "Backfilling version metadata for starter '{}'",
-                starter.id
-            );
-        }
-
         // ── Pass 2: Apply upgrades ──
         if is_customized {
-            // Backfill starter_id if missing (migrated rows)
-            if job.starter_id.is_none() {
-                scheduler
-                    .update_starter_fields(
-                        &job.id,
-                        starter_id_val,
-                        job.starter_version.clone(),
-                        job.starter_content_hash.clone(),
-                        true,
-                    )
-                    .await;
-            }
             // Log if an update is available
             if embedded_hash != on_disk_hash {
                 tracing::info!(
@@ -426,7 +431,7 @@ async fn reconcile_starter_recipes(scheduler: &dyn SchedulerTrait) {
         {
             // Content and version match — no-op
             // Still ensure metadata fields are populated (backfill path)
-            if stored_hash.is_none() || job.starter_id.is_none() {
+            if stored_hash.is_none() {
                 scheduler
                     .update_starter_fields(
                         &job.id,
@@ -490,7 +495,8 @@ fn unrunnable_recipe_reason(content: &str) -> Option<String> {
     }
 }
 
-/// Reset a starter recipe to its embedded default.
+/// Reset a starter recipe to its embedded default. An own automation that has a
+/// starter's id is refused, as in `reconcile_starter_recipes`.
 /// Called when the user clicks "Reset to default" in the UI.
 pub async fn reset_starter_to_default(
     scheduler: &dyn SchedulerTrait,
@@ -504,7 +510,7 @@ pub async fn reset_starter_to_default(
     let jobs = scheduler.list_scheduled_jobs().await;
     let job = jobs
         .iter()
-        .find(|j| j.id == starter_id)
+        .find(|j| j.id == starter_id && j.starter_id.as_deref() == Some(starter_id))
         .ok_or_else(|| format!("Starter '{}' not installed", starter_id))?;
 
     // Write embedded YAML to disk
@@ -1028,6 +1034,50 @@ mod tests {
         let recipes_dir = tmp.path().join("scheduled_recipes");
         let on_disk = std::fs::read_to_string(recipes_dir.join("storage-insights.yaml")).unwrap();
         assert_eq!(on_disk, STORAGE_INSIGHTS_YAML);
+        let asset = std::fs::read_to_string(recipes_dir.join("health_review_evidence.py")).unwrap();
+        assert_eq!(asset, HEALTH_REVIEW_EVIDENCE_PY);
+    }
+
+    #[tokio::test]
+    async fn a_starter_without_its_assets_is_not_installed() {
+        let _ = crate::test_support::test_root();
+        let tmp = TempDir::new().unwrap();
+        let _guard =
+            env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(tmp.path().to_str().unwrap()))]);
+        let recipes_dir = tmp.path().join("scheduled_recipes");
+        // A folder has the name of the asset, so it cannot be written.
+        std::fs::create_dir_all(recipes_dir.join("health_review_evidence.py")).unwrap();
+        let scheduler = MockScheduler::new(vec![]);
+
+        seed_starter_recipes(&scheduler).await;
+
+        let jobs = scheduler.list_scheduled_jobs().await;
+        assert!(jobs.iter().any(|j| j.id == "git-steward"));
+        assert!(!jobs.iter().any(|j| j.id == "health-review"));
+        assert!(!recipes_dir.join("health-review.yaml").exists());
+    }
+
+    #[tokio::test]
+    async fn new_install_keeps_a_file_that_has_its_name() {
+        let _ = crate::test_support::test_root();
+        let tmp = TempDir::new().unwrap();
+        let _guard =
+            env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(tmp.path().to_str().unwrap()))]);
+        let recipes_dir = tmp.path().join("scheduled_recipes");
+        std::fs::create_dir_all(&recipes_dir).unwrap();
+        let taken = recipes_dir.join("git-steward.yaml");
+        std::fs::write(&taken, "mine").unwrap();
+        let scheduler = MockScheduler::new(vec![]);
+
+        seed_starter_recipes(&scheduler).await;
+
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "mine");
+        let jobs = scheduler.list_scheduled_jobs().await;
+        let steward = jobs.iter().find(|j| j.id == "git-steward").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&steward.source).unwrap(),
+            STEWARD_YAML
+        );
     }
 
     #[tokio::test]
@@ -1173,47 +1223,79 @@ mod tests {
         assert_eq!(on_disk, edited);
     }
 
-    // ── Test 8: starter_id is backfilled for migrated rows ──
+    // ── Test 8: the id alone does not make a job a starter ──
 
+    /// The owner deleted the built-in automation and made their own under its
+    /// title, or had the id before a new version brought the built-in one.
     #[tokio::test]
-    async fn starter_id_is_backfilled_for_migrated_rows() {
+    async fn an_own_automation_with_a_starters_id_survives_a_start() {
+        const OWN_YAML: &str = "version: \"1.0.0\"\ntitle: \"Health Review\"\n\
+            description: \"My own.\"\nprompt: \"Ask me how I slept.\"\n";
+        for built_in_was_deleted in [true, false] {
+            let _ = crate::test_support::test_root();
+            let tmp = TempDir::new().unwrap();
+            let _guard =
+                env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(tmp.path().to_str().unwrap()))]);
+            if built_in_was_deleted {
+                record_starter_deletion("health-review").unwrap();
+            }
+            let recipes_dir = tmp.path().join("scheduled_recipes");
+            std::fs::create_dir_all(&recipes_dir).unwrap();
+            let path = recipes_dir.join("health-review.yaml");
+            std::fs::write(&path, OWN_YAML).unwrap();
+            let own = ScheduledJob {
+                id: "health-review".to_string(),
+                source: path.to_string_lossy().into_owned(),
+                cron: "0 0 8 * * *".to_string(),
+                ..Default::default()
+            };
+            let scheduler = MockScheduler::new(vec![own.clone()]);
+
+            seed_starter_recipes(&scheduler).await;
+            reset_starter_to_default(&scheduler, "health-review")
+                .await
+                .expect_err("there is no built-in one to reset");
+
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), OWN_YAML);
+            assert!(!recipes_dir.join("health_review_evidence.py").exists());
+            let jobs = scheduler.list_scheduled_jobs().await;
+            let job = jobs.iter().find(|j| j.id == "health-review").unwrap();
+            assert_eq!(
+                serde_json::to_value(job).unwrap(),
+                serde_json::to_value(&own).unwrap()
+            );
+        }
+    }
+
+    /// Installed before the metadata existed, and never edited.
+    #[tokio::test]
+    async fn an_untouched_starter_without_metadata_is_adopted() {
         let tmp = TempDir::new().unwrap();
         let yaml_path = tmp.path().join("storage-insights.yaml");
-        // User-modified content on disk
-        let modified = format!("{}# user tweak\n", STORAGE_INSIGHTS_YAML);
-        std::fs::write(&yaml_path, &modified).unwrap();
-
-        // Migrated row: has version metadata but starter_id is None
-        let mut job = make_job(
-            "storage-insights",
-            yaml_path.to_str().unwrap(),
-            &si_version(),
-            &content_hash(&modified),
-            true,
-        );
-        job.starter_id = None; // simulate pre-backfill migration state
-
-        let scheduler = MockScheduler::new(vec![job]);
+        std::fs::write(&yaml_path, STORAGE_INSIGHTS_YAML).unwrap();
+        let scheduler = MockScheduler::new(vec![ScheduledJob {
+            id: "storage-insights".to_string(),
+            source: yaml_path.to_string_lossy().into_owned(),
+            cron: "0 0 19 * * 0".to_string(),
+            ..Default::default()
+        }]);
 
         reconcile_starter_recipes(&scheduler).await;
 
         let jobs = scheduler.list_scheduled_jobs().await;
-        let updated = jobs.iter().find(|j| j.id == "storage-insights").unwrap();
+        assert_eq!(jobs[0].starter_id.as_deref(), Some("storage-insights"));
+        assert_eq!(jobs[0].starter_version, Some(si_version()));
         assert_eq!(
-            updated.starter_id,
-            Some("storage-insights".to_string()),
-            "starter_id should be backfilled"
+            jobs[0].starter_content_hash,
+            Some(content_hash(STORAGE_INSIGHTS_YAML))
         );
+        assert_eq!(jobs[0].user_customized, Some(false));
         assert_eq!(
-            updated.user_customized,
-            Some(true),
-            "user_customized preserved"
+            std::fs::read_to_string(&yaml_path).unwrap(),
+            STORAGE_INSIGHTS_YAML
         );
-
-        // On-disk NOT overwritten
-        let on_disk = std::fs::read_to_string(&yaml_path).unwrap();
-        assert_eq!(on_disk, modified);
     }
+
     // ── Test 9: an unparseable on-disk starter is reinstalled, not preserved ──
 
     /// The git-steward incident: a test fixture (`prompt: test`) overwrote the

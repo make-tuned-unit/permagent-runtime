@@ -24,6 +24,8 @@ export interface ScheduleHealthFacts {
   last_error?: string | null;
   last_run?: string | null;
   paused?: boolean;
+  /** One-time job whose time passed without a success; nothing is scheduled. */
+  held?: boolean;
   currently_running?: boolean;
   resumed_at?: string | null;
   failed_runs?: Array<{ timestamp: string; error?: string }> | null;
@@ -73,8 +75,9 @@ export function lastFailure(job: ScheduleHealthFacts): LastFailure {
   if (job.last_status !== 'error' || !error || job.currently_running) return { kind: 'none' };
   const cause = failureCause(error);
   const failedAt = failedAtOf(job);
-  // Still paused: nobody has acted on it yet, so it is the current state.
-  if (job.paused) return { kind: 'current', cause, failedAt };
+  // Still paused: nobody has acted on it yet, so it is the current state. So it
+  // is for a held job, even after a resume or an edit: it waits for no next run.
+  if (job.paused || job.held) return { kind: 'current', cause, failedAt };
 
   // Compare against the START of the failing run as well as its end, so a
   // resume/edit that raced a still-finishing run is never called a fix.
