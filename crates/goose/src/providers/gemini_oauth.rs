@@ -778,8 +778,8 @@ fn wrap_code_assist_request(model_name: &str, project_id: &str, inner_request: &
 /// under a "response" key. This function creates a stream adapter that
 /// unwraps each SSE line so the existing Google format parser can handle it.
 fn unwrap_code_assist_sse_line(line: &str) -> String {
-    // Only process "data: " lines
-    if let Some(data_part) = line.strip_prefix("data: ") {
+    // Only data lines; the space after the colon is optional.
+    if let Some(data_part) = line.strip_prefix("data:") {
         if let Ok(mut chunk) = serde_json::from_str::<Value>(data_part) {
             // Unwrap: pull `response` up to the top level
             if let Some(inner) = chunk.get("response").cloned() {
@@ -1001,7 +1001,7 @@ impl Provider for GeminiOAuthProvider {
             let message_stream = response_to_streaming_message(raw_lines);
             pin!(message_stream);
             while let Some(message) = message_stream.next().await {
-                let (message, usage) = message.map_err(ProviderError::stream_decode)?;
+                let (message, usage) = message.map_err(ProviderError::from_stream_failure)?;
                 if message.is_some() || usage.is_some() {
                     log.write(&message, usage.as_ref().map(|f| f.usage).as_ref())?;
                 }
@@ -1088,6 +1088,24 @@ mod tests {
             "event: message"
         );
         assert_eq!(unwrap_code_assist_sse_line(""), "");
+    }
+
+    /// A wrapped function call comes out of the reader, with or without the
+    /// space after `data:`, and without a `finishReason`.
+    #[tokio::test]
+    async fn a_wrapped_function_call_is_read() {
+        let frame = r#"{"response":{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"check","args":{"path":"a"}}}]}}]}}"#;
+        for prefix in ["data: ", "data:"] {
+            let line = unwrap_code_assist_sse_line(&format!("{prefix}{frame}"));
+            let stream = response_to_streaming_message(futures::stream::iter([Ok(line)]));
+            pin!(stream);
+            let mut calls = 0;
+            while let Some(item) = stream.next().await {
+                let (message, _) = item.unwrap();
+                calls += usize::from(message.is_some_and(|message| message.is_tool_call()));
+            }
+            assert_eq!(calls, 1, "{prefix:?}");
+        }
     }
 
     #[test]

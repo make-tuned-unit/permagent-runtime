@@ -262,8 +262,9 @@ impl SnowflakeProvider {
             let parsed_input = if tool_input.is_empty() {
                 json!({})
             } else {
-                serde_json::from_str::<Value>(&tool_input)
-                    .unwrap_or_else(|_| json!({"raw_input": tool_input}))
+                // Input that is no JSON was cut off. It goes on as text, which
+                // the format turns into an error instead of a call.
+                serde_json::from_str::<Value>(&tool_input).unwrap_or_else(|_| json!(tool_input))
             };
 
             content_list.push(json!({

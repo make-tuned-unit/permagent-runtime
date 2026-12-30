@@ -332,12 +332,15 @@ enum EmptyTurnDecision {
 /// with a stated reason rather than silently.
 ///
 /// `incomplete_reason` is the provider's own reason for stopping early
-/// (`ProviderUsage::incomplete_reason`), when it gave one.
+/// (`ProviderUsage::incomplete_reason`), when it gave one. Under a benchmark
+/// fence only the Responses name for the output cap changes the prompt, as
+/// before the other names were known.
 fn decide_empty_turn(
     produced_text: bool,
     requested_tool: bool,
     incomplete_reason: Option<&str>,
     continuations_so_far: u32,
+    benchmark_fenced: bool,
 ) -> EmptyTurnDecision {
     if produced_text || requested_tool {
         return EmptyTurnDecision::NotEmpty;
@@ -353,9 +356,13 @@ fn decide_empty_turn(
             ),
         };
     }
-    let prompt = if incomplete_reason
-        == Some(crate::providers::formats::openai_responses::INCOMPLETE_MAX_OUTPUT_TOKENS)
-    {
+    let hit_output_cap = if benchmark_fenced {
+        incomplete_reason
+            == Some(crate::providers::formats::openai_responses::INCOMPLETE_MAX_OUTPUT_TOKENS)
+    } else {
+        crate::providers::base::is_output_limit(incomplete_reason)
+    };
+    let prompt = if hit_output_cap {
         EMPTY_TURN_OUTPUT_CAP_CONTINUATION
     } else {
         EMPTY_TURN_CONTINUATION
@@ -368,6 +375,16 @@ pub(crate) const SKILL_PROPOSALS_EXTENSION_KEY: &str = "skill_proposals";
 /// How many times one reply re-sends the SAME request after an empty or
 /// truncated provider response, before the continuation rule above applies.
 const MAX_EMPTY_RESPONSE_RETRIES: u32 = 2;
+
+/// How many answers in a row that broke off in their text are answered with
+/// [`BROKEN_OFF_ANSWER_CONTINUATION`] when nobody is there to resend. The next
+/// one ends the run.
+const MAX_BROKEN_OFF_ANSWERS: u32 = 2;
+
+/// Sent after an answer that broke off. Its text stays in the history.
+const BROKEN_OFF_ANSWER_CONTINUATION: &str =
+    "Your last answer broke off before it was finished: the connection to the model was lost. \
+     The part above is all that arrived, and no tool call from it was run. Go on from there.";
 
 /// Is a benchmark fence on (`PERMAGENT_WORKER_READ_FENCE` or
 /// `PERMAGENT_WORKER_NETWORK_FENCE`)? Both accept a bool or the integer 1,
@@ -397,14 +414,17 @@ fn worker_benchmark_fence_on() -> bool {
 /// like that is a truncated provider stream, not the model's answer, so the
 /// same request goes out again, at most [`MAX_EMPTY_RESPONSE_RETRIES`] times
 /// in a row. Not retried:
-/// - a response cut off by the output cap (`max_output_tokens`): the same
-///   request hits the same cap, so the continuation rule handles it;
-/// - under a benchmark fence: benchmark runs keep their exact prior
-///   empty-turn behaviour.
+/// - a response cut off by the output cap, under any provider's name for it
+///   ([`crate::providers::base::is_output_limit`]): the same request hits the
+///   same cap, so the continuation rule handles it;
+/// - an answer the model ended itself, under a benchmark fence: benchmark runs
+///   keep their exact prior empty-turn behaviour.
 ///
-/// Cancellation, refusals and stream errors never reach here (the caller
-/// only asks about a stream that completed normally); `max_turns` is
-/// untouched because a re-send is not a turn.
+/// The caller asks about a stream that completed normally, and about one that
+/// dropped while the model was still thinking. Cancellation, refusals and
+/// other stream errors never reach here. `retries_so_far` counts the same-model
+/// retries of this request too, so one request goes out at most three times to
+/// one model. `max_turns` is untouched because a re-send is not a turn.
 fn should_retry_empty_response(
     produced_text: bool,
     requested_tool: bool,
@@ -416,8 +436,7 @@ fn should_retry_empty_response(
         && !requested_tool
         && !benchmark_fenced
         && retries_so_far < MAX_EMPTY_RESPONSE_RETRIES
-        && incomplete_reason
-            != Some(crate::providers::formats::openai_responses::INCOMPLETE_MAX_OUTPUT_TOKENS)
+        && !crate::providers::base::is_output_limit(incomplete_reason)
 }
 
 /// Backoff before re-send `retry` (1-based): 2 s, then 4 s.
@@ -4398,6 +4417,10 @@ impl Agent {
             // 2026-11-06: consecutive identical re-sends after an empty or
             // truncated response — see `should_retry_empty_response`.
             let mut empty_response_retries = 0u32;
+            // Answers in a row that broke off in their text and were answered
+            // with `BROKEN_OFF_ANSWER_CONTINUATION`. Only an answer that
+            // reached its end starts this again.
+            let mut broken_off_answers = 0u32;
             // Lean goal workers: text-only replies answered with "include a
             // tool call" before the worker has changed anything.
             let mut lean_text_only_nudges = 0u32;
@@ -4430,10 +4453,12 @@ impl Agent {
             // credit or key is fixed: the resend would fail over to the same
             // stand-in and be refused again.
             let mut failed_over_permanent_cause: Option<String> = None;
-            // Same-model retries spent on the CURRENT failing call (see
-            // `cost_router::fallback::same_model_retry_delay`). Reset by any
-            // iteration that was not itself such a retry, so a long harness
-            // run gets a fresh budget for each separate blip.
+            // Times the CURRENT call was sent again to the same model, after a
+            // transient failure (`cost_router::fallback::same_model_retry_delay`)
+            // or an empty response (`should_retry_empty_response`): one count,
+            // so the two bounds never multiply. Reset by any iteration that
+            // was not itself such a re-send, so a long harness run gets a
+            // fresh budget for each separate blip.
             let mut same_model_retries: usize = 0;
             // The previous iteration only re-sent the same call after a
             // transient failure: it was not a new model turn, so it does not
@@ -4603,8 +4628,15 @@ impl Agent {
                 // A transient fallback whose time box is up goes back to the
                 // model the session was on before this call is authorized, so
                 // the call, its reservation and its prompt are all for that
-                // model. The prompt is rebuilt: it names the live model.
-                if let Some(notice) = self.end_transient_failover(&session_config.id, false).await {
+                // model. The prompt is rebuilt: it names the live model. A call
+                // that is being sent again stays with its model: going back in
+                // the middle would start the re-sends and the switch anew.
+                let back_on_chosen_model = if same_model_retries == 0 {
+                    self.end_transient_failover(&session_config.id, false).await
+                } else {
+                    None
+                };
+                if let Some(notice) = back_on_chosen_model {
                     permanent_failure_fallback_used = false;
                     failed_over_from = None;
                     failed_over_permanent_cause = None;
@@ -5132,8 +5164,16 @@ impl Agent {
                 // billed, so its usage still settles the pacer below.
                 let mut did_retry_empty_response_this_iteration = false;
                 // Any `Err` frame on this stream: an errored stream is never
-                // judged as an empty response.
+                // judged as an empty response, unless it only dropped while
+                // the model was still thinking (the next flag).
                 let mut stream_error_seen = false;
+                let mut dropped_while_thinking = false;
+                // The stream dropped after some text, nobody is there to
+                // resend, and the model was told to go on.
+                let mut answer_broke_off_this_iteration = false;
+                // The stream dropped and the notice asked for a resend: the
+                // reply ends, with no nudge, no retry and no further call.
+                let mut reply_ended_by_drop = false;
                 // r53 (2026-11-10): this call was cut at the run's wall
                 // reserve; once its usage is settled the attempt ends.
                 let mut reserve_cut_this_iteration = false;
@@ -5222,13 +5262,10 @@ impl Agent {
                             let usage = usage.map(|usage| usage.with_invocation_id(invocation_id.clone()));
                             if let Some(ref usage) = usage {
                                 terminal_usage = Some(usage.clone());
-                                stream_reservation_guard.observe_usage(
-                                    usage,
-                                    retain_shared_hold_after_stream_settlement(
-                                        &attempt_evidence,
-                                        first_byte_stall_retried,
-                                    ),
-                                );
+                                // The stream is still open: more of the answer
+                                // may be billed than this figure says, so a
+                                // reply that ends here keeps the shared hold.
+                                stream_reservation_guard.observe_usage(usage, true);
                                 if let Some(reason) = usage.incomplete_reason.as_ref() {
                                     incomplete_reason_this_turn = Some(reason.clone());
                                 }
@@ -5918,6 +5955,28 @@ impl Agent {
                             #[cfg(feature = "telemetry")]
                             crate::posthog::emit_error(provider_err.telemetry_type(), &provider_err.to_string());
                             error!("Error: {}", provider_err);
+                            // A tool call came out, so it was whole, and it has
+                            // run by now. The loop goes on with its result;
+                            // nobody has to resend anything.
+                            if requested_tool_this_turn {
+                                break;
+                            }
+                            // Nothing but thinking came: the same request goes
+                            // out again below, with the empty responses. Under a
+                            // benchmark fence too: that rule is about answers the
+                            // model ended, not about a lost connection.
+                            if stream_committed
+                                && should_retry_empty_response(
+                                    produced_text_this_turn,
+                                    requested_tool_this_turn,
+                                    incomplete_reason_this_turn.as_deref(),
+                                    same_model_retries as u32,
+                                    false,
+                                )
+                            {
+                                dropped_while_thinking = true;
+                                break;
+                            }
                             // A dropped SSE body is transient. Before any assistant
                             // text was committed, silent-failover to the next model
                             // the same way a connect failure does. After commit, ask
@@ -5956,6 +6015,21 @@ impl Agent {
                                     break;
                                 }
                             }
+                            // Nobody is there to resend (a goal worker, a
+                            // scheduled run): the text stays, and the model is
+                            // asked to go on from it.
+                            if produced_text_this_turn
+                                && self.is_headless()
+                                && broken_off_answers < MAX_BROKEN_OFF_ANSWERS
+                            {
+                                broken_off_answers += 1;
+                                answer_broke_off_this_iteration = true;
+                                let message =
+                                    Message::user().with_text(BROKEN_OFF_ANSWER_CONTINUATION);
+                                messages_to_add.push(message.clone());
+                                yield AgentEvent::Message(message);
+                                break;
+                            }
                             // Persisted, not just yielded. The chat client
                             // reloads the transcript from the daemon when the
                             // turn finishes, so an unpersisted final message is
@@ -5974,6 +6048,7 @@ impl Agent {
                             .await;
                             yield AgentEvent::Message(message);
                             state_guard.mark_error();
+                            reply_ended_by_drop = true;
                             break;
                         }
                         Err(ref provider_err @ ProviderError::NetworkError(_)) => {
@@ -6602,10 +6677,13 @@ impl Agent {
                             &invocation,
                             recognition_retrieval_id.as_deref(),
                             call_outcome,
-                            retain_shared_hold_after_stream_settlement(
-                                &attempt_evidence,
-                                first_byte_stall_retried,
-                            ),
+                            // An answer that ended in an error may have cost
+                            // more than the last figure it gave.
+                            stream_error_seen
+                                || retain_shared_hold_after_stream_settlement(
+                                    &attempt_evidence,
+                                    first_byte_stall_retried,
+                                ),
                         )
                         .await
                         {
@@ -6669,25 +6747,28 @@ impl Agent {
                 // truncated provider response, not the model's turn. Drop it
                 // from the turn and re-send the identical request (bounded,
                 // with backoff). Its usage was already recorded above, so the
-                // re-sends are counted in the run's cost.
+                // re-sends are counted in the run's cost. The same for a
+                // stream that dropped while the model was still thinking.
                 if no_tools_called
                     && !exit_chat
-                    && !stream_error_seen
                     && !is_token_cancelled(&cancel_token)
                     && !provider_refused_this_iteration
                     && !terminal_refusal_this_iteration
                     && !did_retry_same_model_this_iteration
                     && !did_switch_provider_this_iteration
                     && !did_recovery_compact_this_iteration
-                    && should_retry_empty_response(
-                        produced_text_this_turn,
-                        requested_tool_this_turn,
-                        incomplete_reason_this_turn.as_deref(),
-                        empty_response_retries,
-                        worker_benchmark_fence_on(),
-                    )
+                    && (dropped_while_thinking
+                        || !stream_error_seen
+                            && should_retry_empty_response(
+                                produced_text_this_turn,
+                                requested_tool_this_turn,
+                                incomplete_reason_this_turn.as_deref(),
+                                empty_response_retries.max(same_model_retries as u32),
+                                worker_benchmark_fence_on(),
+                            ))
                 {
                     empty_response_retries += 1;
+                    same_model_retries += 1;
                     let delay = empty_response_retry_backoff(empty_response_retries);
                     warn!(
                         session_id = %session_config.id,
@@ -6779,7 +6860,7 @@ impl Agent {
                     did_retry_same_model_this_iteration || did_retry_empty_response_this_iteration,
                     did_switch_provider_this_iteration,
                     did_recovery_compact_this_iteration,
-                    provider_refused_this_iteration,
+                    provider_refused_this_iteration || reply_ended_by_drop,
                 );
                 if model_replied_this_iteration {
                     self.accepted_model_calls
@@ -6797,8 +6878,17 @@ impl Agent {
                 // v60 (node A4): both flags are set only from provider-error
                 // arms, and each makes the loop re-run this turn. That re-run
                 // is a re-dispatch after this invocation failed.
-                if !did_retry_same_model_this_iteration {
+                if !did_retry_same_model_this_iteration
+                    && !did_retry_empty_response_this_iteration
+                {
                     same_model_retries = 0;
+                }
+                // The other model has not been asked yet.
+                if did_switch_provider_this_iteration {
+                    empty_response_retries = 0;
+                }
+                if (produced_text_this_turn && !stream_error_seen) || requested_tool_this_turn {
+                    broken_off_answers = 0;
                 }
                 retry_of_failed_call = (!model_replied_this_iteration)
                     .then(|| invocation.invocation_id.clone());
@@ -6977,8 +7067,12 @@ impl Agent {
                 // N3: only a turn in which the model actually replied is judged
                 // here. A refused or re-sent call is handled below (after the
                 // turn budget) and never earns a "Continue" nudge or a strike
-                // toward "N empty turns end the run".
-                if no_tools_called && model_replied_this_iteration {
+                // toward "N empty turns end the run". Nor is an answer that
+                // broke off: the model was already told to go on.
+                if no_tools_called
+                    && model_replied_this_iteration
+                    && !answer_broke_off_this_iteration
+                {
                     // S5: count consecutive no-tool turns that reached no NEW
                     // conclusion (identical assistant text). A turn that says
                     // something new resets the run to 1.
@@ -7058,6 +7152,7 @@ impl Agent {
                                 requested_tool_this_turn,
                                 incomplete_reason_this_turn.as_deref(),
                                 empty_turn_continuations,
+                                worker_benchmark_fence_on(),
                             );
                             match empty_turn {
                                 EmptyTurnDecision::Continue { prompt } => {
@@ -7289,6 +7384,8 @@ impl Agent {
                 // the notice already shown.
                 if model_replied_this_iteration {
                     refusal_streak_started = None;
+                } else if reply_ended_by_drop {
+                    exit_chat = true;
                 } else if terminal_refusal_this_iteration {
                     // Billing or authentication with no fallback: nothing to
                     // wait for and nothing to re-send. Dispatched goals still
@@ -7440,8 +7537,9 @@ impl Agent {
                 // summaries stay stored as before (originals hidden, summary
                 // appended); only WHEN that happens is gated. Nothing is spent
                 // on an iteration where no event is due.
+                // Nor after a drop that ended the reply: no further paid call.
                 let summarization_started = std::time::Instant::now();
-                if !is_token_cancelled(&cancel_token) {
+                if !is_token_cancelled(&cancel_token) && !reply_ended_by_drop {
                     use crate::agents::observation_mask as obs;
                     let keep_turns = obs::configured_keep_turns();
                     let economics = obs::configured_economics();
@@ -7572,9 +7670,11 @@ impl Agent {
                 // only ever fired on a goal card's InProgress → Review edge.
                 let after_turn_started = std::time::Instant::now();
                 // A terminal provider refusal is not a coordinator turn that
-                // ended in free text: no guard may nudge or park it.
+                // ended in free text: no guard may nudge or park it. Nor is an
+                // answer whose stream dropped.
                 if exit_chat
                     && !terminal_refusal_this_iteration
+                    && !reply_ended_by_drop
                     && !self.after_turn_manager.is_empty()
                 {
                     let nested_events = crate::agents::nested_tool_evidence::load_events_for_session(
@@ -10533,10 +10633,40 @@ mod tests {
         /// A truncated response: one reasoning token, no text, no tool call
         /// (2026-11-06, growth-actions-review GL-1 attempt 1).
         ReasoningOnly,
+        /// The stream drops before anything came.
+        DroppedAtOnce,
+        /// The stream drops while the model is still thinking.
+        DroppedWhileThinking,
+        /// The stream drops in the middle of the text.
+        DroppedInText,
+    }
+
+    /// Holds every reply that ends, as a "not done yet" guard does.
+    struct HoldEveryReply;
+
+    #[async_trait::async_trait]
+    impl crate::after_turn::AfterTurn for HoldEveryReply {
+        fn name(&self) -> &'static str {
+            "hold_every_reply"
+        }
+        async fn after_turn(
+            &self,
+            ctx: &crate::after_turn::AfterTurnContext<'_>,
+        ) -> crate::after_turn::AfterTurnAction {
+            if ctx.prior_holds > 0 {
+                return crate::after_turn::AfterTurnAction::Allow;
+            }
+            crate::after_turn::AfterTurnAction::Continue {
+                inject: "Not done yet.".to_string(),
+                note: None,
+            }
+        }
     }
 
     struct BudgetScriptProvider {
         calls: std::sync::atomic::AtomicUsize,
+        /// The text of the last request's messages.
+        last_request: std::sync::Mutex<String>,
         /// 1-based provider call number → what that turn does.
         script: fn(usize) -> BudgetStep,
     }
@@ -10557,12 +10687,36 @@ mod tests {
             _model_config: &crate::model::ModelConfig,
             _session_id: &str,
             _system: &str,
-            _messages: &[Message],
+            messages: &[Message],
             _tools: &[Tool],
         ) -> std::result::Result<crate::providers::base::MessageStream, ProviderError> {
             let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            *self.last_request.lock().unwrap() = messages
+                .iter()
+                .map(|message| message.as_concat_text())
+                .collect::<Vec<_>>()
+                .join("\n");
             let id = format!("budget-{n}");
+            let dropped_after = |message: Message| -> crate::providers::base::MessageStream {
+                Box::pin(futures::stream::iter(vec![
+                    Ok((Some(message), None)),
+                    Err(ProviderError::stream_ended_early()),
+                ]))
+            };
             let message = match (self.script)(n) {
+                BudgetStep::DroppedAtOnce => {
+                    return Ok(Box::pin(futures::stream::iter(vec![Err(
+                        ProviderError::stream_ended_early(),
+                    )])));
+                }
+                BudgetStep::DroppedWhileThinking => {
+                    return Ok(dropped_after(Message::assistant().with_thinking("The", "")));
+                }
+                BudgetStep::DroppedInText => {
+                    return Ok(dropped_after(
+                        Message::assistant().with_text(format!("Half an answer {n}")),
+                    ));
+                }
                 BudgetStep::Write => Message::assistant().with_tool_request(
                     &id,
                     Ok(
@@ -10629,6 +10783,10 @@ mod tests {
         tool_errors: Vec<String>,
         /// Provider calls the injected fallback served (0 when none).
         failover_calls: usize,
+        /// How often the user was told that the stream dropped.
+        drop_notices: usize,
+        /// The text the model was sent last.
+        last_request: String,
     }
 
     impl BudgetRun {
@@ -10647,7 +10805,8 @@ mod tests {
         backstop: Option<u32>,
         work_dir: &std::path::Path,
     ) -> anyhow::Result<BudgetRun> {
-        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, None).await
+        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, None, false)
+            .await
     }
 
     /// As [`run_budget_fixture`], for a dispatched goal worker: its session
@@ -10659,7 +10818,17 @@ mod tests {
         work_dir: &std::path::Path,
     ) -> anyhow::Result<BudgetRun> {
         let goal = Some("goal-fixture");
-        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, goal).await
+        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, goal, false)
+            .await
+    }
+
+    /// As [`run_budget_fixture`], for a chat with a person in it. A hook holds
+    /// the reply once, so a reply that goes on is seen as one more call.
+    async fn run_chat_budget_fixture(
+        script: fn(usize) -> BudgetStep,
+        work_dir: &std::path::Path,
+    ) -> anyhow::Result<BudgetRun> {
+        run_budget_fixture_with_failover(script, None, 10, None, work_dir, None, true).await
     }
 
     /// As [`run_budget_fixture`], with a configured fallback model that
@@ -10671,6 +10840,7 @@ mod tests {
         backstop: Option<u32>,
         work_dir: &std::path::Path,
         goal: Option<&str>,
+        somebody_there: bool,
     ) -> anyhow::Result<BudgetRun> {
         for n in 1..=20 {
             std::fs::write(
@@ -10688,7 +10858,7 @@ mod tests {
             true,
             GoosePlatform::GooseCli,
         ));
-        agent.set_headless(true);
+        agent.set_headless(!somebody_there);
         let session = manager
             .create_session(
                 work_dir.to_path_buf(),
@@ -10740,12 +10910,14 @@ mod tests {
             .await?;
         let provider = Arc::new(BudgetScriptProvider {
             calls: std::sync::atomic::AtomicUsize::new(0),
+            last_request: Default::default(),
             script,
         });
         agent.update_provider(provider.clone(), &session.id).await?;
         let failover_provider = failover.map(|script| {
             Arc::new(BudgetScriptProvider {
                 calls: std::sync::atomic::AtomicUsize::new(0),
+                last_request: Default::default(),
                 script,
             })
         });
@@ -10760,6 +10932,9 @@ mod tests {
             ));
         }
         agent.after_turn_manager = crate::after_turn::AfterTurnManager::new();
+        if somebody_there {
+            agent.after_turn_manager.add_hook(Box::new(HoldEveryReply));
+        }
         if backstop.is_some() {
             agent.set_turn_backstop(backstop);
         }
@@ -10782,8 +10957,19 @@ mod tests {
             notices: Vec::new(),
             tool_errors: Vec::new(),
             failover_calls: 0,
+            drop_notices: 0,
+            last_request: String::new(),
         };
         while let Some(event) = reply.next().await {
+            // Once a stand-in for a dropped stream was asked, its time is up.
+            let stand_in_was_asked = failover_provider.as_ref().is_some_and(|fallback| {
+                fallback.calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+            });
+            if let Some(stand_in) = agent.transient_failover.lock().await.as_mut() {
+                if stand_in_was_asked {
+                    stand_in.until = std::time::Instant::now();
+                }
+            }
             match event? {
                 AgentEvent::RuntimeOutcome(observed) => run.outcome = Some(observed),
                 AgentEvent::Message(message) => {
@@ -10794,6 +10980,7 @@ mod tests {
                             text,
                         ));
                     } else if message.role == rmcp::model::Role::Assistant && !text.is_empty() {
+                        run.drop_notices += usize::from(text.contains("model stream dropped"));
                         run.last_assistant_text = text;
                     }
                     for content in &message.content {
@@ -10812,6 +10999,7 @@ mod tests {
             }
         }
         run.calls = provider.calls.load(std::sync::atomic::Ordering::SeqCst);
+        run.last_request = provider.last_request.lock().unwrap().clone();
         run.failover_calls = failover_provider.map_or(0, |fallback| {
             fallback.calls.load(std::sync::atomic::Ordering::SeqCst)
         });
@@ -11179,6 +11367,148 @@ mod tests {
         Ok(())
     }
 
+    /// A stream that drops while the model is still thinking is sent again,
+    /// without a word to the user and without costing one of the two turns.
+    #[tokio::test]
+    async fn a_drop_while_thinking_is_resent_and_is_not_a_turn() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 | 2 => BudgetStep::DroppedWhileThinking,
+                3 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            2,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert_eq!(run.calls, 4, "{run:?}");
+        assert_eq!(run.drop_notices, 0, "{run:?}");
+        // Only the countdown of the 2-turn cap, after the first real turn.
+        assert_eq!(run.notices.len(), 1, "{run:?}");
+        assert_eq!(run.notices[0].0, 3, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        Ok(())
+    }
+
+    /// One request goes out at most three times, whatever the re-sends were
+    /// for; then the user is told once and the reply ends.
+    #[tokio::test]
+    #[serial_test::serial(provider_wait_status)]
+    async fn a_request_that_keeps_dropping_is_sent_three_times_and_ends() -> anyhow::Result<()> {
+        let only_thinking: fn(usize) -> BudgetStep = |_| BudgetStep::DroppedWhileThinking;
+        let refused_then_thinking: fn(usize) -> BudgetStep = |n| match n {
+            1 | 2 => BudgetStep::RateLimitedInBand,
+            _ => BudgetStep::DroppedWhileThinking,
+        };
+        for script in [only_thinking, refused_then_thinking] {
+            let work = tempfile::tempdir()?;
+            let run = run_budget_fixture(script, 10, None, work.path()).await?;
+            assert_eq!(run.calls, 3, "{run:?}");
+            assert_eq!(run.drop_notices, 1, "{run:?}");
+            assert!(run.notices.is_empty(), "no Continue: {run:?}");
+            assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        }
+        Ok(())
+    }
+
+    /// Three empty answers earn a "Continue". The re-sends they used up are not
+    /// missing when the next request drops.
+    #[tokio::test]
+    async fn a_drop_after_empty_answers_is_resent_too() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1..=3 => BudgetStep::ReasoningOnly,
+                _ => BudgetStep::DroppedWhileThinking,
+            },
+            10,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert_eq!(run.calls, 6, "{run:?}");
+        assert_eq!(run.drop_notices, 1, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        Ok(())
+    }
+
+    /// The stand-in gets its three sends too, although its time runs out during
+    /// them. Then the reply ends, instead of going back and starting over.
+    #[tokio::test]
+    #[serial_test::serial(provider_wait_status)]
+    async fn a_request_that_drops_on_two_models_ends() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture_with_failover(
+            |_| BudgetStep::DroppedAtOnce,
+            Some(|_| BudgetStep::DroppedWhileThinking),
+            10,
+            None,
+            work.path(),
+            None,
+            false,
+        )
+        .await?;
+        assert_eq!((run.calls, run.failover_calls), (3, 3), "{run:?}");
+        assert_eq!(run.drop_notices, 1, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        Ok(())
+    }
+
+    /// A person who was asked to resend is not overtaken by the loop, not even
+    /// when a guard would hold the reply.
+    #[tokio::test]
+    async fn a_drop_in_the_text_ends_a_chat_with_one_notice() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_chat_budget_fixture(|_| BudgetStep::DroppedInText, work.path()).await?;
+        assert_eq!(run.calls, 1, "{run:?}");
+        assert_eq!(run.drop_notices, 1, "{run:?}");
+        assert!(run.notices.is_empty(), "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        Ok(())
+    }
+
+    /// With nobody there the model goes on from its half answer, twice in a
+    /// row; then the run ends as a chat does.
+    #[tokio::test]
+    async fn a_drop_in_the_text_of_a_headless_run_goes_on_twice() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(|_| BudgetStep::DroppedInText, 10, None, work.path()).await?;
+        assert_eq!(run.calls, 3, "{run:?}");
+        assert_eq!(run.notices_containing("broke off").len(), 2, "{run:?}");
+        assert_eq!(run.drop_notices, 1, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        for half in ["Half an answer 1", "Half an answer 2"] {
+            assert!(run.last_request.contains(half), "{run:?}");
+        }
+        Ok(())
+    }
+
+    /// Only a whole answer starts that count again: the write does, the text
+    /// of the answers that broke off does not.
+    #[tokio::test]
+    async fn a_whole_answer_starts_the_count_of_broken_off_answers_again() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 | 3 | 4 => BudgetStep::DroppedInText,
+                2 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            10,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert_eq!(run.calls, 5, "{run:?}");
+        assert_eq!(run.notices_containing("broke off").len(), 3, "{run:?}");
+        assert_eq!(run.drop_notices, 0, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        assert_eq!(run.last_assistant_text, "Done.");
+        Ok(())
+    }
+
     #[test]
     fn exhausted_context_notice_names_only_safe_counts_and_action() {
         let detail = r#"untrusted body {"n_prompt_tokens":19460,"n_ctx":8192} secret"#;
@@ -11223,6 +11553,44 @@ mod tests {
         assert!(text.contains("max_output_tokens"), "{text}");
     }
 
+    /// The output cap has another name in each format. Under any of them the
+    /// same request would hit the same cap for the full price again.
+    #[test]
+    fn an_answer_cut_by_the_output_limit_is_never_sent_again() {
+        for reason in ["max_output_tokens", "max_tokens", "length", "MAX_TOKENS"] {
+            assert!(
+                !should_retry_empty_response(false, false, Some(reason), 0, false),
+                "{reason}"
+            );
+            assert_eq!(
+                decide_empty_turn(false, false, Some(reason), 0, false),
+                EmptyTurnDecision::Continue {
+                    prompt: EMPTY_TURN_OUTPUT_CAP_CONTINUATION
+                },
+                "{reason}"
+            );
+        }
+        // Any other reason, or none, is an empty answer: sent again.
+        for reason in [None, Some("unknown"), Some("content_filter")] {
+            assert!(
+                should_retry_empty_response(false, false, reason, 0, false),
+                "{reason:?}"
+            );
+        }
+        // Under a benchmark fence the prompt is what it was for each name.
+        for (reason, prompt) in [
+            ("max_output_tokens", EMPTY_TURN_OUTPUT_CAP_CONTINUATION),
+            ("max_tokens", EMPTY_TURN_CONTINUATION),
+            ("length", EMPTY_TURN_CONTINUATION),
+        ] {
+            assert_eq!(
+                decide_empty_turn(false, false, Some(reason), 0, true),
+                EmptyTurnDecision::Continue { prompt },
+                "{reason}"
+            );
+        }
+    }
+
     /// W2 (B0 run 2026-09-29): the provider refuses every call for billing
     /// with no fallback. The run ends at once: one call, no empty-turn
     /// "Continue", a failed outcome, and the refusal recorded for the CLI.
@@ -11252,6 +11620,7 @@ mod tests {
             None,
             work.path(),
             None,
+            false,
         )
         .await?;
         assert_eq!(run.calls, 1, "{run:?}");
@@ -11412,14 +11781,14 @@ mod tests {
     #[test]
     fn a_reasoning_only_turn_continues_the_run() {
         assert_eq!(
-            decide_empty_turn(false, false, None, 0),
+            decide_empty_turn(false, false, None, 0, false),
             EmptyTurnDecision::Continue {
                 prompt: EMPTY_TURN_CONTINUATION
             }
         );
         // Cut off by the output cap: the continuation says so.
         assert_eq!(
-            decide_empty_turn(false, false, Some("max_output_tokens"), 1),
+            decide_empty_turn(false, false, Some("max_output_tokens"), 1, false),
             EmptyTurnDecision::Continue {
                 prompt: EMPTY_TURN_OUTPUT_CAP_CONTINUATION
             }
@@ -11429,11 +11798,11 @@ mod tests {
     #[test]
     fn a_turn_with_text_or_a_tool_call_is_not_empty() {
         assert_eq!(
-            decide_empty_turn(true, false, None, 0),
+            decide_empty_turn(true, false, None, 0, false),
             EmptyTurnDecision::NotEmpty
         );
         assert_eq!(
-            decide_empty_turn(false, true, Some("max_output_tokens"), 5),
+            decide_empty_turn(false, true, Some("max_output_tokens"), 5, false),
             EmptyTurnDecision::NotEmpty
         );
     }
@@ -11447,6 +11816,7 @@ mod tests {
             false,
             Some("max_output_tokens"),
             MAX_EMPTY_TURN_CONTINUATIONS,
+            false,
         ) {
             EmptyTurnDecision::GiveUp { reason } => {
                 assert!(reason.contains("no text and no tool call"), "{reason}");

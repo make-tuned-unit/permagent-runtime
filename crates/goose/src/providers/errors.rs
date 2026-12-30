@@ -150,6 +150,15 @@ impl ProviderError {
         ProviderError::NetworkError(format!("Stream decode error: {err}"))
     }
 
+    /// A stream that ended before the format's own end mark (`message_stop`,
+    /// `response.completed`, a `finish_reason`, `[DONE]`). The connection
+    /// closed early, so what arrived is not the whole answer. A
+    /// [`stream_decode`](Self::stream_decode), so every reader's drop is the
+    /// one the agent already knows.
+    pub fn stream_ended_early() -> Self {
+        ProviderError::stream_decode("the stream ended before the provider finished the answer")
+    }
+
     pub fn is_stream_decode(&self) -> bool {
         match self {
             ProviderError::NetworkError(msg) | ProviderError::RequestFailed(msg) => {

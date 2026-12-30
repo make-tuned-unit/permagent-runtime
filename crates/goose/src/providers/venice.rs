@@ -9,6 +9,7 @@ use super::base::{
     ConfigKey, MessageStream, Provider, ProviderDef, ProviderMetadata, ProviderUsage, Usage,
 };
 use super::errors::ProviderError;
+use super::formats::openai::{parse_tool_call, tool_call_from_json};
 use super::openai_compatible::map_http_error_to_provider_error;
 use super::retry::ProviderRetry;
 use crate::conversation::message::{Message, MessageContent};
@@ -16,7 +17,7 @@ use crate::conversation::message::{Message, MessageContent};
 use crate::mcp_utils::ToolResult;
 use crate::model::ModelConfig;
 use futures::future::BoxFuture;
-use rmcp::model::{object, CallToolRequestParams, Role, Tool};
+use rmcp::model::{Role, Tool};
 
 // ---------- Capability Flags ----------
 #[derive(Debug)]
@@ -484,19 +485,13 @@ impl Provider for VeniceProvider {
                     let function = tool_call["function"].clone();
                     let name = function["name"].as_str().unwrap_or("unknown").to_string();
 
-                    // Parse arguments string to Value if it's a string
-                    let arguments = if let Some(args_str) = function["arguments"].as_str() {
-                        serde_json::from_str::<Value>(args_str)
-                            .unwrap_or(function["arguments"].clone())
-                    } else {
-                        function["arguments"].clone()
+                    let tool_call = match function["arguments"].as_str() {
+                        Some(arguments) => parse_tool_call(&id, name, arguments),
+                        None => tool_call_from_json(&id, name, function["arguments"].clone()),
                     };
 
-                    let tool_call =
-                        CallToolRequestParams::new(name).with_arguments(object(arguments));
-
                     // Create a ToolRequest MessageContent
-                    let tool_request = MessageContent::tool_request(id, ToolResult::Ok(tool_call));
+                    let tool_request = MessageContent::tool_request(id, tool_call);
 
                     content.push(tool_request);
                 }

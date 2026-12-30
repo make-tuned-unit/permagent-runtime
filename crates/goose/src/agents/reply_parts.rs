@@ -3507,10 +3507,11 @@ impl Drop for FastReservationUnknownGuard {
 ///
 /// The shared spend governor: a call that never reached the provider has its
 /// governor hold released and is recorded as not sent, as the loop's own
-/// pre-dispatch cancel does; a call settled from its usage settles the
-/// governor through `record_provider_usage`, as the loop would; a call that
-/// may have reached the provider without usage leaves the governor row as
-/// it was (`held`, then the governor's own lease expiry).
+/// pre-dispatch cancel does; a call settled from its usage reaches the
+/// governor through `record_provider_usage`, with its hold kept as unknown
+/// when the stream was still open; a call that may have reached the provider
+/// without usage leaves the governor row as it was (`held`, then the
+/// governor's own lease expiry).
 pub(crate) struct StreamReservationGuard {
     manager: Arc<SessionManager>,
     session_id: String,
@@ -3540,8 +3541,8 @@ impl StreamReservationGuard {
         }
     }
 
-    /// Keep the latest usage snapshot, with the shared-hold choice the
-    /// loop's own settlement would make for it.
+    /// Keep the latest usage snapshot, and whether settling from it leaves the
+    /// shared hold unknown.
     pub(crate) fn observe_usage(&mut self, usage: &ProviderUsage, retain_shared_hold: bool) {
         if self.invocation.is_some() {
             self.usage = Some((usage.clone(), retain_shared_hold));
@@ -5416,6 +5417,7 @@ mod tests {
     async fn paid_reply_agent(
         directory: &TempDir,
         server_uri: String,
+        model: &str,
     ) -> (Arc<SessionManager>, crate::agents::Agent, Session) {
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
         let mut agent = crate::agents::Agent::with_config(crate::agents::AgentRunnerConfig::new(
@@ -5436,7 +5438,7 @@ mod tests {
             .await
             .unwrap();
         manager.begin_budget_task(&session.id).await.unwrap();
-        let mut model = ModelConfig::new_or_fail("gpt-5.4-mini");
+        let mut model = ModelConfig::new_or_fail(model);
         model.context_limit = Some(400_000);
         model.max_tokens = Some(8192);
         let provider = Arc::new(crate::providers::openai::OpenAiProvider::new(
@@ -5519,7 +5521,8 @@ mod tests {
             })
             .mount(&server)
             .await;
-        let (manager, agent, session) = paid_reply_agent(&directory, server.uri()).await;
+        let (manager, agent, session) =
+            paid_reply_agent(&directory, server.uri(), "gpt-5.4-mini").await;
 
         let mut reply = agent
             .reply(
@@ -5608,7 +5611,8 @@ mod tests {
             )
             .mount(&server)
             .await;
-        let (manager, agent, session) = paid_reply_agent(&directory, server.uri()).await;
+        let (manager, agent, session) =
+            paid_reply_agent(&directory, server.uri(), "gpt-5.4-mini").await;
 
         let cancel = tokio_util::sync::CancellationToken::new();
         let mut reply = agent
@@ -5638,6 +5642,79 @@ mod tests {
         assert_eq!(holds[0].1, "settled", "{holds:?}");
         let ledger = session_ledger_calls(&manager, &session).await;
         assert_eq!(ledger, vec![holds[0].0.clone()]);
+    }
+
+    /// The usage came, then the stream ended without its end mark. The figure
+    /// is recorded, but more of the answer may be billed, so the shared hold
+    /// stays unknown. With the end mark the same answer settles it.
+    #[tokio::test]
+    async fn an_answer_cut_after_its_usage_keeps_the_shared_hold_unknown() {
+        use crate::cost_router::spend_governor;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        // A model on the chat path: Responses gives usage with its end mark.
+        let model = "gpt-4.1-mini";
+        let cut = format!(
+            "data: {}\n\ndata: {}\n\n",
+            serde_json::json!({"model": model, "choices": [
+                {"index": 0, "delta": {"role": "assistant", "content": "Hello"}}]}),
+            serde_json::json!({"model": model, "choices": [], "usage": {
+                "prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}}),
+        );
+        let whole = format!("{cut}data: [DONE]\n\n");
+        for (body, shared_state) in [(whole, "settled"), (cut, "unknown")] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().to_str().unwrap().to_string();
+            let db = directory.path().join("governor.sqlite3");
+            let _env = env_lock::lock_env([
+                ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+                ("PERMAGENT_OPENAI_TPM_BUDGET", Some("100000000")),
+                ("PERMAGENT_OPENAI_MIN_INTERVAL_MS", Some("0")),
+                (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
+                (spend_governor::SCOPE_ENV, Some("cut-answer-scope")),
+                (spend_governor::RUN_ID_ENV, Some("cut-answer-run")),
+                (spend_governor::RUN_CEILING_ENV, Some("50")),
+                (spend_governor::AGGREGATE_CEILING_ENV, None),
+                (spend_governor::PROVIDER_CEILINGS_ENV, None),
+            ]);
+            let _governor_env = spend_governor::EnvScopeForTest::enter();
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/event-stream")
+                        .set_body_string(body),
+                )
+                .mount(&server)
+                .await;
+            let (manager, agent, session) = paid_reply_agent(&directory, server.uri(), model).await;
+            let mut reply = agent
+                .reply(
+                    Message::user().with_text("Say something."),
+                    reply_config(&session),
+                    None,
+                )
+                .await
+                .unwrap();
+            let mut said = String::new();
+            while let Some(event) = reply.next().await {
+                if let crate::agents::AgentEvent::Message(message) = event.unwrap() {
+                    said.push_str(&message.as_concat_text());
+                }
+            }
+            drop(reply);
+
+            let ledger = session_ledger_calls(&manager, &session).await;
+            assert_eq!(ledger.len(), 1, "{shared_state}: {said}");
+            let state: String = rusqlite::Connection::open(&db)
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM spend_governor_invocations WHERE invocation_id = ?1",
+                    [&ledger[0]],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(state, shared_state, "{said}");
+        }
     }
 
     async fn reservation_rows(run: &InBandReplyRun) -> Vec<(String, String)> {
