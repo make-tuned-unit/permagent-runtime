@@ -1,8 +1,7 @@
 /**
  * @vitest-environment jsdom
  *
- * MarkdownContent: the default rendering (chat and every other caller) is
- * unchanged; `untrusted` makes text other people or a model wrote inert.
+ * MarkdownContent: remote pictures need their own click; `untrusted` makes text other people or a model wrote inert.
  */
 
 import { describe, expect, it, vi, afterEach } from 'vitest';
@@ -10,6 +9,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
 const openInBrowser = vi.fn();
+const { copy } = vi.hoisted(() => ({ copy: vi.fn() }));
+vi.mock('../../lib/clipboard', () => ({ useCopyToClipboard: () => ({ state: 'idle', copy }) }));
+vi.mock('../../lib/api', () => ({ getApiBaseUrl: () => 'http://daemon.test:3001' }));
+vi.mock('shiki', () => ({ codeToHtml: () => Promise.resolve('') }));
 vi.mock('../../hooks/useBrowserNavigate', () => ({ useBrowserNavigate: () => openInBrowser }));
 
 import { MarkdownContent } from './MarkdownContent';
@@ -38,16 +41,57 @@ afterEach(() => {
 
 const IMAGES = '![inline](https://evil.example/p.png?d=secret)\n\n![ref][1]\n\n[1]: https://evil.example/r.png?d=secret2';
 
-describe('default rendering is unchanged', () => {
-  it('renders images, strips voice tags, and keeps non-web links clickable as before', () => {
+describe('ordinary answers', () => {
+  it('holds images, strips voice tags, and keeps non-web links clickable as before', () => {
     const el = render(`${IMAGES}\n\n[warm] hello [pause] there\n\n[mail](mailto:a@b.co) [rel](//host/x)`);
-    const imgs = el.querySelectorAll('img');
-    expect(imgs).toHaveLength(2);
-    expect(imgs[0].getAttribute('src')).toBe('https://evil.example/p.png?d=secret');
+    expect(el.querySelector('img')).toBeNull();
+    const buttons = el.querySelectorAll<HTMLButtonElement>('button[aria-label="Show picture from evil.example"]');
+    expect(buttons).toHaveLength(2);
+    act(() => buttons[1].click());
+    expect(el.querySelectorAll('img')).toHaveLength(1);
+    expect(el.querySelector('img')?.getAttribute('src')).toBe('https://evil.example/r.png?d=secret2');
     expect(el.textContent).not.toContain('[warm]');
     expect(el.textContent).not.toContain('[pause]');
     expect(el.querySelector('a[href="mailto:a@b.co"]')).not.toBeNull();
     expect(el.querySelector('a[href="//host/x"]')?.getAttribute('target')).toBe('_blank');
+  });
+
+  it('shows the real host and never follows the enclosing link on a picture click', () => {
+    const md = '[![Map](https://good.example@else.example/a)](https://somewhere.example/)';
+    const el = render(md);
+    expect(el.textContent).toContain('else.example');
+    expect(el.querySelector('a button')).toBeNull();
+    expect(el.querySelector('a')?.textContent).toContain('somewhere.example');
+    expect(el.querySelector('img')).toBeNull();
+    act(() => el.querySelector<HTMLButtonElement>('button[aria-label="Show picture from else.example"]')!.click());
+    expect(openInBrowser).not.toHaveBeenCalled();
+    expect(el.querySelector('img')).not.toBeNull();
+    const larger = el.querySelector<HTMLButtonElement>('button[aria-label="View larger picture from else.example"]')!;
+    act(() => larger.click());
+    expect(document.body.querySelectorAll('img')).toHaveLength(2);
+    expect(openInBrowser).not.toHaveBeenCalled();
+    act(() => root!.render(<MarkdownContent content={md + ' more'} />));
+    expect(el.querySelector('img')).not.toBeNull();
+    act(() => root!.render(<MarkdownContent content={md.replace('/a)', '/a?q=2)')} />));
+    expect(el.querySelector('img')).toBeNull();
+  });
+
+  it('allows local pictures only, never relaxing link rules', () => {
+    const el = render('![a](data:image/png;base64,YQ==) ![b](blob:preview) ![c](http://daemon.test:3001/x) '
+      + '![d](file:///tmp/x) ![e](x.png) ![f](//cdn.example/x) [link](data:image/png;base64,YQ==)');
+    expect(Array.from(el.querySelectorAll('img'), img => img.getAttribute('src')))
+      .toEqual(['data:image/png;base64,YQ==', 'blob:preview', 'http://daemon.test:3001/x']);
+    expect(el.querySelector('a')?.getAttribute('href')).toBe('');
+    expect(el.querySelector('button')).toBeNull();
+  });
+
+  it('keeps voice tags in inline code and copies the source of an unfinished block', () => {
+    const code = '[long]$x = 5\n# [soft] keep this';
+    const el = render('[warm] Run `[long]$x`\n\n```powershell\n' + code);
+    expect(el.textContent).not.toContain('[warm]');
+    expect(el.querySelector('code')?.textContent).toBe('[long]$x');
+    act(() => el.querySelector<HTMLButtonElement>('button[aria-label="Copy powershell code"]')!.click());
+    expect(copy).toHaveBeenCalledWith(code);
   });
 
   it('routes http(s) links to the in-app browser', () => {

@@ -8,7 +8,7 @@ const { fetchProjectDocumentBlob } = vi.hoisted(() => ({
 }));
 
 vi.mock('../../lib/api', () => ({
-  api: { fetchProjectDocumentBlob },
+  api: { fetchProjectDocumentBlob }, getApiBaseUrl: () => '',
 }));
 
 import { DocumentViewer } from './DocumentViewer';
@@ -23,10 +23,10 @@ beforeEach(() => {
   fetchProjectDocumentBlob.mockReset().mockResolvedValue(
     new Blob(['%PDF-1.7'], { type: 'application/pdf' }),
   );
-  vi.stubGlobal('URL', {
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, {
     createObjectURL: vi.fn(() => 'blob:document-preview'),
     revokeObjectURL: vi.fn(),
-  });
+  }));
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -39,6 +39,16 @@ afterEach(() => {
 });
 
 describe('DocumentViewer', () => {
+  it('does not fetch a picture embedded in a Markdown document until requested', async () => {
+    fetchProjectDocumentBlob.mockResolvedValue({ text: async () => '![Map](https://map.example/a)' });
+    const doc = { id: 'map', project_id: 'p', filename: 'map.md', mime_type: 'text/markdown',
+      size_bytes: 30, path: '/stored/map', uploaded_at: '2026-07-24T00:00:00Z' };
+    await act(async () => { root.render(<DocumentViewer projectId="p" doc={doc} onClose={() => {}} />); });
+    expect(document.body.querySelector('img')).toBeNull();
+    act(() => document.body.querySelector<HTMLButtonElement>('button[aria-label="Show picture from map.example"]')!.click());
+    expect(document.body.querySelector('img')?.src).toBe('https://map.example/a');
+  });
+
   it('sandboxes PDF previews without scripts or same-origin access', async () => {
     const doc: ProjectDocument = {
       id: 'document-id',
