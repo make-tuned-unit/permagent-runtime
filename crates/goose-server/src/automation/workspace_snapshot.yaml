@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 title: "Daily Workspace Snapshot"
 description: "A morning briefing showing what you worked on yesterday and how your device is running."
 
@@ -32,7 +32,7 @@ prompt: |
 
   Synthesize into a report with this structure:
 
-  **Yesterday you worked on:** [group modified files by parent directory, e.g., "3 files in ~/dev/canon, 2 files in ~/Documents"]
+  **Yesterday you worked on:** [group modified files by parent directory, e.g., "3 files in <project folder>, 2 files in ~/Documents"]
 
   **Disk:** [X% full, Y GB free]
 

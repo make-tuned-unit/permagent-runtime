@@ -1106,10 +1106,11 @@ mod tests {
         std::fs::write(&yaml_path, WORKSPACE_SNAPSHOT_YAML).unwrap();
 
         let hash = content_hash(WORKSPACE_SNAPSHOT_YAML);
+        let version = extract_version(WORKSPACE_SNAPSHOT_YAML);
         let job = make_job(
             "workspace-snapshot",
             yaml_path.to_str().unwrap(),
-            "1.0.0",
+            &version,
             &hash,
             false,
         );
