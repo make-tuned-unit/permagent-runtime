@@ -11,10 +11,14 @@ use tracing_futures::Instrument;
 use uuid::Uuid;
 
 use super::container::Container;
+use super::execute_commands::is_command;
 use super::final_output_tool::FinalOutputTool;
+use super::open_step::{CallSlot, OpenStep};
 use super::platform_tools;
 use super::tool_confirmation_router::ToolConfirmationRouter;
-use super::tool_execution::{ToolCallResult, CHAT_MODE_TOOL_SKIPPED_RESPONSE, DECLINED_RESPONSE};
+use super::tool_execution::{
+    dispatched, ToolCallResult, CHAT_MODE_TOOL_SKIPPED_RESPONSE, DECLINED_RESPONSE,
+};
 use crate::action_required_manager::ActionRequiredManager;
 use crate::agents::extension::{ExtensionConfig, ExtensionResult, ToolInfo};
 use crate::agents::extension_manager::{
@@ -33,12 +37,10 @@ use crate::agents::types::{FrontendTool, SessionConfig, SharedProvider, ToolResu
 use crate::config::permission::PermissionManager;
 use crate::config::{get_enabled_extensions, Config, GooseMode};
 use crate::context_mgmt::{
-    check_if_compaction_needed, compact_messages_accounted, maybe_summarize_tool_pairs_accounted,
-    DEFAULT_COMPACTION_THRESHOLD,
+    check_if_compaction_needed, maybe_summarize_tool_pairs_accounted, DEFAULT_COMPACTION_THRESHOLD,
 };
 use crate::conversation::message::{
-    ActionRequiredData, Message, MessageContent, ProviderMetadata, SystemNotificationType,
-    ToolRequest,
+    ActionRequiredData, Message, MessageContent, SystemNotificationType, ToolRequest,
 };
 use crate::conversation::{
     debug_conversation_fix, fix_conversation, merge_consecutive_messages, Conversation,
@@ -578,6 +580,60 @@ impl AgentRunnerConfig {
 fn starts_new_budget_task(session_type: crate::session::SessionType, message_text: &str) -> bool {
     session_type.is_interactive()
         && !crate::agents::execute_commands::COMPACT_TRIGGERS.contains(&message_text.trim())
+}
+
+/// Give a turn's message the marks it is stored with, and return whether it
+/// opens a new budget task.
+///
+/// The conversation contains agent-generated messages with user role
+/// (nudges and continuations) as well as real user input. Persist an
+/// explicit boundary marker only for the same ordinary interactive
+/// turn that opens a new budget task; scheduled/headless continuations
+/// and history commands do not manufacture user-turn boundaries.
+///
+/// Two flags, set here and nowhere else (anything the wire message
+/// arrived with is overwritten): `user_turn_start` is the turn
+/// BOUNDARY (the stall window and per-turn guards reset on it) and is
+/// set for every new interactive turn whatever its origin; `owner_typed`
+/// is the PROVENANCE the owner-instruction pass reads, set only for a
+/// human-typed submission.
+fn mark_turn_start(
+    message: &mut Message,
+    session_type: crate::session::SessionType,
+    session_id: &str,
+    human_submitted: bool,
+) -> bool {
+    let starts_new_turn = starts_new_budget_task(session_type, &message.as_concat_text());
+    // A spoken turn is a turn start on ANY session type: the voice gate and
+    // the desktop inspector read the boundary to tell a transcript from a
+    // typed message, and not every voice session counts as "interactive".
+    message.metadata.user_turn_start =
+        starts_new_turn || crate::events::voice_origin::is_voice_turn(session_id);
+    message.metadata.owner_typed = starts_new_turn && human_submitted;
+    starts_new_turn
+}
+
+/// For a turn that was stopped before [`Agent::reply_in_step`]: store its
+/// message as that stores it. A command did not run and an answer to a tool's
+/// question did not reach it, so neither leaves anything.
+pub async fn store_unanswered_message(
+    session_manager: &SessionManager,
+    session_id: &str,
+    mut message: Message,
+    human_submitted: bool,
+) -> Result<()> {
+    let is_answer = |part: &MessageContent| matches!(part, MessageContent::ActionRequired(_));
+    if is_command(&message.as_concat_text()) || message.content.iter().any(is_answer) {
+        return Ok(());
+    }
+    let session = session_manager.get_session(session_id, false).await?;
+    mark_turn_start(
+        &mut message,
+        session.session_type,
+        session_id,
+        human_submitted,
+    );
+    session_manager.add_message(session_id, &message).await
 }
 
 /// The main goose Agent
@@ -2185,21 +2241,18 @@ async fn persist_turn_ending_message(
 async fn persist_streamed_then_notice(
     session_manager: &Arc<crate::session::SessionManager>,
     session_id: &str,
-    streamed: &mut Conversation,
+    streamed: &mut OpenStep,
     conversation: &mut Conversation,
     notice: &Message,
 ) {
-    if !streamed.is_empty() {
-        let (coalesced, _) = coalesce_turn_messages(streamed.messages().clone());
-        for message in &coalesced {
-            if let Err(e) = session_manager.add_message(session_id, message).await {
-                warn!("Failed to persist the text streamed before a turn-ending error: {e}");
-            }
-        }
-        conversation.extend(coalesced);
-        *streamed = Conversation::default();
+    streamed.fold();
+    conversation.extend(streamed.messages());
+    // After the fold: the notice stays a message of its own.
+    streamed.push(notice.clone());
+    if let Err(e) = streamed.store(session_manager, session_id).await {
+        warn!("Failed to persist a turn-ending notice and the text streamed before it: {e}");
     }
-    persist_turn_ending_message(session_manager, session_id, notice).await;
+    streamed.begin();
 }
 
 impl Agent {
@@ -2533,48 +2586,30 @@ impl Agent {
     async fn handle_approved_and_denied_tools(
         &self,
         permission_check_result: &PermissionCheckResult,
-        request_to_response_map: &mut HashMap<String, Message>,
+        step: &OpenStep,
         cancel_token: Option<tokio_util::sync::CancellationToken>,
         session: &Session,
         inspection_results: &[crate::tool_inspection::InspectionResult],
-    ) -> Result<Vec<(String, ToolStream)>> {
-        let mut tool_futures: Vec<(String, ToolStream)> = Vec::new();
+    ) {
+        // Before the dispatches, which can wait: a denied call has its answer.
+        Self::handle_denied_tools(permission_check_result, step, inspection_results);
 
         // Handle pre-approved and read-only tools
         for request in &permission_check_result.approved {
             if let Ok(tool_call) = request.tool_call.clone() {
+                let slot = step.call(request, &cancel_token);
                 let (req_id, tool_result) = self
-                    .dispatch_tool_call(
+                    .dispatch_call(
                         tool_call,
                         request.id.clone(),
                         cancel_token.clone(),
                         session,
+                        &slot,
                     )
                     .await;
-
-                tool_futures.push((
-                    req_id,
-                    match tool_result {
-                        Ok(result) => tool_stream(
-                            result
-                                .notification_stream
-                                .unwrap_or_else(|| Box::new(stream::empty())),
-                            result.result,
-                        ),
-                        Err(e) => {
-                            tool_stream(Box::new(stream::empty()), futures::future::ready(Err(e)))
-                        }
-                    },
-                ));
+                step.run(slot, dispatched(req_id, tool_result));
             }
         }
-
-        Self::handle_denied_tools(
-            permission_check_result,
-            request_to_response_map,
-            inspection_results,
-        );
-        Ok(tool_futures)
     }
 
     /// The reason an INSPECTOR denied `request_id`, if one did.
@@ -2630,21 +2665,14 @@ impl Agent {
 
     fn handle_denied_tools(
         permission_check_result: &PermissionCheckResult,
-        request_to_response_map: &mut HashMap<String, Message>,
+        step: &OpenStep,
         inspection_results: &[crate::tool_inspection::InspectionResult],
     ) {
         for request in &permission_check_result.denied {
-            if let Some(response) = request_to_response_map.get_mut(&request.id) {
-                let text = Self::inspector_deny_reason(&request.id, inspection_results)
-                    .unwrap_or_else(|| DECLINED_RESPONSE.to_string());
-                response.add_tool_response_with_metadata(
-                    request.id.clone(),
-                    Ok(CallToolResult::error(vec![rmcp::model::Content::text(
-                        text,
-                    )])),
-                    request.metadata.as_ref(),
-                );
-            }
+            let text = Self::inspector_deny_reason(&request.id, inspection_results)
+                .unwrap_or_else(|| DECLINED_RESPONSE.to_string());
+            step.call(request, &None)
+                .answer(&Ok(CallToolResult::error(vec![Content::text(text)])));
         }
     }
 
@@ -2705,13 +2733,28 @@ impl Agent {
     }
 
     /// Dispatch a single tool call to the appropriate client
-    #[instrument(skip(self, tool_call, request_id, cancellation_token, session), fields(input, output, session.id = %session.id))]
     pub async fn dispatch_tool_call(
         &self,
         tool_call: CallToolRequestParams,
         request_id: String,
         cancellation_token: Option<CancellationToken>,
         session: &Session,
+    ) -> (String, Result<ToolCallResult, ErrorData>) {
+        let slot = CallSlot::none();
+        self.dispatch_call(tool_call, request_id, cancellation_token, session, &slot)
+            .await
+    }
+
+    /// [`Self::dispatch_tool_call`] for a call of the reply loop: `slot` learns
+    /// when the call starts and what it answers.
+    #[instrument(name = "dispatch_tool_call", skip(self, tool_call, request_id, cancellation_token, session, slot), fields(input, output, session.id = %session.id))]
+    pub(super) async fn dispatch_call(
+        &self,
+        tool_call: CallToolRequestParams,
+        request_id: String,
+        cancellation_token: Option<CancellationToken>,
+        session: &Session,
+        slot: &CallSlot,
     ) -> (String, Result<ToolCallResult, ErrorData>) {
         // A device turn without Face ID: nothing unlisted gets past here.
         if let Some(refused) =
@@ -2720,7 +2763,7 @@ impl Agent {
             return (request_id, Ok(ToolCallResult::from(Ok(refused))));
         }
         let (request_id, dispatched) = self
-            .dispatch_ungated(tool_call, request_id, cancellation_token, session)
+            .dispatch_ungated(tool_call, request_id, cancellation_token, session, slot)
             .await;
         // Whatever ran, it may not ask the phone for an approval in our name.
         let dispatched = dispatched.map(|call| ToolCallResult {
@@ -2741,6 +2784,7 @@ impl Agent {
         request_id: String,
         cancellation_token: Option<CancellationToken>,
         session: &Session,
+        slot: &CallSlot,
     ) -> (String, Result<ToolCallResult, ErrorData>) {
         // Request ids that start with `voice-confirm-` belong to the confirm
         // route, which runs a tapped call under its own ticket. A model-made
@@ -2855,6 +2899,19 @@ impl Agent {
             .lock()
             .await
             .record_tool_arguments(&tool_call.arguments, &session.working_dir);
+
+        // These run right here. Every other call waits for the first poll of
+        // the future it gets below.
+        let runs_here = [
+            PLATFORM_MANAGE_SCHEDULE_TOOL_NAME,
+            PLATFORM_LOAD_FEATURE_LESSON_TOOL_NAME,
+            PLATFORM_DESCRIBE_CAPABILITY_TOOL_NAME,
+            FINAL_OUTPUT_TOOL_NAME,
+        ]
+        .contains(&tool_call.name.as_ref());
+        if runs_here && !slot.start() {
+            return (request_id, Ok(ToolCallResult::from(Ok(slot.not_started()))));
+        }
 
         if tool_call.name == PLATFORM_MANAGE_SCHEDULE_TOOL_NAME {
             crate::session::run_timing::record_approved_dispatch(&session.id);
@@ -3033,7 +3090,11 @@ impl Agent {
             notification_stream,
             result: result_future,
         } = result;
+        let slot = slot.clone();
         let resolved = async move {
+            if !slot.start() {
+                return Ok(slot.not_started());
+            }
             let out = result_future.await;
             // Always-on: every resolved tool result passes here, so an
             // oversized one is spilled to a file and replaced by a head+tail
@@ -3044,6 +3105,13 @@ impl Agent {
                 &offload_request_id,
                 &offload_session_id,
             );
+            // Before the log below waits: what ran is on record from here on.
+            // Without the gate's keys, which the caller strips from `out`.
+            let mut answer = out.clone();
+            if let Ok(answer) = answer.as_mut() {
+                crate::security::owner_gate::strip_gate_keys(answer);
+            }
+            slot.answer(&answer);
 
             if let Some((tid, tool_name, args)) = task_outcome {
                 if let Some(logger) = crate::tasks::global() {
@@ -3902,13 +3970,12 @@ impl Agent {
         Ok(usage.map(|u| u.usage))
     }
 
-    #[instrument(
-        skip(self, user_message, session_config, cancel_token, recognition_retrieval_id),
-        fields(user_message, trace_input, session.id = %session_config.id)
-    )]
-    /// The one reply entry point; `human_submitted` says whether a person
-    /// submitted `user_message` (see [`Self::reply_agent_authored`]). Routes use
-    /// it with the origin the client declared, with an unknown origin = false.
+    /// `human_submitted` says whether a person submitted `user_message` (see
+    /// [`Self::reply_agent_authored`]). Routes use it with the origin the
+    /// client declared, with an unknown origin = false.
+    ///
+    /// Dropping the stream drops the step that runs, and kills what its tools
+    /// had started.
     pub async fn reply_with_origin(
         &self,
         user_message: Message,
@@ -3916,6 +3983,34 @@ impl Agent {
         cancel_token: Option<CancellationToken>,
         recognition_retrieval_id: Option<String>,
         human_submitted: bool,
+    ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
+        self.reply_in_step(
+            user_message,
+            session_config,
+            cancel_token,
+            recognition_retrieval_id,
+            human_submitted,
+            OpenStep::private(),
+        )
+        .await
+    }
+
+    #[instrument(
+        name = "reply_with_origin",
+        skip(self, user_message, session_config, cancel_token, recognition_retrieval_id, step),
+        fields(user_message, trace_input, session.id = %session_config.id)
+    )]
+    /// The one reply entry point: [`Self::reply_with_origin`] with the step's
+    /// record in the caller's hands. When `cancel_token` is cancelled, drop
+    /// the stream and call [`OpenStep::close`].
+    pub async fn reply_in_step(
+        &self,
+        user_message: Message,
+        session_config: SessionConfig,
+        cancel_token: Option<CancellationToken>,
+        recognition_retrieval_id: Option<String>,
+        human_submitted: bool,
+        step: OpenStep,
     ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         let session_manager = self.config.session_manager.clone();
 
@@ -3958,26 +4053,13 @@ impl Agent {
             .get_session(&session_config.id, false)
             .await?
             .session_type;
-        let starts_new_turn = starts_new_budget_task(session_type, &message_text);
-        // The conversation contains agent-generated messages with user role
-        // (nudges and continuations) as well as real user input. Persist an
-        // explicit boundary marker only for the same ordinary interactive
-        // turn that opens a new budget task; scheduled/headless continuations
-        // and history commands do not manufacture user-turn boundaries.
-        //
-        // Two flags, set here and nowhere else (anything the wire message
-        // arrived with is overwritten): `user_turn_start` is the turn
-        // BOUNDARY (the stall window and per-turn guards reset on it) and is
-        // set for every new interactive turn whatever its origin; `owner_typed`
-        // is the PROVENANCE the owner-instruction pass reads, set only for a
-        // human-typed submission.
         let mut user_message = user_message;
-        // A spoken turn is a turn start on ANY session type: the voice gate and
-        // the desktop inspector read the boundary to tell a transcript from a
-        // typed message, and not every voice session counts as "interactive".
-        user_message.metadata.user_turn_start =
-            starts_new_turn || crate::events::voice_origin::is_voice_turn(&session_config.id);
-        user_message.metadata.owner_typed = starts_new_turn && human_submitted;
+        let starts_new_turn = mark_turn_start(
+            &mut user_message,
+            session_type,
+            &session_config.id,
+            human_submitted,
+        );
         if starts_new_turn {
             // Another turn in this chat may be running, and a plan made there
             // hands the stored text to its workers as what the owner asked for.
@@ -4004,7 +4086,7 @@ impl Agent {
         }
 
         let command_result = self
-            .execute_command(&message_text, &session_config.id)
+            .execute_command_until(&message_text, &session_config.id, &cancel_token)
             .await;
 
         match command_result {
@@ -4104,8 +4186,6 @@ impl Agent {
         )
         .await?;
 
-        let conversation_to_compact = conversation.clone();
-
         Ok(Box::pin(async_stream::try_stream! {
             let final_conversation = if !needs_auto_compact {
                 conversation
@@ -4135,28 +4215,13 @@ impl Agent {
                     )
                 );
 
-                let compact_provider = self.provider().await?;
-                let compact_accounting = self.compaction_completion(
-                    &session,
-                    Arc::clone(&compact_provider),
-                    true,
-                ).await;
-                match compact_messages_accounted(
-                    &session_config.id,
-                    &conversation_to_compact,
-                    false,
-                    compact_accounting.as_ref(),
-                )
-                .await
-                {
-                    Ok((compacted_conversation, summarization_usage)) => {
-                        session_manager.replace_conversation(&session_config.id, &compacted_conversation).await?;
-                        // `compact_messages_accounted` already settled this
-                        // exact invocation atomically with the session rollup.
-                        // Keep the usage binding only as a compile-time guard
-                        // against accidentally reverting to unaccounted calls.
-                        let _ = summarization_usage;
-
+                match self.summarize_chat(&session, false, &cancel_token).await {
+                    Ok(None) => {
+                        // Without an outcome a delegate's run counts as done.
+                        yield AgentEvent::RuntimeOutcome(runtime_outcome(false, true));
+                        return;
+                    }
+                    Ok(Some(compacted_conversation)) => {
                         yield AgentEvent::HistoryReplaced(compacted_conversation.clone());
 
                         yield AgentEvent::Message(
@@ -4179,6 +4244,7 @@ impl Agent {
                 }
             };
 
+            let session_id = session_config.id.clone();
             let mut reply_stream = self
                 .reply_internal(
                     final_conversation,
@@ -4187,14 +4253,19 @@ impl Agent {
                     cancel_token,
                     recognition_retrieval_id,
                     starts_new_turn,
+                    step.clone(),
                 )
                 .await?;
             while let Some(event) = reply_stream.next().await {
+                if event.is_err() {
+                    step.store_if_complete(&session_manager, &session_id).await;
+                }
                 yield event?;
             }
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn reply_internal(
         &self,
         conversation: Conversation,
@@ -4203,6 +4274,7 @@ impl Agent {
         cancel_token: Option<CancellationToken>,
         recognition_retrieval_id: Option<String>,
         starts_new_user_turn: bool,
+        step: OpenStep,
     ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         // A new message goes to the model the operator chose: a fallback taken
         // for a transient failure on an earlier reply ends here, whatever is
@@ -4468,23 +4540,12 @@ impl Agent {
                         turns_taken,
                         "forcing context compaction (PERMAGENT_FORCE_COMPACTION_AFTER_TURNS)"
                     );
-                    let compact_provider = self.provider().await?;
-                    let compact_accounting = self.compaction_completion(
-                        &session,
-                        Arc::clone(&compact_provider),
-                        true,
-                    ).await;
-                    match compact_messages_accounted(
-                        &session_config.id,
-                        &conversation,
-                        false,
-                        compact_accounting.as_ref(),
-                    )
-                    .await
-                    {
-                        Ok((compacted_conversation, usage)) => {
-                            session_manager.replace_conversation(&session_config.id, &compacted_conversation).await?;
-                            let _ = usage;
+                    match self.summarize_chat(&session, false, &cancel_token).await {
+                        Ok(None) => {
+                            state_guard.begin_iteration();
+                            break;
+                        }
+                        Ok(Some(compacted_conversation)) => {
                             conversation = compacted_conversation;
                             yield AgentEvent::HistoryReplaced(conversation.clone());
                         }
@@ -5053,7 +5114,11 @@ impl Agent {
                 // this once the turn is over to tell "only looked" from "did
                 // something".
                 let mut tool_names_this_turn: Vec<String> = Vec::new();
-                let mut messages_to_add = Conversation::default();
+                // Shared with whoever holds the step: what goes in is kept even
+                // when this stream is dropped at the next `yield` or `await`,
+                // so it goes in before it is yielded.
+                let mut messages_to_add = step.clone();
+                messages_to_add.begin();
                 let mut tools_updated = false;
                 let mut did_recovery_compact_this_iteration = false;
                 let mut did_switch_provider_this_iteration = false;
@@ -5109,6 +5174,9 @@ impl Agent {
                 // thinking so a later tool-call chunk can suppress replayed
                 // reasoning without hiding final-only non-streaming thoughts.
                 let mut surfaced_thinking_in_turn = false;
+                // The approvals this stream waits for itself: they close when
+                // this iteration ends or is dropped.
+                let mut provider_cards: Vec<crate::approval_card::ApprovalCard> = Vec::new();
 
                 while let Some(next) = stream.next().await {
                     turn_timing.record_first_token();
@@ -5218,8 +5286,10 @@ impl Agent {
                                 // the core-park filing order. Best-effort: never
                                 // breaks the turn; the legacy action_required
                                 // event below still flows either way.
-                                self.bridge_provider_action_required(&response, &session_config.id)
-                                    .await;
+                                provider_cards.extend(
+                                    self.bridge_provider_action_required(&response, &session_config.id)
+                                        .await,
+                                );
 
                                 let ToolCategorizeResult {
                                     frontend_requests,
@@ -5243,55 +5313,50 @@ impl Agent {
                                     },
                                 );
 
+                                let num_tool_requests = frontend_requests.len() + remaining_requests.len();
+                                if num_tool_requests == 0 {
+                                    messages_to_add.push(response);
+                                } else {
+                                    messages_to_add.begin_calls(
+                                        response,
+                                        frontend_requests.iter().chain(remaining_requests.iter()),
+                                    );
+                                }
+
                                 yield AgentEvent::Message(filtered_response.clone());
                                 tokio::task::yield_now().await;
 
-                                let num_tool_requests = frontend_requests.len() + remaining_requests.len();
                                 if num_tool_requests == 0 {
                                     let text = filtered_response.as_concat_text();
                                     if !text.is_empty() {
                                         produced_text_this_turn = true;
                                         last_assistant_text = text;
                                     }
-                                    messages_to_add.push(response);
                                     continue;
                                 }
                                 requested_tool_this_turn = true;
 
-                                let mut request_to_response_map = HashMap::new();
-                                let mut request_metadata: HashMap<String, Option<ProviderMetadata>> = HashMap::new();
-                                for request in frontend_requests.iter().chain(remaining_requests.iter()) {
-                                    request_to_response_map.insert(request.id.clone(), Message::user().with_generated_id());
-                                    request_metadata.insert(request.id.clone(), request.metadata.clone());
-                                }
-
                                 for request in frontend_requests.iter() {
-                                    let response_msg = request_to_response_map.get_mut(&request.id)
-                                        .ok_or_else(|| anyhow::anyhow!("missing response entry for request {}", request.id))?;
-                                    let mut frontend_tool_stream = self.handle_frontend_tool_request(
-                                        request,
-                                        response_msg,
-                                    );
+                                    let slot = messages_to_add.call(request, &cancel_token);
+                                    let mut frontend_tool_stream =
+                                        self.handle_frontend_tool_request(request, &slot);
 
                                     while let Some(msg) = frontend_tool_stream.try_next().await? {
                                         yield AgentEvent::Message(msg);
                                     }
                                 }
                                 if goose_mode == GooseMode::Chat {
+                                    let skipped = Ok(CallToolResult::success(vec![Content::text(
+                                        CHAT_MODE_TOOL_SKIPPED_RESPONSE,
+                                    )]));
                                     for request in remaining_requests.iter() {
-                                        if let Some(response) = request_to_response_map.get_mut(&request.id) {
-                                            response.add_tool_response_with_metadata(
-                                                request.id.clone(),
-                                                Ok(CallToolResult::success(vec![Content::text(CHAT_MODE_TOOL_SKIPPED_RESPONSE)])),
-                                                request.metadata.as_ref(),
-                                            );
-                                        }
+                                        messages_to_add.call(request, &cancel_token).answer(&skipped);
                                     }
                                 } else {
                                     // Run all tool inspectors
                                     let inspection_history = tool_inspection_history(
                                         conversation.messages(),
-                                        messages_to_add.messages(),
+                                        &messages_to_add.messages(),
                                     );
                                     let inspection_results = self.tool_inspection_manager
                                         .inspect_tools(
@@ -5349,19 +5414,18 @@ impl Agent {
                                             .collect();
                                     tool_names_this_turn.extend(tool_name_by_request_id.values().cloned());
 
-                                    let mut tool_futures = self.handle_approved_and_denied_tools(
+                                    self.handle_approved_and_denied_tools(
                                         &permission_check_result,
-                                        &mut request_to_response_map,
+                                        &messages_to_add,
                                         cancel_token.clone(),
                                         &session,
                                         &inspection_results,
-                                    ).await?;
+                                    ).await;
 
                                     {
                                         let mut tool_approval_stream = self.handle_approval_tool_requests(
                                             &permission_check_result.needs_approval,
-                                            &mut tool_futures,
-                                            &mut request_to_response_map,
+                                            &messages_to_add,
                                             cancel_token.clone(),
                                             &session,
                                             &inspection_results,
@@ -5372,19 +5436,16 @@ impl Agent {
                                         }
                                     }
 
-                                    let with_id = tool_futures
-                                        .into_iter()
-                                        .map(|(request_id, stream)| {
-                                            stream.map(move |item| (request_id.clone(), item))
-                                        })
-                                        .collect::<Vec<_>>();
-
                                     let tool_phase_start = std::time::Instant::now();
-                                    let mut combined = stream::select_all(with_id);
                                     let mut all_install_successful = true;
 
                                     loop {
                                         if is_token_cancelled(&cancel_token) {
+                                            if messages_to_add.outlives_stream() {
+                                                // Its holder closes it: there the
+                                                // running calls get a moment to end.
+                                                return;
+                                            }
                                             break;
                                         }
 
@@ -5395,7 +5456,7 @@ impl Agent {
                                         tokio::select! {
                                             biased;
 
-                                            tool_item = combined.next() => {
+                                            tool_item = messages_to_add.next_item() => {
                                                 match tool_item {
                                                     Some((request_id, item)) => {
                                                         match item {
@@ -5429,21 +5490,6 @@ impl Agent {
                                                                     && output.is_err()
                                                                 {
                                                                     all_install_successful = false;
-                                                                }
-                                                                // A call that passed on the owner's own
-                                                                // instruction (no prompt) says so afterwards,
-                                                                // in its result: one quiet line the owner sees.
-                                                                let mut output = output;
-                                                                if let Some(notice) = crate::security::owner_quote::take_notice(&request_id) {
-                                                                    if let Ok(call_result) = output.as_mut() {
-                                                                        if call_result.is_error != Some(true) {
-                                                                            call_result.content.push(Content::text(format!("[Permagent] {notice}")));
-                                                                        }
-                                                                    }
-                                                                }
-                                                                if let Some(response) = request_to_response_map.get_mut(&request_id) {
-                                                                    let metadata = request_metadata.get(&request_id).and_then(|m| m.as_ref());
-                                                                    response.add_tool_response_with_metadata(request_id, output, metadata);
                                                                 }
                                                             }
                                                             ToolStreamItem::Message(msg) => {
@@ -5482,29 +5528,17 @@ impl Agent {
                                 // removes the streamed copy a provider replays
                                 // here. Text that came with the calls goes on
                                 // the first one instead of being dropped.
-                                let requests: Vec<&ToolRequest> = frontend_requests
-                                    .iter()
-                                    .chain(remaining_requests.iter())
-                                    .collect();
-                                let ToolCallHistory { lead, calls } = {
-                                    let mut pending: Vec<Message> =
-                                        std::mem::take(&mut messages_to_add).into_iter().collect();
-                                    let history = tool_call_history(&mut pending, &response, &requests);
-                                    messages_to_add = Conversation::new_unvalidated(pending);
-                                    history
-                                };
-                                if let Some(lead) = lead {
-                                    messages_to_add.push(lead);
-                                }
-
-                                for (request, request_msg) in requests.iter().zip(calls) {
-                                    if let Some(request_msg) = request_msg {
+                                //
+                                // No `yield` or `await` before the last push:
+                                // a call that is out of the step's open calls
+                                // and not yet in its messages would be lost.
+                                let mut told: Vec<Message> = Vec::new();
+                                let was_stopped = is_token_cancelled(&cancel_token);
+                                for (request, answered) in messages_to_add.take_calls(was_stopped) {
+                                    if let Some((request_msg, final_response)) = answered {
                                         messages_to_add.push(request_msg);
-                                        let final_response = request_to_response_map
-                                            .remove(&request.id)
-                                            .unwrap_or_else(|| Message::user().with_generated_id());
-                                        yield AgentEvent::Message(final_response.clone());
-                                        messages_to_add.push(final_response);
+                                        messages_to_add.push(final_response.clone());
+                                        told.push(final_response);
                                     } else {
                                         let parse_err = request
                                             .tool_call
@@ -5515,6 +5549,10 @@ impl Agent {
                                         // The log keeps the whole thing — it is
                                         // neither billed nor replayed.
                                         error!("Tool call could not be parsed: {}", parse_err);
+                                        if was_stopped {
+                                            // Nobody asks the model to try again.
+                                            continue;
+                                        }
                                         if saw_parse_failure_this_turn {
                                             // Already struck and already told. A
                                             // truncated response can carry several
@@ -5524,13 +5562,15 @@ impl Agent {
                                         saw_parse_failure_this_turn = true;
                                         consecutive_parse_failure_turns += 1;
                                         if consecutive_parse_failure_turns >= MAX_CONSECUTIVE_PARSE_FAILURE_TURNS {
-                                            yield AgentEvent::Message(
+                                            told.push(
                                                 Message::assistant().with_text(
                                                     "A tool call could not be parsed — the response may have been truncated. Try breaking the task into smaller steps or resending your message."
                                                 )
                                             );
                                             exit_chat = true;
-                                            break;
+                                            // The other calls of the answer ran:
+                                            // they stay on record.
+                                            continue;
                                         }
                                         // Hand the failure back as an observation: what
                                         // broke, so the model can correct the ONE
@@ -5540,10 +5580,13 @@ impl Agent {
                                         // echo contains the model's own raw arguments.
                                         let recovery =
                                             Message::user().with_text(parse_recovery_text(&parse_err));
-                                        yield AgentEvent::Message(recovery.clone());
-                                        messages_to_add.push(recovery);
+                                        messages_to_add.push(recovery.clone());
+                                        told.push(recovery);
                                         continue;
                                     }
+                                }
+                                for message in told {
+                                    yield AgentEvent::Message(message);
                                 }
 
                                 no_tools_called = false;
@@ -5685,28 +5728,14 @@ impl Agent {
                                 )
                             );
 
-                            let compact_provider = self.provider().await?;
-                            let compact_accounting = self.compaction_completion(
-                                &session,
-                                Arc::clone(&compact_provider),
-                                true,
-                            ).await;
                             let compaction_started = std::time::Instant::now();
-                            let compaction_result = compact_messages_accounted(
-                                &session_config.id,
-                                &conversation,
-                                false,
-                                compact_accounting.as_ref(),
-                            )
-                            .await;
+                            let compaction_result =
+                                self.summarize_chat(&session, false, &cancel_token).await;
                             turn_timing.record_context_mgmt(compaction_started);
                             match compaction_result {
-                                Ok((compacted_conversation, usage)) => {
-                                    session_manager.replace_conversation(&session_config.id, &compacted_conversation).await?;
-                                    // Accounting occurred inside the reserved
-                                    // fast-completion boundary before this
-                                    // history replacement.
-                                    let _ = usage;
+                                // Stopped: the check after this loop ends the run.
+                                Ok(None) => break,
+                                Ok(Some(compacted_conversation)) => {
                                     conversation = compacted_conversation;
                                     did_recovery_compact_this_iteration = true;
                                     yield AgentEvent::HistoryReplaced(conversation.clone());
@@ -6593,9 +6622,11 @@ impl Agent {
                             let message = Message::assistant().with_text(format!(
                                 "Provider usage was received, but durable accounting failed: {error}."
                             ));
-                            persist_turn_ending_message(
+                            persist_streamed_then_notice(
                                 &session_manager,
                                 &session_config.id,
+                                &mut messages_to_add,
+                                &mut conversation,
                                 &message,
                             )
                             .await;
@@ -6676,7 +6707,7 @@ impl Agent {
                         .filter(|message| message.role != rmcp::model::Role::Assistant)
                         .cloned()
                         .collect();
-                    messages_to_add = Conversation::new_unvalidated(kept);
+                    messages_to_add.set_messages(kept);
                     let pause = tokio::time::sleep(delay);
                     match &cancel_token {
                         Some(token) => {
@@ -6705,6 +6736,19 @@ impl Agent {
                             )
                             .await;
                     }
+                }
+                // Stopped, and what the call cost is settled. Everything below
+                // is for a turn that ended by itself: it counts the turn, runs
+                // checks and can add a prompt that asks the model to go on.
+                if is_token_cancelled(&cancel_token) {
+                    messages_to_add.answer_outside_calls();
+                    messages_to_add.fold();
+                    messages_to_add
+                        .store(&session_manager, &session_config.id)
+                        .await?;
+                    // The run ends as cancelled, as at the top of this loop.
+                    state_guard.begin_iteration();
+                    break;
                 }
                 // r53 (2026-11-10): the call was cut at the run's wall reserve
                 // and its usage is settled above: the attempt ends here, as the
@@ -6837,7 +6881,7 @@ impl Agent {
                     // further inspection-only turn ends the reply below.
                     if !settled_repeat
                         && crate::tool_monitor::messages_contain_inspection_loop_stop(
-                            messages_to_add.messages(),
+                            &messages_to_add.messages(),
                         )
                     {
                         warn!(
@@ -7044,7 +7088,7 @@ impl Agent {
                                         Ok(should_retry) => {
                                             if should_retry {
                                                 info!("Retry logic triggered, restarting agent loop");
-                                                messages_to_add = Conversation::default();
+                                                messages_to_add.begin();
                                                 session_manager.replace_conversation(&session_config.id, &conversation).await?;
                                                 yield AgentEvent::HistoryReplaced(conversation.clone());
                                             } else {
@@ -7120,7 +7164,7 @@ impl Agent {
                     turn_budget.record_turn(
                         turns_taken,
                         crate::after_turn::turn_progress_for_worker(
-                            messages_to_add.messages(),
+                            &messages_to_add.messages(),
                             Some(working_dir.as_path()),
                             &mut shell_progress_seen,
                             real_work_progress,
@@ -7373,8 +7417,7 @@ impl Agent {
                 // each summary stands in for one tool pair and has to remain its
                 // own message, so folding them into each other would collapse a
                 // whole batch into one.
-                let (coalesced, merges) =
-                    coalesce_turn_messages(messages_to_add.messages().clone());
+                let merges = messages_to_add.fold();
                 if merges > 0 {
                     debug!(
                         session_id = %session_config.id,
@@ -7382,7 +7425,6 @@ impl Agent {
                         "coalesced a streamed turn into alternating messages before persisting"
                     );
                 }
-                messages_to_add = Conversation::new_unvalidated(coalesced);
 
                 // One history-rewrite event per block. Observation masking and
                 // the tool-pair summaries both rewrite what the model is sent,
@@ -7496,14 +7538,14 @@ impl Agent {
                             "history rewrite decision"
                         );
                         if decision.advanced && !summary_messages.is_empty() {
-                            for id in &hidden_ids {
-                                SessionManager::update_message_metadata(&session_config.id, id, |metadata| {
-                                    metadata.with_agent_invisible()
-                                }).await?;
-                            }
+                            // Before the pairs are hidden: a Stop in between
+                            // must not leave the model without both.
                             for summary_msg in summary_messages {
                                 messages_to_add.push(summary_msg);
                             }
+                            session_manager
+                                .hide_from_model(&session_config.id, &hidden_ids)
+                                .await?;
                             // Cache-break telemetry (T7): the next call that finds a
                             // rewritten message is tagged summary_applied.
                             crate::session::cache_telemetry::note_summary_applied(&session_config.id);
@@ -7515,10 +7557,11 @@ impl Agent {
                 }
                 turn_timing.record_context_mgmt(summarization_started);
 
-                for msg in &messages_to_add {
-                    session_manager.add_message(&session_config.id, msg).await?;
-                }
-                conversation.extend(messages_to_add);
+                let stored = messages_to_add.messages();
+                messages_to_add
+                    .store(&session_manager, &session_config.id)
+                    .await?;
+                conversation.extend(stored);
 
                 // ── After-turn hooks (deepagents `after_agent`, which can jump
                 // back to the model). This is the ONE place the reply loop
@@ -9948,6 +9991,224 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// The owner stops this model in the middle of its answer, or, when the
+    /// chat is `too_long` for it, in the summary that follows.
+    struct StoppedProvider {
+        stop: CancellationToken,
+        too_long: bool,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for StoppedProvider {
+        fn get_name(&self) -> &str {
+            "stopped-fixture"
+        }
+        fn get_model_config(&self) -> crate::model::ModelConfig {
+            crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+        }
+        fn cost_tier(&self) -> crate::session::CostTier {
+            crate::session::CostTier::LocalFree
+        }
+        async fn stream(
+            &self,
+            _model_config: &crate::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> std::result::Result<crate::providers::base::MessageStream, ProviderError> {
+            let stop = self.stop.clone();
+            let first = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            if self.too_long {
+                if first {
+                    let refusal = ProviderError::ContextLengthExceeded("fixture".to_string());
+                    return Ok(Box::pin(futures::stream::iter([Err(refusal)])));
+                }
+                stop.cancel();
+                return std::future::pending().await;
+            }
+            let parts = [("Half an ans", false), ("wer", true)];
+            Ok(Box::pin(futures::stream::iter(parts).map(
+                move |(text, stopped)| {
+                    if stopped {
+                        stop.cancel();
+                    }
+                    Ok((Some(Message::assistant().with_text(text)), None))
+                },
+            )))
+        }
+    }
+
+    /// Without a Stop, an answer that does not call the final output tool makes
+    /// the loop ask the model to go on.
+    #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn after_a_stop_no_turn_is_counted_and_no_prompt_is_added() -> anyhow::Result<()> {
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_COMPACTION_PROVIDER", Some("")),
+            ("PERMAGENT_ROLE_COMPACTION_MODEL", Some("")),
+        ]);
+        let task = "Perform the operation.";
+        for (too_long, said) in [(false, vec![task, "Half an ans"]), (true, vec![task])] {
+            let directory = tempfile::tempdir()?;
+            let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+            let agent = Agent::with_config(AgentRunnerConfig::new(
+                Arc::clone(&manager),
+                PermissionManager::instance(),
+                None,
+                GooseMode::Auto,
+                true,
+                GoosePlatform::GooseCli,
+            ));
+            let session = manager
+                .create_session(
+                    directory.path().to_path_buf(),
+                    "stopped while the model works".to_string(),
+                    crate::session::session_manager::SessionType::Hidden,
+                    GooseMode::Auto,
+                )
+                .await?;
+            let message = Message::user().with_text(task);
+            manager
+                .begin_budget_task_with_contract(&session.id, &message)
+                .await?;
+            agent
+                .add_final_output_tool(Response {
+                    json_schema: Some(serde_json::json!({
+                        "type": "object",
+                        "properties": {"done": {"type": "boolean"}},
+                    })),
+                })
+                .await?;
+            let stop = CancellationToken::new();
+            let provider = Arc::new(StoppedProvider {
+                stop: stop.clone(),
+                too_long,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            agent.update_provider(provider, &session.id).await?;
+            let config = SessionConfig {
+                id: session.id.clone(),
+                schedule_id: None,
+                max_turns: Some(3),
+                retry_config: None,
+            };
+
+            let mut reply = agent.reply(message, config, Some(stop)).await?;
+            let mut outcome = None;
+            while let Some(event) = reply.next().await {
+                if let AgentEvent::RuntimeOutcome(observed) = event? {
+                    outcome = Some(observed);
+                }
+            }
+
+            assert_eq!(outcome, Some(AgentRuntimeOutcome::Cancelled));
+            let counted = &agent.accepted_model_calls;
+            assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 0);
+            let saved = manager.get_session(&session.id, true).await?;
+            let saved = saved.conversation.expect("the chat is stored");
+            let stored: Vec<String> = saved
+                .messages()
+                .iter()
+                .map(|m| m.as_concat_text())
+                .collect();
+            assert_eq!(stored, said);
+        }
+        Ok(())
+    }
+
+    async fn agent_of_a_chat(
+        directory: &std::path::Path,
+    ) -> anyhow::Result<(Arc<SessionManager>, Agent, Session)> {
+        let manager = Arc::new(SessionManager::new(directory.to_path_buf()));
+        let session = manager
+            .create_session(
+                directory.to_path_buf(),
+                "stopped at once".to_string(),
+                crate::session::session_manager::SessionType::User,
+                GooseMode::Auto,
+            )
+            .await?;
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        Ok((manager, agent, session))
+    }
+
+    /// A built-in call runs in the dispatch itself, not at the first poll of a
+    /// future as the others do.
+    #[tokio::test]
+    async fn a_built_in_call_does_not_run_after_a_stop() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (_manager, agent, session) = agent_of_a_chat(directory.path()).await?;
+        let call = CallToolRequestParams::new(PLATFORM_DESCRIBE_CAPABILITY_TOOL_NAME);
+        let asked = Message::assistant().with_tool_request("a", Ok(call.clone()));
+        let Some(MessageContent::ToolRequest(request)) = asked.content.first() else {
+            panic!("no request in {asked:?}");
+        };
+        let (stop, step) = (CancellationToken::new(), OpenStep::new());
+        step.begin_calls(asked.clone(), std::iter::once(request));
+        let slot = step.call(request, &Some(stop.clone()));
+        stop.cancel();
+
+        let id = request.id.clone();
+        let dispatched = agent.dispatch_call(call, id, None, &session, &slot).await;
+
+        let answer = dispatched.1?.result.await?;
+        assert_eq!(answer.content, slot.not_started().content);
+        Ok(())
+    }
+
+    /// A turn that is stopped before its reply leaves the same message as one
+    /// that is stopped at once in it, and a command leaves none in both.
+    #[tokio::test]
+    async fn a_message_without_a_reply_is_stored_as_the_reply_stores_it() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let mut stored = Vec::new();
+        for has_reply in [true, false] {
+            let (manager, agent, session) = agent_of_a_chat(directory.path()).await?;
+            let provider = Arc::new(StoppedProvider {
+                stop: stop.clone(),
+                too_long: false,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            agent.update_provider(provider, &session.id).await?;
+            for text in ["Perform the operation.", "/clear"] {
+                let mut message = Message::user().with_id(text).with_text(text);
+                message.created = 1;
+                if has_reply {
+                    let config = SessionConfig {
+                        id: session.id.clone(),
+                        schedule_id: None,
+                        max_turns: Some(3),
+                        retry_config: None,
+                    };
+                    let stop = Some(stop.clone());
+                    let reply = agent.reply_with_origin(message, config, stop, None, true);
+                    drop(reply.await?);
+                } else {
+                    store_unanswered_message(&manager, &session.id, message, true).await?;
+                }
+            }
+            let chat = manager.get_session(&session.id, true).await?.conversation;
+            stored.push(chat.expect("the chat is stored").messages().clone());
+        }
+
+        assert_eq!(stored[0], stored[1]);
+        assert_eq!(stored[1].len(), 1, "the command left something");
+        assert!(stored[1][0].metadata.owner_typed);
+        assert!(stored[1][0].metadata.user_turn_start);
         Ok(())
     }
 

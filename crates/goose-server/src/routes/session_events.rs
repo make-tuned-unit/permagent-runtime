@@ -13,9 +13,9 @@ use axum::{
     Extension, Json, Router,
 };
 use bytes::Bytes;
-use futures::{stream::StreamExt, Stream};
+use futures::{stream::StreamExt, FutureExt, Stream};
 use permagent::agents::execute_commands::command_needs_owner;
-use permagent::agents::{AgentEvent, SessionConfig};
+use permagent::agents::{store_unanswered_message, AgentEvent, OpenStep, SessionConfig};
 use permagent::conversation::message::{Message, TokenState};
 use permagent::conversation::Conversation;
 use permagent::events::voice_origin::{self, ChatHold};
@@ -24,12 +24,15 @@ use serde::{Deserialize, Serialize};
 use std::{
     convert::Infallible,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     task::{Context, Poll},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
@@ -283,22 +286,16 @@ pub(super) async fn bus_of_chat(
 
 /// The second half of [`bus_of_chat`]: the bus first, then the look at the
 /// chat that counts. A delete that finishes before this look shows in it, and
-/// one that finishes later has closed this bus. A bus taken after the look
-/// could be a new, open one.
+/// one that finishes later has closed this bus, also when it is the delete of
+/// a parent chat that takes this one along. A bus taken after the look could
+/// be a new, open one.
 async fn bus_then_chat(
     state: &AppState,
     session_id: &str,
 ) -> Result<(Arc<SessionEventBus>, permagent::session::Session), ErrorResponse> {
     let bus = state.get_or_create_event_bus(session_id).await;
-    match find_chat(state, session_id).await {
-        Ok(session) => Ok((bus, session)),
-        Err(error) => {
-            if error.status == http::StatusCode::NOT_FOUND {
-                state.release_event_bus(session_id, bus).await;
-            }
-            Err(error)
-        }
-    }
+    let session = find_chat(state, session_id).await?;
+    Ok((bus, session))
 }
 
 // ── GET /sessions/{id}/events ───────────────────────────────────────────
@@ -826,7 +823,7 @@ async fn session_reply_inner(
         ));
     }
 
-    let (bus, session_data) = bus_of_chat(&state, &session_id).await?;
+    let (bus, mut session_data) = bus_of_chat(&state, &session_id).await?;
 
     if device.is_some() {
         if !device_may_reply(&session_data) {
@@ -886,6 +883,32 @@ async fn session_reply_inner(
                     return Err(model_needs_face_id());
                 }
                 return Err(busy);
+            }
+        };
+        // The slot can come after a wait for a stopped turn, so the chat passes
+        // its checks again as it is now.
+        let now = match find_chat(&state, &session_id).await {
+            Ok(now) if !device_may_reply(&now) => Err(device_turn::chat_on_mac_only()),
+            Ok(now) => match permagent::owner_handoff::session_turn_refusal(&now.extension_data) {
+                Some(reason) => Err(ErrorResponse::conflict(reason)),
+                // `private` chose what was asked above and which rules hold
+                // below.
+                None => {
+                    super::private_media::would_take(&state, &session_id, &request.user_message)
+                        .await
+                        .and_then(|still| match still == private {
+                            true => Ok(now),
+                            false => Err(device_turn::chat_moved()),
+                        })
+                }
+            },
+            Err(error) => Err(error),
+        };
+        session_data = match now {
+            Ok(now) => now,
+            Err(error) => {
+                guard.release().await;
+                return Err(error);
             }
         };
         match admit_device_turn(
@@ -1144,7 +1167,8 @@ async fn session_reply_inner(
     let human_origin = request.origin.is_human();
     let override_conversation = request
         .override_conversation
-        .map(super::reply::sanitize_client_history);
+        .map(super::reply::sanitize_client_history)
+        .map(Conversation::new_unvalidated);
     let app_context = request.app_context;
 
     let task_state = state.clone();
@@ -1167,77 +1191,31 @@ async fn session_reply_inner(
                 }
             };
 
-            let agent = match if let Some(agent) = task_prepared_agent {
-                Ok(agent)
-            } else {
-                task_state.get_agent(task_session_id.clone()).await
-            } {
-                Ok(agent) => agent,
-                Err(e) => {
-                    tracing::error!("Failed to get session agent: {}", e);
-                    publish(
-                        Some(task_request_id.clone()),
-                        MessageEvent::Error {
-                            error: format!("Failed to get session agent: {}", e),
-                        },
-                    )
-                    .await;
-                    // This Error IS the terminal frame — disarm so the guard's
-                    // armed-drop handler doesn't publish a duplicate one.
-                    _guard.disarm();
-                    task_bus
-                        .cleanup_request(&task_request_id, registration)
-                        .await;
-                    return;
+            // Once begun, this part of the preparation ends even after a Stop.
+            // Cut off, it can leave an agent that never gets an extension it
+            // was adding (`Agent::sync_extensions_with_config` looks once per
+            // change).
+            let loading = async {
+                if task_cancel.is_cancelled() {
+                    return Err("Stopped before the agent was loaded".to_string());
                 }
-            };
-
-            // Apply the configured CHAT provider/model to this turn after the
-            // request has claimed the event-bus slot. `apply_chat_model` is
-            // deliberately best-effort: an invalid or unreachable configured
-            // route leaves the session provider in place, so a settings mistake
-            // cannot take down the user's next reply.
-            if expected_chat_route.is_none() {
-                crate::chat_model::apply_chat_model(&agent, &task_session_id).await;
+                match task_prepared_agent {
+                    Some(agent) => Ok(agent),
+                    None => task_state
+                        .get_agent(task_session_id.clone())
+                        .await
+                        .map_err(|e| format!("Failed to get session agent: {e}")),
+                }
             }
+            .shared();
 
-            let session = match task_state
-                .session_manager()
-                .get_session(&task_session_id, true)
-                .await
-            {
-                Ok(metadata) => metadata,
-                Err(e) => {
-                    tracing::error!("Failed to read session for {}: {}", task_session_id, e);
-                    publish(
-                        Some(task_request_id.clone()),
-                        MessageEvent::Error {
-                            error: format!("Failed to read session: {}", e),
-                        },
-                    )
-                    .await;
-                    // Terminal frame published — disarm (see above).
-                    _guard.disarm();
-                    task_bus
-                        .cleanup_request(&task_request_id, registration)
-                        .await;
-                    return;
-                }
-            };
-
-            let session_config = SessionConfig {
-                id: task_session_id.clone(),
-                schedule_id: session.schedule_id.clone(),
-                max_turns: None,
-                retry_config: None,
-            };
-
-            let mut all_messages = match override_conversation {
-                Some(history) => {
-                    let conv = Conversation::new_unvalidated(history);
+            // An edited message comes with the history before it.
+            let history_replaced = AtomicBool::new(false);
+            let replace_history = || async {
+                if let Some(history) = &override_conversation {
                     if let Err(e) = task_state
                         .session_manager()
-                        .replace_conversation(&task_session_id, &conv)
+                        .replace_conversation(&task_session_id, history)
                         .await
                     {
                         tracing::warn!(
@@ -1246,162 +1224,267 @@ async fn session_reply_inner(
                             e
                         );
                     }
-                    conv
                 }
-                None => session.conversation.unwrap_or_default(),
+                history_replaced.store(true, Ordering::Relaxed);
             };
-            all_messages.push(user_message.clone());
 
-            // ── Phase 3b: Ambient context from ContextBuilder ──
-            {
-                if let Some(digest) =
-                    crate::brain_ops::inject_ambient_context(&task_state, &agent, &task_session_id)
-                        .await
-                {
-                    // Emit ContextAttached so the frontend can show citation markers
-                    if !digest.probed_memories.is_empty() || !digest.recalled_memories.is_empty() {
-                        use crate::routes::reply::{ProbedMemoryRef, RecalledMemoryRef};
-                        let probed: Vec<ProbedMemoryRef> = digest
-                            .probed_memories
-                            .iter()
-                            .map(|m| ProbedMemoryRef {
-                                id: m.id.clone(),
-                                key: m.key.clone(),
-                                content_summary: m.content.chars().take(200).collect(),
-                                relevance: m.relevance,
-                                wing: m.wing.clone(),
-                            })
-                            .collect();
-                        let recalled: Vec<RecalledMemoryRef> = digest
-                            .recalled_memories
-                            .iter()
-                            .map(|m| RecalledMemoryRef {
-                                id: m.source.clone().unwrap_or_default(),
-                                signal_score: m.signal_score,
-                                content_summary: m.content.chars().take(200).collect(),
-                            })
-                            .collect();
-                        publish(
-                            Some(task_request_id.clone()),
-                            MessageEvent::ContextAttached {
-                                probed_memories: probed,
-                                recalled_memories: recalled,
-                            },
-                        )
-                        .await;
+            // Dropped at a Stop, at whichever `await` it stands.
+            let prepare = async {
+                let agent = loading.clone().await?;
+                // Apply the configured CHAT provider/model to this turn after the
+                // request has claimed the event-bus slot. `apply_chat_model` is
+                // deliberately best-effort: an invalid or unreachable configured
+                // route leaves the session provider in place, so a settings mistake
+                // cannot take down the user's next reply. Not a part of `loading`:
+                // after a Stop it would replace the model of the next turn.
+                if expected_chat_route.is_none() {
+                    crate::chat_model::apply_chat_model(&agent, &task_session_id).await;
+                }
+                let session = task_state
+                    .session_manager()
+                    .get_session(&task_session_id, true)
+                    .await
+                    .map_err(|e| format!("Failed to read session: {e}"))?;
+
+                let session_config = SessionConfig {
+                    id: task_session_id.clone(),
+                    schedule_id: session.schedule_id.clone(),
+                    max_turns: None,
+                    retry_config: None,
+                };
+
+                let mut all_messages = match &override_conversation {
+                    Some(history) => {
+                        replace_history().await;
+                        history.clone()
                     }
-                }
-            }
+                    None => session.conversation.unwrap_or_default(),
+                };
+                all_messages.push(user_message.clone());
 
-            // ── Phase 3: Recall from brain before model invocation ──
-            let recall_trace = if let Some(brain) = task_state.brain.as_ref() {
-                let user_query = user_message.as_concat_text();
-                let recognition_ctx = task_state.build_recognition_context(Some(&task_session_id));
-                let recognition_pool = task_state.session_manager().pool_clone().await.ok();
-                crate::brain_ops::inject_recall(
-                    brain,
-                    &agent,
-                    &user_query,
-                    recognition_ctx,
-                    recognition_pool,
-                )
-                .await
-            } else {
-                crate::brain_ops::RecallInjection::default()
-            };
-
-            // ── Phase 3c: Inject app catalog + current UI state ──
-            {
-                let catalog = &task_state.app_catalog;
-                agent
-                    .extend_system_prompt("app_catalog".to_string(), catalog.to_prompt_block())
-                    .await;
-
-                if let Some(ref ctx) = app_context {
-                    let tab_name = catalog
-                        .find_by_name(&ctx.current_tab)
-                        .or_else(|| catalog.tabs.iter().find(|e| e.tool_type == ctx.current_tab))
-                        .map(|e| e.name.as_str())
-                        .unwrap_or(&ctx.current_tab);
-                    let mut block = format!("Current UI state: User is on the {} tab.", tab_name);
-                    if let Some(ref panel) = ctx.active_panel {
-                        if panel != "chat" {
-                            block.push_str(&format!(" They have the {} overlay open.", panel));
+                // ── Phase 3b: Ambient context from ContextBuilder ──
+                {
+                    if let Some(digest) = crate::brain_ops::inject_ambient_context(
+                        &task_state,
+                        &agent,
+                        &task_session_id,
+                    )
+                    .await
+                    {
+                        // Emit ContextAttached so the frontend can show citation markers
+                        if !digest.probed_memories.is_empty()
+                            || !digest.recalled_memories.is_empty()
+                        {
+                            use crate::routes::reply::{ProbedMemoryRef, RecalledMemoryRef};
+                            let probed: Vec<ProbedMemoryRef> = digest
+                                .probed_memories
+                                .iter()
+                                .map(|m| ProbedMemoryRef {
+                                    id: m.id.clone(),
+                                    key: m.key.clone(),
+                                    content_summary: m.content.chars().take(200).collect(),
+                                    relevance: m.relevance,
+                                    wing: m.wing.clone(),
+                                })
+                                .collect();
+                            let recalled: Vec<RecalledMemoryRef> = digest
+                                .recalled_memories
+                                .iter()
+                                .map(|m| RecalledMemoryRef {
+                                    id: m.source.clone().unwrap_or_default(),
+                                    signal_score: m.signal_score,
+                                    content_summary: m.content.chars().take(200).collect(),
+                                })
+                                .collect();
+                            publish(
+                                Some(task_request_id.clone()),
+                                MessageEvent::ContextAttached {
+                                    probed_memories: probed,
+                                    recalled_memories: recalled,
+                                },
+                            )
+                            .await;
                         }
                     }
-                    if let Some(ref id) = ctx.selected_id {
-                        block.push_str(&format!(" They have selected item {}.", id));
-                    }
-                    agent
-                        .extend_system_prompt("app_context".to_string(), block)
-                        .await;
                 }
 
-                // Decision Inbox deep-link (#303): if the user opened this chat to
-                // discuss a specific decision, load it authoritatively (never trust
-                // the frontend for the substance) and inject its full context so the
-                // agent's opening turn already knows the goal, proposal, and reasoning
-                // — no re-explaining. The id rides app_context.view_state. Recall over
-                // the seed query (Phase 3 inject_recall above) covers Recognition.
-                if let Some(decision_id) = app_context
-                    .as_ref()
-                    .and_then(|c| c.view_state.as_ref())
-                    .and_then(|v| v.get("discuss_decision_id"))
-                    .and_then(|v| v.as_str())
+                // ── Phase 3: Recall from brain before model invocation ──
+                let recall_trace = if let Some(brain) = task_state.brain.as_ref() {
+                    let user_query = user_message.as_concat_text();
+                    let recognition_ctx =
+                        task_state.build_recognition_context(Some(&task_session_id));
+                    let recognition_pool = task_state.session_manager().pool_clone().await.ok();
+                    crate::brain_ops::inject_recall(
+                        brain,
+                        &agent,
+                        &user_query,
+                        recognition_ctx,
+                        recognition_pool,
+                    )
+                    .await
+                } else {
+                    crate::brain_ops::RecallInjection::default()
+                };
+
+                // ── Phase 3c: Inject app catalog + current UI state ──
                 {
-                    match task_state.session_manager().pool_clone().await {
-                        Ok(pool) => {
-                            match permagent::decisions::get_decision(&pool, decision_id).await {
-                                Ok(Some(decision)) => {
-                                    // Load the goal's deterministic completion evidence
-                                    // (if any) so Henry reviews ground truth, not a
-                                    // stale local checkout.
-                                    let goal_card = match decision.goal_id.as_deref() {
-                                        Some(goal_id) => permagent::cards::get_card(&pool, goal_id)
-                                            .await
-                                            .ok()
-                                            .flatten(),
-                                        None => None,
-                                    };
-                                    let evidence_block = goal_card
-                                    .as_ref()
-                                    .and_then(|c| {
-                                        c.metadata_json.get("dispatch_evidence").cloned()
-                                    })
-                                    .as_ref()
-                                    .and_then(permagent::agents::platform_extensions::orchestrator::format_dispatch_evidence_full);
-                                    agent
-                                        .extend_system_prompt(
-                                            "discuss_decision".to_string(),
-                                            format_decision_discussion_block(
-                                                &decision,
-                                                goal_card.as_ref().map(|c| c.title.as_str()),
-                                                evidence_block.as_deref(),
-                                            ),
-                                        )
-                                        .await;
-                                }
-                                Ok(None) => tracing::warn!(
-                                    "discuss_decision: decision {} not found",
-                                    decision_id
-                                ),
-                                Err(e) => {
-                                    tracing::warn!("discuss_decision: load failed: {}", e)
-                                }
+                    let catalog = &task_state.app_catalog;
+                    agent
+                        .extend_system_prompt("app_catalog".to_string(), catalog.to_prompt_block())
+                        .await;
+
+                    if let Some(ref ctx) = app_context {
+                        let tab_name = catalog
+                            .find_by_name(&ctx.current_tab)
+                            .or_else(|| {
+                                catalog.tabs.iter().find(|e| e.tool_type == ctx.current_tab)
+                            })
+                            .map(|e| e.name.as_str())
+                            .unwrap_or(&ctx.current_tab);
+                        let mut block =
+                            format!("Current UI state: User is on the {} tab.", tab_name);
+                        if let Some(ref panel) = ctx.active_panel {
+                            if panel != "chat" {
+                                block.push_str(&format!(" They have the {} overlay open.", panel));
                             }
                         }
-                        Err(e) => tracing::warn!("discuss_decision: pool unavailable: {}", e),
+                        if let Some(ref id) = ctx.selected_id {
+                            block.push_str(&format!(" They have selected item {}.", id));
+                        }
+                        agent
+                            .extend_system_prompt("app_context".to_string(), block)
+                            .await;
+                    }
+
+                    // Decision Inbox deep-link (#303): if the user opened this chat to
+                    // discuss a specific decision, load it authoritatively (never trust
+                    // the frontend for the substance) and inject its full context so the
+                    // agent's opening turn already knows the goal, proposal, and reasoning
+                    // — no re-explaining. The id rides app_context.view_state. Recall over
+                    // the seed query (Phase 3 inject_recall above) covers Recognition.
+                    if let Some(decision_id) = app_context
+                        .as_ref()
+                        .and_then(|c| c.view_state.as_ref())
+                        .and_then(|v| v.get("discuss_decision_id"))
+                        .and_then(|v| v.as_str())
+                    {
+                        match task_state.session_manager().pool_clone().await {
+                            Ok(pool) => {
+                                match permagent::decisions::get_decision(&pool, decision_id).await {
+                                    Ok(Some(decision)) => {
+                                        // Load the goal's deterministic completion evidence
+                                        // (if any) so Henry reviews ground truth, not a
+                                        // stale local checkout.
+                                        let goal_card = match decision.goal_id.as_deref() {
+                                            Some(goal_id) => {
+                                                permagent::cards::get_card(&pool, goal_id)
+                                                    .await
+                                                    .ok()
+                                                    .flatten()
+                                            }
+                                            None => None,
+                                        };
+                                        let evidence_block = goal_card
+                                        .as_ref()
+                                        .and_then(|c| {
+                                            c.metadata_json.get("dispatch_evidence").cloned()
+                                        })
+                                        .as_ref()
+                                        .and_then(permagent::agents::platform_extensions::orchestrator::format_dispatch_evidence_full);
+                                        agent
+                                            .extend_system_prompt(
+                                                "discuss_decision".to_string(),
+                                                format_decision_discussion_block(
+                                                    &decision,
+                                                    goal_card.as_ref().map(|c| c.title.as_str()),
+                                                    evidence_block.as_deref(),
+                                                ),
+                                            )
+                                            .await;
+                                    }
+                                    Ok(None) => tracing::warn!(
+                                        "discuss_decision: decision {} not found",
+                                        decision_id
+                                    ),
+                                    Err(e) => {
+                                        tracing::warn!("discuss_decision: load failed: {}", e)
+                                    }
+                                }
+                            }
+                            Err(e) => tracing::warn!("discuss_decision: pool unavailable: {}", e),
+                        }
                     }
                 }
-            }
 
+                Ok::<_, String>((agent, session_config, all_messages, recall_trace))
+            };
+            let prepared = tokio::select! {
+                biased;
+                _ = task_cancel.cancelled() => None,
+                prepared = prepare => Some(prepared),
+            };
+            // A Stop can also come while the last part is polled.
+            let prepared = prepared.filter(|_| !task_cancel.is_cancelled());
+            let (agent, session_config, mut all_messages, recall_trace) = match prepared {
+                Some(Ok(prepared)) => prepared,
+                Some(Err(error)) => {
+                    tracing::error!("No reply in {}: {}", task_session_id, error);
+                    publish(Some(task_request_id.clone()), MessageEvent::Error { error }).await;
+                    // This Error IS the terminal frame — disarm so the guard's
+                    // armed-drop handler doesn't publish a duplicate one.
+                    _guard.disarm();
+                    task_bus
+                        .cleanup_request(&task_request_id, registration)
+                        .await;
+                    return;
+                }
+                None => {
+                    tracing::info!("Request {} stopped before its reply", task_request_id);
+                    let sessions = task_state.session_manager();
+                    let close = async {
+                        if !history_replaced.load(Ordering::Relaxed) {
+                            replace_history().await;
+                        }
+                        let stored = store_unanswered_message(
+                            sessions,
+                            &task_session_id,
+                            user_message,
+                            human_origin,
+                        )
+                        .await;
+                        // The chat has its message: a device may speak into it.
+                        drop(hold);
+                        stored
+                    };
+                    let figures = get_token_state(sessions, &task_session_id);
+                    let ending = end_reply_stream(
+                        &task_bus,
+                        registration,
+                        true,
+                        (),
+                        close,
+                        (TokenState::default(), figures),
+                        |event| publish(Some(task_request_id.clone()), event),
+                    );
+                    // In this task, so that a delete of the chat waits for it.
+                    let _ = tokio::join!(ending, loading);
+                    _guard.disarm();
+                    task_bus
+                        .cleanup_request(&task_request_id, registration)
+                        .await;
+                    return;
+                }
+            };
+
+            let step = OpenStep::new();
             let reply = agent
-                .reply_with_origin(
+                .reply_in_step(
                     user_message.clone(),
                     session_config,
                     Some(task_cancel.clone()),
                     None,
                     human_origin,
+                    step.clone(),
                 )
                 .await;
             // The chat has been read: a device may speak into it again.
@@ -1427,6 +1510,7 @@ async fn session_reply_inner(
             };
 
             let mut cancelled = false;
+            let mut known_figures = TokenState::default();
             // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
             // turn streamed, plus how the stream ended — `all_messages` holds one
             // message per delta and the previous turns' answers.
@@ -1434,6 +1518,9 @@ async fn session_reply_inner(
             let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
             loop {
                 tokio::select! {
+                    // After Stop the stream is not polled again: it could go on
+                    // to its next step.
+                    biased;
                     _ = task_cancel.cancelled() => {
                         tracing::info!("Agent task cancelled for request {}", task_request_id);
                         cancelled = true;
@@ -1471,6 +1558,7 @@ async fn session_reply_inner(
                                     &task_session_id,
                                 )
                                 .await;
+                                known_figures = token_state.clone();
                                 publish(
                                     Some(task_request_id.clone()),
                                     MessageEvent::Message {
@@ -1514,6 +1602,11 @@ async fn session_reply_inner(
                                 break;
                             }
                             Ok(None) => {
+                                // The stream saw the Stop first and ended for it.
+                                if task_cancel.is_cancelled() {
+                                    cancelled = true;
+                                    turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
+                                }
                                 break;
                             }
                             Err(_) => {
@@ -1525,12 +1618,20 @@ async fn session_reply_inner(
                 }
             }
 
+            let step_sessions = Arc::clone(&agent.config.session_manager);
+            let step_session_id = task_session_id.clone();
             let reply_end = end_reply_stream(
                 &task_bus,
                 registration,
                 cancelled,
                 stream,
-                get_token_state(task_state.session_manager(), &task_session_id),
+                // Owns the last handle on the step: dropped before its end, it
+                // takes the calls that still run with it.
+                async move { step.close(&step_sessions, &step_session_id).await },
+                (
+                    known_figures,
+                    get_token_state(task_state.session_manager(), &task_session_id),
+                ),
                 |event| publish(Some(task_request_id.clone()), event),
             )
             .await;
@@ -1677,33 +1778,67 @@ struct ReplyEnd {
     skip_brain_capture: bool,
 }
 
+/// How long a stopped turn's Finish waits for its record and its token figures
+/// together.
+const FINISH_WAIT: Duration = Duration::from_secs(3);
+
 /// End a reply's agent stream once its loop has stopped. The stream is
-/// dropped here, never polled again, so nothing from it is published after
-/// this point; a paid call it still held is concluded by its reservation
-/// guard. A cancelled turn is acknowledged at once: its Finish frame is
-/// published now, before the rest of the task, and `token_state` is only
-/// awaited for it.
-async fn end_reply_stream<S, T, P, F>(
+/// dropped here, never polled again, so nothing of the turn starts and nothing
+/// from it is published after this point; a paid call it still held is
+/// concluded by its reservation guard.
+///
+/// A cancelled turn is then closed: `close` stores what its last step did, and
+/// from then on the chat takes the next message. Its Finish frame follows at
+/// once, because a client reads the chat again on it, and does not wait longer
+/// than [`FINISH_WAIT`]. A delete of the session ends `close`, and nothing is
+/// stored.
+///
+/// `figures` are for that frame: the last known ones, and the question for the
+/// newest, whose answer counts only if it comes in the same time.
+async fn end_reply_stream<S, C, T, P, F>(
     bus: &SessionEventBus,
     registration: u64,
     cancelled: bool,
     stream: S,
-    token_state: T,
+    close: C,
+    figures: (TokenState, T),
     publish: P,
 ) -> ReplyEnd
 where
+    C: std::future::Future<Output = anyhow::Result<()>>,
     T: std::future::Future<Output = TokenState>,
     P: FnOnce(MessageEvent) -> F,
     F: std::future::Future<Output = ()>,
 {
     drop(stream);
     if cancelled {
-        let token_state = token_state.await;
+        let finish_by = tokio::time::Instant::now() + FINISH_WAIT;
+        let mut closing = std::pin::pin!(async {
+            tokio::select! {
+                biased;
+                _ = bus.cancelled_for_delete(registration) => {}
+                closed = close => {
+                    if let Err(e) = closed {
+                        tracing::error!("Failed to store what a stopped turn did: {e}");
+                    }
+                }
+            }
+            // Here, not after the frame: nothing below stores anything.
+            bus.record_stored(registration).await;
+        });
+        let closed = timeout_at(finish_by, closing.as_mut()).await.is_ok();
+        let (known, newest) = figures;
+        let token_state = timeout_at(finish_by, newest).await.unwrap_or(known);
         publish(MessageEvent::Finish {
             reason: "stop".to_string(),
             token_state,
         })
         .await;
+        if !closed {
+            closing.await;
+        }
+    } else {
+        bus.record_stored(registration).await;
     }
     ReplyEnd {
         finish_published: cancelled,
@@ -1781,6 +1916,17 @@ mod reply_end_tests {
         })
     }
 
+    /// The close of a turn that has nothing left to store.
+    fn stored() -> std::future::Ready<anyhow::Result<()>> {
+        std::future::ready(Ok(()))
+    }
+
+    /// Token figures that are there at once.
+    fn figures() -> (TokenState, std::future::Ready<TokenState>) {
+        let newest = std::future::ready(TokenState::default());
+        (TokenState::default(), newest)
+    }
+
     fn recorder() -> (
         Arc<StdMutex<Vec<MessageEvent>>>,
         impl FnOnce(MessageEvent) -> std::future::Ready<()>,
@@ -1805,8 +1951,9 @@ mod reply_end_tests {
         assert!(bus.active_request_ids().await.is_empty());
         let (published, publish) = recorder();
 
-        let token_state = std::future::ready(TokenState::default());
-        let end = end_reply_stream(&bus, r1, true, unpollable(), token_state, publish).await;
+        let token_state = figures();
+        let end =
+            end_reply_stream(&bus, r1, true, unpollable(), stored(), token_state, publish).await;
 
         {
             let published = published.lock().unwrap();
@@ -1832,8 +1979,9 @@ mod reply_end_tests {
         let _closed = bus.cancel_all_requests_for_delete().await;
         let (published, publish) = recorder();
 
-        let token_state = std::future::ready(TokenState::default());
-        let end = end_reply_stream(&bus, r1, true, unpollable(), token_state, publish).await;
+        let token_state = figures();
+        let end =
+            end_reply_stream(&bus, r1, true, unpollable(), stored(), token_state, publish).await;
 
         assert_eq!(published.lock().unwrap().len(), 1);
         assert!(end.skip_brain_capture);
@@ -1845,12 +1993,14 @@ mod reply_end_tests {
         let bus = SessionEventBus::new();
         let (_, r1) = bus.try_register_request("r1".to_string()).await.unwrap();
         bus.cancel_request("r1").await;
+        bus.record_stored(r1).await;
         bus.try_register_request("r2".to_string()).await.unwrap();
         let _closed = bus.cancel_all_requests_for_delete().await;
         let (_published, publish) = recorder();
 
-        let token_state = std::future::ready(TokenState::default());
-        let end = end_reply_stream(&bus, r1, true, unpollable(), token_state, publish).await;
+        let token_state = figures();
+        let end =
+            end_reply_stream(&bus, r1, true, unpollable(), stored(), token_state, publish).await;
 
         assert!(end.skip_brain_capture);
     }
@@ -1863,12 +2013,115 @@ mod reply_end_tests {
         let (_, r1) = bus.register_request("r1".to_string()).await;
         let (published, publish) = recorder();
 
-        let token_state = std::future::ready(TokenState::default());
-        let end = end_reply_stream(&bus, r1, false, unpollable(), token_state, publish).await;
+        let token_state = figures();
+        let close = async { panic!("the loop stores the steps of a turn that nobody stopped") };
+        let end =
+            end_reply_stream(&bus, r1, false, unpollable(), close, token_state, publish).await;
 
         assert!(published.lock().unwrap().is_empty());
         assert!(!end.finish_published);
         assert!(!end.skip_brain_capture);
+    }
+
+    /// A client reads the chat again on Finish, so the record is there by then.
+    /// The next message may come as soon as both are out.
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_reply_finishes_after_its_record() {
+        let bus = SessionEventBus::new();
+        let (_, r1) = bus.try_register_request("r1".to_string()).await.unwrap();
+        bus.cancel_request("r1").await;
+        let (published, publish) = recorder();
+        let before = Arc::clone(&published);
+        let close = async {
+            tokio::task::yield_now().await;
+            assert!(before.lock().unwrap().is_empty(), "Finish came first");
+            Ok(())
+        };
+        let began = tokio::time::Instant::now();
+
+        let token_state = figures();
+        end_reply_stream(&bus, r1, true, unpollable(), close, token_state, publish).await;
+
+        assert_eq!(published.lock().unwrap().len(), 1);
+        assert!(bus.try_register_request("r2".to_string()).await.is_ok());
+        assert!(began.elapsed().is_zero(), "nothing waited for a clock");
+    }
+
+    /// Storing takes too long: Finish goes out, the storing goes on, and the
+    /// next message still comes after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_record_holds_the_next_message_but_not_the_finish() {
+        let bus = SessionEventBus::new();
+        let (_, r1) = bus.try_register_request("r1".to_string()).await.unwrap();
+        bus.cancel_request("r1").await;
+        let (store, storing) = tokio::sync::oneshot::channel::<()>();
+        let (finished, finish) = tokio::sync::oneshot::channel();
+        let began = tokio::time::Instant::now();
+        let close = async move { Ok(storing.await?) };
+        let publish = move |_| {
+            let _ = finished.send(());
+            std::future::ready(())
+        };
+
+        let token_state = figures();
+        let ending = end_reply_stream(&bus, r1, true, unpollable(), close, token_state, publish);
+        tokio::join!(ending, async {
+            finish.await.expect("a Finish frame");
+            assert_eq!(began.elapsed().as_secs(), FINISH_WAIT.as_secs());
+            let mut next = std::pin::pin!(bus.try_register_request("r2".to_string()));
+            assert!(futures::poll!(next.as_mut()).is_pending(), "not stored yet");
+            store.send(()).unwrap();
+            assert!(next.await.is_ok(), "it is stored now");
+        });
+    }
+
+    /// The newest token figures do not come. The next message does not wait for
+    /// them, and Finish goes out in its time with the known ones.
+    #[tokio::test(start_paused = true)]
+    async fn late_figures_hold_neither_the_next_message_nor_the_finish() {
+        let bus = SessionEventBus::new();
+        let (_, r1) = bus.try_register_request("r1".to_string()).await.unwrap();
+        bus.cancel_request("r1").await;
+        let (published, publish) = recorder();
+        let began = tokio::time::Instant::now();
+        let known = TokenState {
+            total_tokens: 7,
+            ..TokenState::default()
+        };
+
+        let token_state = (known, std::future::pending());
+        let ending = end_reply_stream(&bus, r1, true, unpollable(), stored(), token_state, publish);
+        tokio::join!(ending, async {
+            let next = bus.try_register_request("r2".to_string()).await;
+            assert!(next.is_ok(), "the record is stored");
+            assert!(began.elapsed().is_zero(), "it waited for the figures");
+        });
+
+        assert_eq!(began.elapsed().as_secs(), FINISH_WAIT.as_secs());
+        let published = published.lock().unwrap();
+        let [MessageEvent::Finish { token_state, .. }] = &published[..] else {
+            panic!("not one Finish frame");
+        };
+        assert_eq!(token_state.total_tokens, 7);
+    }
+
+    /// A delete waits for nobody's grace: the closing turn is dropped, and
+    /// nothing of it is stored.
+    #[tokio::test(start_paused = true)]
+    async fn a_delete_ends_the_closing_of_a_stopped_reply() {
+        let bus = SessionEventBus::new();
+        let (_, r1) = bus.try_register_request("r1".to_string()).await.unwrap();
+        bus.cancel_request("r1").await;
+        let (_published, publish) = recorder();
+        let began = tokio::time::Instant::now();
+
+        let token_state = figures();
+        let close = std::future::pending();
+        let ending = end_reply_stream(&bus, r1, true, unpollable(), close, token_state, publish);
+        let (end, _closed) = tokio::join!(ending, bus.cancel_all_requests_for_delete());
+
+        assert!(began.elapsed().is_zero(), "it waited for the grace");
+        assert!(end.skip_brain_capture);
     }
 }
 
@@ -1929,6 +2182,54 @@ mod bus_of_chat_tests {
         assert!(!state.agent_manager.has_session(&session_id).await);
     }
 
+    /// A device's message waits for a stopped turn, and meanwhile the chat
+    /// becomes a private one, for which other rules hold.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_device_is_refused_when_its_chat_turns_private_while_it_waits() {
+        let state = new_state().await;
+        let session_id = new_chat(&state).await;
+        let bus = state.get_or_create_event_bus(&session_id).await;
+        let (_, stopped) = bus.try_register_request("stopped".into()).await.unwrap();
+        bus.cancel_request("stopped").await;
+        let request = SessionReplyRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            user_message: Message::user().with_text("hello"),
+            origin: Default::default(),
+            override_conversation: None,
+            app_context: None,
+            attachment_ids: Vec::new(),
+            expected_chat_route: None,
+            chat_state: None,
+            approved_actions: None,
+        };
+        // With Face ID the chat's state is compared anyway.
+        let phone = Some(Device {
+            id: "phone".to_string(),
+            proved: false,
+        });
+        let (rig, id) = (state.clone(), session_id.clone());
+        let mut reply = Box::pin(session_reply_inner(rig, id, request, None, false, phone));
+        // Nothing tells that it waits for the slot. It does as soon as it has
+        // read the chat, and goes on doing so for 4 s.
+        let waited = timeout(Duration::from_secs(2), reply.as_mut()).await;
+        assert!(waited.is_err(), "it did not wait for the stopped turn");
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        sqlx::query("INSERT INTO henry_media_private_sessions(session_id) VALUES (?)")
+            .bind(&session_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        bus.record_stored(stopped).await;
+
+        let refusal = reply.await.expect_err("it got a turn");
+        assert_eq!(refusal.code, Some("chat_moved"));
+        assert!(
+            bus.active_request_ids().await.is_empty(),
+            "the slot is free"
+        );
+    }
+
     /// As if a delete had finished between the two looks: only the second half
     /// runs after it, and that makes a bus first.
     #[tokio::test(flavor = "multi_thread")]
@@ -1946,23 +2247,44 @@ mod bus_of_chat_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[serial]
-    async fn a_released_bus_goes_with_its_last_holder() {
+    async fn an_unused_bus_goes_with_its_last_holder() {
         let state = new_state().await;
         let first = state.get_or_create_event_bus(UNKNOWN).await;
         let second = state.get_or_create_event_bus(UNKNOWN).await;
-        state.release_event_bus(UNKNOWN, first).await;
+        assert!(Arc::ptr_eq(&first, &second));
+        drop(first);
         assert!(state.get_event_bus(UNKNOWN).await.is_some());
-        state.release_event_bus(UNKNOWN, second).await;
+        drop(second);
         assert!(state.get_event_bus(UNKNOWN).await.is_none());
 
-        // A bus that is no longer the one in the map. The clone makes two
-        // holders of it, so only the comparison keeps the new entry.
+        // A bus that is no longer the one in the map leaves the new entry.
         let old = state.get_or_create_event_bus(UNKNOWN).await;
         state.remove_event_bus(UNKNOWN).await;
         let new = state.get_or_create_event_bus(UNKNOWN).await;
-        state.release_event_bus(UNKNOWN, old.clone()).await;
+        drop(old);
         let known = state.get_event_bus(UNKNOWN).await;
         assert!(known.is_some_and(|bus| Arc::ptr_eq(&bus, &new)));
+
+        // One with events stays: a client that comes back replays them.
+        new.publish(None, MessageEvent::Ping).await;
+        let kept = Arc::downgrade(&new);
+        drop(new);
+        assert!(state.get_event_bus(UNKNOWN).await.is_some());
+        state.remove_event_bus(UNKNOWN).await;
+        assert!(kept.upgrade().is_none(), "the delete of a chat frees it");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_reply_that_hangs_up_during_the_look_up_leaves_no_bus() {
+        let state = new_state().await;
+        let mut look_up = Box::pin(bus_then_chat(&state, UNKNOWN));
+        assert!(futures::poll!(look_up.as_mut()).is_pending());
+        let made = state.get_event_bus(UNKNOWN).await.is_some();
+        assert!(made, "it has its bus and waits for the chat");
+        // The server drops a handler whose client has gone.
+        drop(look_up);
+        assert!(state.get_event_bus(UNKNOWN).await.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

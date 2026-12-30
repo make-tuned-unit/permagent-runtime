@@ -635,18 +635,7 @@ async fn run_delete(
         // Unless the delete succeeds, dropping this lets the chat take replies
         // again, whichever way this block ends.
         let closed = bus.cancel_all_requests_for_delete().await;
-        let deleted = match stop_and_delete(&state, &session_id, &bus, stop_wait).await {
-            Ok(deleted) => deleted,
-            Err(error) => {
-                if error.status == StatusCode::NOT_FOUND {
-                    // Keep no bus for a chat that does not exist. The guard
-                    // goes first, because it borrows the bus.
-                    drop(closed);
-                    state.release_event_bus(&session_id, bus).await;
-                }
-                return Err(error);
-            }
-        };
+        let deleted = stop_and_delete(&state, &session_id, &bus, stop_wait).await?;
         closed.disarm();
 
         for id in &deleted {
@@ -676,6 +665,12 @@ async fn run_delete(
 /// Stop the session's turns first and wait for their tasks to end, so none
 /// of them writes rows for a session that is gone and a dropped stream's
 /// paid hold is concluded while its session still exists; then delete.
+///
+/// The chats below it that go too get their buses closed first, like its own:
+/// no reply may start a turn for one that is about to go. Only the closed ones
+/// may be deleted, so a chat with a running turn is kept, and so is one that
+/// was created after the list was read. The buses of those that were not
+/// deleted, all of them after a failure, open again when their guards drop.
 async fn stop_and_delete(
     state: &AppState,
     session_id: &str,
@@ -683,12 +678,29 @@ async fn stop_and_delete(
     stop_wait: Duration,
 ) -> Result<Vec<String>, ErrorResponse> {
     stop_session_turns(state, session_id, bus, stop_wait).await?;
-    let live = live_descendants(state, session_id).await?;
-    state
+    let below = descendant_buses(state, session_id).await?;
+    let mut closed = HashMap::new();
+    for (id, bus) in &below {
+        let Some(guard) = bus.close_if_idle().await else {
+            continue;
+        };
+        // A turn that runs outside the bus.
+        if !state.agent_manager.is_session_busy(id).await {
+            closed.insert(id.clone(), guard);
+        }
+    }
+    let idle: HashSet<String> = closed.keys().cloned().collect();
+    let deleted = state
         .session_manager()
-        .delete_session_tree(session_id, &live)
+        .delete_session_tree(session_id, &idle)
         .await
-        .map_err(|e| delete_session_error(session_id, &e))
+        .map_err(|e| delete_session_error(session_id, &e))?;
+    for id in &deleted {
+        if let Some(guard) = closed.remove(id) {
+            guard.disarm();
+        }
+    }
+    Ok(deleted)
 }
 
 /// How long a delete waits for the session's reply tasks to end. A
@@ -722,27 +734,23 @@ async fn stop_session_turns(
     }
 }
 
-/// Descendants with a running turn of their own: the delete keeps them.
-async fn live_descendants(
+/// Every chat below `session_id`, with its bus. One without a bus gets one:
+/// without it a delete could not close the chat.
+async fn descendant_buses(
     state: &AppState,
     session_id: &str,
-) -> Result<HashSet<String>, ErrorResponse> {
+) -> Result<Vec<(String, Arc<crate::session_event_bus::SessionEventBus>)>, ErrorResponse> {
     let descendants = state
         .session_manager()
         .descendant_session_ids(session_id)
         .await
         .map_err(|e| delete_session_error(session_id, &e))?;
-    let mut live = HashSet::new();
+    let mut buses = Vec::with_capacity(descendants.len());
     for id in descendants {
-        let bus_busy = match state.get_event_bus(&id).await {
-            Some(bus) => bus.has_unfinished_requests().await,
-            None => false,
-        };
-        if bus_busy || state.agent_manager.is_session_busy(&id).await {
-            live.insert(id);
-        }
+        let bus = state.get_or_create_event_bus(&id).await;
+        buses.push((id, bus));
     }
-    Ok(live)
+    Ok(buses)
 }
 
 #[utoipa::path(
@@ -1516,6 +1524,8 @@ mod delete_route_tests {
         let bus = state.get_or_create_event_bus(&session_id).await;
         let (_, old) = bus.try_register_request("old".to_string()).await.unwrap();
         bus.cancel_request("old").await;
+        // Only then may a newer turn replace it.
+        bus.record_stored(old).await;
         let (token, new) = bus.try_register_request("new".to_string()).await.unwrap();
         // The two reply tasks: the newer one ends first, and the older one
         // reads its mark before its cleanup, as a real one does.
@@ -1629,6 +1639,8 @@ mod delete_route_tests {
             }
         }
 
+        // It has nothing to store, only its task does not end.
+        bus.record_stored(registration).await;
         // The turn was cancelled after the bus closed, so a reply can only
         // register once the delete has reopened it.
         let next = tokio::time::timeout(Duration::from_secs(30), async {
@@ -1672,6 +1684,7 @@ mod delete_route_tests {
         // Only the step that closes the chat sets this mark.
         assert!(bus.is_cancelled_for_delete(registration).await);
 
+        bus.record_stored(registration).await;
         let next = bus.try_register_request("next".to_string()).await;
         assert!(next.is_ok(), "the chat stays closed");
         assert!(session_exists(&state, &session_id).await);
@@ -1779,6 +1792,112 @@ mod delete_route_tests {
         delete.await.unwrap().unwrap();
         assert!(!session_exists(&state, &session_id).await);
         assert!(state.get_event_bus(&session_id).await.is_none());
+    }
+
+    async fn child_chat(state: &AppState, parent: &str) -> String {
+        state
+            .session_manager()
+            .create_session_with_parent(
+                Some(parent),
+                crate::test_support::test_root(),
+                "delegation".to_string(),
+                SessionType::SubAgent,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// The parent's delete takes the child along, so a message to the child
+    /// gets no turn from the moment the delete counts on that.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_child_chat_gets_no_turn_while_its_parent_is_deleted() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let parent = chat_session(&state).await;
+        let child = child_chat(&state, &parent).await;
+        let bus = state.get_or_create_event_bus(&child).await;
+
+        // Holds the delete at its transaction.
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let writing = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let limit = Duration::from_secs(25);
+        let delete = tokio::spawn(delete_detached(state.clone(), parent.clone(), limit));
+        tokio::time::timeout(limit, async {
+            while bus.closing_deletes() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the delete never closed the child");
+        let refusal = refused_reply(&state, &child, AuthPrincipal::Master).await;
+        assert_eq!(refusal.message, SESSION_CLOSING);
+        assert_eq!(refusal.status, StatusCode::CONFLICT);
+
+        writing.rollback().await.unwrap();
+        delete.await.unwrap().unwrap();
+        assert!(!session_exists(&state, &child).await);
+        // Also for a reply that has had the bus since before the delete.
+        let late = bus.try_register_request("late".to_string()).await;
+        assert_eq!(late.unwrap_err(), SESSION_CLOSING);
+        drop(bus);
+        assert!(state.get_event_bus(&child).await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_failed_delete_opens_the_parent_and_its_children_again() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let parent = chat_session(&state).await;
+        let child = child_chat(&state, &parent).await;
+        let parent_bus = state.get_or_create_event_bus(&parent).await;
+        let child_bus = state.get_or_create_event_bus(&child).await;
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TRIGGER keep_this_chat BEFORE DELETE ON sessions
+             WHEN OLD.id = '{child}' BEGIN SELECT RAISE(ABORT, 'kept'); END"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let limit = Duration::from_secs(30);
+        let failed = delete_detached(state.clone(), parent.clone(), limit).await;
+        sqlx::query("DROP TRIGGER keep_this_chat")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let error = failed.unwrap_err();
+        assert!(error.message.contains("kept"), "{}", error.message);
+        for (id, bus) in [(&parent, &parent_bus), (&child, &child_bus)] {
+            assert!(session_exists(&state, id).await);
+            assert_eq!(bus.closing_deletes(), 0);
+            assert!(bus.try_register_request("next".to_string()).await.is_ok());
+        }
+    }
+
+    /// A child with a turn of its own is kept, and that turn goes on.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_child_with_a_running_turn_outlives_its_parent() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let parent = chat_session(&state).await;
+        let child = child_chat(&state, &parent).await;
+        let bus = state.get_or_create_event_bus(&child).await;
+        let (token, registration) = bus.try_register_request("own".to_string()).await.unwrap();
+
+        let limit = Duration::from_secs(30);
+        let deleted = delete_detached(state.clone(), parent.clone(), limit).await;
+        deleted.unwrap();
+        assert!(!session_exists(&state, &parent).await);
+        assert!(session_exists(&state, &child).await);
+        assert!(!token.is_cancelled());
+        bus.cleanup_request("own", registration).await;
+        assert!(bus.try_register_request("next".to_string()).await.is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread")]

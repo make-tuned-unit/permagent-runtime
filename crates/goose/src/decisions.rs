@@ -1384,6 +1384,9 @@ pub struct ToolApprovalPayload {
     /// Optional note from tool inspection (e.g. a prompt-injection finding).
     #[serde(default)]
     pub security_message: Option<String>,
+    /// The process whose turn waits: see [`crate::approval_card`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_process: Option<crate::approval_card::WaitingProcess>,
 }
 
 /// Structural checks beyond serde for a tool approval: every routing identity
@@ -1986,6 +1989,16 @@ fn truncate_headline(s: &str) -> String {
 /// Create a decision. Validation failures produce a `kind='malformed'` row
 /// (Tier 2, fail-closed) carrying the original request — never coerced.
 pub async fn create_decision(pool: &Pool<Sqlite>, req: NewDecision) -> Result<Decision, String> {
+    create_decision_with_id(pool, Uuid::now_v7().to_string(), req).await
+}
+
+/// [`create_decision`] under an id of the caller's choice, who can then close
+/// the decision even if this fails after the insert. A v7 UUID.
+pub(crate) async fn create_decision_with_id(
+    pool: &Pool<Sqlite>,
+    id: String,
+    req: NewDecision,
+) -> Result<Decision, String> {
     let (kind, tier, headline, detail, payload_json) = match validate_new_decision(&req) {
         Ok(()) => {
             let action_class = resolve_action_class(&req);
@@ -2041,7 +2054,6 @@ pub async fn create_decision(pool: &Pool<Sqlite>, req: NewDecision) -> Result<De
         None => None,
     };
 
-    let id = Uuid::now_v7().to_string();
     let created_at = now_timestamp();
 
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;

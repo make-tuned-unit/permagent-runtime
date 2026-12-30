@@ -16,6 +16,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 #[cfg(not(windows))]
 use tokio::sync::OnceCell;
 use tokio_stream::{wrappers::SplitStream, StreamExt};
+use tokio_util::sync::CancellationToken;
 
 use super::shell_call_log::{self, ShellCallRecord};
 use crate::agents::platform_extensions::goal_engine::{self, worker_git_env};
@@ -346,13 +347,17 @@ impl ShellTool {
     }
 
     pub async fn shell(&self, params: ShellParams) -> CallToolResult {
-        self.shell_with_cwd(params, None).await
+        self.shell_with_cwd(params, None, &CancellationToken::new())
+            .await
     }
 
+    /// `stop` only keeps the command from starting. A command that runs ends
+    /// when its caller drops this future.
     pub async fn shell_with_cwd(
         &self,
         params: ShellParams,
         working_dir: Option<&std::path::Path>,
+        stop: &CancellationToken,
     ) -> CallToolResult {
         if params.command.trim().is_empty() {
             return Self::error_result("Command cannot be empty.", None);
@@ -382,6 +387,10 @@ impl ShellTool {
         let effective_timeout_secs = wall_timeout.secs;
         let (timeout_source, timeout_secs) =
             shell_call_log::timeout_source(caller_timeout_secs, effective_timeout_secs);
+        // No `await` from here to the start of the process.
+        if stop.is_cancelled() {
+            return Self::error_result("Stopped before the command ran.", None);
+        }
         let call_id = shell_call_log::begin(&params.command, timeout_source, timeout_secs);
         let started = Instant::now();
         let execution = match run_command(
@@ -1354,6 +1363,7 @@ mod tests {
                     owner_instruction: None,
                 },
                 Some(&worktree),
+                &CancellationToken::new(),
             )
             .await;
         let text = extract_text(&result);
@@ -1408,6 +1418,40 @@ mod tests {
         assert!(extract_text(&result).contains("Command exited with code 7"));
     }
 
+    /// The first command after a start waits for the login shell's PATH.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_stop_during_the_wait_for_the_path_starts_no_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let login_path = Arc::new(LoginPath {
+            cell: OnceCell::new(),
+        });
+        let mut tool = ShellTool::new_for_test().unwrap();
+        tool.login_path = Arc::clone(&login_path);
+        let (path_is_known, known) = tokio::sync::oneshot::channel::<()>();
+        let mut resolving = std::pin::pin!(login_path.cell.get_or_init(|| async {
+            known.await.unwrap();
+            None
+        }));
+        assert!(futures::poll!(resolving.as_mut()).is_pending());
+
+        let stop = CancellationToken::new();
+        let params = ShellParams {
+            command: "echo ran > ran.txt".to_string(),
+            timeout_secs: None,
+            owner_instruction: None,
+        };
+        let mut call = std::pin::pin!(tool.shell_with_cwd(params, Some(dir.path()), &stop));
+        assert!(futures::poll!(call.as_mut()).is_pending());
+        stop.cancel();
+        path_is_known.send(()).unwrap();
+        resolving.await;
+        let result = call.await;
+
+        assert_eq!(extract_text(&result), "Stopped before the command ran.");
+        assert!(!dir.path().join("ran.txt").exists());
+    }
+
     #[cfg(not(windows))]
     #[tokio::test]
     async fn shell_uses_working_dir_for_relative_execution() {
@@ -1421,6 +1465,7 @@ mod tests {
                     owner_instruction: None,
                 },
                 Some(dir.path()),
+                &CancellationToken::new(),
             )
             .await;
 
@@ -1575,6 +1620,7 @@ mod tests {
                     owner_instruction: None,
                 },
                 Some(dir.path()),
+                &CancellationToken::new(),
             )
             .await;
 
@@ -1616,6 +1662,7 @@ mod tests {
                     owner_instruction: None,
                 },
                 Some(dir.path()),
+                &CancellationToken::new(),
             )
             .await;
         assert_eq!(result.is_error, Some(false));

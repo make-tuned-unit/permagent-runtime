@@ -10,7 +10,7 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use crate::session_event_bus::SessionEventBus;
+use crate::session_event_bus::{SessionBuses, SessionEventBus};
 use crate::tunnel::TunnelManager;
 use permagent::agents::ExtensionLoadResult;
 use permagent::gateway::manager::GatewayManager;
@@ -83,7 +83,7 @@ pub struct AppState {
     pub extension_loading_tasks: ExtensionLoadingTasks,
     #[cfg(feature = "local-inference")]
     pub inference_runtime: Arc<InferenceRuntime>,
-    session_buses: Arc<Mutex<HashMap<String, Arc<SessionEventBus>>>>,
+    session_buses: SessionBuses,
     /// SafeBrain handle for long-term memory (recall + remember).
     /// All Brain operations go through SafeBrain's async methods (spawn_blocking inside).
     pub brain: Option<permagent::brain_handle::SafeBrain>,
@@ -1114,7 +1114,7 @@ impl AppState {
             extension_loading_tasks: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(feature = "local-inference")]
             inference_runtime: InferenceRuntime::get_or_init(),
-            session_buses: Arc::new(Mutex::new(HashMap::new())),
+            session_buses: SessionBuses::default(),
             brain,
             persona,
             agent_config,
@@ -1239,43 +1239,20 @@ impl AppState {
         }
     }
 
+    /// The session's event bus, made if it has none. A bus that never carries
+    /// an event goes with its last holder (see [`SessionBuses`]).
     pub async fn get_or_create_event_bus(&self, session_id: &str) -> Arc<SessionEventBus> {
-        let mut buses = self.session_buses.lock().await;
-        buses
-            .entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(SessionEventBus::new()))
-            .clone()
+        self.session_buses.get_or_create(session_id)
     }
 
     /// Get an existing event bus for a session without creating one.
     pub async fn get_event_bus(&self, session_id: &str) -> Option<Arc<SessionEventBus>> {
-        let buses = self.session_buses.lock().await;
-        buses.get(session_id).cloned()
+        self.session_buses.get(session_id)
     }
 
     /// Remove the event bus for a session, freeing its replay buffer.
     pub async fn remove_event_bus(&self, session_id: &str) {
-        let mut buses = self.session_buses.lock().await;
-        buses.remove(session_id);
-    }
-
-    /// Give back the bus of a session that turned out not to exist. Its entry
-    /// goes with the last holder only: another request that has this bus may
-    /// still find the session, if it is created by then.
-    pub async fn release_event_bus(&self, session_id: &str, bus: Arc<SessionEventBus>) {
-        let mut buses = self.session_buses.lock().await;
-        // The map and this caller make two. New holders come only through the
-        // map, under this lock, and a running turn holds its bus too.
-        let last = Arc::strong_count(&bus) == 2
-            && buses
-                .get(session_id)
-                .is_some_and(|known| Arc::ptr_eq(known, &bus));
-        if last {
-            buses.remove(session_id);
-        }
-        // Under the lock as well, or two callers that come together each count
-        // the other and both leave the entry.
-        drop(bus);
+        self.session_buses.remove(session_id);
     }
 
     pub async fn get_agent(
