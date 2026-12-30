@@ -126,6 +126,17 @@ describe('realDecisionsClient.answer', () => {
     expect(res.effect_error).toBeNull();
   });
 
+  it('sends the agreement to end the goal as endGoal, and only when it was given', async () => {
+    const answered = () => jsonResponse({
+      decision: { ...wireDecision, status: 'answered', answer: 'reject' }, effect: null, effectError: null,
+    });
+    fetchMock.mockResolvedValueOnce(answered()).mockResolvedValueOnce(answered());
+    await realDecisionsClient.answer('d-1', { answer: 'reject', end_goal: true });
+    await realDecisionsClient.answer('d-1', { answer: 'reject', note: 'Missing tests' });
+    const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body as string));
+    expect(sent).toEqual([{ answer: 'reject', endGoal: true }, { answer: 'reject', note: 'Missing tests' }]);
+  });
+
   it('sends approve-with-edits as answer=edit + inputText to the mounted endpoint', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({
       decision: {

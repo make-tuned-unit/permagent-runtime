@@ -258,6 +258,7 @@ export const realDecisionsClient: DecisionsClient = {
     if (body.note !== undefined) wireBody.note = body.note;
     if (body.choice_id !== undefined) wireBody.choiceId = body.choice_id;
     if (body.input_text !== undefined) wireBody.inputText = body.input_text;
+    if (body.end_goal !== undefined) wireBody.endGoal = body.end_goal;
     const { status, body: res } = await decisionsRequest<WireAnswerResponse & WireRefusedResponse>(
       `/api/decisions/${encodeURIComponent(id)}/answer`,
       { method: 'POST', body: JSON.stringify(wireBody), ...(opts?.keepalive ? { keepalive: true } : {}) },

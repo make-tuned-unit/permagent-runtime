@@ -2785,7 +2785,7 @@ pub struct OpenDecisionItem {
     pub decision: Decision,
     /// The goal's full, untruncated title (the headline never carries it).
     pub goal_title: Option<String>,
-    /// `summary`, `effects`, `technical` for the inbox modal.
+    /// `summary`, `effects`, `reject_ends_goal`, `technical` for the inbox modal.
     #[serde(flatten)]
     pub presentation: DecisionPresentation,
 }
@@ -2796,7 +2796,8 @@ pub async fn list_open_decisions(pool: &Pool<Sqlite>) -> Result<Vec<OpenDecision
                 d.payload_json, d.rank, d.status, d.answer, d.answer_note, \
                 d.answer_choice_id, d.answer_input, d.acted_by, d.created_at, d.resolved_at, \
                 d.staged_answer_json, c.title AS goal_title, \
-                gc.state_binding AS goal_state_binding \
+                gc.state_binding AS goal_state_binding, \
+                CASE WHEN d.kind = 'approve_review' THEN c.metadata_json END AS review_metadata \
          FROM decisions d LEFT JOIN cards c ON d.goal_id = c.id \
          LEFT JOIN board_columns gc ON c.column_id = gc.id \
          WHERE d.status = 'open' \
@@ -2806,27 +2807,70 @@ pub async fn list_open_decisions(pool: &Pool<Sqlite>) -> Result<Vec<OpenDecision
     .await
     .map_err(|e| e.to_string())?;
 
-    Ok(rows
-        .iter()
-        .map(|r| {
-            let decision = row_to_decision(r);
-            // An open decision's goal is paused on it when the goal sits in a
-            // parked state: the one-open-unblock-per-goal dedupe leaves no
-            // other decision it could be waiting on.
-            let goal_parked = decision.goal_id.as_ref().map(|_| {
-                let state = r
-                    .try_get::<Option<String>, _>("goal_state_binding")
-                    .ok()
-                    .flatten();
-                crate::decisions_effects::goal_state_is_parked(state.as_deref())
-            });
-            OpenDecisionItem {
-                presentation: present_decision_for_goal(&decision, goal_parked),
-                goal_title: r.get("goal_title"),
-                decision,
-            }
-        })
-        .collect())
+    // The rows are every open decision, so they also say which goals have more
+    // than one open unblock.
+    let mut open_unblocks = std::collections::HashMap::<String, usize>::new();
+    let mut decisions = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let decision = row_to_decision(r);
+        if let (true, Some(goal_id)) = (decision.kind == "unblock", &decision.goal_id) {
+            *open_unblocks.entry(goal_id.clone()).or_default() += 1;
+        }
+        decisions.push(decision);
+    }
+
+    let mut items = Vec::with_capacity(rows.len());
+    for (r, decision) in rows.iter().zip(decisions) {
+        let goal_state = r
+            .try_get::<Option<String>, _>("goal_state_binding")
+            .ok()
+            .flatten();
+        // Approving any open unblock wakes a goal that sits in a parked state.
+        let goal_parked = decision
+            .goal_id
+            .as_ref()
+            .map(|_| crate::decisions_effects::goal_state_is_parked(goal_state.as_deref()));
+        let mut presentation = present_decision_for_goal(&decision, goal_parked);
+        let open = decision.goal_id.as_ref().and_then(|g| open_unblocks.get(g));
+        let security_goal = r
+            .try_get::<Option<String>, _>("review_metadata")
+            .ok()
+            .flatten()
+            .and_then(|metadata| serde_json::from_str::<serde_json::Value>(&metadata).ok())
+            .is_some_and(|metadata| crate::security_autopatch::is_security_goal(&metadata));
+        let ends_goal = crate::decisions_effects::reject_ends_goal_in(
+            &decision.kind,
+            &decision.payload,
+            goal_state.as_deref(),
+            open.is_some_and(|count| *count > 1),
+            security_goal,
+        );
+        if ends_goal && security_goal {
+            presentation.effects.insert(
+                "reject".to_string(),
+                crate::decisions_effects::DECLINE_FIX_EFFECT.to_string(),
+            );
+        }
+        if goal_parked == Some(true) && !ends_goal {
+            // The goal waits on another open unblock, so a reject of this one
+            // is only recorded, as for a goal that is not parked.
+            presentation.effects.extend(
+                crate::decisions_effects::answer_effects_for_goal(
+                    &decision.kind,
+                    &decision.payload,
+                    Some(false),
+                )
+                .remove_entry("reject"),
+            );
+        }
+        presentation.reject_ends_goal = Some(ends_goal);
+        items.push(OpenDecisionItem {
+            presentation,
+            goal_title: r.get("goal_title"),
+            decision,
+        });
+    }
+    Ok(items)
 }
 
 pub async fn inbox_summary(pool: &Pool<Sqlite>) -> Result<InboxSummary, String> {
@@ -2973,6 +3017,11 @@ pub struct DecisionPresentation {
     /// Allowed answer id → one sentence saying what that answer does. Built
     /// by `decisions_effects::answer_effects`, next to the effect arms.
     pub effects: std::collections::BTreeMap<String, String>,
+    /// Whether `reject` cancels the decision's goal for good, which for the
+    /// review of a security fix declines the fix
+    /// (`decisions_effects::reject_ends_goal`). `None` when the goal's state
+    /// was not read, which only the list of open decisions does.
+    pub reject_ends_goal: Option<bool>,
     pub technical: DecisionTechnical,
 }
 
@@ -3010,6 +3059,7 @@ pub fn present_decision_for_goal(
             &decision.detail,
         ),
         effects,
+        reject_ends_goal: None,
         technical: DecisionTechnical {
             detail: decision.detail.clone(),
             decision_id: decision.id.clone(),
@@ -3586,6 +3636,14 @@ impl DecisionProof {
         self.minting_session_id.as_deref()
     }
 }
+
+/// The `choice_id` stored with a `reject` when the user agreed that it cancels
+/// the goal, or declines the security fix, for good. The reject arms do neither
+/// without it, however late they run. Whoever answers for the user sets it, only
+/// after asking them and only where `decisions_effects::reject_ends_goal`
+/// holds; never copy it from a request. Stored rows carry this value, so it
+/// must not change.
+pub const END_GOAL_CONSENT: &str = "end_goal";
 
 /// The answer body for a decision.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -7701,6 +7759,17 @@ mod tests {
             automation["approve"],
             "Makes the draft available for setup in Automate."
         );
+        let gate =
+            crate::decisions_effects::answer_effects("session_gate", &serde_json::json!({}), false);
+        for (answer, ruling) in [("approve", "yes"), ("reject", "no")] {
+            assert_eq!(
+                gate[answer],
+                format!(
+                    "Records your {ruling}. The session keeps waiting until you answer it in its \
+                     terminal tab."
+                )
+            );
+        }
     }
 
     /// D6: a scheduled-job unblock offers only what `scheduled_job_resume`
@@ -8009,6 +8078,214 @@ mod tests {
         };
         assert!(reject_for(running.id.as_str()).contains("not cancelled"));
         assert!(reject_for(parked.id.as_str()).starts_with("Cancels this goal"));
+    }
+
+    fn unblock_of(goal: &crate::cards::Card) -> NewDecision {
+        NewDecision {
+            goal_id: Some(goal.id.clone()),
+            ..valid_unblock()
+        }
+    }
+
+    /// `decisions_effects::reject_ends_goal`, before the answer is stored and
+    /// after: the reject arm asks it once more when the answer is in.
+    #[tokio::test]
+    async fn a_reject_ends_only_a_goal_that_is_parked_on_that_decision() {
+        use crate::decisions_effects::reject_ends_goal;
+        let pool = test_pool().await;
+        let reject = DecisionAnswer {
+            answer: "reject".to_string(),
+            ..Default::default()
+        };
+
+        let mut cases = Vec::new();
+        for (state, ends) in [
+            ("failed", true),
+            ("triage", true),
+            ("in_progress", false),
+            ("complete", false),
+            ("cancelled", false),
+        ] {
+            let goal = goal_card_in(&pool, state, state).await;
+            cases.push((state, unblock_of(&goal), ends));
+        }
+        cases.push(("no goal", valid_unblock(), false));
+        let reviewed = goal_card_in(&pool, "failed", "a parked goal's review").await;
+        cases.push((
+            "another kind",
+            NewDecision {
+                kind: "approve_review".to_string(),
+                payload: serde_json::json!({}),
+                ..unblock_of(&reviewed)
+            },
+            false,
+        ));
+        for (case, new, ends) in cases {
+            let kind = new.kind.clone();
+            let open = create_decision(&pool, new).await.unwrap();
+            assert_eq!(open.kind, kind, "{case}");
+            assert_eq!(
+                reject_ends_goal(&pool, &open).await.unwrap(),
+                ends,
+                "{case}"
+            );
+            let (answered, _) = answer_decision(&pool, &open.id, &reject, ACTOR_JESSE)
+                .await
+                .unwrap();
+            assert_eq!(answered.status, "answered", "{case}");
+            assert_eq!(
+                reject_ends_goal(&pool, &answered).await.unwrap(),
+                ends,
+                "{case}, answered"
+            );
+        }
+
+        // Two open unblocks: the goal waits on the one that is not answered,
+        // whichever was filed first.
+        for newest_first in [false, true] {
+            let goal = goal_card_in(&pool, "failed", "two questions").await;
+            let mut both = Vec::new();
+            for _ in 0..2 {
+                both.push(create_decision(&pool, unblock_of(&goal)).await.unwrap());
+            }
+            if newest_first {
+                both.reverse();
+            }
+            let (asked, other) = (&both[0], &both[1]);
+            assert!(!reject_ends_goal(&pool, asked).await.unwrap());
+            let (answered, _) = answer_decision(&pool, &asked.id, &reject, ACTOR_JESSE)
+                .await
+                .unwrap();
+            assert!(!reject_ends_goal(&pool, &answered).await.unwrap());
+            assert!(reject_ends_goal(&pool, other).await.unwrap());
+        }
+
+        // A scheduled job's unblock is the scheduler's, even with a goal id.
+        let goal = goal_card_in(&pool, "failed", "not the job's").await;
+        sqlx::query(
+            "INSERT INTO decisions(id, kind, goal_id, tier, headline, detail, payload_json) \
+             VALUES ('job', 'unblock', ?, 2, 'pause', 'fixture', ?)",
+        )
+        .bind(&goal.id)
+        .bind(serde_json::json!({"reason": CONSECUTIVE_FAILURE_LIMIT}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut job = get_decision(&pool, "job").await.unwrap().unwrap();
+        assert!(!reject_ends_goal(&pool, &job).await.unwrap());
+        job.status = "answered".to_string();
+        assert!(!reject_ends_goal(&pool, &job).await.unwrap());
+    }
+
+    /// Clients read `reject_ends_goal` from the list; the sentence for
+    /// `reject` says the same.
+    #[tokio::test]
+    async fn the_open_list_says_which_reject_ends_its_goal() {
+        let pool = test_pool().await;
+        let running = goal_card_in(&pool, "in_progress", "Fix login retry").await;
+        let parked = goal_card_in(&pool, "failed", "Add CSV export").await;
+        let twice = goal_card_in(&pool, "failed", "Two questions").await;
+        let mut expected = std::collections::HashMap::new();
+        for (goal, ends) in [
+            (&running, false),
+            (&parked, true),
+            (&twice, false),
+            (&twice, false),
+        ] {
+            let d = create_decision(&pool, unblock_of(goal)).await.unwrap();
+            expected.insert(d.id, ends);
+        }
+        // An open question of another kind is nothing a parked goal waits on.
+        let review = NewDecision {
+            kind: "approve_review".to_string(),
+            payload: serde_json::json!({}),
+            ..unblock_of(&parked)
+        };
+        let review = create_decision(&pool, review).await.unwrap();
+        assert_eq!(review.kind, "approve_review");
+        expected.insert(review.id, false);
+        let items = list_open_decisions(&pool).await.unwrap();
+        assert_eq!(items.len(), 5);
+        for item in &items {
+            let read = crate::decisions_effects::reject_ends_goal(&pool, &item.decision).await;
+            assert_eq!(item.presentation.reject_ends_goal, Some(read.unwrap()));
+        }
+        for item in serde_json::to_value(&items).unwrap().as_array().unwrap() {
+            let ends = expected[item["id"].as_str().unwrap()];
+            assert_eq!(item["reject_ends_goal"], serde_json::json!(ends), "{item}");
+            let sentence = item["effects"]["reject"].as_str().unwrap();
+            assert_eq!(sentence.starts_with("Cancels this goal"), ends, "{item}");
+            assert!(item["effects"]["approve"].is_string(), "{item}");
+        }
+        // Nothing read the goal here, so nothing is claimed about it.
+        assert_eq!(present_decision(&items[0].decision).reject_ends_goal, None);
+    }
+
+    /// A security fix is never reworked, so a reject of its review declines it
+    /// for good. Every other review is sent back, in the words it always had.
+    #[tokio::test]
+    async fn a_reject_of_a_security_fixs_review_ends_it_and_the_list_says_so() {
+        const SENT_BACK: &str = "Sends the work back for another attempt, with your note as the \
+                                 reason. If it has no attempts left, the goal is paused for you \
+                                 instead.";
+        const DECLINED: &str = "Declines this security fix for good. It won't be offered again. \
+                                The branch stays on your Mac.";
+        let pool = test_pool().await;
+        let by_tag = serde_json::json!({"tags": ["security_fix"]});
+        let by_record = serde_json::json!({"security_fix": {"short_id": "abcd1234"}});
+        let mut expected = std::collections::HashMap::new();
+        for (state, metadata, sentence) in [
+            ("review", serde_json::json!({}), SENT_BACK),
+            ("review", serde_json::json!({"tags": ["other"]}), SENT_BACK),
+            ("review", by_tag.clone(), DECLINED),
+            ("review", by_record, DECLINED),
+            // The goal left Review: the answer is only recorded.
+            ("in_progress", by_tag.clone(), SENT_BACK),
+            ("complete", by_tag.clone(), SENT_BACK),
+        ] {
+            let goal = goal_card_in(&pool, state, "Escape the title").await;
+            sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+                .bind(metadata.to_string())
+                .bind(&goal.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let review = NewDecision {
+                kind: "approve_review".to_string(),
+                payload: serde_json::json!({}),
+                ..unblock_of(&goal)
+            };
+            let review = create_decision(&pool, review).await.unwrap();
+            assert_eq!(review.kind, "approve_review", "{state} {metadata}");
+            expected.insert(review.id, (format!("{state} {metadata}"), sentence));
+        }
+        // An unblock of a security goal cancels it like any other goal.
+        let parked = goal_card_in(&pool, "failed", "Escape the title").await;
+        sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+            .bind(by_tag.to_string())
+            .bind(&parked.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let unblock = create_decision(&pool, unblock_of(&parked)).await.unwrap();
+
+        let items = list_open_decisions(&pool).await.unwrap();
+        assert_eq!(items.len(), expected.len() + 1);
+        for item in &items {
+            let ends = crate::decisions_effects::reject_ends_goal(&pool, &item.decision)
+                .await
+                .unwrap();
+            assert_eq!(item.presentation.reject_ends_goal, Some(ends));
+            let said = item.presentation.effects["reject"].as_str();
+            if item.decision.id == unblock.id {
+                assert!(ends);
+                assert!(said.starts_with("Cancels this goal"), "{said}");
+                continue;
+            }
+            let (case, sentence) = &expected[&item.decision.id];
+            assert_eq!(said, *sentence, "{case}");
+            assert_eq!(ends, *sentence == DECLINED, "{case}");
+        }
     }
 
     /// Goal headlines are title-free (D1); every consumer that carries the

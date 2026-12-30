@@ -145,7 +145,14 @@ actor APIClient {
         guard let config = currentConfig() else { throw APIError.notPaired }
         // Ask for Face ID before the freshness read, so nothing can change
         // while the prompt is up.
-        let ticket = choice == .reject ? nil : try await unlockIfEnrolled()
+        let ticket: ApprovalTicket? = switch choice {
+        case .reject: nil
+        case .approveAfterReview: try await unlockIfEnrolled()
+        case .endGoal:
+            try await ApprovalKey.$reason.withValue(
+                preview.declinesFix ? "Decline this security fix." : "Cancel this goal."
+            ) { try await unlockIfEnrolled() }
+        }
         let fresh = try await openDecisions()
         guard currentConfig() == config,
               var req = try preview.request(for: choice, matching: fresh, baseURL: config.baseURL)
@@ -160,7 +167,8 @@ actor APIClient {
         try Self.check(response)
         guard currentConfig() == config else { throw APIError.notPaired }
         return try JSONDecoder().decode(MobileDecisionReceipt.self, from: data)
-            .result(for: preview.id, choice: choice, status: (response as? HTTPURLResponse)?.statusCode)
+            .result(for: preview.id, choice: choice, status: (response as? HTTPURLResponse)?.statusCode,
+                    declinesFix: preview.declinesFix)
     }
 
     // ── Face ID approvals ──────────────────────────────────────────────────

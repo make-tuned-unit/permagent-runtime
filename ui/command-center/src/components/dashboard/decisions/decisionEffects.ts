@@ -98,6 +98,7 @@ function danger(id: string, label: string, effect: string, body: AnswerBody | nu
 
 const APPROVE: AnswerBody = { answer: 'approve' };
 const REJECT: AnswerBody = { answer: 'reject' };
+const DECLINE_FIX_CONSEQUENCE = "It won't be offered again. The branch stays on your Mac.";
 
 function localActions(d: Decision, agentName: string, canCancelGoal: boolean): Draft[] | null {
   const payload = asObject(d.payload);
@@ -111,9 +112,17 @@ function localActions(d: Decision, agentName: string, canCancelGoal: boolean): D
         approveStartsReview(d)
           ? primary('approve', 'Approve & Land', 'Runs an independent review of the change first; lands it only if the review approves.', APPROVE, { doneLabel: 'Approved' })
           : primary('approve', 'Accept work', 'Marks the goal done and lands or hands off the work.', APPROVE, { doneLabel: 'Accepted' }),
-        ghost('reject', 'Send back', 'Sends the work back for another attempt with your reason.', '3', REJECT, {
-          field: 'reason', fieldSubmitLabel: 'Send back', fieldPlaceholder: 'Why? (optional — the worker sees this)', doneLabel: 'Sent back',
-        }),
+        // A security fix is never reworked: a reject declines it for good, so
+        // it asks first and the confirmed answer carries the agreement.
+        d.reject_ends_goal === true
+          ? danger('reject', 'Decline fix…', `Declines this security fix for good. ${DECLINE_FIX_CONSEQUENCE}`, { ...REJECT, end_goal: true }, {
+            title: 'Decline this security fix?',
+            consequence: DECLINE_FIX_CONSEQUENCE,
+            confirmLabel: 'Decline fix',
+          }, 'Fix declined')
+          : ghost('reject', 'Send back', 'Sends the work back for another attempt with your reason.', '3', REJECT, {
+            field: 'reason', fieldSubmitLabel: 'Send back', fieldPlaceholder: 'Why? (optional — the worker sees this)', doneLabel: 'Sent back',
+          }),
       ];
     case 'unblock': {
       if (scheduledJobId(d)) {
@@ -225,8 +234,8 @@ function localActions(d: Decision, agentName: string, canCancelGoal: boolean): D
       // Deviation from the report's table, kept honest: the session advances
       // when the gate is answered in its own tab (decisionEffects history).
       return [
-        primary('approve', 'Allow', 'Records your ruling; the session continues once its tab takes it.', APPROVE, { doneLabel: 'Allowed' }),
-        ghost('reject', 'Deny', 'Records your ruling; the session stops at this step.', '3', REJECT, { doneLabel: 'Denied' }),
+        primary('approve', 'Allow', 'Records your yes. The session keeps waiting until you answer it in its terminal tab.', APPROVE, { doneLabel: 'Allowed' }),
+        ghost('reject', 'Deny', 'Records your no. The session keeps waiting until you answer it in its terminal tab.', '3', REJECT, { doneLabel: 'Denied' }),
       ];
     case 'malformed':
       return [primary('approve', 'Dismiss', 'Removes it from your queue. Nothing else changes.', APPROVE, { doneLabel: 'Dismissed' })];
@@ -294,7 +303,11 @@ export function decisionPlan(d: Decision, agentName = 'Your agent', canCancelGoa
   const staged = d.staged_answer?.answer;
   if (staged === 'approve' || staged === 'reject') {
     const target = actions.find(a => a.body?.answer === staged && a.role !== 'danger');
-    if (target && target.role !== 'primary') {
+    // Return must never pick the opposite verdict when the spoken one
+    // needs a confirmation or has no matching toolbar button.
+    if (!target) {
+      for (const a of actions) a.returnDefault = false;
+    } else if (target.role !== 'primary') {
       for (const a of actions) if (a.role === 'primary') { a.role = 'ghost'; a.returnDefault = false; }
       target.role = 'primary';
       target.returnDefault = true;
@@ -437,7 +450,7 @@ export function pushedRejectWarning(
  * allow-list. "Approve & Land" is offered only when there is no review, or
  * the review ended in a terminal state that did not approve AND the server
  * says `canReviewAgain`. Running, approved (landing) and any state this
- * client does not know hide it; Send back always stays.
+ * client does not know hide it; Send back (or Decline fix) always stays.
  */
 export function planForReview(plan: DecisionPlan, review: OwnerReviewView | null | undefined): DecisionPlan {
   const isLand = (a: VerdictAction) => a.id === 'approve' && a.body?.answer === 'approve';

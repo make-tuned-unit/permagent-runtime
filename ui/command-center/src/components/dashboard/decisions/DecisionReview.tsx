@@ -269,7 +269,18 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     }
     const staged = d.staged_answer;
     if (!isMobileGate(d) && !body.note && staged?.note && staged.answer === body.answer) body.note = staged.note;
-    if (action.confirm) { setConfirm({ decision: d, action, body }); return; }
+    if (action.confirm) {
+      // Declining a security fix stops its review too; its question says so.
+      const stops = !body.end_goal || !review ? null
+        : reviewIsActive(review) ? `This also stops the independent review. ${review.cancelNote ?? ''}`.trim()
+          : review.state === 'approved' ? 'The review approved and landing is under way. It may already have landed, and declining will not undo that.'
+            : null;
+      setConfirm({
+        decision: d, body,
+        action: stops ? { ...action, confirm: { ...action.confirm, consequence: `${action.confirm.consequence} ${stops}` } } : action,
+      });
+      return;
+    }
     // Send back while a review runs is its cancel. The reason field has been
     // filled (or skipped) by now; the confirm says what stopping means.
     if (d.kind === 'approve_review' && body.answer === 'reject' && review && (reviewIsActive(review) || review.state === 'approved')) {
@@ -372,13 +383,18 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
           await inbox.refresh();
           if (result.reason) refuse(target.id, result.reason);
           else toast("That answer wasn't accepted", 'It may have been answered elsewhere. The inbox has been refreshed.', undefined, { force: true });
+        } else if (result.effect_error) {
+          setAnnouncement(`Answer recorded. ${result.effect_error}`);
+          toast('Answer recorded — but the follow-through failed', result.effect_error, undefined, { tone: 'danger', force: true });
+        } else if (body.end_goal && target.kind === 'approve_review'
+          && result.effect !== 'security fix declined: archived, and it will not be offered again') {
+          // The answer can win while the effect is pending or no longer applies.
+          const detail = result.effect || 'Your Mac hasn’t confirmed the decline yet. Check Decisions.';
+          setAnnouncement(detail);
+          toast('Answer recorded', detail, undefined, { force: true });
         } else {
           setAnnouncement(`${action.doneLabel}: ${decisionTitle(target)}.`);
-          if (result.effect_error) {
-            toast('Answer recorded — but the follow-through failed', result.effect_error, undefined, { tone: 'danger', force: true });
-          } else {
-            toast(action.doneLabel, decisionTitle(target), undefined, { force: true });
-          }
+          toast(action.doneLabel, decisionTitle(target), undefined, { force: true });
         }
       }
     } catch (error) {
@@ -771,7 +787,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
 
       {approveStartsReview(d) && <ApprovalNote />}
       {d.kind === 'approve_review' && (
-        <OwnerReviewPanel review={state.review} />
+        <OwnerReviewPanel review={state.review} declinesFix={d.reject_ends_goal === true} />
       )}
 
       {staged && commit && (

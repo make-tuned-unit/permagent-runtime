@@ -387,6 +387,9 @@ struct QRScannerView: UIViewRepresentable {
 private final class MobileDecisionInbox: ObservableObject {
     @Published var items: [OpenDecision] = []
     @Published var review: OpenDecision?
+    /// Asking whether this decision's goal shall be cancelled, or its security
+    /// fix declined, for good.
+    @Published var cancelling: OpenDecision?
     @Published var busy = Set<String>()
     @Published var notice: Notice?
     @Published var loadFailed = false
@@ -405,6 +408,7 @@ private final class MobileDecisionInbox: ObservableObject {
         generation += 1
         items = []
         review = nil
+        cancelling = nil
         notice = nil
         approvalProblem = nil
         loadFailed = false
@@ -658,9 +662,13 @@ private struct DecisionControls: View {
     var body: some View {
         HStack(spacing: 10) {
             Button {
-                inbox.answer(decision, .reject, onAnswered: onAnswered)
+                if decision.rejectEndsGoal {
+                    inbox.cancelling = decision
+                } else {
+                    inbox.answer(decision, .reject, onAnswered: onAnswered)
+                }
             } label: {
-                Text("Send back")
+                Text(decision.declineLabel)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background(ChatSurface.control)
                     .foregroundStyle(ChatSurface.text)
@@ -689,6 +697,9 @@ private struct DecisionPresentation: ViewModifier {
     @ObservedObject var inbox: MobileDecisionInbox
     let onAnswered: (String?) -> Void
 
+    /// One thing on screen at a time: alerts wait for the sheet and the question.
+    private var alertsWait: Bool { presentingReview || inbox.cancelling != nil }
+
     func body(content: Content) -> some View {
         content
             .task(id: phase) {
@@ -703,11 +714,22 @@ private struct DecisionPresentation: ViewModifier {
                 if phase == .active { Task { await inbox.load() } }
             }
             .sensoryFeedback(.success, trigger: inbox.resolvedCount)
-            .approvalPrompt(presentingReview ? .constant(nil) : $inbox.approvalProblem)
+            .approvalPrompt(alertsWait ? .constant(nil) : $inbox.approvalProblem)
             // A local hub may reply before UIKit finishes dismissing the sheet.
             // Hold the receipt until the underlying view can present its alert.
-            .alert(item: presentingReview ? .constant(nil) : $inbox.notice) { notice in
+            .alert(item: alertsWait ? .constant(nil) : $inbox.notice) { notice in
                 Alert(title: Text(verbatim: notice.title), message: Text(verbatim: notice.message))
+            }
+            .confirmationDialog(Text(verbatim: inbox.cancelling?.endQuestion ?? "Cancel this goal?"),
+                                isPresented: Binding(get: { !presentingReview && inbox.cancelling != nil },
+                                                     set: { if !$0 { inbox.cancelling = nil } }),
+                                titleVisibility: .visible, presenting: inbox.cancelling) { decision in
+                Button(decision.endLabel, role: .destructive) {
+                    inbox.answer(decision, .endGoal, onAnswered: onAnswered)
+                }
+                Button("Keep it", role: .cancel) {}
+            } message: { decision in
+                Text(verbatim: decision.cancelGoalWarning)
             }
             .sheet(item: $inbox.review, onDismiss: { presentingReview = false }) { decision in
                 NavigationStack {
@@ -727,6 +749,12 @@ private struct DecisionPresentation: ViewModifier {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                             if decision.canApprove {
+                                if let effect = decision.approveEffect {
+                                    Text(verbatim: effect)
+                                        .font(.brandCaption)
+                                        .foregroundStyle(ChatSurface.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                                 Button {
                                     inbox.answer(decision, .approveAfterReview, onAnswered: onAnswered)
                                 } label: {

@@ -101,6 +101,10 @@ export interface Decision {
    *  `{ approve: "Wakes the goal…" }`. Optional; the UI falls back to its own
    *  per-kind table (`decisionPlan`). */
   effects?: Record<string, string> | null;
+  /** Whether a reject ends the goal for good: a security fix in review is then
+   *  declined, not sent back. The daemon refuses such a reject (422) unless
+   *  the answer carries `end_goal`. Optional: older daemons never send it. */
+  reject_ends_goal?: boolean | null;
   /** The machine-readable layer shown only under "Technical details"
    *  (daemon lane D2). Optional; the fallback is `detail` plus the row's ids. */
   technical?: DecisionTechnical | null;
@@ -191,13 +195,16 @@ export type AnswerKind = 'approve' | 'reject' | 'choice' | 'input' | 'edit';
 
 /**
  * UI-side answer body. The client maps to the wire's camelCase
- * (choiceId/inputText — routes/decisions.rs:53-60).
+ * (choiceId/inputText/endGoal — `AnswerRequest` in routes/decisions.rs).
  */
 export interface AnswerBody {
   answer: AnswerKind;
   note?: string;
   choice_id?: string;
   input_text?: string;
+  /** The user was asked and agreed that this reject ends the goal for good
+   *  (`Decision.reject_ends_goal`). Never set it without asking first. */
+  end_goal?: boolean;
 }
 
 /** POST answer result (routes/decisions.rs:62-71; effectError → effect_error). */

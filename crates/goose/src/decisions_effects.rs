@@ -668,6 +668,8 @@ async fn decline_security_fix(
             worktree.reap(pool);
         }
     }
+    // The phone takes only this sentence for a declined fix
+    // (`MobileDecisionReceipt`).
     already_applied("security fix declined: archived, and it will not be offered again")
 }
 
@@ -2041,12 +2043,21 @@ pub fn answer_effects_for_goal(
                 ("approve", "Lets the tool call run this once.".into()),
                 ("reject", "Refuses the tool call.".into()),
             ],
+            // Nothing carries the ruling into the session (the answer route's
+            // `session_gate` arm).
             "session_gate" => vec![
                 (
                     "approve",
-                    "Lets the terminal session continue past this step.".into(),
+                    "Records your yes. The session keeps waiting until you answer it in its \
+                     terminal tab."
+                        .into(),
                 ),
-                ("reject", "Stops the terminal session at this step.".into()),
+                (
+                    "reject",
+                    "Records your no. The session keeps waiting until you answer it in its \
+                     terminal tab."
+                        .into(),
+                ),
             ],
             "regression_proposal" => vec![
                 ("approve", "Saves this as a regression test task.".into()),
@@ -2126,6 +2137,66 @@ pub(crate) async fn is_users_verdict(
 /// uses ("already unparked" for everything else).
 pub fn goal_state_is_parked(state: Option<&str>) -> bool {
     matches!(state, Some("failed" | "triage"))
+}
+
+/// What a `reject` of a security fix in Review does, in the owner's words. The
+/// Mac and the phone ask with the same facts.
+pub(crate) const DECLINE_FIX_EFFECT: &str = "Declines this security fix for good. \
+     It won't be offered again. The branch stays on your Mac.";
+
+/// Whether a `reject` can cancel the decision's goal for good (D8): an unblock
+/// of a goal that is parked on this very decision, or the review of a security
+/// fix, which is declined and never reworked. The one rule for the reject arms
+/// and for everything that explains such a reject or asks before it.
+///
+/// `goal_state` is `None` without a goal. `another_open`: another unblock of the
+/// goal is open, so the goal waits on that one. `security_goal`:
+/// `security_autopatch::is_security_goal` of the goal's card; only a review
+/// needs it. Read this way the result is the same before the decision is
+/// answered and after, when the arm runs.
+pub fn reject_ends_goal_in(
+    kind: &str,
+    payload: &serde_json::Value,
+    goal_state: Option<&str>,
+    another_open: bool,
+    security_goal: bool,
+) -> bool {
+    match kind {
+        // The scheduler answers a scheduled job's unblock; the arm never sees it.
+        "unblock" => {
+            payload["reason"] != decisions::CONSECUTIVE_FAILURE_LIMIT
+                && goal_state_is_parked(goal_state)
+                && !another_open
+        }
+        "approve_review" => security_goal && goal_state == Some("review"),
+        _ => false,
+    }
+}
+
+/// [`reject_ends_goal_in`] for one decision, read from the database. It does
+/// not say whether `decision` is still open: a caller that runs before the
+/// answer checks that itself.
+pub async fn reject_ends_goal(pool: &Pool<Sqlite>, decision: &Decision) -> Result<bool, String> {
+    let Some(goal_id) = decision.goal_id.as_deref() else {
+        return Ok(false);
+    };
+    let state = goal_state(pool, goal_id).await?;
+    let another_open = decision.kind == "unblock"
+        && decisions::list_open_decisions_for_goal(pool, goal_id, "unblock")
+            .await?
+            .iter()
+            .any(|unblock| unblock.id != decision.id);
+    let security_goal = decision.kind == "approve_review"
+        && crate::cards::get_card(pool, goal_id)
+            .await?
+            .is_some_and(|card| crate::security_autopatch::is_security_goal(&card.metadata_json));
+    Ok(reject_ends_goal_in(
+        &decision.kind,
+        &decision.payload,
+        state.as_deref(),
+        another_open,
+        security_goal,
+    ))
 }
 
 /// Whether the goal's wall clock is what would re-park it (D7). Keyed on the
@@ -3886,6 +3957,7 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
             if let Err(error) = crate::native_owner_review::cancel_active(
                 pool,
                 goal_id,
+                &decision.id,
                 crate::native_owner_review::OUTCOME_OWNER_REJECTED,
                 "the owner sent the work back while it was being reviewed; nothing was landed",
             )
@@ -3893,14 +3965,40 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
             {
                 tracing::warn!(goal_id, %error, "could not cancel the owner review job");
             }
-            // A declined security fix is archived and remembered, never reworked.
-            if let Some(card) = crate::cards::get_card(pool, goal_id)
+            // A security fix is declined for good, never reworked, so it takes
+            // the same agreement as cancelling a stuck goal (the unblock arm
+            // below). An answer without it has used up the fix's only question;
+            // an error keeps the answer in the outbox until it is asked again.
+            if reject_ends_goal(pool, decision)
                 .await
                 .map_err(GuardError::Db)?
             {
-                if crate::security_autopatch::is_security_goal(&card.metadata_json) {
-                    return decline_security_fix(pool, &card, &acted_by).await;
+                let agreed = is_users_verdict(pool, decision, &acted_by).await?
+                    && decision.answer_choice_id.as_deref() == Some(decisions::END_GOAL_CONSENT);
+                if !agreed {
+                    reopen_refused_review(pool, decision).await;
+                    return match decisions::find_open_decision_for_goal(
+                        pool,
+                        goal_id,
+                        "approve_review",
+                    )
+                    .await
+                    {
+                        Ok(Some(_)) => already_applied(
+                            "answer recorded without an agreement to decline the security fix, \
+                             so the fix stays in Review and is asked again",
+                        ),
+                        Ok(None) => Err(GuardError::Db(
+                            "the security fix's question could not be asked again".to_string(),
+                        )),
+                        Err(error) => Err(GuardError::Db(error)),
+                    };
                 }
+                let card = crate::cards::get_card(pool, goal_id)
+                    .await
+                    .map_err(GuardError::Db)?
+                    .ok_or_else(|| GuardError::Db(format!("goal '{goal_id}' is gone")))?;
+                return decline_security_fix(pool, &card, &acted_by).await;
             }
             if goal_state(pool, goal_id).await?.as_deref() != Some("review") {
                 return already_applied("goal already advanced out of Review");
@@ -4091,6 +4189,10 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
         // an answer to record — "no" to the worker's question — never a reason
         // to kill a live worker. And only the user's own verdict cancels: the
         // inbox tap or their words relayed by chat, never an automated actor.
+        //
+        // It must also carry `END_GOAL_CONSENT`. This arm can run long after
+        // the answer (an outbox retry) or beside another one, when the goal has
+        // come to wait on this decision without anyone having been asked.
         ("unblock", Some("reject")) if decision.goal_id.is_some() => {
             let goal_id = decision.goal_id.as_deref().expect("checked above");
             let state = goal_state(pool, goal_id).await?;
@@ -4100,19 +4202,20 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
                 Some("complete") => return already_applied("goal was already complete"),
                 _ => {}
             }
-            // The one-open-unblock-per-goal dedupe means a parked goal with
-            // another unblock still open is paused on that one, not this.
-            let parked_on_this = goal_state_is_parked(state.as_deref())
-                && decisions::find_open_decision_for_goal(pool, goal_id, "unblock")
-                    .await
-                    .map_err(GuardError::Db)?
-                    .is_none_or(|open| open.id == decision.id);
-            if !is_users_verdict(pool, decision, &acted_by).await? {
-                return already_applied(if parked_on_this {
-                    format!("unblock declined by {acted_by}; the goal stays parked")
-                } else {
-                    format!("unblock declined by {acted_by}; recorded only")
-                });
+            let parked_on_this = reject_ends_goal(pool, decision)
+                .await
+                .map_err(GuardError::Db)?;
+            let users_verdict = is_users_verdict(pool, decision, &acted_by).await?;
+            let agreed = users_verdict
+                && decision.answer_choice_id.as_deref() == Some(decisions::END_GOAL_CONSENT);
+            if parked_on_this && !agreed {
+                return already_applied(
+                    "answer recorded without an agreement to cancel the goal, so the goal stays \
+                     parked",
+                );
+            }
+            if !users_verdict {
+                return already_applied(format!("unblock declined by {acted_by}; recorded only"));
             }
             if !parked_on_this {
                 return already_applied(
@@ -4123,6 +4226,8 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
             crate::agents::platform_extensions::orchestrator::cancel_goal(pool, goal_id)
                 .await
                 .map_err(GuardError::Invalid)?;
+            // The phone takes only this sentence, and the one for a goal that was
+            // already cancelled, for a cancelled goal (`MobileDecisionReceipt`).
             already_applied("goal cancelled at your request")
         }
         ("risk_gate", Some("approve"))
@@ -4382,6 +4487,18 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
                 Some("dispatch-debugger") => {
                     if goal_state(pool, goal_id).await?.as_deref() != Some("review") {
                         return already_applied("goal already advanced out of Review");
+                    }
+                    // An older verifier may already have filed the proposal.
+                    if crate::cards::get_card(pool, goal_id)
+                        .await
+                        .map_err(GuardError::Db)?
+                        .is_some_and(|card| {
+                            crate::security_autopatch::is_security_goal(&card.metadata_json)
+                        })
+                    {
+                        return already_applied(
+                            "a security fix stays in Review for you to approve or decline",
+                        );
                     }
                     // 1. Sticky debugger mandate — the next dispatch reads
                     //    dispatch_role when assembling the worker brief.
@@ -5467,6 +5584,7 @@ mod tests {
         pool: &Pool<Sqlite>,
         card: &crate::cards::Card,
         answer: &str,
+        choice_id: Option<&str>,
     ) -> decisions::Decision {
         let d = decisions::create_decision(
             pool,
@@ -5489,6 +5607,7 @@ mod tests {
             &d.id,
             &DecisionAnswer {
                 answer: answer.into(),
+                choice_id: choice_id.map(String::from),
                 ..Default::default()
             },
             ACTOR_JESSE,
@@ -5498,11 +5617,22 @@ mod tests {
         decisions::get_decision(pool, &d.id).await.unwrap().unwrap()
     }
 
+    async fn fix_ledger_entry(
+        pool: &Pool<Sqlite>,
+        card: &crate::cards::Card,
+    ) -> Option<crate::security_autopatch::LedgerEntry> {
+        let project = crate::projects::get_project(pool, &card.project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::security_autopatch::ledger_entry(&project.metadata_json, "abcd1234")
+    }
+
     #[tokio::test]
     async fn a_security_fix_without_a_passing_gate_record_never_lands() {
         let pool = test_pool().await;
         let card = security_goal(&pool, None).await;
-        let answered = answered_review(&pool, &card, "approve").await;
+        let answered = answered_review(&pool, &card, "approve", None).await;
         let proof = DecisionProof::from_answered_row(&answered).unwrap();
         let out = apply_decision_effect(&pool, &answered, proof, "approve_review").await;
         assert!(matches!(out, Err(GuardError::Denied(_))), "{out:?}");
@@ -5590,23 +5720,23 @@ mod tests {
     async fn declining_a_security_fix_archives_it_and_is_remembered() {
         let pool = test_pool().await;
         let card = security_goal(&pool, Some("h1")).await;
-        let answered = answered_review(&pool, &card, "reject").await;
+        let answered =
+            answered_review(&pool, &card, "reject", Some(decisions::END_GOAL_CONSENT)).await;
         let proof = DecisionProof::from_answered_row(&answered).unwrap();
         let (effect, _) = apply_decision_effect(&pool, &answered, proof, "approve_review")
             .await
             .unwrap();
-        assert!(effect.unwrap().contains("will not be offered again"));
+        // The phone takes a decline as done only from this exact sentence.
+        assert_eq!(
+            effect.as_deref(),
+            Some("security fix declined: archived, and it will not be offered again")
+        );
         assert_eq!(
             goal_state_of(&pool, &card.id).await,
             "cancelled",
             "archived, not reworked"
         );
-        let project = crate::projects::get_project(&pool, &card.project_id)
-            .await
-            .unwrap()
-            .unwrap();
-        let entry =
-            crate::security_autopatch::ledger_entry(&project.metadata_json, "abcd1234").unwrap();
+        let entry = fix_ledger_entry(&pool, &card).await.unwrap();
         assert_eq!(
             entry.state,
             crate::security_autopatch::LedgerState::Rejected
@@ -5622,6 +5752,118 @@ mod tests {
             Some(&entry)
         )
         .is_err());
+    }
+
+    /// An old stored "no" can reach the effect without the agreement.
+    #[tokio::test]
+    async fn a_no_without_the_agreement_keeps_the_security_fix_and_asks_again() {
+        let pool = test_pool().await;
+        let card = security_goal(&pool, Some("h1")).await;
+        let answered = answered_review(&pool, &card, "reject", None).await;
+        // Simulate an interruption after reopening but before settlement.
+        let replacement = {
+            let proof = DecisionProof::from_answered_row(&answered).unwrap();
+            let (effect, _) = apply_decision_effect(&pool, &answered, proof, "approve_review")
+                .await
+                .unwrap();
+            assert_eq!(
+                effect.as_deref(),
+                Some(
+                    "answer recorded without an agreement to decline the security fix, so the \
+                     fix stays in Review and is asked again"
+                ),
+            );
+            assert_eq!(goal_state_of(&pool, &card.id).await, "review");
+            assert!(fix_ledger_entry(&pool, &card).await.is_none());
+            let open = decisions::list_open_decisions_for_goal(&pool, &card.id, "approve_review")
+                .await
+                .unwrap();
+            assert_eq!(open.len(), 1);
+            assert_ne!(open[0].id, answered.id);
+            assert_eq!(open[0].headline, answered.headline);
+            assert_eq!(open[0].tier, 2, "still the owner's alone");
+            open[0].id.clone()
+        };
+        crate::native_owner_review::apply_schema(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO native_owner_review_jobs
+            (job_id, decision_id, goal_id, attempt_id, candidate_head, trunk_head,
+             contract_sha256, worktree_path, requested_by, requested_principal,
+             state, boot_id, time_limit_secs)
+             VALUES ('new', ?, ?, 'a', 'h1', 'h0', 'digest', '/test', 'jesse',
+                     'owner', 'running', 'boot', 60)",
+        )
+        .bind(&replacement)
+        .bind(&card.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        drain_effect_outbox(&pool).await.unwrap();
+        assert_eq!(outbox_status(&pool, &answered.id).await, "applied");
+        let job = crate::native_owner_review::active_job_for_goal(&pool, &card.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.decision_id, replacement);
+        let open = decisions::list_open_decisions_for_goal(&pool, &card.id, "approve_review")
+            .await
+            .unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].id, replacement);
+        assert!(fix_ledger_entry(&pool, &card).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stale_debugger_proposal_cannot_reject_a_security_fix() {
+        let pool = test_pool().await;
+        let card = security_goal(&pool, Some("h1")).await;
+        let choice = answered_debug_choice(&pool, &card.id, "dispatch-debugger").await;
+        let proof = DecisionProof::from_answered_row(&choice).unwrap();
+        let (effect, _) = apply_decision_effect(&pool, &choice, proof, "choice")
+            .await
+            .unwrap();
+        assert!(effect.unwrap().contains("stays in Review"));
+        let current = crate::cards::get_card(&pool, &card.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(current.metadata_json.get("dispatch_role").is_none());
+        assert_eq!(goal_state_of(&pool, &card.id).await, "review");
+        assert!(fix_ledger_entry(&pool, &card).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_security_fix_that_left_review_is_not_declined_by_a_late_answer() {
+        let pool = test_pool().await;
+        let card = security_goal(&pool, Some("h1")).await;
+        let answered =
+            answered_review(&pool, &card, "reject", Some(decisions::END_GOAL_CONSENT)).await;
+        // A later review was approved before the old rejection was delivered.
+        // The database requires that approval to move the goal to Complete.
+        let approval = answered_review(&pool, &card, "approve", None).await;
+        assert_ne!(answered.id, approval.id);
+        let complete = crate::cards::get_goal_column(&pool, &card.project_id, "complete")
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE cards SET column_id = ? WHERE id = ?")
+            .bind(&complete.id)
+            .bind(&card.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let proof = DecisionProof::from_answered_row(&answered).unwrap();
+        let (effect, _) = apply_decision_effect(&pool, &answered, proof, "approve_review")
+            .await
+            .unwrap();
+        assert_eq!(
+            effect.as_deref(),
+            Some("goal already advanced out of Review")
+        );
+        assert_eq!(goal_state_of(&pool, &card.id).await, "complete");
+        assert!(fix_ledger_entry(&pool, &card).await.is_none());
     }
 
     #[tokio::test]
@@ -11031,6 +11273,7 @@ mod native_landing_transaction_tests {
             &f.decision_id,
             &decisions::DecisionAnswer {
                 answer: "reject".into(),
+                choice_id: Some(decisions::END_GOAL_CONSENT.into()),
                 ..Default::default()
             },
             decisions::ACTOR_JESSE,

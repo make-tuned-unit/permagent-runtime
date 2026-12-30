@@ -5427,23 +5427,26 @@ mod tests {
         .unwrap();
     }
 
+    /// What is stored for `answer`. `"cancel"` is a `reject` with the user's
+    /// consent to cancel the goal, spelled out here because stored rows hold it.
+    fn body_of(answer: &str) -> DecisionAnswer {
+        let cancel = answer == "cancel";
+        DecisionAnswer {
+            answer: if cancel { "reject" } else { answer }.to_string(),
+            choice_id: cancel.then(|| "end_goal".to_string()),
+            ..Default::default()
+        }
+    }
+
     async fn answer_and_apply(
         pool: &Pool<Sqlite>,
         decision_id: &str,
         answer: &str,
         actor: &str,
     ) -> crate::decisions_effects::EffectResult {
-        answer_decision(
-            pool,
-            decision_id,
-            &DecisionAnswer {
-                answer: answer.to_string(),
-                ..Default::default()
-            },
-            actor,
-        )
-        .await
-        .unwrap();
+        answer_decision(pool, decision_id, &body_of(answer), actor)
+            .await
+            .unwrap();
         let answered = crate::decisions::get_decision(pool, decision_id)
             .await
             .unwrap()
@@ -5593,9 +5596,8 @@ mod tests {
         );
     }
 
-    /// D8: rejecting a goal's unblock cancels the goal (it used to leave a
-    /// parked goal with no open question). An automated actor's reject never
-    /// cancels anything.
+    /// D8: rejecting a goal's unblock with the consent to cancel cancels the
+    /// goal. An automated actor's reject never cancels anything.
     #[tokio::test]
     async fn rejecting_a_goal_unblock_cancels_it_only_for_the_user() {
         let pool = test_pool().await;
@@ -5611,7 +5613,7 @@ mod tests {
         .await
         .unwrap();
         let (effect, _) =
-            answer_and_apply(&pool, &id, "reject", crate::decisions::ACTOR_JESSE).await;
+            answer_and_apply(&pool, &id, "cancel", crate::decisions::ACTOR_JESSE).await;
         assert_eq!(effect.as_deref(), Some("goal cancelled at your request"));
         assert_eq!(state_of(&pool, &goal.id).await, "cancelled");
 
@@ -5627,7 +5629,7 @@ mod tests {
         .await
         .unwrap();
         let (effect, _) =
-            answer_and_apply(&pool, &id, "reject", crate::decisions::ACTOR_HENRY).await;
+            answer_and_apply(&pool, &id, "cancel", crate::decisions::ACTOR_HENRY).await;
         assert!(effect.unwrap().contains("stays parked"));
         assert_eq!(state_of(&pool, &other.id).await, "failed");
     }
@@ -5688,6 +5690,49 @@ mod tests {
         assert_eq!(open.status, "open", "the goal's real question stays open");
     }
 
+    /// The consent to cancel is stored with the answer, because its effect can
+    /// run late: on a retry, for a "no" that an older build stored, or beside
+    /// the answer to the goal's other question.
+    #[tokio::test]
+    async fn a_late_effect_cancels_only_with_the_stored_consent() {
+        let pool = test_pool().await;
+        let mut cases = Vec::new();
+        for (answers, state) in [
+            (vec!["reject"], "failed"),
+            (vec!["cancel"], "cancelled"),
+            // Each was asked about while the other was still open.
+            (vec!["reject", "reject"], "failed"),
+        ] {
+            let goal = goal_in_state(&pool, "in_progress", 1).await;
+            park_goal(&pool, &goal.id, crate::decisions::ACTOR_SYSTEM, "parked")
+                .await
+                .unwrap();
+            let mut questions = Vec::new();
+            for _ in &answers {
+                questions.push(unblock_for(&pool, &goal.id).await);
+            }
+            for (id, answer) in questions.iter().zip(&answers) {
+                answer_decision(&pool, id, &body_of(answer), crate::decisions::ACTOR_JESSE)
+                    .await
+                    .unwrap();
+            }
+            cases.push((goal.id, answers, state));
+        }
+        // No question is open any more, and none of the effects has run.
+        crate::decisions_effects::drain_effect_outbox(&pool)
+            .await
+            .unwrap();
+        let ran: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM effect_outbox WHERE status = 'applied'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ran, 4);
+        for (goal, answers, state) in cases {
+            assert_eq!(state_of(&pool, &goal).await, state, "{answers:?}");
+        }
+    }
+
     /// Answer as the chat `answer_decisions` tool does: the agent actor, the
     /// chat-relay audit principal, a declared session.
     async fn answer_via_chat(
@@ -5698,10 +5743,7 @@ mod tests {
         let (answered, proof) = crate::decisions::answer_decision_as_session(
             pool,
             decision_id,
-            &DecisionAnswer {
-                answer: answer.to_string(),
-                ..Default::default()
-            },
+            &body_of(answer),
             crate::decisions::ACTOR_HENRY,
             crate::decisions_effects::CHAT_RELAY_PRINCIPAL,
             "chat-session-under-test",
@@ -5735,7 +5777,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let (effect, _) = answer_via_chat(&pool, &id, "reject").await;
+        let (effect, _) = answer_via_chat(&pool, &id, "cancel").await;
         assert_eq!(effect.as_deref(), Some("goal cancelled at your request"));
         assert_eq!(state_of(&pool, &goal.id).await, "cancelled");
         let outbox: String =

@@ -64,12 +64,12 @@ Project and card edits, the verification allowlist, auto-approve, extensions, se
 
 **Actions that need it from a device.** Without a proof they answer 428 with `{"code":"face_id_required","message":"..."}`:
 
-- `POST /api/decisions/{id}/answer`, for every answer except a plain `reject`: one without a note, `choiceId` or `inputText`. A rejected review goes back to the working agent together with the note, so a note is an instruction. The phone sends none today
+- `POST /api/decisions/{id}/answer`, for every answer except a plain `reject`: one without a note, `choiceId` or `inputText`. A rejected review goes back to the working agent together with the note, so a note is an instruction. The phone sends none today. Rejecting the `unblock` a stuck goal waits on cancels the goal for good, and rejecting the review of a security fix declines the fix for good: each needs `endGoal: true` in the body and then Face ID too. Without `endGoal` it is refused for everyone (422) and nothing changes
 - `POST /schedule/{id}/run_now` and `/unpause`
 - `POST /config/upsert` when it turns a worker on, and `POST /config/model-route`
 - `DELETE /api/sessions/{id}`
 
-Stopping things (a reject without a note, pause, kill, turning a worker off, cancelling a turn) never needs Face ID.
+Stopping things (a reject without a note that cancels no goal and declines no security fix, pause, kill, turning a worker off, cancelling a turn) never needs Face ID.
 
 **Typed chat.** A device turn is marked for that one request, never for the session, because the Mac shares the session.
 

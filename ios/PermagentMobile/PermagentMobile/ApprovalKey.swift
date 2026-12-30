@@ -38,7 +38,9 @@ struct ApprovalCapability: Equatable {
 }
 
 enum ApprovalKey {
-    private static let reason = "Approve work on your Mac."
+    /// What the prompt says it is for. Set around the tap that is no approval;
+    /// it reaches `authenticate` because the holder asks in a `Task` of that tap.
+    @TaskLocal static var reason = "Approve work on your Mac."
 
     /// A fresh key, or nil when this phone cannot approve. Never prompts.
     static func makeNew() -> (stored: Data, publicKey: Data)? {
