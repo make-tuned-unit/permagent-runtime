@@ -5323,6 +5323,7 @@ fn untracked_paths(worktree: &Path) -> Option<BTreeSet<String>> {
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(worktree)
+        .args(super::goal_engine::NO_PROJECT_HOOKS)
         .args(["status", "--porcelain", "-z", "--untracked-files=normal"])
         .stdin(Stdio::null())
         .output()

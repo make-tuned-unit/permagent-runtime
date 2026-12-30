@@ -276,6 +276,10 @@ pub struct TransitionEffects {
     pub dispatch_budget: Option<HeadlessDispatchBudget>,
     pub attempt_claim: Option<crate::goal_attempts::ClaimInput>,
     pub expected_attempt: Option<crate::goal_candidates::ExpectedAttempt>,
+    /// The caller lands the goal's work after this transition and reaps its
+    /// worktree itself once that has settled: landing still reads the
+    /// directory, so the transition must not reap it.
+    pub landing_follows: bool,
 }
 
 pub const HEADLESS_DISPATCH_BUDGET_KEY: &str = "headless_dispatch_budget";
@@ -628,12 +632,23 @@ fn check_proof(
     }
 }
 
+/// Whether the transition to `new_state` reaps the goal's worktree itself
+/// (#504). Not when a landing follows, which still reads it. And not for a
+/// cancel: the goal's worker may still be writing there, so whoever cancels
+/// reaps it after the worker ended (`orchestrator::CancelledWorktree`).
+fn transition_reaps_worktree(new_state: GoalState, landing_follows: bool) -> bool {
+    new_state == GoalState::Complete && !landing_follows
+}
+
 /// The sole legal mutator of goal lifecycle state.
 ///
 /// Single transaction: re-read → validate_transition → risk_policy tier
 /// lookup → tier gate (proof) → write (metadata + column) → audit append.
 /// The proof is consumed by value: one answered decision authorizes at most
 /// one transition.
+///
+/// A caller that cancels a goal reaps its worktree itself, see
+/// [`transition_reaps_worktree`].
 ///
 /// Thin wrapper over [`advance_goal_checked_with_auto_land`] with headless
 /// auto-land off — every pre-existing caller (and there are many, across
@@ -741,7 +756,7 @@ pub async fn advance_goal_checked_with_auto_land(
     // #504: capture the dispatched worker's run id (== goal worktree dir name)
     // before `meta` is consumed, so a terminal transition can reap the worktree
     // post-commit. Only meaningful for terminal states; `None` otherwise.
-    let terminal_run_id = if matches!(new_state, GoalState::Complete | GoalState::Cancelled) {
+    let terminal_run_id = if transition_reaps_worktree(new_state, effects.landing_follows) {
         goal.metadata
             .get("worker_session_id")
             .and_then(|v| v.as_str())
@@ -833,22 +848,20 @@ pub async fn advance_goal_checked_with_auto_land(
         &journal_actor,
     ));
 
-    // #504: a goal that just reached a terminal state no longer needs its
-    // dispatch worktree — reap it. Cancelled allows reaping unpushed work (the
-    // user discarded it); Complete keeps unpushed/unprovable worktrees so
-    // unreviewed commits are never destroyed. Best-effort on a detached task:
-    // the reap must never block or fail the transition (a lingering dir is the
-    // acceptable status quo; a broken transition is not).
+    // #504: a goal that is Complete no longer needs its dispatch worktree —
+    // reap it, unless it holds work no branch has. Best-effort on a detached
+    // task: the reap must never block or fail the transition (a lingering dir
+    // is the acceptable status quo; a broken transition is not).
     if let Some(run_id) = terminal_run_id {
         let pool = pool.clone();
         let project_id = goal.project_id.clone();
-        let allow_unpushed = matches!(new_state, GoalState::Cancelled);
         tokio::spawn(async move {
-            crate::agents::platform_extensions::goal_engine::reap_terminal_goal_worktree(
+            use crate::agents::platform_extensions::goal_engine;
+            goal_engine::reap_terminal_goal_worktree(
                 &pool,
                 &project_id,
                 &run_id,
-                allow_unpushed,
+                Some(goal_engine::COMPLETE_REAP_CHECKPOINT_REASON),
             )
             .await;
         });
@@ -4396,6 +4409,16 @@ mod tests {
         .await
         .unwrap();
         proof
+    }
+
+    /// The transition leaves the worktree to whoever still needs it: a landing
+    /// reads it, and a cancelled goal's worker may still write there.
+    #[test]
+    fn a_transition_reaps_the_worktree_only_of_a_goal_that_is_done() {
+        assert!(transition_reaps_worktree(GoalState::Complete, false));
+        assert!(!transition_reaps_worktree(GoalState::Complete, true));
+        assert!(!transition_reaps_worktree(GoalState::Cancelled, false));
+        assert!(!transition_reaps_worktree(GoalState::Review, false));
     }
 
     // ── Tier gating ──

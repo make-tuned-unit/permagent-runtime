@@ -346,7 +346,7 @@ impl CandidateWorktrees for GoalWorktrees {
     async fn reap(&self, candidate: &Candidate) {
         // allow_unpushed = true: best-of-N candidates are ephemeral scratch — the
         // winner's work is applied before reaping and the losers are discarded, so
-        // the unpushed-work guard must not keep these worktrees around.
+        // the lost-work guard must not keep these worktrees around.
         let _ = super::goal_engine::reap_goal_worktree(&self.repo, &candidate.run_id, true).await;
     }
 }

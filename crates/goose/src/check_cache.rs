@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use sha2::{Digest, Sha256};
 
+use crate::agents::platform_extensions::goal_engine::NO_PROJECT_HOOKS;
+
 /// The structured result of one check-command execution. Deliberately just
 /// `passed` today: every call site this module serves today
 /// (`evaluate_completion_check_locally`'s `command_exit_zero` arm,
@@ -260,7 +262,8 @@ fn hash_snapshot(
 /// A failed Git command, missing file or unsupported path disables reuse for
 /// this call. The caller must run the check instead of caching a partial key.
 pub async fn content_fingerprint(working_dir: &Path) -> Option<String> {
-    let stash = run_git(working_dir, &["stash", "create"]).await?;
+    let [flag, no_hooks] = NO_PROJECT_HOOKS;
+    let stash = run_git(working_dir, &[flag, no_hooks, "stash", "create"]).await?;
     // Keep untracked names relative to the worktree root. From a nested
     // package, Git otherwise emits "../" paths that must never be opened.
     let (tracked, untracked) = tokio::join!(
