@@ -56,22 +56,26 @@ export function buildHello(opts: {
   };
 }
 
-/** Minimum voiced audio for an automatic (hands-free) capture to be sent as a turn. */
+/** Duration floor when no independent speech measurement confirms a short word. */
 export const MIN_TURN_VOICED_MS = 400;
 
 /**
- * V-18: a hands-free capture with under ~0.4 s of voiced audio is a knock,
- * click or TTS bleed, not a turn. A full-scale peak on a short capture is
+ * V-18: guard against knocks, clicks and TTS bleed. A full-scale peak is
  * the signature of a transient, so that bar is a little higher.
  */
 export function isClippedTransient(opts: {
   trigger: VoiceTrigger;
   voicedMs: number;
   peak: number;
+  /** Periodic, speech-like PCM measured independently of the level gate. */
+  speechMs?: number;
 }): boolean {
   if (opts.trigger !== 'vad' && opts.trigger !== 'barge') return false;
-  if (opts.voicedMs < MIN_TURN_VOICED_MS) return true;
-  return opts.peak >= 0.98 && opts.voicedMs < 800;
+  if (opts.peak >= 0.98 && opts.voicedMs < 800) return true;
+  // A single word can fit entirely inside the onset. Require six voiced
+  // 20 ms frames. Keep the stricter duration rule during barge-in.
+  if (opts.trigger === 'vad' && (opts.speechMs ?? 0) >= 120) return false;
+  return opts.voicedMs < MIN_TURN_VOICED_MS;
 }
 
 /** Output device labels that mean the mic cannot hear the speaker. */

@@ -264,8 +264,10 @@ export function VoiceButton() {
             {state === 'playing' && engine ? (
               <VoiceVisualizer getAnalyser={getAnalyser} active />
             ) : (
-              <span style={{ fontSize: textSize.micro, color: colors.accentText, whiteSpace: 'nowrap' }}>
-                {handsFreeStatusLabel(state, gatedWakePhrase)}
+              <span style={{ fontSize: textSize.micro, color: colors.accentText, whiteSpace: engine?.wakeWord.notice ? 'normal' : 'nowrap' }}>
+                {state === 'ready' && engine?.wakeWord.notice
+                  ? engine.wakeWord.notice
+                  : handsFreeStatusLabel(state, gatedWakePhrase)}
               </span>
             )}
           </Button>

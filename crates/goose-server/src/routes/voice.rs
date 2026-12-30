@@ -103,6 +103,8 @@ pub const VOICE_REPLY_STYLE: &str =
      no numbered lists, no code blocks. Keep replies brief — 1-3 sentences for simple \
      questions. Normally only the first few sentences of a reply are spoken aloud \
      and the rest is shown as text, so put the answer itself in your first sentence. \
+     Open with a short, complete thought. Skip stock introductions and repeats of \
+     the question. Keep names, amounts and their units together when you pause. \
      When the user asks for something to LISTEN to — a story, reading something \
      aloud, a walk-through, a long explanation, or says to keep going — begin the \
      reply with [long]; then the whole reply is spoken, so write all of it for the ear. \
@@ -6497,7 +6499,9 @@ async fn stream_reply_with_tts_inner(
             }
         }
 
-        let first_chunk = !first_audio_sent && queue.is_empty() && inflight.is_none();
+        // A cached tool acknowledgement is not the start of the answer.
+        // Only real answer chunks consume the spoken budget.
+        let first_chunk = budget.spoken_ms == 0;
 
         tokio::select! {
             biased;
@@ -7495,6 +7499,7 @@ fn spawn_synth(
             None => tts.synthesize(&text, &config)?,
         };
         crate::voice::loudness::master(&mut audio.samples, audio.sample_rate, &text);
+        crate::voice::loudness::trim_reply_padding(&mut audio.samples, audio.sample_rate, &text);
         Ok(audio)
     })
 }
@@ -7683,7 +7688,7 @@ fn enqueue_ready_sentences(
             continue;
         }
         push_spoken(&sentence, queue, budget);
-        aggressive = false;
+        aggressive &= budget.spoken_ms == 0;
     }
 }
 
@@ -7769,94 +7774,65 @@ pub const FIRST_CLAUSE_MIN_WORDS: usize = 4;
 /// `end_inclusive` is the last byte of the boundary char (for `text[..=end]`).
 /// `next_start` is the first byte after the boundary char (for `text[next..]`).
 ///
-/// Priority: sentence boundaries (.!?) first, then clause boundaries (, ; — :)
-/// once enough text has accumulated.
-///
-/// `first_chunk` lowers the floors so the first audio can leave before a
-/// full 25-character clause has landed.
-///
-/// Public so the voice-model bench (`src/bin/voice_model_bench.rs`) can time
-/// candidate models against the SAME boundary rule first audio actually fires
-/// on, rather than a re-implementation that would drift from it.
+/// Prefer a complete short sentence. For a long opening sentence, send the
+/// first natural clause even if the provider delivered it all in one delta.
+/// The voice-model bench and the live stream share this decision.
 pub fn find_speakable_boundary(text: &str, first_chunk: bool) -> Option<(usize, usize)> {
-    let sentence_min = if first_chunk { 3 } else { 5 };
-    // Later chunks wait for a real clause (25 characters) so a sentence is not
-    // chopped into fragments. The FIRST chunk is the one the owner waits for, so
-    // it leaves at the first comma, semicolon, dash or colon once it holds
-    // `FIRST_CLAUSE_MIN_WORDS` words: "Sure, I can" is too short to sound like
-    // speech, "Sure, I can do that," is not.
-    let clause_min = if first_chunk { 0 } else { 25 };
-
-    // First pass: sentence boundary (strongest break, lowest minimum)
-    let mut iter = text.char_indices().peekable();
-    while let Some((i, ch)) = iter.next() {
-        if (ch == '.' || ch == '!' || ch == '?') && i >= sentence_min {
-            let after = iter.peek().map(|(_, c)| *c);
-            if (after.is_none() || after == Some(' ') || after == Some('\n'))
-                && !(ch == '.' && period_is_mid_sentence_initialism(text, i))
-            {
-                return Some((i, i + ch.len_utf8()));
-            }
-        }
-    }
-
-    // Second pass: clause boundary (weaker break, higher minimum)
-    let mut iter = text.char_indices().peekable();
-    while let Some((i, ch)) = iter.next() {
-        if i < clause_min {
+    let sentence_min = if first_chunk { 2 } else { 5 };
+    let mut clause = None;
+    let mut words = 0;
+    let mut in_word = false;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        // Count each word once. Recounting the prefix at every character
+        // made a long unpunctuated stream increasingly expensive.
+        if ch.is_whitespace() {
+            in_word = false;
             continue;
         }
-        if first_chunk
-            && text
-                .get(..i)
-                .map_or(0, |head| head.split_whitespace().count())
-                < FIRST_CLAUSE_MIN_WORDS
+        if !in_word && ch != '—' {
+            if ch != '[' {
+                words += 1;
+            }
+            in_word = true;
+        }
+
+        let next = i + ch.len_utf8();
+        let after = chars.peek().map(|(_, c)| *c);
+        if matches!(ch, '.' | '!' | '?')
+            && i >= sentence_min
+            && after.is_none_or(char::is_whitespace)
+            && !(ch == '.' && crate::voice::speech_normalize::period_continues(text, i))
         {
+            // A provider can send "It costs $42." and "50." separately.
+            // Wait for the next token or the final flush before speaking it.
+            if ch == '.'
+                && after.is_none()
+                && text.as_bytes().get(i - 1).is_some_and(u8::is_ascii_digit)
+            {
+                break;
+            }
+            if first_chunk && words > 12 && clause.is_some() {
+                return clause;
+            }
+            return Some((next - 1, next));
+        }
+        let too_short = if first_chunk {
+            words < FIRST_CLAUSE_MIN_WORDS
+        } else {
+            i < 25
+        };
+        if clause.is_some() || too_short {
             continue;
         }
-        let next_byte = i + ch.len_utf8();
-        let is_clause = match ch {
-            ',' | ';' => {
-                let after = iter.peek().map(|(_, c)| *c);
-                after == Some(' ') || after == Some('\n')
-            }
-            '\u{2014}' => true, // em dash
-            ':' => {
-                let after = iter.peek().map(|(_, c)| *c);
-                after == Some(' ')
-            }
-            _ => false,
-        };
-        if is_clause {
-            // `end_inclusive` is the LAST byte of the boundary char. Returning
-            // `i` (its first byte) cut a multi-byte em dash in half, so
-            // `text.get(..=i)` was None and the whole clause was silently
-            // skipped (staging 2026-10-15: every clause ending in a dash).
-            return Some((next_byte - 1, next_byte));
+        if ch == '—' || (matches!(ch, ',' | ';' | ':') && after.is_some_and(char::is_whitespace))
+        {
+            // Return the last byte of the complete punctuation, including
+            // all three bytes of an em dash.
+            clause = Some((next - 1, next));
         }
     }
-
-    None
-}
-
-/// `U.S. tariffs` and similar initialisms are not sentence endings. Streaming
-/// at the second period produced a standalone "The U.S." TTS buffer in the
-/// live 2026-08-28 session, making the following predicate sound detached.
-/// Only suppress the boundary when the next non-space character is lowercase;
-/// `I moved to the U.S. Canada came next.` still ends where it should.
-fn period_is_mid_sentence_initialism(text: &str, period_at: usize) -> bool {
-    let bytes = text.as_bytes();
-    if period_at < 3
-        || bytes.get(period_at) != Some(&b'.')
-        || !bytes[period_at - 1].is_ascii_uppercase()
-        || bytes[period_at - 2] != b'.'
-        || !bytes[period_at - 3].is_ascii_uppercase()
-    {
-        return false;
-    }
-    text.get(period_at + 1..)
-        .and_then(|tail| tail.chars().find(|ch| !ch.is_whitespace()))
-        .is_some_and(|ch| ch.is_lowercase())
+    clause
 }
 
 #[cfg(test)]
@@ -9480,6 +9456,59 @@ mod tests {
         let weird = VoiceInfo::from_id("xx_zephyr".to_string());
         assert_eq!(weird.label, "Zephyr");
         assert_eq!(weird.language, "");
+    }
+
+    #[test]
+    fn short_answers_and_long_openers_start_at_a_natural_break() {
+        for word in ["No.", "OK.", "Hi!"] {
+            assert_eq!(find_speakable_boundary(word, true), Some((2, 3)));
+        }
+        let long = "The tests all passed, so I can show you the results whenever you are ready.";
+        let (end, next) = find_speakable_boundary(long, true).unwrap();
+        assert_eq!(long.get(..=end), Some("The tests all passed,"));
+        assert_eq!(
+            long.get(next..),
+            Some(" so I can show you the results whenever you are ready.")
+        );
+        let short = "The tests all passed, including voice.";
+        assert_eq!(
+            find_speakable_boundary(short, true),
+            Some((short.len() - 1, short.len()))
+        );
+        assert!(find_speakable_boundary("[warm] Sure I can, ", true).is_none());
+        assert!(find_speakable_boundary("The first three passed — here", true).is_some());
+    }
+
+    #[test]
+    fn partial_prices_and_titles_do_not_create_false_sentence_breaks() {
+        for partial in [
+            "It costs $42.",
+            "The temperature is -3.",
+            "Ask Dr.",
+            "The U.",
+            "The U.S. ",
+        ] {
+            assert_eq!(find_speakable_boundary(partial, true), None, "{partial}");
+        }
+        for whole in [
+            "It costs $42.50 today.",
+            "Ask Dr. Jones.",
+            "The U.S. office called.",
+        ] {
+            assert_eq!(
+                find_speakable_boundary(whole, true),
+                Some((whole.len() - 1, whole.len()))
+            );
+        }
+        let mut budget = SpokenBudget::new(3, 30, "");
+        let mut queue = std::collections::VecDeque::new();
+        let mut text = String::from("The fare is $42.");
+        enqueue_ready_sentences(&mut text, &mut queue, &mut budget, true);
+        assert!(queue.is_empty());
+        text.push_str("50.");
+        enqueue_remainder(&mut text, &mut queue, &mut budget);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.front().unwrap().speech, "The fare is $42.50.");
     }
 
     #[test]

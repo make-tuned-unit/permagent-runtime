@@ -894,6 +894,7 @@ interface CommandCenterStore {
     /** Wake-word surface (hands-free activation): preference + live status. */
     wakeWord: {
       enabled: boolean;
+      notice?: string | null;
       setEnabled: (on: boolean) => void;
       active: boolean;
       phrase: string | null;

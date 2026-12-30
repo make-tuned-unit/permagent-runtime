@@ -211,6 +211,7 @@ export function paneForSection(section: string): string {
 type PanelProps = { goto: (key: string) => void; section: string };
 
 function PersonaPanel() {
+  const wakeWord = useCommandCenter(s => s.voiceEngine?.wakeWord);
   const { colors } = useThemeHook();
   const { data, loading, saving, error, save, reload } = usePersona();
   const { values, change, dirty, saved } = useDraftFields({
@@ -264,6 +265,11 @@ function PersonaPanel() {
         <Row label="Voice" hint="The spoken voice used for voice replies and the greeting. Tap ▶ to audition.">
           <VoicePicker value={voiceId} onChange={changeVoice} />
         </Row>
+        {wakeWord && (
+          <Row label="Require a wake word" hint="Off lets any nearby speech start a conversation while hands-free is on. Changes apply immediately.">
+            <Toggle on={wakeWord.enabled} onChange={wakeWord.setEnabled} />
+          </Row>
+        )}
         <Details summary="Pronunciation"><PronunciationSection /></Details>
       </Section>
       <Section title="Tone">

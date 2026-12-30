@@ -37,6 +37,32 @@ pub fn fold_apostrophes(text: &str) -> String {
     out
 }
 
+/// The stream and Kokoro's own sentence splitter must agree on these
+/// periods. A model delta can end halfway through "Dr. Jones" or "U.S.".
+pub(crate) fn period_continues(text: &str, at: usize) -> bool {
+    let Some(head) = text.get(..at) else {
+        return false;
+    };
+    let word = head.split_whitespace().next_back().unwrap_or_default();
+    if matches!(
+        word,
+        "Dr" | "Mr" | "Ms" | "Mrs" | "Prof" | "Sr" | "Jr" | "e.g" | "i.e"
+    ) {
+        return true;
+    }
+    let bytes = word.as_bytes();
+    if bytes.len() == 1 && bytes[0].is_ascii_uppercase() {
+        return true;
+    }
+    if !matches!(bytes, [.., a, b'.', b] if a.is_ascii_uppercase() && b.is_ascii_uppercase()) {
+        return false;
+    }
+    // "U.S. tariffs" continues, but "the U.S. Canada ..." starts anew.
+    text.get(at + 1..)
+        .and_then(|tail| tail.chars().find(|ch| !ch.is_whitespace()))
+        .is_none_or(char::is_lowercase)
+}
+
 /// Pre-G2P cleanup so Kokoro speaks prose, not symbols.
 ///
 /// Fold apostrophes, say negative signs explicitly, and turn equals signs

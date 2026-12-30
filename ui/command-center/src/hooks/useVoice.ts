@@ -880,9 +880,11 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const speakerRouteRef = useRef(true);
   const lastBargeAtRef = useRef(0);
   const vadVoicedMsRef = useRef(0);
-  const vadOnsetMeterRef = useRef<VoicedPcmMeter | null>(null);
+  // Web Audio reuses the input buffer. Keep a copy only until the next
+  // callback confirms speech, never across sessions or wake gates.
+  const onsetFrameRef = useRef<Float32Array | null>(null);
+  const sendMonitorFrameRef = useRef<((input: Float32Array) => void) | null>(null);
   const emptyAttemptVoicedMsRef = useRef(0);
-  const emptyAttemptBaseVoicedMsRef = useRef(0);
   const emptyAttemptMeterRef = useRef<VoicedPcmMeter | null>(null);
   const vadPeakRef = useRef(0);
   const sendJson = useCallback((obj: unknown) => {
@@ -942,6 +944,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const wakeEnabledRef = useRef(wakeWordEnabled);
   // Daemon confirmed it is spotting on this socket.
   const [wakeActive, setWakeActive] = useState(false);
+  const [wakeUnavailable, setWakeUnavailable] = useState(false);
   const wakeActiveRef = useRef(false);
   const [wakePhrase, setWakePhrase] = useState<string | null>(null);
   // Gated = the wake phrase is required to open the next turn. Ungated
@@ -1053,6 +1056,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const stateVersion = useRef(0);
   const setStateAndEmit = useCallback((newState: VoiceState) => {
     stateVersion.current++;
+    if (newState !== 'recording') sendMonitorFrameRef.current = null;
+    onsetFrameRef.current = null;
     if (stateRef.current === 'playing' || newState === 'playing') lastPlayingAtRef.current = Date.now();
     stateRef.current = newState;
     setState(newState);
@@ -1240,7 +1245,10 @@ export function useVoice(options: UseVoiceOptions = {}) {
             break;
           case 'wake_status': {
             wakeStartPendingRef.current = false;
+            if (!handsFreeRef.current || !wakeEnabledRef.current) break;
             const active = !!msg.active;
+            onsetFrameRef.current = null;
+            setWakeUnavailable(!active && msg.reason !== 'downloading');
             wakeActiveRef.current = active;
             setWakeActive(active);
             setWakePhrase(msg.phrase ?? null);
@@ -1283,6 +1291,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
               setWakeDeaf(false);
             }
             const action = routeWakeEvent(msg.kind ?? '', stateRef.current);
+            if (action === 'start-turn' && (!handsFreeRef.current || !wakeEnabledRef.current)) break;
             if (action === 'start-turn') {
               wakeGatedRef.current = false;
               setWakeGated(false);
@@ -1470,6 +1479,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
     wakeStartPendingRef.current = false;
     setWakeActive(false);
 
+    setWakeUnavailable(false);
     setStateAndEmit('connecting');
     setError(null);
 
@@ -1511,6 +1521,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
         const detail = `code=${ev.code} reason=${ev.reason || '(none)'} wasClean=${ev.wasClean}`;
         console.log(`[useVoice] ws.onclose: ${detail}`);
         wsRef.current = null;
+        teardownCaptureRef.current?.();
         voiceHelloSentRef.current = false;
 
         if (readyRejectRef.current) {
@@ -1700,11 +1711,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
       console.warn(
         '[useVoice] session changed mid-recording — dropping the in-flight utterance rather than sending it to the previous session',
       );
-      processorRef.current?.disconnect();
-      processorRef.current = null;
-      audioCtxRef.current?.close().catch(() => {});
-      audioCtxRef.current = null;
-      frameCountRef.current = 0;
+      teardownCaptureRef.current?.();
     } else if (s === 'processing' || s === 'playing') {
       console.warn(
         "[useVoice] session changed mid-turn — dropping the previous session's in-flight reply",
@@ -1885,6 +1892,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
     wakeSpotterFiredRef.current = false;
     wakeGatedSinceRef.current = 0;
     wakeVoicedEpisodesRef.current = 0;
+    lastConvActivityRef.current = 0;
     // The mic watchdog's bookkeeping belongs to this activation only, and its
     // fault text must not outlive it on the mic button.
     // Ending voice also ends ANY fault it carried (a server/connection error
@@ -1926,11 +1934,11 @@ export function useVoice(options: UseVoiceOptions = {}) {
    *  processor kept streaming, the next VAD start added a second one, and each
    *  round hit the cap sooner (live 2026-10-15: 7.5 s, 5.0 s, ... 1.3 s). */
   const teardownCapture = useCallback(() => {
+    sendMonitorFrameRef.current = null;
     processorRef.current?.disconnect();
     processorRef.current = null;
     if (emptyAttemptMeterRef.current) {
-      emptyAttemptVoicedMsRef.current = emptyAttemptBaseVoicedMsRef.current + emptyAttemptMeterRef.current.finish();
-      emptyAttemptBaseVoicedMsRef.current = emptyAttemptVoicedMsRef.current;
+      emptyAttemptVoicedMsRef.current = emptyAttemptMeterRef.current.finish();
       emptyAttemptMeterRef.current = null;
     }
     audioCtxRef.current?.close().catch(() => {});
@@ -1938,13 +1946,13 @@ export function useVoice(options: UseVoiceOptions = {}) {
     frameCountRef.current = 0;
   }, []);
 
-  const startRecording = useCallback((trigger: VoiceTrigger = 'user_tap', measuredOnsetMs = 0) => {
+  const startRecording = useCallback((trigger: VoiceTrigger = 'user_tap', onset?: readonly [Float32Array, Float32Array]) => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (stateRef.current !== 'ready') return;
     // Never stack processors: a capture the server ended on its own may
     // still be streaming.
-    if (processorRef.current) teardownCapture();
+    if (processorRef.current || sendMonitorFrameRef.current) teardownCapture();
 
     const stream = mediaStreamRef.current;
     if (!stream) {
@@ -1953,17 +1961,17 @@ export function useVoice(options: UseVoiceOptions = {}) {
     }
 
     const now = Date.now();
-    recordingStartedAtRef.current = now;
-    const timing = beginVadTurn(now, false);
+    const onsetMs = onset ? (onset[0].length + onset[1].length) * 1000 / sampleRate : 0;
+    recordingStartedAtRef.current = now - onsetMs;
+    const timing = beginVadTurn(now, !!onset);
     vadHeardSpeechRef.current = timing.heardSpeech;
     vadLastVoiceRef.current = timing.lastVoiceAt;
-    vadTurnStartRef.current = timing.turnStartedAt;
+    vadTurnStartRef.current = timing.turnStartedAt - onsetMs;
 
-    const audioCtx = new AudioContext({ sampleRate });
+    // A hands-free onset already has a live input. Switching to
+    // a second graph here loses audio while the new processor starts.
+    const audioCtx = onset ? null : new AudioContext({ sampleRate });
     audioCtxRef.current = audioCtx;
-    const source = audioCtx.createMediaStreamSource(stream);
-    const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-    processorRef.current = processor;
     frameCountRef.current = 0;
 
     turnSequenceRef.current += 1;
@@ -1971,17 +1979,16 @@ export function useVoice(options: UseVoiceOptions = {}) {
     activeTurnIdRef.current = turnId;
     activeTurnTriggerRef.current = trigger;
     captureEndReasonRef.current = null;
-    vadVoicedMsRef.current = trigger === 'vad' || trigger === 'barge' ? 256 : 0;
-    emptyAttemptBaseVoicedMsRef.current = Number.isFinite(measuredOnsetMs) ? Math.max(0, measuredOnsetMs) : 0;
-    emptyAttemptMeterRef.current = createVoicedPcmMeter(audioCtx.sampleRate, VAD_KEEPALIVE_RMS);
-    emptyAttemptVoicedMsRef.current = emptyAttemptBaseVoicedMsRef.current;
+    vadVoicedMsRef.current = onsetMs;
+    emptyAttemptMeterRef.current = createVoicedPcmMeter(sampleRate, VAD_KEEPALIVE_RMS);
+    emptyAttemptVoicedMsRef.current = 0;
     captureEchoSuspectRef.current = isEchoSuspect(trigger, stateRef.current, lastPlayingAtRef.current, Date.now());
-    vadPeakRef.current = 0;
+    vadPeakRef.current = onset ? Math.max(bufferPeak(onset[0]), bufferPeak(onset[1])) : 0;
     replyTurnIdRef.current = turnId;
     // The surface can change between views mid-session; every turn restates it.
     surfaceRef.current = currentVoiceSurface();
     activeTurnAudioRevisionRef.current = 1;
-    activeTurnStartedAtMonotonicRef.current = monotonicNowMs();
+    activeTurnStartedAtMonotonicRef.current = monotonicNowMs() - onsetMs;
     ws.send(JSON.stringify({
       type: 'start',
       sample_rate: sampleRate,
@@ -1992,29 +1999,35 @@ export function useVoice(options: UseVoiceOptions = {}) {
     }));
     setStateAndEmit('recording');
 
-    processor.onaudioprocess = (e) => {
-      const sock = wsRef.current;
-      if (!sock || sock.readyState !== WebSocket.OPEN) return;
-      const input = e.inputBuffer.getChannelData(0);
-      emptyAttemptVoicedMsRef.current = emptyAttemptBaseVoicedMsRef.current
-        + (emptyAttemptMeterRef.current?.push(input) ?? 0);
-      const buffer = new ArrayBuffer(input.length * 4);
-      new Float32Array(buffer).set(input);
-      sock.send(buffer);
+    const sendFrame = (input: Float32Array) => {
+      // A late callback must never attach to a later recording or socket.
+      if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN ||
+          activeTurnIdRef.current !== turnId || stateRef.current !== 'recording') return;
+      emptyAttemptVoicedMsRef.current = emptyAttemptMeterRef.current?.push(input) ?? 0;
+      ws.send(input.slice().buffer);
       frameCountRef.current++;
     };
-
-    source.connect(processor);
-    processor.connect(audioCtx.destination);
+    if (onset) {
+      sendMonitorFrameRef.current = sendFrame;
+      sendFrame(onset[0]);
+      sendFrame(onset[1]);
+    } else if (audioCtx) {
+      const source = audioCtx.createMediaStreamSource(stream);
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+      processor.onaudioprocess = e => sendFrame(e.inputBuffer.getChannelData(0));
+      source.connect(processor);
+      processor.connect(audioCtx.destination);
+    }
   }, [monotonicNowMs, sampleRate, setStateAndEmit]);
 
   /** Stop recording and send audio for processing. */
   const stopRecording = useCallback((endReason: VoiceTurnEndReason = 'user_tap') => {
+    sendMonitorFrameRef.current = null;
     processorRef.current?.disconnect();
     processorRef.current = null;
     if (emptyAttemptMeterRef.current) {
-      emptyAttemptVoicedMsRef.current = emptyAttemptBaseVoicedMsRef.current + emptyAttemptMeterRef.current.finish();
-      emptyAttemptBaseVoicedMsRef.current = emptyAttemptVoicedMsRef.current;
+      emptyAttemptVoicedMsRef.current = emptyAttemptMeterRef.current.finish();
       emptyAttemptMeterRef.current = null;
     }
     audioCtxRef.current?.close().catch(() => {});
@@ -2024,7 +2037,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
 
     const frames = frameCountRef.current;
     frameCountRef.current = 0;
-    console.log(`[useVoice] stopRecording: sent ${frames} frames (${(frames * 4096 / sampleRate).toFixed(1)}s)`);
+    console.log(`[useVoice] stopRecording: sent ${frames} frames`);
     // ALSO (backstops fix 3a): track consecutive captures that sent NOTHING —
     // the watchdog (isVoiceWedged) catches a run of these regardless of
     // state or how much OTHER frame traffic (VAD monitor frames, JSON
@@ -2104,7 +2117,10 @@ export function useVoice(options: UseVoiceOptions = {}) {
 
   /** Enable/disable the wake word (persisted; applies immediately). */
   const setWakeWordEnabled = useCallback((on: boolean) => {
+    onsetFrameRef.current = null;
     wakeEnabledRef.current = on;
+    setWakeUnavailable(false);
+    lastConvActivityRef.current = 0;
     setWakeWordEnabledState(on);
     try {
       localStorage.setItem(WAKE_WORD_LS_KEY, on ? '1' : '0');
@@ -2142,7 +2158,6 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const vadLastVoiceRef = useRef(0);
   const vadHeardSpeechRef = useRef(false);
   const vadBargeStreakRef = useRef(0);
-  const vadOnsetStreakRef = useRef(0);
   const vadTurnStartRef = useRef(0);
   // FIX 2 hardening: when the CURRENT recording actually began, set
   // unconditionally by startRecording. Passed into shouldEndVadTurn as a
@@ -2178,11 +2193,6 @@ export function useVoice(options: UseVoiceOptions = {}) {
    *  keyboard click is a single-buffer transient; speech sustains — this was
    *  tripping recording on every keystroke (empty-transcript chatter in the
    *  daemon log). */
-  // Two buffers (~256ms), not three. Every buffer in the streak must ALSO pass
-  // the spectral gate, and natural speech is full of fricatives and plosives
-  // whose buffers are legitimately bright — a long all-must-pass run is easy to
-  // stall on. See the decay below: a single failing buffer no longer wipes the
-  // streak, so onset survives a consonant without dropping the word.
   const VAD_ONSET_STREAK = 2;
 
   const stopVadMonitor = useCallback(() => {
@@ -2194,7 +2204,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
     // The onset streak is hook-lifetime state, so a half-formed streak (one
     // loud buffer) would survive a monitor teardown and let the NEXT single
     // keyboard click complete it — defeating the debounce entirely.
-    vadOnsetStreakRef.current = 0;
+    onsetFrameRef.current = null;
     vadBargeStreakRef.current = 0;
     bargeGuardRef.current.resetAll();
   }, []);
@@ -2254,6 +2264,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
     const proc = ctx.createScriptProcessor(2048, 1, 1);
     vadProcRef.current = proc;
     proc.onaudioprocess = (e) => {
+      if (vadProcRef.current !== proc) return;
       // Liveness for the mic watchdog — stamped before anything else, since
       // "the processor fired at all" is exactly what it needs to know.
       vadLastBufferAtRef.current = Date.now();
@@ -2283,10 +2294,10 @@ export function useVoice(options: UseVoiceOptions = {}) {
       // Conversation-liveness clock: any non-ready state means turns are
       // flowing. Sitting in ready past the window re-arms the wake gate, so
       // the NEXT turn needs the wake phrase again.
-      if (s !== 'ready') {
+      if (s === 'recording' || s === 'processing' || s === 'playing') {
         lastConvActivityRef.current = now;
       } else if (
-        wakeActiveRef.current &&
+        s === 'ready' && wakeActiveRef.current &&
         !wakeGatedRef.current &&
         now - lastConvActivityRef.current > WAKE_REARM_MS
       ) {
@@ -2298,9 +2309,12 @@ export function useVoice(options: UseVoiceOptions = {}) {
         vadBargeStreakRef.current = 0;
         // While the wake gate is armed, VAD onset must NOT open a turn — the
         // wake phrase (detected daemon-side) is the only way in...
+        if (wakeEnabledRef.current && !wakeActiveRef.current) {
+          onsetFrameRef.current = null;
+          return;
+        }
         if (wakeActiveRef.current && wakeGatedRef.current) {
-          vadOnsetStreakRef.current = 0;
-          vadOnsetMeterRef.current = null;
+          onsetFrameRef.current = null;
           // ...unless the spotter is deaf. Count voiced episodes it ignored;
           // the bar is the keepalive level, not onset, because the reported
           // case was a LOW-level HFP mic. One episode = a sustained voiced
@@ -2340,31 +2354,21 @@ export function useVoice(options: UseVoiceOptions = {}) {
         wakeVoicedEpisodesRef.current = 0;
         wakeEpisodeStreakRef.current = 0;
         wakeEpisodeLatchRef.current = false;
-        // Sustained-onset gate: one loud buffer (a key click) is ignored;
-        // real speech clears the streak in ~250ms — imperceptible latency,
-        // and the recording still captures the utterance from its 2nd buffer.
+        // Sustained-onset gate: two consecutive speech-like buffers.
+        // Keep only the first until the second confirms the onset.
         if (rms > VAD_ONSET_RMS && looksLikeVoice()) {
-          vadOnsetMeterRef.current ??= createVoicedPcmMeter(sampleRate, VAD_KEEPALIVE_RMS);
-          vadOnsetMeterRef.current.push(input);
-          vadOnsetStreakRef.current += 1;
-          if (vadOnsetStreakRef.current >= VAD_ONSET_STREAK) {
-            vadOnsetStreakRef.current = 0;
-            // FIX 2: startRecording itself arms the VAD turn clocks now —
-            // single seam, nothing to duplicate here.
-            const measuredOnsetMs = vadOnsetMeterRef.current.finish();
-            vadOnsetMeterRef.current = null;
-            startRecordingRef.current?.(Date.now() - lastBargeAtRef.current < 4000 ? 'barge' : 'vad', measuredOnsetMs);
+          const first = onsetFrameRef.current;
+          if (first) {
+            onsetFrameRef.current = null;
+            startRecordingRef.current?.(now - lastBargeAtRef.current < 4000 ? 'barge' : 'vad', [first, input]);
+          } else {
+            onsetFrameRef.current = input.slice();
           }
         } else {
-          // DECAY, don't reset. A hard reset meant one legitimately bright
-          // buffer mid-onset (a fricative or plosive opening a word) threw away
-          // the whole streak, so speech starting on "s", "t" or "wh" could
-          // stall indefinitely. Decay still starves an isolated key click,
-          // which produces a single loud buffer surrounded by quiet ones.
-          vadOnsetStreakRef.current = Math.max(0, vadOnsetStreakRef.current - 1);
-          if (vadOnsetStreakRef.current === 0) vadOnsetMeterRef.current = null;
+          onsetFrameRef.current = null;
         }
       } else if (s === 'recording') {
+        sendMonitorFrameRef.current?.(input);
         if (rms > VAD_KEEPALIVE) {
           vadHeardSpeechRef.current = true;
           vadLastVoiceRef.current = now;
@@ -2381,6 +2385,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
           trigger: activeTurnTriggerRef.current,
           voicedMs: vadVoicedMsRef.current,
           peak: vadPeakRef.current,
+          speechMs: captureEchoSuspectRef.current ? 0 : emptyAttemptVoicedMsRef.current,
         })) {
           console.info(`[useVoice] voice_transient_discarded voiced_ms=${Math.round(vadVoicedMsRef.current)} peak=${vadPeakRef.current.toFixed(2)}`);
           endReason = 'noise_abort';
@@ -2457,6 +2462,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
         `${micInputLabel(mediaStreamRef.current)}; listening graph ${ctx ? ctx.state : 'missing'}`,
       );
     } else {
+      lastConvActivityRef.current = 0;
+      setWakeUnavailable(false);
       if (handsFreeWasOn) recordVoiceVerdictEvent('hands_free_off');
       stopVadMonitor();
       // The mic fault describes the hands-free graph we just tore down; leaving
@@ -2481,7 +2488,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
 
   // Late-bound refs so the monitor callback (created once) always calls the
   // freshest versions without re-wiring the audio graph.
-  const startRecordingRef = useRef<((trigger?: VoiceTrigger, measuredOnsetMs?: number) => void) | null>(null);
+  const startRecordingRef = useRef<typeof startRecording | null>(null);
   const teardownCaptureRef = useRef<(() => void) | null>(null);
   const stopRecordingRef = useRef<((reason?: VoiceTurnEndReason) => void) | null>(null);
   const interruptRef = useRef<((arg?: unknown) => void) | null>(null);
@@ -2721,7 +2728,10 @@ export function useVoice(options: UseVoiceOptions = {}) {
   // popped-out chat window has no engine, so without this its orb said
   // "Listening" over a dead mic's fault and over a failed-open gate. Written on
   // change, cleared when the engine goes away so no window reads a dead one.
-  const verdictWakeHint = wakeHintFor({ active: wakeActive, gated: wakeGated, phrase: wakePhrase });
+  const wakeNotice = handsFree && wakeWordEnabled && !wakeActive
+    ? (wakeUnavailable ? 'Wake word unavailable. Check Settings → Persona.' : 'Loading wake word…')
+    : null;
+  const verdictWakeHint = wakeNotice ?? wakeHintFor({ active: wakeActive, gated: wakeGated, phrase: wakePhrase });
   useEffect(() => {
     publishVoiceVerdict({ error, wakeHint: verdictWakeHint, spotterDeaf: wakeDeaf, handsFree });
   }, [error, verdictWakeHint, wakeDeaf, handsFree]);
@@ -2736,6 +2746,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const wakeWord = useMemo(
     () => ({
       enabled: wakeWordEnabled,
+      notice: wakeNotice,
       setEnabled: setWakeWordEnabled,
       /** Daemon is actively spotting on this socket. */
       active: wakeActive,
@@ -2743,11 +2754,10 @@ export function useVoice(options: UseVoiceOptions = {}) {
       phrase: wakePhrase,
       /** True when the wake phrase is required to open the next turn. */
       gated: wakeGated,
-      /** The spotter ignored repeated speech, so the gate failed open: bare
-       *  speech opens turns and the UI should say so (WAKE_DEAF_HINT). */
+      /** The spotter ignored repeated speech. Keep the wake gate closed. */
       spotterDeaf: wakeDeaf,
     }),
-    [wakeWordEnabled, setWakeWordEnabled, wakeActive, wakePhrase, wakeGated, wakeDeaf],
+    [wakeWordEnabled, setWakeWordEnabled, wakeActive, wakePhrase, wakeGated, wakeDeaf, wakeNotice],
   );
 
   return {

@@ -267,10 +267,9 @@ function VoiceBinding({ adoptOnLaunch }: { adoptOnLaunch: boolean }) {
         void setHandsFree(false);
         deactivate();
       },
-      wakeHint:
-        wakeWord.active && wakeWord.gated && wakeWord.phrase
-          ? `Say "${wakeWord.phrase}"`
-          : null,
+      wakeHint: wakeWord.notice ?? (
+        wakeWord.active && wakeWord.gated && wakeWord.phrase ? `Say "${wakeWord.phrase}"` : null
+      ),
     });
     return () => setVoiceConversation(null);
   }, [handsFree, state, getAnalyser, getMicAnalyser, setHandsFree, deactivate, setVoiceConversation, wakeWord]);

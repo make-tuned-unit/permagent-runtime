@@ -145,15 +145,17 @@ fn split_sentences(text: &str) -> Vec<String> {
     let mut sentences = Vec::new();
     let mut current = String::new();
 
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
         current.push(ch);
         if (ch == '.' || ch == '!' || ch == '?') && current.len() > 5 {
             // A sentence boundary is punctuation followed by whitespace or the
             // end of the text. "robots.txt" and "24.5%" are not boundaries:
             // splitting there made the voice say "robots" and then, after a
             // pause, "txt".
-            if chars.peek().is_none_or(|next| next.is_whitespace()) {
+            if chars.peek().is_none_or(|(_, next)| next.is_whitespace())
+                && !(ch == '.' && crate::voice::speech_normalize::period_continues(text, i))
+            {
                 sentences.push(current.trim().to_string());
                 current = String::new();
             }
@@ -1312,6 +1314,10 @@ mod tests {
 
     #[test]
     fn sentence_splitting_keeps_file_names_and_decimals_whole() {
+        assert_eq!(
+            split_sentences("Ask Dr. Jones about U.S. tariffs. Then call back."),
+            vec!["Ask Dr. Jones about U.S. tariffs.", "Then call back."]
+        );
         assert_eq!(
             split_sentences("Check the robots.txt file. Then the sitemap."),
             vec!["Check the robots.txt file.", "Then the sitemap."]
