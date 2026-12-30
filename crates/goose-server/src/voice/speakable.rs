@@ -185,9 +185,20 @@ fn collapse_token_spacing(text: &str) -> String {
     SPACE_BEFORE_PUNCT.replace_all(&out, "$1$2").into_owned()
 }
 
-/// Minimum run of letters for a fragment to be worth speaking. Two letters
-/// keeps "OK" and "no"; anything shorter is punctuation noise.
+/// Keep short answers like "OK" and "no".
 const MIN_ALPHA_RUN: usize = 2;
+
+/// Only a complete quantity may bypass the word check. Match before stripping
+/// JSON keys or brackets so a numeric field does not become a spoken answer.
+static NUMERIC_REPLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:",
+        r"[-−]?[$£€]?(?:(?:[0-9]{1,15}|[0-9]{1,3}(?:,[0-9]{3}){1,4})(?:\.[0-9]{1,15})?|\.[0-9]{1,15})(?:%|°[CF])?",
+        r"|(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?",
+        r")[.!?]?$",
+    ))
+    .expect("numeric reply regex is valid")
+});
 
 /// Reduce `text` to what should actually be spoken.
 ///
@@ -195,12 +206,12 @@ const MIN_ALPHA_RUN: usize = 2;
 /// entirely rather than voicing leftover punctuation.
 pub fn speakable(text: &str) -> Option<String> {
     let screen_free = strip_screen_only(text);
-    let folded = crate::voice::speech_normalize::for_speech(&screen_free);
-    let stripped = MD_EMPHASIS.replace_all(&folded, "");
+    let stripped = MD_EMPHASIS.replace_all(screen_free.trim(), "");
     let stripped = MD_ITALIC.replace_all(&stripped, "$1");
     let stripped = MD_HEADING.replace_all(&stripped, "");
     let stripped = MD_BULLET.replace_all(&stripped, "");
     let stripped = MD_NUMBERED.replace_all(&stripped, "");
+    let numeric_reply = NUMERIC_REPLY.is_match(stripped.trim());
     let stripped = ID_LIKE.replace_all(&stripped, " ");
     let stripped = LONG_HEX.replace_all(&stripped, " ");
     let stripped = HEXISH.replace_all(&stripped, |caps: &regex::Captures| {
@@ -214,7 +225,12 @@ pub fn speakable(text: &str) -> Option<String> {
     let stripped = STRUCTURAL.replace_all(&stripped, " ");
     let stripped = ORPHAN_SEPARATORS.replace_all(&stripped, ", ");
     let stripped = WHITESPACE.replace_all(&stripped, " ");
-    let stripped = collapse_token_spacing(&stripped);
+    // Check the original words before turning a sign into the word "minus".
+    if !numeric_reply && !has_speakable_content(&stripped) {
+        return None;
+    }
+    let folded = crate::voice::speech_normalize::for_speech(&stripped);
+    let stripped = collapse_token_spacing(&folded);
     let stripped = EMPTY_PARENS.replace_all(&stripped, " ");
     let stripped = WHITESPACE.replace_all(&stripped, " ");
 
@@ -224,10 +240,7 @@ pub fn speakable(text: &str) -> Option<String> {
         .trim()
         .to_string();
 
-    if !has_speakable_content(&cleaned) {
-        return None;
-    }
-    Some(cleaned)
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// Does the text contain a run of letters long enough to be a word?
@@ -437,6 +450,46 @@ mod tests {
     fn empty_and_punctuation_only_are_dropped() {
         for junk in ["", "   ", "{}", "[,,]", "\"\"", " , , , "] {
             assert_eq!(speakable(junk), None, "should be dropped: {junk:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_numeric_reply_reaches_the_synthesizer() {
+        for text in [
+            "0", "42.", "$42.50", "€1,250", "£9", "18%", "0.5%", "7:30", "23:59:01",
+        ] {
+            assert_eq!(speakable(text).as_deref(), Some(text), "{text}");
+        }
+        assert_eq!(speakable("**42.** ").as_deref(), Some("42."));
+        assert_eq!(
+            speakable("-5 degrees.").as_deref(),
+            Some("minus 5 degrees.")
+        );
+        assert_eq!(speakable("−3.2%").as_deref(), Some("minus 3.2%"));
+        assert_eq!(speakable("-.5%").as_deref(), Some("minus 0.5%"));
+        assert_eq!(speakable(".25").as_deref(), Some("0.25"));
+        assert_eq!(speakable("−5°C").as_deref(), Some("minus 5°C"));
+        let amount = speakable("-$42.50").unwrap();
+        assert_eq!(
+            crate::voice::pronunciations::speak_numbers(&amount),
+            "minus 42 dollars 50 cents"
+        );
+    }
+
+    #[test]
+    fn numeric_payloads_and_opaque_tokens_stay_silent() {
+        for text in [
+            r#""amount": -5"#,
+            "[42]",
+            "019fee68",
+            "-019fee68",
+            "12, 13",
+            "42)",
+            "1234567890123456",
+            "99:85",
+            "`42`",
+        ] {
+            assert_eq!(speakable(text), None, "{text}");
         }
     }
 }
