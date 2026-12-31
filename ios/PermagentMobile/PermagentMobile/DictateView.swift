@@ -36,6 +36,11 @@ final class DictationRecorder: NSObject, ObservableObject, AVAudioRecorderDelega
     private var meterTimer: Timer?
     private var fileURL: URL?
 
+    /// `MainTabs` builds its tabs anew under another agent name. The screen
+    /// that started this recording is then gone, and words given to it are lost.
+    var screenIsGone: Bool { startedUnder != nil && startedUnder != AgentIdentity.shared.displayName }
+    private var startedUnder: String?
+
     enum MicPermission { case granted, denied }
 
     func requestPermission() async -> MicPermission {
@@ -67,15 +72,21 @@ final class DictationRecorder: NSObject, ObservableObject, AVAudioRecorderDelega
         let rec = try AVAudioRecorder(url: url, settings: settings)
         rec.delegate = self
         rec.isMeteringEnabled = true
-        rec.record(forDuration: Self.maxDuration)
+        guard rec.record(forDuration: Self.maxDuration) else {
+            rec.deleteRecording()
+            teardown()
+            throw CocoaError(.fileWriteUnknown)
+        }
 
         recorder = rec
         fileURL = url
+        startedUnder = AgentIdentity.shared.displayName
         elapsed = 0
         levels = Array(repeating: 0, count: levels.count)
         isRecording = true
-        meterTimer = Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
+        meterTimer = Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            Task { @MainActor in self.tick() }
         }
     }
 
@@ -83,13 +94,27 @@ final class DictationRecorder: NSObject, ObservableObject, AVAudioRecorderDelega
 
     func cancel() {
         onFinish = nil
+        recorder?.delegate = nil
         recorder?.stop()
         recorder?.deleteRecording()
         teardown()
     }
 
+    /// The screen goes away while it records: stop synchronously so the WAV
+    /// header is finalised on disk before the view tears down, and queue it.
+    func stopAndKeep() {
+        guard isRecording else { return }
+        let url = fileURL
+        onFinish = nil
+        recorder?.delegate = nil
+        recorder?.stop()
+        teardown()
+        if let url { RecordingStore.shared.retire(clipAt: url, after: .screenClosed) }
+    }
+
     private func tick() {
         guard let rec = recorder, rec.isRecording else { return }
+        if screenIsGone { return stopAndKeep() }
         elapsed = rec.currentTime
         rec.updateMeters()
         // dB (−160…0) → 0…1 with a gentle boost so speech reads visibly.
@@ -113,6 +138,7 @@ final class DictationRecorder: NSObject, ObservableObject, AVAudioRecorderDelega
         meterTimer?.invalidate()
         meterTimer = nil
         recorder = nil
+        fileURL = nil
         isRecording = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -188,6 +214,8 @@ struct DictateView: View {
     @ObservedObject private var uploader = MeetingUploader.shared
     @State private var phase: Phase = .idle
     @State private var transcript = ""
+    /// The staged recording behind `transcript`, until its note is saved.
+    @State private var clip: URL?
     @State private var todos: [ProposedTodo] = []
     @State private var projects: [ProjectSummary] = []
     @State private var chosenProject: ProjectSummary?
@@ -241,6 +269,16 @@ struct DictateView: View {
             // restoring `true` must not run the reset again.
             .onChange(of: stageForward) { _, forward in
                 if !forward { finishBackReset() }
+            }
+            // A normal tab switch keeps the recording and the review screen.
+            // Only a rebuilt tab bar (agent rename) tears this view down for good.
+            .onDisappear {
+                guard recorder.screenIsGone else { return }
+                recorder.stopAndKeep()
+                if let staged = clip {
+                    RecordingStore.shared.retire(clipAt: staged, after: .screenClosed)
+                    clip = nil
+                }
             }
         }
     }
@@ -542,6 +580,8 @@ struct DictateView: View {
                 Button("Discard and start over") { reset() }
                     .font(.caption).foregroundStyle(ChatSurface.dim)
                     .padding(.top, 2)
+                    // A save that ends after a discard would act on the next take.
+                    .disabled(phase == .saving)
             }
             .padding()
             .shake(trigger: shakeCount)
@@ -650,7 +690,7 @@ struct DictateView: View {
                 errorText = "Microphone access is off for Permagent. Enable it in Settings to dictate."
                 return
             }
-            guard !capture.isRecording else { return }
+            guard !capture.isRecording, !recorder.isRecording else { return }
             recorder.onFinish = { url in handleClip(url) }
             do {
                 try recorder.start()
@@ -676,39 +716,43 @@ struct DictateView: View {
             // the app reported "couldn't reach your hub" and destroyed the
             // only copy of the audio in the same breath.
             //
-            // There is now exactly one condition under which the clip is
-            // deleted — the hub answered with words for these exact bytes —
-            // and it is expressed through `RetentionPolicy`, not through
-            // control flow that cannot tell success from failure. Everything
-            // else keeps the audio and puts it in the queue, where it is
-            // visible, retryable, and the user's to delete.
-            var hubHasTheWords = false
-            defer {
-                RecordingStore.shared.retire(clipAt: url, hubConfirmedReceipt: hubHasTheWords)
-            }
+            // `RetentionPolicy` decides what deletes a clip, not control flow
+            // that cannot tell success from failure. Words that came back are
+            // not enough: until `save()` has made the note they exist only on
+            // the review screen. So the clip stays staged, and if the app dies
+            // there the next launch puts it in the queue. A clip without words
+            // goes there at once, where it is visible, retryable, and the
+            // user's to delete.
             do {
                 let wav = try Data(contentsOf: url)
                 let text = try await APIClient.shared.transcribe(wav: wav)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else {
-                    // The hub took the audio and heard nothing in it. That is
-                    // not a confirmation worth deleting over — a better model,
-                    // or a listen back, may still recover it.
-                    errorText = "Didn't catch anything. The recording is kept — it's in Record a meeting → waiting to send."
+                    // The hub took the audio and heard nothing in it. A better
+                    // model, or a listen back, may still recover it.
+                    RecordingStore.shared.retire(clipAt: url, after: .nothingHeard)
+                    errorText = "Didn't catch anything. \(CaptureText.clipKept)"
                     Motion.animate(Motion.enter) { phase = .idle }
                     return
                 }
-                hubHasTheWords = true
+                guard !recorder.screenIsGone else {
+                    RecordingStore.shared.retire(clipAt: url, after: .screenClosed)
+                    return
+                }
+                let loadedProjects = (try? await APIClient.shared.projects()) ?? []
+                guard !recorder.screenIsGone else {
+                    RecordingStore.shared.retire(clipAt: url, after: .screenClosed)
+                    return
+                }
+                clip = url
                 transcript = text
                 todos = TodoExtractor.propose(from: text).map { ProposedTodo(text: $0) }
-                projects = (try? await APIClient.shared.projects()) ?? []
+                projects = loadedProjects
                 stageForward = true
                 Motion.animate(Motion.slide) { phase = .review }
-            } catch APIError.dictationUnavailable {
-                errorText = "Your hub has no dictation model yet — open the desktop app once to set up local Whisper. Your recording is kept and will send itself when it can."
-                Motion.animate(Motion.enter) { phase = .idle }
             } catch {
-                errorText = "Couldn't reach your hub — is your Mac awake and on the tailnet? Your recording is kept, not lost: it's waiting under Record a meeting."
+                RecordingStore.shared.retire(clipAt: url, after: .notTranscribed)
+                errorText = "\(MeetingUploader.describe(error)) \(CaptureText.clipKept)"
                 Motion.animate(Motion.enter) { phase = .idle }
             }
         }
@@ -736,6 +780,8 @@ struct DictateView: View {
 
                 let title = "Dictated note — " + Date().formatted(date: .abbreviated, time: .shortened)
                 let note = try await APIClient.shared.createNote(projectId: project.id, title: title, body: body)
+                if let clip { RecordingStore.shared.retire(clipAt: clip, after: .wordsSaved) }
+                clip = nil
 
                 var created = 0
                 var failedCards = 0
@@ -781,6 +827,9 @@ struct DictateView: View {
 
     private func reset() {
         recorder.cancel()
+        // Still set only while its words are unsaved: "Dictate another" finds none.
+        if let clip { RecordingStore.shared.retire(clipAt: clip, after: .discarded) }
+        clip = nil
         let forward = Self.resetSlidesForward(from: phase)
         // Under Reduce Motion nothing slides, so there is no direction to set up.
         if forward || reduceMotion {

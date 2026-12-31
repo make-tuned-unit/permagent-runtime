@@ -371,6 +371,55 @@ enum KeychainLoad: Equatable {
     case unreadable
 }
 
+/// The agent's names as the paired Mac last gave them, so that a launch shows
+/// the right one before the Mac answers. The tab bar is rebuilt when the name
+/// changes, and everything unsaved in the tabs goes with it.
+///
+/// Bound to the pairing it came from: a wrong name is worse than no name, so
+/// another Mac never shows it.
+struct RememberedAgent: Codable, Equatable, Sendable {
+    let name: String
+    let displayName: String
+    /// What proved the Mac when it gave these names. See `keys(of:)`.
+    private let pairingKey: String
+
+    private static let defaultsKey = "agentIdentity.remembered.v1"
+
+    /// The hub's install id, and the device id it minted for this pairing alone.
+    /// Either proves the same Mac, and a phone may learn the first one late. A
+    /// host name proves nothing: another Mac can take it over.
+    private static func keys(of config: HubConfig) -> [String] {
+        [("hub:", config.hubId), ("dev:", config.deviceId)].compactMap { prefix, id in
+            guard let id, !id.isEmpty else { return nil }
+            return prefix + id
+        }
+    }
+
+    static func save(name: String, displayName: String, from config: HubConfig, in defaults: UserDefaults = .standard) {
+        guard let key = keys(of: config).first,
+              let data = try? JSONEncoder().encode(
+                RememberedAgent(name: name, displayName: displayName, pairingKey: key)) else { return }
+        defaults.set(data, forKey: defaultsKey)
+    }
+
+    /// Nil, and forgotten, when the names came from another Mac.
+    static func load(for config: HubConfig, in defaults: UserDefaults = .standard) -> RememberedAgent? {
+        guard let data = defaults.data(forKey: defaultsKey) else { return nil }
+        guard let kept = try? JSONDecoder().decode(RememberedAgent.self, from: data),
+              keys(of: config).contains(kept.pairingKey) else {
+            defaults.removeObject(forKey: defaultsKey)
+            return nil
+        }
+        return kept
+    }
+
+    /// A phone without a pairing keeps no name. A Keychain that could not be
+    /// read proves nothing and changes nothing.
+    static func forgetIfUnpaired(_ keychain: KeychainLoad, in defaults: UserDefaults = .standard) {
+        if keychain == .notFound { defaults.removeObject(forKey: defaultsKey) }
+    }
+}
+
 /// A separate, marker-only library pairing. The optional endpoint keeps Keychain
 /// entries written by the original Henry client decodable after an upgrade.
 struct LibraryPair: Codable, Equatable {

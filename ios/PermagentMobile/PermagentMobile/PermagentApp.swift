@@ -283,8 +283,11 @@ final class HubSession: ObservableObject {
             // Resolve the name BEFORE flipping isPaired. MainTabs' first paint
             // is what the iOS 26 tab bar snapshots; if we show the tabs on the
             // generic fallback and refresh afterwards, the chat tab stays
-            // "your agent" even though the chat header updates.
+            // "your agent" even though the chat header updates. With the Mac
+            // out of reach it resolves to the name this phone remembers.
             await AgentIdentity.shared.refresh()
+        } else {
+            RememberedAgent.forgetIfUnpaired(KeychainStore.loadResult())
         }
         await ConversationNotifications.shared.activate(await APIClient.shared.currentConfig())
         isPaired = paired

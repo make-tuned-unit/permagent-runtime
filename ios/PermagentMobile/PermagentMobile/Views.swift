@@ -1822,7 +1822,10 @@ struct ChatView: View {
                 requestTranscriptRefresh()
                 Task { await openAlertIfReady() }
             }
-            .onDisappear { chatVisible = false }
+            .onDisappear {
+                chatVisible = false
+                if dictation.screenIsGone { dictation.stopAndKeep() }
+            }
             .task(id: notifications.requestedSession) { await openAlertIfReady() }
             .onReceive(NotificationCenter.default.publisher(for: .conversationTranscriptChanged)) { hint in
                 requestTranscriptRefresh(for: hint.object as? String)
@@ -2262,19 +2265,46 @@ struct ChatView: View {
         }
         Task {
             guard await dictation.requestPermission() == .granted else { return }
+            guard !dictation.isRecording else { return }
+            sessionError = nil
             dictation.onFinish = { url in
-                guard let url, let wav = try? Data(contentsOf: url) else { return }
-                Task { @MainActor in
-                    transcribing = true
-                    let text = try? await APIClient.shared.transcribe(wav: wav)
-                    transcribing = false
-                    if let text, !text.isEmpty {
-                        typedDraft.wrappedValue = draft.isEmpty ? text : draft + " " + text
-                    }
-                    try? FileManager.default.removeItem(at: url)
+                guard let url else {
+                    sessionError = "Recording failed — nothing was captured."
+                    return
                 }
+                Task { await transcribeIntoDraft(url) }
             }
-            try? dictation.start()
+            do {
+                try dictation.start()
+            } catch {
+                dictation.onFinish = nil
+                sessionError = "Couldn't start the microphone — close other recording apps and try again."
+            }
+        }
+    }
+
+    /// The words go into the draft. Whatever prevents that keeps the clip.
+    private func transcribeIntoDraft(_ url: URL) async {
+        transcribing = true
+        defer { transcribing = false }
+        do {
+            let wav = try Data(contentsOf: url)
+            let text = try await APIClient.shared.transcribe(wav: wav)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                RecordingStore.shared.retire(clipAt: url, after: .nothingHeard)
+                sessionError = "Didn't catch anything. \(CaptureText.clipKept)"
+                return
+            }
+            guard !dictation.screenIsGone else {
+                RecordingStore.shared.retire(clipAt: url, after: .screenClosed)
+                return
+            }
+            typedDraft.wrappedValue = draft.isEmpty ? text : draft + " " + text
+            RecordingStore.shared.retire(clipAt: url, after: .wordsInChatField)
+        } catch {
+            RecordingStore.shared.retire(clipAt: url, after: .notTranscribed)
+            sessionError = "\(MeetingUploader.describe(error)) \(CaptureText.clipKept)"
         }
     }
 

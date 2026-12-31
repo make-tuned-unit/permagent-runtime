@@ -430,11 +430,21 @@ final class MeetingQueueTests: XCTestCase {
         XCTAssertTrue(after.deletableFilenames.isEmpty, "nothing about this recording is deletable yet")
     }
 
-    /// The same rule stated where the decision is made, rather than where it
-    /// is carried out. The old code was, in effect, `.deleteNow` regardless.
-    func testRetentionPolicyDeletesOnlyOnConfirmedReceipt() {
-        XCTAssertEqual(RetentionPolicy.disposition(hubConfirmedReceipt: false), .retainForRetry)
-        XCTAssertEqual(RetentionPolicy.disposition(hubConfirmedReceipt: true), .deleteNow)
+    /// The rule for a composer's clip, stated where the decision is made. The
+    /// lost meeting's code was, in effect, `.deleteNow` regardless.
+    func testAClipGoesOnlyWhenItsWordsAreSafeOrTheOwnerSaysSo() {
+        let expected: [ClipOutcome: ClipDisposition] = [
+            .wordsSaved: .deleteNow,
+            .wordsInChatField: .deleteNow,
+            .discarded: .deleteNow,
+            .notTranscribed: .retainForRetry,
+            .nothingHeard: .retainForRetry,
+            .screenClosed: .retainForRetry,
+        ]
+        XCTAssertEqual(expected.count, ClipOutcome.allCases.count, "every outcome is decided here")
+        for (outcome, disposition) in expected {
+            XCTAssertEqual(RetentionPolicy.disposition(after: outcome), disposition, "\(outcome)")
+        }
     }
 
     /// The other half of the contract: once the hub HAS the words, the audio
@@ -461,13 +471,12 @@ final class MeetingQueueTests: XCTestCase {
         )
     }
 
-    /// A quick note whose transcription failed. Today's Notes recorder threw
-    /// the clip away here; it must now land in the queue instead.
+    /// A quick note whose transcription failed lands in the queue.
     func testAFailedQuickNoteKeepsItsClipInTheQueue() throws {
         let store = makeStore()
         let clip = stagedClip(store)
 
-        store.retire(clipAt: clip, hubConfirmedReceipt: false)
+        store.retire(clipAt: clip, after: .notTranscribed)
 
         XCTAssertFalse(exists(clip), "the clip moved out of staging…")
         let kept = try XCTUnwrap(store.recordings.first)
@@ -481,14 +490,27 @@ final class MeetingQueueTests: XCTestCase {
         )
     }
 
-    func testAConfirmedQuickNoteReleasesItsClip() {
+    func testASavedQuickNoteReleasesItsClip() {
         let store = makeStore()
         let clip = stagedClip(store)
 
-        store.retire(clipAt: clip, hubConfirmedReceipt: true)
+        store.retire(clipAt: clip, after: .wordsSaved)
 
         XCTAssertFalse(exists(clip))
-        XCTAssertTrue(store.recordings.isEmpty, "nothing to queue — the hub already has the words")
+        XCTAssertTrue(store.recordings.isEmpty, "nothing to queue — the note holds the words")
+    }
+
+    /// Cancel in the note composer does not stop an upload that is under way.
+    /// Its late failure must not bring back what the owner threw away.
+    func testALateFailureDoesNotBringBackADiscardedClip() {
+        let store = makeStore()
+        let clip = stagedClip(store)
+
+        store.retire(clipAt: clip, after: .discarded)
+        store.retire(clipAt: clip, after: .notTranscribed)
+
+        XCTAssertFalse(exists(clip))
+        XCTAssertTrue(store.recordings.isEmpty)
     }
 
     // ── Sequencing and reassembly ────────────────────────────────────────────
@@ -680,6 +702,41 @@ final class MeetingQueueTests: XCTestCase {
         let kept = try XCTUnwrap(relaunched.recordings.first)
         XCTAssertEqual(kept.waitingCount, 1)
         XCTAssertTrue(exists(relaunched.audioURL(recordingId: kept.id, segment: kept.segments[0])))
+    }
+
+    /// The words came back, and the app died on the review screen before the
+    /// note was saved. The next launch offers the recording, whole.
+    func testAClipWhoseWordsWereNeverSavedIsOfferedAtTheNextLaunch() throws {
+        let audio = wavBytes(seconds: 3, finalized: true)
+        try audio.write(to: makeStore().stageURL(fileExtension: "wav"))
+
+        let relaunched = makeStore()
+        relaunched.recoverAfterLaunch()
+
+        let kept = try XCTUnwrap(relaunched.recordings.first)
+        XCTAssertEqual(relaunched.recordings.count, 1)
+        let pairing = try newPairing()
+        XCTAssertTrue(kept.canConfirm(on: pairing), "the owner can send it to a project")
+        XCTAssertEqual(kept.duration, 3, accuracy: 0.01, "listed with its real length")
+        let segment = try XCTUnwrap(kept.segments.first)
+        XCTAssertEqual(try Data(contentsOf: relaunched.audioURL(recordingId: kept.id, segment: segment)), audio)
+    }
+
+    /// The app died while a composer recorded. Every sample is on disk, but the
+    /// header still says "empty", and the Mac refuses such a file.
+    func testAStagedClipIsReadableAfterTheAppDiedWhileRecording() throws {
+        let audio = wavBytes(seconds: 5, finalized: false)
+        try audio.write(to: makeStore().stageURL(fileExtension: "wav"))
+
+        let relaunched = makeStore()
+        relaunched.recoverAfterLaunch()
+
+        let kept = try XCTUnwrap(relaunched.recordings.first)
+        let segment = try XCTUnwrap(kept.segments.first)
+        let file = relaunched.audioURL(recordingId: kept.id, segment: segment)
+        XCTAssertEqual(try XCTUnwrap(WavInspector.duration(at: file)), 5, accuracy: 0.01)
+        let repaired = try Data(contentsOf: file)
+        XCTAssertEqual(repaired.dropFirst(44), audio.dropFirst(44), "only the two lengths changed")
     }
 
     /// The orphan sweep exists to clear audio nothing references. It must

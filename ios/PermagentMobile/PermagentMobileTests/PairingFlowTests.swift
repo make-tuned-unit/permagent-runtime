@@ -553,6 +553,70 @@ final class PairingFlowRevokesOldDeviceTests: XCTestCase {
     }
 }
 
+/// The name the tab bar starts with when the Mac does not answer.
+final class RememberedAgentTests: XCTestCase {
+    private func config(token: String = "t", device: String? = "phone-1", hub: String? = nil,
+                        host: String = "mac.ts.net") -> HubConfig {
+        HubConfig(baseURL: URL(string: "http://\(host)")!, token: token, deviceId: device, hubId: hub)
+    }
+
+    private func suite() throws -> UserDefaults {
+        let name = "RememberedAgent.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
+    func testTheNameSurvivesALaunchAndPairingAgainWithTheSameMac() throws {
+        let defaults = try suite()
+        RememberedAgent.save(name: "Ada", displayName: "Ada L.", from: config(hub: "mac-A"), in: defaults)
+
+        let kept = try XCTUnwrap(RememberedAgent.load(for: config(hub: "mac-A"), in: defaults))
+        XCTAssertEqual(kept.name, "Ada")
+        XCTAssertEqual(kept.displayName, "Ada L.")
+        let again = config(token: "new", device: "phone-2", hub: "mac-A", host: "other-address.ts.net")
+        XCTAssertEqual(RememberedAgent.load(for: again, in: defaults), kept)
+    }
+
+    /// The phone can learn the Mac's install id after it has learned the name.
+    func testLearningTheMacsIdLaterKeepsTheName() throws {
+        let defaults = try suite()
+        RememberedAgent.save(name: "Ada", displayName: "Ada", from: config(), in: defaults)
+        XCTAssertEqual(RememberedAgent.load(for: config(hub: "mac-A"), in: defaults)?.name, "Ada")
+    }
+
+    func testAnotherMacNeverShowsItAndItDoesNotComeBack() throws {
+        let defaults = try suite()
+        let macA = config(hub: "mac-A")
+        RememberedAgent.save(name: "Ada", displayName: "Ada", from: macA, in: defaults)
+
+        XCTAssertNil(RememberedAgent.load(for: config(device: "phone-2", hub: "mac-B"), in: defaults),
+                     "the same host name does not make it the same Mac")
+        XCTAssertNil(RememberedAgent.load(for: macA, in: defaults))
+    }
+
+    /// A pairing known only by its host name cannot prove which Mac it is.
+    func testAPairingWithoutAnIdRemembersNothing() throws {
+        let defaults = try suite()
+        let legacy = config(device: nil)
+        RememberedAgent.save(name: "Ada", displayName: "Ada", from: legacy, in: defaults)
+        XCTAssertNil(RememberedAgent.load(for: legacy, in: defaults))
+    }
+
+    func testTheNameGoesWithThePairingButNotWithALockedKeychain() throws {
+        let defaults = try suite()
+        let mac = config(hub: "mac-A")
+        RememberedAgent.save(name: "Ada", displayName: "Ada", from: mac, in: defaults)
+
+        RememberedAgent.forgetIfUnpaired(.unreadable, in: defaults)
+        RememberedAgent.forgetIfUnpaired(.found(mac), in: defaults)
+        XCTAssertNotNil(RememberedAgent.load(for: mac, in: defaults))
+
+        RememberedAgent.forgetIfUnpaired(.notFound, in: defaults)
+        XCTAssertNil(RememberedAgent.load(for: mac, in: defaults))
+    }
+}
+
 final class LibraryAlertPairingTests: XCTestCase {
     private let pin = String(repeating: "a", count: 64)
     private let token = String(repeating: "b", count: 64)

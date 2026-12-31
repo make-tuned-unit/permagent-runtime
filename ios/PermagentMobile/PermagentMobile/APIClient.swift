@@ -281,33 +281,6 @@ actor APIClient {
         return data
     }
 
-    /// Multipart upload of a recorded clip to the local dictation model
-    /// (POST /api/dictation/transcribe → `{ text }`). The daemon reads the first
-    /// multipart field regardless of name; we send it as `audio`. A 503 surfaces
-    /// as `APIError.badStatus(503)` — "no local dictation model configured" — so
-    /// the Notes composer can explain the setup gap rather than read as a crash.
-    func transcribe(_ audio: Data, filename: String = "dictation.wav", mimeType: String = "audio/wav") async throws -> String {
-        guard let config = currentConfig() else { throw APIError.notPaired }
-        let boundary = "PermagentBoundary-\(UUID().uuidString)"
-        var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/dictation/transcribe"))
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        var body = Data()
-        body.appendString("--\(boundary)\r\n")
-        body.appendString("Content-Disposition: form-data; name=\"audio\"; filename=\"\(filename)\"\r\n")
-        body.appendString("Content-Type: \(mimeType)\r\n\r\n")
-        body.append(audio)
-        body.appendString("\r\n--\(boundary)--\r\n")
-        req.httpBody = body
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
-        if http.statusCode == 401 { throw APIError.unauthorized }
-        guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
-        struct TranscribeResponse: Decodable { let text: String }
-        return try JSONDecoder().decode(TranscribeResponse.self, from: data).text
-    }
-
     private func request<T: Decodable, B: Encodable>(
         _ path: String, method: String, body: B?
     ) async throws -> T {
@@ -844,9 +817,17 @@ extension APIClient {
         )
     }
 
+    /// A clip is minutes of audio and the hub transcribes it on CPU, silent
+    /// until it is done. The default 60 s would abandon a request the hub was
+    /// still working on and make a working setup look broken.
+    private static let transcribeTimeout: TimeInterval = 300
+
     /// Upload a WAV clip to the hub's local-Whisper transcriber. 503 means the
     /// hub has no dictation model configured — surfaced as `.dictationUnavailable`
     /// so the UI can show a setup hint instead of a generic failure.
+    ///
+    /// Words that come back do not make the audio disposable: they are on a
+    /// screen, not in a note. `RetentionPolicy` decides about the clip.
     func transcribe(wav: Data, expected: MeetingPairing? = nil) async throws -> String {
         guard let config = currentConfig() else { throw APIError.notPaired }
         if let expected { _ = try meetingConfig(expected) }
@@ -855,6 +836,7 @@ extension APIClient {
         req.httpMethod = "POST"
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = Self.transcribeTimeout
         var body = Data()
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"audio\"; filename=\"dictation.wav\"\r\n".data(using: .utf8)!)
@@ -875,14 +857,11 @@ extension APIClient {
 
     /// Upload one meeting SEGMENT for transcription.
     ///
-    /// Distinct from `transcribe(wav:)` in the two ways the meeting queue
-    /// needs. It gives the segment a long enough timeout to be transcribed —
-    /// minutes of audio on a CPU Whisper, where the default 60 seconds would
-    /// abandon a request the hub was still working on and make a working setup
-    /// look broken. And it preserves the daemon's own error text as
-    /// `APIError.daemon`, because "the hub could not decode this segment" and
-    /// "the hub is asleep" call for completely different words on screen, and
-    /// a bare status code cannot tell them apart.
+    /// Distinct from `transcribe(wav:)` in what the meeting queue needs: it
+    /// goes only to the Mac this recording was made for, and it preserves the
+    /// daemon's own error text as `APIError.daemon`, because "the hub could not
+    /// decode this segment" and "the hub is asleep" call for completely
+    /// different words on screen, and a bare status code cannot tell them apart.
     ///
     /// Returning normally is the ONLY signal that authorises deleting the
     /// audio this data came from. Every throw retains it.
@@ -894,10 +873,7 @@ extension APIClient {
         req.httpMethod = "POST"
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        // A meeting segment is minutes of audio and the hub transcribes it on
-        // CPU; the default 60 s resource timeout would abandon a request the
-        // hub was still working on and make a working setup look broken.
-        req.timeoutInterval = 300
+        req.timeoutInterval = Self.transcribeTimeout
         var body = Data()
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"audio\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
@@ -1377,12 +1353,5 @@ enum KeychainStore {
             SecItemUpdate(updateQuery as CFDictionary, accessibility as CFDictionary)
         }
         return .found(config)
-    }
-}
-
-// Multipart body assembly helper (for the dictation upload).
-private extension Data {
-    mutating func appendString(_ string: String) {
-        if let data = string.data(using: .utf8) { append(data) }
     }
 }

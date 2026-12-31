@@ -14,6 +14,10 @@
 //   hub has answered with a transcript for that exact segment, and nothing
 //   else in the app is allowed to delete it.
 //
+// A queued segment can go then because its transcript is persisted here first.
+// A clip from a composer has no such copy: `RetentionPolicy` keeps it until
+// its words are saved.
+//
 // Everything unsent therefore survives app termination and device restart:
 // the manifest and the audio are both on disk, and the in-memory state is a
 // cache of them rather than the other way round.
@@ -64,6 +68,9 @@ enum CaptureText {
     /// (`ui/command-center/src/hooks/useMeetingDictation.ts`) so a phone note
     /// and a desktop note read identically.
     static let gapMarker = "[… a segment could not be transcribed …]"
+
+    /// Follows the reason wherever a composer could not turn a clip into words.
+    static let clipKept = "Your recording is kept, not lost: it's in Notes, under Record a meeting."
 
     /// e.g. "Meeting — 18 Aug 2026, 14:05". Pure, so the title a recovered
     /// recording gets is the title it would have got live.
@@ -787,24 +794,43 @@ extension CapturedRecording {
     }
 }
 
-/// What happens to a just-recorded clip after an upload attempt.
+/// What happens to a composer's clip.
 ///
 /// This is the decision the lost meeting turned on, lifted out of the view so
 /// it can be stated once and tested. The old code was, in effect,
 /// `.deleteNow` unconditionally — a `defer` that could not tell success from
-/// failure. There is exactly one condition under which audio may be deleted,
-/// and it is written here.
-enum ClipDisposition: Equatable {
+/// failure. The conditions under which a clip may be deleted are written here
+/// and nowhere else.
+enum ClipDisposition: Equatable, Sendable {
     case deleteNow
     case retainForRetry
 }
 
+/// How a clip ended in one of the three composers: the Dictate tab, the note
+/// composer and the microphone in the chat. They report; the policy decides.
+enum ClipOutcome: CaseIterable, Sendable {
+    /// The Mac has created the note that holds the words.
+    case wordsSaved
+    /// The words are in the chat's text field, in front of the owner.
+    case wordsInChatField
+    /// The owner threw the recording away.
+    case discarded
+    /// No answer, a time-out, a refusal, or no dictation model on the Mac.
+    case notTranscribed
+    /// The Mac answered without words. Another try may still find some.
+    case nothingHeard
+    /// The screen went away before the words were saved.
+    case screenClosed
+}
+
 enum RetentionPolicy {
-    /// `hubConfirmedReceipt` is true only when the hub answered 2xx with a
-    /// transcript for this clip. Anything else — network failure, 5xx, 503 "no
-    /// dictation model", an app crash — retains.
-    static func disposition(hubConfirmedReceipt: Bool) -> ClipDisposition {
-        hubConfirmedReceipt ? .deleteNow : .retainForRetry
+    /// A transcript alone releases nothing: until it is saved or handed over
+    /// it exists only on a screen that can close, or die with the app.
+    static func disposition(after outcome: ClipOutcome) -> ClipDisposition {
+        switch outcome {
+        case .wordsSaved, .wordsInChatField, .discarded: return .deleteNow
+        case .notTranscribed, .nothingHeard, .screenClosed: return .retainForRetry
+        }
     }
 }
 
@@ -873,8 +899,8 @@ final class RecordingStore: ObservableObject {
         audioURL(recordingId: recordingId, filename: segment.filename)
     }
 
-    /// Where a clip is written while it is being recorded and uploaded, before
-    /// anyone knows whether it will need to be kept.
+    /// Where a clip is written while it is recorded, and where it stays while
+    /// it is uploaded and its words wait to be saved.
     ///
     /// It lives inside the durable root rather than in the temporary
     /// directory, so the answer to "what happens if the app dies here" is
@@ -892,7 +918,7 @@ final class RecordingStore: ObservableObject {
         return stagingDirectory.appendingPathComponent("clip-\(UUID().uuidString).\(fileExtension)")
     }
 
-    /// Keep a clip whose upload never confirmed. It becomes a closed,
+    /// Keep a clip whose words are not safe yet. It becomes a closed,
     /// project-less recording in the queue: visible, retryable, and deletable
     /// by nobody but the user.
     ///
@@ -901,9 +927,13 @@ final class RecordingStore: ObservableObject {
     @discardableResult
     func keepStranded(clipAt url: URL, kind: RecordingKind = .note, startedAt: Date = Date()) -> UUID? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        // An app that died while recording left a header that says "empty",
+        // and the Mac refuses such a file. `reconcile` repairs only files the
+        // manifest does not list yet, and this one is listed from here on.
+        if url.pathExtension == "wav" { WavInspector.repairHeaderIfNeeded(at: url) }
         let recording = begin(kind: kind, startedAt: startedAt)
         do {
-            _ = try adopt(fileAt: url, into: recording.id, index: 0, duration: 0)
+            _ = try adopt(fileAt: url, into: recording.id, index: 0, duration: WavInspector.duration(at: url) ?? 0)
             close(recording.id)
             return recording.id
         } catch {
@@ -916,11 +946,11 @@ final class RecordingStore: ObservableObject {
         }
     }
 
-    /// Dispose of a staged clip according to the retention policy. The only
-    /// caller that may pass `hubConfirmedReceipt: true` is one holding a
-    /// transcript the hub returned for these exact bytes.
-    func retire(clipAt url: URL, hubConfirmedReceipt: Bool, kind: RecordingKind = .note, startedAt: Date = Date()) {
-        switch RetentionPolicy.disposition(hubConfirmedReceipt: hubConfirmedReceipt) {
+    /// Dispose of a staged clip according to the retention policy. Harmless on
+    /// a clip that is already gone, so a late answer to an upload may still
+    /// report on a clip the owner has discarded.
+    func retire(clipAt url: URL, after outcome: ClipOutcome, kind: RecordingKind = .note, startedAt: Date = Date()) {
+        switch RetentionPolicy.disposition(after: outcome) {
         case .deleteNow:
             try? FileManager.default.removeItem(at: url)
         case .retainForRetry:
@@ -1300,9 +1330,9 @@ final class RecordingStore: ObservableObject {
     }
 
     /// A clip left in staging belongs to a process that died between recording
-    /// it and learning whether the hub took it. It is kept, not swept — the
-    /// worst case is a duplicate note, and the alternative is the failure this
-    /// whole feature exists to prevent.
+    /// it and saving its words. It is kept, not swept — the worst case is a
+    /// duplicate note, and the alternative is the failure this whole feature
+    /// exists to prevent.
     private func adoptStagedClips() {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: stagingDirectory,
