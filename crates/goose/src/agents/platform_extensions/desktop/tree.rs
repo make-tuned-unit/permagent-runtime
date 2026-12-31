@@ -5,10 +5,10 @@
 //! agent-facing lives here so it is unit-testable with fixtures on any OS:
 //! stable ref assignment (`e0`, `e1`, …), interactive-element filtering,
 //! value truncation, secure-field redaction, and the locator index used to
-//! re-resolve an element at action time (elements are re-found by child-index
-//! path and verified by role/title — we never hold live AX references between
-//! tool calls, so a stale snapshot degrades to a clear error, not a wrong
-//! click).
+//! re-resolve an element at action time ([`super::live`] finds the window by
+//! what identifies it and the element by child-index path, and verifies both —
+//! we never hold live AX references between tool calls, so a stale snapshot
+//! degrades to a clear error, not a wrong click).
 
 use std::collections::HashMap;
 
@@ -94,25 +94,51 @@ pub struct RawElement {
     pub enabled: Option<bool>,
     pub focused: bool,
     pub frame: Option<Frame>,
+    /// `AXDocument` (the file a window shows). Read for top-level windows only.
+    pub document: Option<String>,
     pub actions: Vec<String>,
     /// Children were omitted below this node (depth or node budget hit).
     pub truncated: bool,
     pub children: Vec<RawElement>,
 }
 
+/// What tells one top-level window of an app from another. Its place in
+/// `AXWindows` does not: that order changes when a window comes to the front.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WindowIdentity {
+    pub title: Option<String>,
+    pub document: Option<String>,
+    pub frame: Option<Frame>,
+}
+
+impl WindowIdentity {
+    pub fn of(window: &RawElement) -> Self {
+        Self {
+            title: window.title.clone(),
+            document: window.document.clone(),
+            frame: window.frame,
+        }
+    }
+}
+
 /// How to find an element again at action time, without holding AX handles.
-/// `path[0]` is the window's index in the app's `AXWindows` array; the rest
-/// are `AXChildren` indices. Role/title are verified on re-resolution.
+/// `path[0]` is the window's index in the app's `AXWindows` array when the
+/// snapshot was taken; the window is found again by `window`, never by that
+/// index. The rest are `AXChildren` indices. [`super::live::is_still`] says
+/// which of the attributes here must be unchanged before an event is sent.
 #[derive(Debug, Clone)]
 pub struct Locator {
     pub path: Vec<usize>,
+    pub window: WindowIdentity,
     pub role: String,
+    pub subrole: Option<String>,
     pub title: Option<String>,
     /// The element's own `AXDescription` (icon buttons carry their meaning
     /// here). Used by the consequence gate, never rendered twice.
     pub description: Option<String>,
-    /// Title of the top-level window this element lives in (the focus guard
-    /// and the app/window deny-list check it live at action time).
+    /// Title of the top-level window this element lives in, trimmed, `None`
+    /// when blank (the focus guard and the app/window deny-list check it live
+    /// at action time).
     pub window_title: Option<String>,
     /// Title of the nearest enclosing sheet/dialog (or the window when there
     /// is none): an "OK" inside a "Delete 3 files?" sheet is a delete.
@@ -475,12 +501,39 @@ fn render_line(el: &RawElement, id: &str, depth: usize, secure: bool, sensitive:
     line
 }
 
-/// Context threaded down the recursion for the consequence gate.
+/// Context threaded down the recursion for the consequence gate. The live look
+/// before an event builds it the same way, so the two can be compared.
 #[derive(Clone, Default)]
-struct Ctx {
+pub(super) struct Ctx {
+    window: WindowIdentity,
     window_title: Option<String>,
-    context_title: Option<String>,
-    in_sheet: bool,
+    pub(super) context_title: Option<String>,
+    pub(super) in_sheet: bool,
+}
+
+impl Ctx {
+    /// The context of `el` and of everything below it, inside `self`.
+    pub(super) fn enter(&self, el: &RawElement, is_window: bool) -> Ctx {
+        let mut ctx = self.clone();
+        if is_window {
+            ctx.window = WindowIdentity::of(el);
+            ctx.window_title = nonblank(&el.title);
+            ctx.context_title = ctx.window_title.clone();
+            ctx.in_sheet = false;
+        } else if is_sheet(el) {
+            if let Some(t) = sheet_title(el) {
+                ctx.context_title = Some(t);
+                ctx.in_sheet = true;
+            }
+        }
+        ctx
+    }
+}
+
+/// A sheet or dialog inside a window: what its bare "OK" does is in its title.
+pub(super) fn is_sheet(el: &RawElement) -> bool {
+    matches!(el.role.as_str(), "AXSheet" | "AXDialog" | "AXDrawer")
+        || matches!(el.subrole.as_deref(), Some("AXDialog" | "AXSystemDialog"))
 }
 
 fn nonblank(s: &Option<String>) -> Option<String> {
@@ -522,19 +575,7 @@ impl BuildState {
         parent_ctx: &Ctx,
         siblings: &[RawElement],
     ) -> bool {
-        let mut ctx = parent_ctx.clone();
-        if is_window {
-            ctx.window_title = nonblank(&el.title);
-            ctx.context_title = ctx.window_title.clone();
-            ctx.in_sheet = false;
-        } else if matches!(el.role.as_str(), "AXSheet" | "AXDialog" | "AXDrawer")
-            || matches!(el.subrole.as_deref(), Some("AXDialog" | "AXSystemDialog"))
-        {
-            if let Some(t) = sheet_title(el) {
-                ctx.context_title = Some(t);
-                ctx.in_sheet = true;
-            }
-        }
+        let ctx = parent_ctx.enter(el, is_window);
         // Does any descendant need rendering? (Ancestors of kept nodes are
         // kept for structure, so compute descendant demand first.)
         let keep = keep_self(el, self.interactive_only, is_window)
@@ -563,7 +604,9 @@ impl BuildState {
             id,
             Locator {
                 path: path.clone(),
+                window: ctx.window.clone(),
                 role: el.role.clone(),
+                subrole: el.subrole.clone(),
                 title: el.title.clone(),
                 description: el.description.clone(),
                 window_title: ctx.window_title.clone(),

@@ -26,16 +26,21 @@
 //!   Keychain Access, the Passwords app, System Settings and Permagent itself (named
 //!   error `desktop_target_denied`); [`focus_guard`] refuses any event unless
 //!   the frontmost app and focused window are the action's target.
-//! - **Element identity**: actions re-resolve the element by recorded path
-//!   and verify role/title — a changed UI refuses as stale instead of
-//!   mis-clicking. Secure (password) fields are redacted on read and refused
-//!   on type.
+//! - **Element identity**: [`live`] finds the window and the element again and
+//!   sends the event only if both are still what the snapshot saw and the risk
+//!   class is still the one that was judged — a changed UI refuses as stale
+//!   instead of mis-clicking. Secure (password) fields are redacted on read and
+//!   refused on type.
+//! - **One action per batch**: calls of one message run at the same time, so
+//!   the gate refuses a press or type beside another call that uses the
+//!   snapshot.
 
 pub mod consequence;
 pub mod denylist;
 pub mod focus_guard;
 pub mod gate;
 pub mod geometry;
+pub mod live;
 pub mod matching;
 pub mod open_app;
 pub mod plan;
@@ -944,7 +949,9 @@ mod tests {
     fn loc(role: &str, secure: bool, text_input: bool) -> tree::Locator {
         tree::Locator {
             path: vec![0],
+            window: tree::WindowIdentity::default(),
             role: role.to_string(),
+            subrole: None,
             title: Some("Field".to_string()),
             description: None,
             window_title: None,

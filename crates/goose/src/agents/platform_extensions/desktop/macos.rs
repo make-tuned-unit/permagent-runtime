@@ -8,16 +8,13 @@
 //! [`tree::RawElement`] values cross the boundary, which keeps the async
 //! side `Send`-clean.
 //!
-//! Elements are re-resolved at action time from a child-index path recorded
-//! at snapshot time and verified by role/title — a mismatch means the UI
-//! changed and the action is refused as stale rather than mis-aimed.
+//! At action time [`LiveApp`] only reads and sends; which element an event may
+//! go to, and whether it may go at all, is decided in [`super::live`].
 
-use super::denylist::DenyPolicy;
 use super::focus_guard::Observed;
-use super::gate::{
-    pre_event_check_waiting, FocusPolicy, Target, FOCUS_REGAIN_POLL, FOCUS_REGAIN_WAIT,
-};
-use super::tree::{is_secure, AppInfo, Frame, Locator, RawElement};
+use super::gate::{FocusPolicy, Target};
+use super::live::{self, LiveUi};
+use super::tree::{is_secure, AppInfo, Frame, RawElement, WindowIdentity};
 use super::WindowSkip;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
@@ -333,9 +330,6 @@ fn ax_err(code: i32) -> String {
     }
 }
 
-const STALE_MSG: &str = "the element at this ref no longer matches the snapshot — the UI \
-                         changed; take a fresh desktop_tree snapshot and use a new ref";
-
 /// Belt-and-suspenders guard copied from `vision_ocr.rs`: ObjC exceptions and
 /// Rust panics degrade to an error string.
 fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -453,6 +447,11 @@ fn build_element(
         enabled: attr_bool(element, "AXEnabled"),
         focused: attr_bool(element, "AXFocused").unwrap_or(false),
         frame: attr_frame(element),
+        document: if depth == 0 {
+            attr_string(element, "AXDocument")
+        } else {
+            None
+        },
         actions: action_names(element),
         truncated: false,
         children: Vec::new(),
@@ -532,50 +531,83 @@ pub(super) fn snapshot_app(
     })
 }
 
-/// Re-resolve a locator path to a live element and verify identity.
-fn resolve_element(pid: i32, locator: &Locator) -> Result<Owned, String> {
-    if locator.path.is_empty() {
-        return Err("invalid element locator (empty path)".to_string());
-    }
-    let app = app_element(pid)?;
-    let windows = copy_attr(app.get(), "AXWindows")
-        .map_err(ax_err)?
-        .ok_or_else(|| STALE_MSG.to_string())?;
-    let n = unsafe { CFArrayGetCount(windows.get()) } as usize;
-    let widx = locator.path[0];
-    if widx >= n {
-        return Err(STALE_MSG.to_string());
-    }
-    let mut current =
-        Owned::retained(unsafe { CFArrayGetValueAtIndex(windows.get(), widx as CFIndex) })
-            .ok_or_else(|| STALE_MSG.to_string())?;
+/// The elements of an array attribute at their raw index (`None` for a null
+/// entry). An absent attribute is an empty list.
+fn attr_elements(element: CFTypeRef, name: &str) -> Result<Vec<Option<Owned>>, String> {
+    let Some(array) = copy_attr(element, name).map_err(ax_err)? else {
+        return Ok(Vec::new());
+    };
+    let n = unsafe { CFArrayGetCount(array.get()) };
+    Ok((0..n)
+        .map(|i| Owned::retained(unsafe { CFArrayGetValueAtIndex(array.get(), i) }))
+        .collect())
+}
 
-    for &idx in &locator.path[1..] {
-        let children = copy_attr(current.get(), "AXChildren")
-            .map_err(ax_err)?
-            .ok_or_else(|| STALE_MSG.to_string())?;
-        let n = unsafe { CFArrayGetCount(children.get()) } as usize;
-        if idx >= n {
-            return Err(STALE_MSG.to_string());
-        }
-        current =
-            Owned::retained(unsafe { CFArrayGetValueAtIndex(children.get(), idx as CFIndex) })
-                .ok_or_else(|| STALE_MSG.to_string())?;
+/// The app an action is aimed at. Every handle it gives out is retained.
+struct LiveApp {
+    pid: i32,
+}
+
+impl LiveUi for LiveApp {
+    type Node = Owned;
+
+    fn observe_focus(&self) -> Result<Observed, String> {
+        observe_focus()
     }
 
-    // Identity check: the element at this path must still be what the
-    // snapshot said it was, or the action is refused as stale.
-    let role_now = attr_string(current.get(), "AXRole");
-    if role_now.as_deref() != Some(locator.role.as_str()) {
-        return Err(STALE_MSG.to_string());
+    fn windows(&self) -> Result<Vec<(Owned, WindowIdentity)>, String> {
+        let app = app_element(self.pid)?;
+        Ok(attr_elements(app.get(), "AXWindows")?
+            .into_iter()
+            .flatten()
+            .map(|w| {
+                // The attributes `build_element` records for a window.
+                let identity = WindowIdentity {
+                    title: attr_string(w.get(), "AXTitle"),
+                    document: attr_string(w.get(), "AXDocument"),
+                    frame: attr_frame(w.get()),
+                };
+                (w, identity)
+            })
+            .collect())
     }
-    if locator.title.is_some() {
-        let title_now = attr_string(current.get(), "AXTitle");
-        if title_now != locator.title {
-            return Err(STALE_MSG.to_string());
+
+    fn children(&self, node: &Owned) -> Result<Vec<Option<Owned>>, String> {
+        attr_elements(node.get(), "AXChildren")
+    }
+
+    fn read(&self, node: &Owned) -> Option<RawElement> {
+        let role = attr_string(node.get(), "AXRole")?;
+        Some(RawElement {
+            subrole: attr_string(node.get(), "AXSubrole"),
+            title: attr_string(node.get(), "AXTitle"),
+            description: attr_string(node.get(), "AXDescription"),
+            value: if role == "AXStaticText" {
+                attr_value_string(node.get(), "AXValue")
+            } else {
+                None
+            },
+            role,
+            ..Default::default()
+        })
+    }
+
+    fn press(&self, node: &Owned) -> Result<(), String> {
+        let action = cfstr("AXPress");
+        match unsafe { AXUIElementPerformAction(node.get(), action.get()) } {
+            0 => Ok(()),
+            code => Err(ax_err(code)),
         }
     }
-    Ok(current)
+
+    fn set_value(&self, node: &Owned, text: &str) -> Result<(), String> {
+        let value = cfstr(text);
+        let attr = cfstr("AXValue");
+        match unsafe { AXUIElementSetAttributeValue(node.get(), attr.get(), value.get()) } {
+            0 => Ok(()),
+            code => Err(ax_err(code)),
+        }
+    }
 }
 
 /// What is frontmost right now, as plain data: the frontmost app (pid, bundle
@@ -646,46 +678,11 @@ pub(super) fn frontmost_app() -> Result<(String, Option<String>), String> {
     })
 }
 
-/// The deny-list + focus guard, run immediately before the AX event inside
-/// the same `guarded` closure (no gap for a window switch between check and
-/// send beyond the AX call itself).
-fn guard_event(target: &Target, focus: &FocusPolicy, may_wait: bool) -> Result<(), String> {
-    // After an owner Allow inside Permagent's window, Permagent is frontmost:
-    // a call whose approval was just delivered waits (bounded) for the owner to
-    // switch back. Never activates the target. The cancellation token is
-    // checked on every poll and again before returning.
-    pre_event_check_waiting(
-        target,
-        observe_focus,
-        &DenyPolicy::from_config(),
-        if may_wait && focus.wait_after_approval {
-            FOCUS_REGAIN_WAIT
-        } else {
-            std::time::Duration::ZERO
-        },
-        FOCUS_REGAIN_POLL,
-        std::thread::sleep,
-        || focus.cancel.is_cancelled(),
-    )
-}
-
 /// Perform `AXPress` on the element a locator points at.
 pub(super) fn press_element(target: &Target, focus: &FocusPolicy) -> Result<(), String> {
-    let (pid, locator) = (target.pid, &target.locator);
     guarded("desktop_click", || {
         require_trusted()?;
-        guard_event(target, focus, true)?;
-        let element = resolve_element(pid, locator)?;
-        // Re-check right before the event, with no waiting: focus or the turn
-        // may have changed during the wait or the resolution.
-        guard_event(target, focus, false)?;
-        let action = cfstr("AXPress");
-        let code = unsafe { AXUIElementPerformAction(element.get(), action.get()) };
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(ax_err(code))
-        }
+        live::press(&LiveApp { pid: target.pid }, target, focus)
     })
 }
 
@@ -695,26 +692,8 @@ pub(super) fn set_element_value(
     text: &str,
     focus: &FocusPolicy,
 ) -> Result<(), String> {
-    let (pid, locator) = (target.pid, &target.locator);
     guarded("desktop_type", || {
         require_trusted()?;
-        guard_event(target, focus, true)?;
-        let element = resolve_element(pid, locator)?;
-        guard_event(target, focus, false)?;
-        // Re-verify against the LIVE role — never type into a secure field,
-        // even if the snapshot raced a field switching to secure entry.
-        let role_now = attr_string(element.get(), "AXRole").unwrap_or_default();
-        let subrole_now = attr_string(element.get(), "AXSubrole");
-        if is_secure(&role_now, subrole_now.as_deref()) {
-            return Err("refusing to type into a secure (password) field".to_string());
-        }
-        let value = cfstr(text);
-        let attr = cfstr("AXValue");
-        let code = unsafe { AXUIElementSetAttributeValue(element.get(), attr.get(), value.get()) };
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(ax_err(code))
-        }
+        live::set_value(&LiveApp { pid: target.pid }, target, text, focus)
     })
 }
