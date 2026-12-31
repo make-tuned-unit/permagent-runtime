@@ -75,6 +75,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
@@ -290,18 +291,44 @@ fn resolve_seed_root_path(seed_value: Option<&str>, canonical_workdir: &Path) ->
     }
 }
 
+/// Dynamic library search path variables preserved for isolated child commands.
+pub(crate) const LOADER_PATH_ENV_VARS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+];
+
+/// Collect whichever dynamic-loader search paths are set in this process's
+/// environment.
+pub(crate) fn current_loader_paths() -> Vec<(&'static str, OsString)> {
+    LOADER_PATH_ENV_VARS
+        .iter()
+        .copied()
+        .filter_map(|name| Some((name, std::env::var_os(name)?)))
+        .collect()
+}
+
 /// Boot the real `permagent` binary once against `data_root` with a
 /// provider/model-free local subcommand, purely to materialize the fresh
 /// `SPECTRAL_SCHEMA_VERSION` baseline (see module docs). NOT itself unit
 /// tested (it shells out to a real binary this crate cannot fake) — see
-/// [`seed_into_connection`] for the part that is.
+/// [`seed_into_connection`] and [`isolated_permagent_command`] for the parts
+/// that are.
 fn warm_schema(permagent_bin: &str, data_root: &Path) -> Result<()> {
-    let output = Command::new(permagent_bin)
-        .args(["session", "list"])
-        .env("PERMAGENT_PATH_ROOT", data_root)
-        .env("PERMAGENT_DISABLE_KEYRING", "1")
-        .output()
-        .with_context(|| format!("running `{permagent_bin} session list` to warm the schema"))?;
+    crate::runner::safe_eprintln(&format!(
+        "seed_state: running `{permagent_bin} session list` to warm the schema"
+    ));
+    let path = std::env::var_os("PATH");
+    let output = isolated_permagent_command(
+        permagent_bin,
+        data_root,
+        path.as_deref(),
+        false,
+        current_loader_paths(),
+    )
+    .args(["session", "list"])
+    .output()
+    .with_context(|| format!("running `{permagent_bin} session list` to warm the schema"))?;
     if !output.status.success() {
         bail!(
             "`{permagent_bin} session list` (schema warm-up for fixture state seeding) failed \
@@ -311,6 +338,49 @@ fn warm_schema(permagent_bin: &str, data_root: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// `program` in a cleared environment that holds only what an isolated
+/// `permagent` subprocess needs, so no other setting from the operator's shell
+/// (telemetry export such as `OTEL_*`/`LANGFUSE_*`, config overrides,
+/// credentials) reaches it.
+///
+/// - `PERMAGENT_PATH_ROOT`: the run's isolated store
+///   (`crates/goose/src/config/paths.rs`).
+/// - `PERMAGENT_DISABLE_KEYRING`: keeps it off the OS keychain
+///   (`crates/goose/src/config/base.rs`).
+/// - `OTEL_SDK_DISABLED`: the CLI starts telemetry before it reads its
+///   command, and clearing the environment also clears an operator's opt-out,
+///   so an endpoint from a config file could otherwise be used
+///   (`crates/goose/src/otel/otlp.rs`).
+/// - `HOME`: the same isolated root. Leaving it out would not hide the real
+///   home, because a home lookup then falls back to the user database.
+/// - `loader_paths`: the library search paths the operator has set, because a
+///   build that needs them could not start without them.
+/// - `PATH`: passed whenever `always_pass_path` is true (e.g. Tier 0, whose
+///   scenarios run shell commands) or for a bare program name, such as the
+///   `--permagent-bin` default. The name is looked up on the `PATH` set here,
+///   not on this process's own.
+pub(crate) fn isolated_permagent_command(
+    program: &str,
+    data_root: &Path,
+    path: Option<&OsStr>,
+    always_pass_path: bool,
+    loader_paths: Vec<(&str, OsString)>,
+) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear()
+        .env("PERMAGENT_PATH_ROOT", data_root)
+        .env("PERMAGENT_DISABLE_KEYRING", "1")
+        .env("OTEL_SDK_DISABLED", "true")
+        .env("HOME", data_root)
+        .envs(loader_paths);
+    if always_pass_path || Path::new(program).components().count() == 1 {
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
+    }
+    cmd
 }
 
 /// The pure, directly-testable core: assert the connection's schema matches
@@ -483,8 +553,9 @@ fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// Mirrors the columns `assert_schema`/`seed_into_connection` actually
     /// touch on `projects`/`project_tags`/`board_columns`/`cards`, plus the
@@ -753,46 +824,183 @@ mod tests {
         assert_eq!(resolved, literal_dir.path().to_str().unwrap());
     }
 
-    /// Locate a real `permagent` binary for the one test below that
-    /// exercises the full `apply()` path end to end (`warm_schema`'s real
-    /// subprocess boot -- module docs note `warm_schema` alone is "NOT
-    /// itself unit tested", since it shells out to a real binary this
-    /// crate cannot fake; this test opportunistically covers it when a
-    /// binary is actually available). Tries, in order: an explicit
-    /// `PERMAGENT_EVAL_TEST_BIN` override, this workspace's own
-    /// `target/{debug,release}/permagent` (relative to this crate's
-    /// `CARGO_MANIFEST_DIR`, matching a normal `cargo build`'s output),
-    /// then `permagent` resolved off `PATH` (the harness's own CLI is
-    /// ordinarily on `PATH` in a dev environment -- see
-    /// `permagent-build-environment` memory on the symlinked harness).
-    /// Returns `None` rather than panicking when nothing resolves, so this
-    /// crate's suite still passes with no pre-built binary anywhere --
-    /// the round-trip test below skips itself instead of failing.
-    fn find_permagent_bin() -> Option<String> {
-        if let Ok(explicit) = std::env::var("PERMAGENT_EVAL_TEST_BIN") {
-            if Path::new(&explicit).is_file() {
-                return Some(explicit);
-            }
+    /// Find a real `permagent` for a test that has to run one, which this crate
+    /// cannot fake. A pure function of its inputs: `explicit` as given, else
+    /// the first `{debug,release}/permagent` in `target_roots`, in order.
+    ///
+    /// Never the one on `path`: on a developer's Mac that is the installed
+    /// app's CLI, so a test that ran it would be checking the installed build
+    /// and not this checkout. `path` is taken only so that the `Err`, the
+    /// reason there is nothing to run, can name the program it passed over.
+    fn find_permagent_bin_from(
+        explicit: Option<&Path>,
+        target_roots: &[PathBuf],
+        path: Option<&OsStr>,
+    ) -> Result<PathBuf, String> {
+        if let Some(program) = explicit {
+            return Ok(program.to_path_buf());
         }
-        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for profile in ["debug", "release"] {
-            let candidate = manifest_dir
-                .join("../../target")
-                .join(profile)
-                .join("permagent");
-            if candidate.is_file() {
-                return Some(candidate.to_string_lossy().into_owned());
-            }
-        }
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let candidate = dir.join("permagent");
+        for root in target_roots {
+            for profile in ["debug", "release"] {
+                let candidate = root.join(profile).join("permagent");
                 if candidate.is_file() {
-                    return Some(candidate.to_string_lossy().into_owned());
+                    return Ok(candidate);
                 }
             }
         }
-        None
+        let mut reason = format!("no `permagent` is built in {target_roots:?}");
+        let on_path = path.and_then(|path| {
+            std::env::split_paths(path)
+                .map(|dir| dir.join("permagent"))
+                .find(|program| program.is_file())
+        });
+        if let Some(program) = on_path {
+            reason += &format!(
+                ", and a test must not run the one on PATH, {}",
+                program.display()
+            );
+        }
+        Err(reason)
+    }
+
+    /// The build folders to search: the one `CARGO_TARGET_DIR` redirects to,
+    /// then the workspace's own `target`. `join` keeps an absolute redirect as
+    /// it is; a relative one is taken from the workspace root, as
+    /// `ui/desktop/scripts/copy-cli.sh` does.
+    fn target_roots(workspace: &Path, redirected: Option<&OsStr>) -> Vec<PathBuf> {
+        redirected
+            .into_iter()
+            .chain([OsStr::new("target")])
+            .map(|dir| workspace.join(dir))
+            .collect()
+    }
+
+    /// [`find_permagent_bin_from`] with this process's settings, for any test in
+    /// the crate that has to run a real `permagent`. `explicit_setting` is the
+    /// variable that test reads: a wrong value there fails the test instead of
+    /// quietly running some other build. A relative value is taken from the
+    /// workspace root as well, so not even a bare name is looked up on PATH.
+    pub(crate) fn find_permagent_bin(explicit_setting: &str) -> Result<PathBuf, String> {
+        let setting = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        let explicit = setting(explicit_setting).map(|program| workspace.join(program));
+        let roots = target_roots(workspace, setting("CARGO_TARGET_DIR").as_deref());
+        let path = setting("PATH");
+        find_permagent_bin_from(explicit.as_deref(), &roots, path.as_deref()).map_err(|reason| {
+            format!(
+                "{reason} (set {explicit_setting}, or build one with \
+                 `cargo build -p permagent-cli`)"
+            )
+        })
+    }
+
+    /// An empty `dir/permagent`: the lookup only asks whether the file exists,
+    /// and nothing in the lookup tests starts it.
+    fn fake_permagent(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let program = dir.join("permagent");
+        std::fs::write(&program, "").unwrap();
+        program
+    }
+
+    #[test]
+    fn a_permagent_that_is_only_on_path_is_never_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        let installed = fake_permagent(&bin_dir);
+        let roots = target_roots(&tmp.path().join("workspace"), None);
+
+        let reason = find_permagent_bin_from(None, &roots, Some(bin_dir.as_os_str()))
+            .expect_err("a test must not run a program found on PATH");
+        assert!(
+            reason.contains(installed.to_str().unwrap()),
+            "the reason must name the program it passed over: {reason}"
+        );
+    }
+
+    #[test]
+    fn an_explicit_permagent_is_returned_even_when_one_is_built() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = target_roots(tmp.path(), None);
+        fake_permagent(&tmp.path().join("target/debug"));
+        let explicit = fake_permagent(&tmp.path().join("elsewhere"));
+
+        assert_eq!(
+            find_permagent_bin_from(Some(&explicit), &roots, None),
+            Ok(explicit.clone())
+        );
+    }
+
+    /// The redirected folder holds only a release build and the workspace a
+    /// debug one, so the folder has to win over the profile.
+    #[test]
+    fn a_redirected_build_folder_is_searched_before_the_workspace_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        let redirected = tmp.path().join("redirected");
+        let in_workspace = fake_permagent(&workspace.join("target/debug"));
+        let in_redirected = fake_permagent(&redirected.join("release"));
+
+        let roots = target_roots(&workspace, Some(redirected.as_os_str()));
+        assert_eq!(
+            find_permagent_bin_from(None, &roots, None),
+            Ok(in_redirected)
+        );
+        let roots = target_roots(&workspace, None);
+        assert_eq!(
+            find_permagent_bin_from(None, &roots, None),
+            Ok(in_workspace)
+        );
+    }
+
+    /// The system's `env` stands in for `permagent` and prints the environment
+    /// it was started with: nothing inherited from this test run, and `PATH`
+    /// only for a bare name. The loader's search paths are checked with
+    /// `LD_LIBRARY_PATH` on every system, because macOS removes `DYLD_*` when
+    /// it starts one of its own programs.
+    #[cfg(unix)]
+    #[test]
+    fn the_warm_up_child_gets_a_cleared_environment() {
+        let data_root = tempfile::tempdir().unwrap();
+        let environment_of = |program: &str, always_pass_path: bool| {
+            let path = Some(OsStr::new("/usr/bin:/bin"));
+            let loader_paths = vec![("LD_LIBRARY_PATH", "/nonexistent/lib".into())];
+            let output = isolated_permagent_command(
+                program,
+                data_root.path(),
+                path,
+                always_pass_path,
+                loader_paths,
+            )
+            .output()
+            .unwrap();
+            let mut lines: Vec<String> = String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect();
+            lines.sort();
+            lines
+        };
+
+        let root = data_root.path().display();
+        let mut expected = vec![
+            format!("HOME={root}"),
+            "LD_LIBRARY_PATH=/nonexistent/lib".to_string(),
+            "OTEL_SDK_DISABLED=true".to_string(),
+            "PERMAGENT_DISABLE_KEYRING=1".to_string(),
+            format!("PERMAGENT_PATH_ROOT={root}"),
+        ];
+        assert_eq!(environment_of("/usr/bin/env", false), expected);
+
+        expected.push("PATH=/usr/bin:/bin".to_string());
+        expected.sort();
+        assert_eq!(environment_of("env", false), expected);
+        assert_eq!(environment_of("/usr/bin/env", true), expected);
+        assert!(LOADER_PATH_ENV_VARS.contains(&"DYLD_FALLBACK_LIBRARY_PATH"));
     }
 
     /// Lane K12: the real `select-checks-worker-before-dispatch` fixture
@@ -806,13 +1014,17 @@ mod tests {
     /// available; see [`find_permagent_bin`].
     #[test]
     fn checks_worker_seed_round_trips_through_apply_with_a_temp_workspace() {
-        let Some(permagent_bin) = find_permagent_bin() else {
-            eprintln!(
-                "skipping checks_worker_seed_round_trips_through_apply_with_a_temp_workspace: \
-                 no `permagent` binary found (set PERMAGENT_EVAL_TEST_BIN, or build one at \
-                 target/debug/permagent, to exercise this test)"
-            );
-            return;
+        let permagent_bin = match find_permagent_bin("PERMAGENT_EVAL_TEST_BIN") {
+            Ok(program) => program,
+            Err(reason) => {
+                // Not `eprintln!`: a skip counts as a pass, and the test
+                // harness hides what a passing test prints that way.
+                crate::runner::safe_eprintln(&format!(
+                    "skipping checks_worker_seed_round_trips_through_apply_with_a_temp_workspace: \
+                     {reason}"
+                ));
+                return;
+            }
         };
 
         let workdir = tempfile::tempdir().unwrap();
@@ -822,8 +1034,13 @@ mod tests {
             .join("tasks/select-checks-worker-before-dispatch/seed/harness_state.json");
         let seed = load(&seed_path).expect("loading the real checks-worker fixture seed");
 
-        apply(&seed, &permagent_bin, data_root.path(), workdir.path())
-            .expect("apply should round-trip the checks-worker seed into a fresh store");
+        apply(
+            &seed,
+            &permagent_bin.to_string_lossy(),
+            data_root.path(),
+            workdir.path(),
+        )
+        .expect("apply should round-trip the checks-worker seed into a fresh store");
 
         let db_path = data_root.path().join("spectral").join("permagent.db");
         let conn = Connection::open(&db_path).unwrap();
