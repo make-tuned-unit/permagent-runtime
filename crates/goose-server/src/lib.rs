@@ -34,6 +34,7 @@ pub mod brain_bootstrap;
 pub mod brain_ops;
 pub mod chat_model;
 pub mod configuration;
+pub mod concierge;
 pub mod council_sweep;
 pub mod device_registry;
 pub mod error;

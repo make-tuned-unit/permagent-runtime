@@ -285,8 +285,20 @@ async fn transcribe_request(
         ));
     }
 
+    // Stress-suite seam: unset (None) in production, so the real transcriber runs.
+    if let Some(hook) = TRANSCRIBE_HOOK.get() {
+        return hook(&data)
+            .map(|text| Json(TranscribeResponse { text }))
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e));
+    }
     transcribe(data.to_vec()).await
 }
+
+/// Test-only injection point (agent stress suite): when set, replaces the
+/// local transcriber and receives the exact bytes the handler took as audio.
+/// Never set in production, so behaviour is unchanged.
+pub type TranscribeHook = Box<dyn Fn(&[u8]) -> Result<String, String> + Send + Sync>;
+pub static TRANSCRIBE_HOOK: std::sync::OnceLock<TranscribeHook> = std::sync::OnceLock::new();
 
 /// Transcribe raw audio bytes to text, mapping the local-model failure modes to
 /// HTTP the UI can act on. Split out from the handler so the `local-inference`

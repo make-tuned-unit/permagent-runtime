@@ -138,20 +138,9 @@ pub fn spawn(_state: Arc<AppState>) {
                 continue;
             }
 
-            // Once-a-day budget.
+            // Once-a-day budget, then quiet hours (22:00–08:00 local).
             let now = Utc::now();
-            let last = budget
-                .last_delivered
-                .as_deref()
-                .and_then(|s| s.parse::<DateTime<Utc>>().ok());
-            if let Some(last) = last {
-                if (now - last).num_hours() < MIN_GAP_HOURS {
-                    continue;
-                }
-            }
-            // Quiet hours — no triage pings 22:00–08:00 local.
-            let hour = Local::now().hour();
-            if !(8u32..22).contains(&hour) {
+            if !tick_allowed(now, Local::now().hour(), budget.last_delivered.as_deref()) {
                 continue;
             }
 
@@ -184,12 +173,26 @@ pub fn spawn(_state: Arc<AppState>) {
     });
 }
 
+/// Whether a tick may run now: outside the 20 h budget window of the last
+/// delivered digest and inside waking hours. Pure, so the clock is injectable.
+pub fn tick_allowed(now: DateTime<Utc>, local_hour: u32, last_delivered: Option<&str>) -> bool {
+    let last = last_delivered.and_then(|s| s.parse::<DateTime<Utc>>().ok());
+    if let Some(last) = last {
+        if (now - last).num_hours() < MIN_GAP_HOURS {
+            return false;
+        }
+    }
+    (8u32..22).contains(&local_hour)
+}
+
 /// Triage a batch of already-read messages: classify, draft (local or template),
 /// file each proposal as a Decision-Inbox card, and emit ONE triage digest via
 /// the Notification Router. Returns the digest text when something surfaced, or
 /// `None` when nothing cleared the bar (stay silent). Split from the fetch so it
-/// is fully unit-testable with an in-memory sink and no network.
-#[cfg(test)]
+/// is fully unit-testable with an in-memory sink and no network. Not
+/// `cfg(test)`: the agent stress suite (an integration test crate) calls it.
+/// The daemon binary only uses `triage_once_counted`, hence the allow.
+#[allow(dead_code)]
 pub async fn triage_once(
     messages: &[InboxMessage],
     sink: &dyn DecisionSink,
@@ -292,22 +295,42 @@ async fn local_draft(msg: &InboxMessage) -> Option<String> {
 
 /// A read-only Gmail reader over the bundled `gmail.readonly` OAuth token. Only
 /// GET calls — there is no send/draft path here by construction.
-struct GmailReader {
+pub struct GmailReader {
     access_token: String,
+    /// Scheme + host of the Gmail API. Production is always [`GMAIL_API_BASE`];
+    /// the stress suite points it at a local fake via [`Self::with_base_url`].
+    base_url: String,
 }
+
+/// The production Gmail API origin.
+pub const GMAIL_API_BASE: &str = "https://gmail.googleapis.com";
 
 impl GmailReader {
     /// Build a reader from the stored Gmail OAuth token, if one is connected.
     fn from_stored_token() -> Option<Self> {
         let token_json = permagent::config::gmail_oauth::load_token()?;
-        let access_token = access_token_from_token_json(&token_json)?;
-        Some(Self { access_token })
+        Self::from_token_json(&token_json)
+    }
+
+    /// Build a reader from token JSON (the stored-token shape).
+    pub fn from_token_json(token_json: &str) -> Option<Self> {
+        let access_token = access_token_from_token_json(token_json)?;
+        Some(Self {
+            access_token,
+            base_url: GMAIL_API_BASE.to_string(),
+        })
+    }
+
+    /// Test seam: point the reader at another origin. Production never calls this.
+    pub fn with_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = base_url.trim_end_matches('/').to_string();
+        self
     }
 
     /// Fetch up to `max` unread messages, read-only. Lists unread ids then reads
     /// each message's metadata (From/Subject headers + snippet). Any failure
     /// bubbles up so the loop stays silent this tick.
-    async fn fetch_unread(&self, max: usize) -> Result<Vec<InboxMessage>, String> {
+    pub async fn fetch_unread(&self, max: usize) -> Result<Vec<InboxMessage>, String> {
         let client = reqwest::Client::builder()
             .user_agent("Permagent/1.0 (concierge)")
             .timeout(Duration::from_secs(20))
@@ -315,8 +338,8 @@ impl GmailReader {
             .map_err(|e| e.to_string())?;
 
         let list_url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=is%3Aunread&maxResults={}",
-            max
+            "{}/gmail/v1/users/me/messages?q=is%3Aunread&maxResults={}",
+            self.base_url, max
         );
         let list_body = self.get_text(&client, &list_url).await?;
         let ids = parse_message_ids(&list_body);
@@ -324,8 +347,9 @@ impl GmailReader {
         let mut out = Vec::new();
         for (id, thread_id) in ids.into_iter().take(max) {
             let meta_url = format!(
-                "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}?format=metadata\
-                 &metadataHeaders=From&metadataHeaders=Subject"
+                "{}/gmail/v1/users/me/messages/{id}?format=metadata\
+                 &metadataHeaders=From&metadataHeaders=Subject",
+                self.base_url
             );
             if let Ok(body) = self.get_text(&client, &meta_url).await {
                 if let Some(msg) = parse_message_metadata(&id, &thread_id, &body) {

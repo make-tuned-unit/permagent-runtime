@@ -274,6 +274,7 @@ opentelemetry_sdk = { workspace = true, features = ["testing"] }
 goose-test-support = { path = "../goose-test-support" }
 spectral = { workspace = true }
 bytes.workspace = true
+permagent-stress = { path = "../permagent-stress" }
 http.workspace = true
 
 [[example]]

@@ -9,7 +9,9 @@ mod pruning;
 mod scheduling;
 
 // Re-export types used by external callers (state.rs, tests).
-pub use scheduling::{librarian_scheduler_loop, schedule_enabled};
+pub use scheduling::{
+    is_in_window_at, librarian_scheduler_loop, schedule_enabled, LibrarianSchedule,
+};
 
 use std::sync::Arc;
 

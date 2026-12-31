@@ -7499,6 +7499,7 @@ dependencies = [
  "pctx_code_mode",
  "pem",
  "permagent-eval",
+ "permagent-stress",
  "petgraph",
  "pkcs1",
  "pkcs8 0.11.0",
@@ -7680,6 +7681,7 @@ dependencies = [
  "permagent",
  "permagent-eval",
  "permagent-mcp",
+ "permagent-stress",
  "rand 0.10.2",
  "rcgen",
  "regex",
@@ -7790,6 +7792,14 @@ dependencies = [
  "tracing-subscriber",
  "umya-spreadsheet",
  "url",
+]
+
+[[package]]
+name = "permagent-stress"
+version = "1.31.0"
+dependencies = [
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

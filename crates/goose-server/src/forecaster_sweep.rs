@@ -72,10 +72,33 @@ async fn run_once(state: &AppState) {
         }
     };
     let remote_cfg = permagent::forecaster::remote::RemoteConfig::load();
-    tick(&pool, &fetcher, &knobs, chrono::Local::now(), || {
-        forecast_due(&pool, &remote_cfg, chrono::Utc::now())
-    })
+    run_pass(
+        &pool,
+        &fetcher,
+        &knobs,
+        &remote_cfg,
+        chrono::Local::now(),
+        chrono::Utc::now(),
+    )
     .await;
+}
+
+/// One tick's work with every external dependency injected: the fetcher, the
+/// knobs, the model-host config and both clocks. `run_once` passes the real
+/// ones; the agent stress suite passes fakes. A thin wrapper over [`tick`], so
+/// the one-health-record-per-tick semantics live in exactly one place.
+pub async fn run_pass(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    fetcher: &dyn Fetcher,
+    knobs: &Knobs,
+    remote_cfg: &permagent::forecaster::remote::RemoteConfig,
+    now_local: chrono::DateTime<chrono::Local>,
+    now_utc: chrono::DateTime<chrono::Utc>,
+) -> Option<HealthOutcome> {
+    tick(pool, fetcher, knobs, now_local, || {
+        forecast_due(pool, remote_cfg, now_utc)
+    })
+    .await
 }
 
 /// One pass: collect what is due, forecast what is now long enough, and write
@@ -85,7 +108,7 @@ async fn run_once(state: &AppState) {
 /// data. The forecast, the deliverable, takes precedence ([`tick_outcome`]).
 ///
 /// `forecast_step` is a parameter so a test can drive the real tick with a model
-/// host that is down.
+/// host that is down. Production reaches it through [`run_pass`].
 pub async fn tick<F, Fut>(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     fetcher: &dyn Fetcher,
