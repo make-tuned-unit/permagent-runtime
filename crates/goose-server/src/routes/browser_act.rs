@@ -13,7 +13,7 @@
 //! guard is enforced in-page by the injected grounding script — the agent cannot
 //! snapshot or act on a `file://` / custom-scheme page.
 
-use crate::routes::browser_content::PendingBridge;
+use crate::routes::browser_content::{listening_panels, PendingBridge};
 use crate::state::AppState;
 use axum::{
     extract::{Path, State},
@@ -21,6 +21,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use permagent::events::BrowserPanel;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -88,6 +89,11 @@ pub struct ActResult {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<PageSnapshot>,
+    /// What the app saw after a click: "changed", "unchanged" or "changing"
+    /// (still, when it stopped looking). "unknown" when the page never answered
+    /// the action itself. Absent for typing and selecting, and from an older app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<String>,
 }
 
 fn default_status() -> String {
@@ -140,14 +146,14 @@ pub fn validate_act(action: &str, value: Option<&str>) -> Result<(), String> {
 async fn read_snapshot(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<PageSnapshot>, StatusCode> {
+    let panels = listening_panels(BrowserPanel::Act)?;
     // `slot` owns the pending entry — see PendingSlot: an abandoned request
     // releases it on drop instead of leaking the map entry.
-    super::browser_content::browser_ui_attached(permagent::events::has_listeners())?;
     let (slot, rx) = state.browser_snapshot_bridge.request();
 
     permagent::events::emit(permagent::events::PermagentEvent::new(
         permagent::events::PermagentEventType::BrowserSnapshotRequested,
-        serde_json::json!({ "request_id": slot.id() }),
+        serde_json::json!({ "request_id": slot.id(), "panels": panels }),
     ));
 
     match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
@@ -181,7 +187,7 @@ async fn act(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
 
-    super::browser_content::browser_ui_attached(permagent::events::has_listeners())?;
+    listening_panels(BrowserPanel::Act)?;
     let (slot, rx) = state.browser_act_bridge.request();
 
     permagent::events::emit(permagent::events::PermagentEvent::new(
@@ -197,6 +203,9 @@ async fn act(
         }),
     ));
 
+    // The app may take 8 s for the action, 1.5 s for the page to settle after a
+    // click and 4 s for the fresh snapshot (`ui/desktop/src-tauri/src/browser.rs`),
+    // and the tool gives up at 20 s: change these together.
     match tokio::time::timeout(std::time::Duration::from_secs(15), rx).await {
         Ok(Ok(result)) => Ok(Json(result)),
         Ok(Err(_)) => Err(StatusCode::INTERNAL_SERVER_ERROR),
@@ -343,10 +352,21 @@ mod tests {
             ok: true,
             error: None,
             snapshot: None,
+            observed: None,
         };
         let v = serde_json::to_value(&ok).unwrap();
         assert_eq!(v["ok"], true);
         assert!(v.get("error").is_none());
         assert!(v.get("snapshot").is_none());
+        assert!(v.get("observed").is_none());
+    }
+
+    /// The daemon only carries this field, and an unknown one would be dropped
+    /// here without a trace.
+    #[test]
+    fn what_the_app_saw_after_a_click_passes_through() {
+        let sent = r#"{"ok":true,"observed":"unchanged"}"#;
+        let result: ActResult = serde_json::from_str(sent).unwrap();
+        assert_eq!(serde_json::to_string(&result).unwrap(), sent);
     }
 }

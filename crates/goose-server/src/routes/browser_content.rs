@@ -5,6 +5,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use permagent::events::{self, BrowserPanel};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -185,11 +186,16 @@ fn content_matches_expectation(page: &PageContent, expected: &BrowserReadExpecta
         && page.url == expected.url
 }
 
-pub(super) fn browser_ui_attached(listeners_present: bool) -> Result<(), StatusCode> {
-    if listeners_present {
-        Ok(())
-    } else {
-        Err(StatusCode::SERVICE_UNAVAILABLE)
+/// Refuse at once what no browser panel can answer: 503 when the Mac app is not
+/// open, 409 when it is open without a panel. The browser tool names a different
+/// next step for each. Otherwise how many panels will hear the request, which
+/// goes into the event: a panel that hears it alone need not let another answer
+/// first.
+pub(super) fn listening_panels(panel: BrowserPanel) -> Result<usize, StatusCode> {
+    match events::browser_panels(panel) {
+        0 if events::mac_app_attached() => Err(StatusCode::CONFLICT),
+        0 => Err(StatusCode::SERVICE_UNAVAILABLE),
+        panels => Ok(panels),
     }
 }
 
@@ -259,9 +265,7 @@ async fn read_content(
     req: Option<Json<ReadContentRequest>>,
 ) -> Result<Json<PageContent>, StatusCode> {
     let req = req.map(|Json(req)| req).unwrap_or_default();
-    // A daemon can be running for a phone session while the desktop is closed.
-    // Do not wait for a request that no browser UI can answer.
-    browser_ui_attached(permagent::events::has_listeners())?;
+    let panels = listening_panels(BrowserPanel::Content)?;
     // `slot` owns the pending entry: every return below, and an early drop if
     // the caller disconnects mid-await, releases it.
     let (slot, rx) = state.browser_content_bridge.request();
@@ -269,7 +273,7 @@ async fn read_content(
 
     permagent::events::emit(permagent::events::PermagentEvent::new(
         permagent::events::PermagentEventType::BrowserContentRequested,
-        serde_json::json!({ "request_id": slot.id(), "expected": expected }),
+        serde_json::json!({ "request_id": slot.id(), "expected": expected, "panels": panels }),
     ));
 
     match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
@@ -622,13 +626,26 @@ mod navigation_result_tests {
         assert!(content_matches_expectation(&extraction_error, &expected));
     }
 
+    /// The counts are process-wide: no other test of this crate registers a
+    /// socket, and `tests/browser_presence.rs` runs in its own process.
     #[test]
-    fn a_closed_desktop_is_not_reported_as_an_empty_or_successful_read() {
-        assert_eq!(
-            browser_ui_attached(false).unwrap_err(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert!(browser_ui_attached(true).is_ok());
+    #[serial_test::serial]
+    fn a_closed_app_and_a_missing_panel_are_different_refusals() {
+        use permagent::events::MacAppGuard;
+        let asked = || {
+            [BrowserPanel::Act, BrowserPanel::Content]
+                .map(|panel| listening_panels(panel).map_err(|status| status.as_u16()))
+        };
+        assert_eq!(asked(), [Err(503), Err(503)]);
+        let app = MacAppGuard::register(None);
+        assert_eq!(asked(), [Err(409), Err(409)]);
+        let act = MacAppGuard::register(Some(BrowserPanel::Act));
+        let second = MacAppGuard::register(Some(BrowserPanel::Act));
+        assert_eq!(asked(), [Ok(2), Err(409)]);
+        drop((act, second));
+        assert_eq!(asked(), [Err(409), Err(409)]);
+        drop(app);
+        assert_eq!(asked(), [Err(503), Err(503)]);
     }
 
     #[tokio::test]
@@ -724,15 +741,16 @@ async fn navigate(
     if permagent::agents::platform_extensions::browser::reject_control_plane(url).is_err() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    // No UI attached = nobody to open the page. The event bus drops silently
-    // in that case, so without this the agent would report "opened it" to a
-    // phone user whose Mac has the app closed. 503 lets the caller say the
-    // true thing instead.
-    if browser_ui_attached(permagent::events::has_listeners()).is_err() {
+    // App closed = nobody to open the page. The event bus drops silently in
+    // that case, so without this the agent would report "opened it" to a phone
+    // user whose Mac has the app closed. 503 lets the caller say the true
+    // thing instead. A missing panel is no reason to refuse: the app shows the
+    // Build tab's browser to open the page.
+    if !events::mac_app_attached() {
         tracing::info!(
             target: "permagentd::browser",
             %url,
-            "navigate refused: no desktop UI attached"
+            "navigate refused: the Mac app is not open"
         );
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }

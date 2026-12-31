@@ -1369,8 +1369,8 @@ fn desktop_profile_admitted(
     local_direct && declared_desktop && on_owner_credential(principal, scoped_by_master)
 }
 
-/// Whether a voice socket came in on the Mac's own credential.
-fn on_owner_credential(
+/// Whether a socket (voice or `/events`) came in on the Mac's own credential.
+pub(crate) fn on_owner_credential(
     principal: &crate::middleware::auth::StreamPrincipal,
     scoped_by_master: bool,
 ) -> bool {
@@ -1391,15 +1391,7 @@ async fn voice_ws_handler(
     Query(query): Query<VoiceQuery>,
     request: axum::extract::Request,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
-    let local_direct = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .is_some_and(|peer| peer.0.ip().is_loopback())
-        && crate::middleware::loopback::check_direct_local_request(
-            &headers,
-            request.uri().authority().map(|a| a.as_str()),
-        )
-        .is_ok();
+    let local_direct = crate::middleware::loopback::is_direct_local_request(&request);
     // Standalone watch: `Authorization: Bearer <voice_only credential>`. A
     // bearer that is NOT a voice credential falls through to the ordinary
     // path below (master / device token via header-less query, unchanged).

@@ -99,6 +99,16 @@ describe('eventsWsUrl', () => {
     await expect(api.eventsWsUrl()).resolves.toContain('/events?token=tok-ws');
   });
 
+  // apiEventsUrl.test.ts pins the other half: a browser never says this.
+  it('names itself the Mac app on every socket', async () => {
+    const api = await apiInTauri(async () => 'tok-ws');
+
+    await expect(api.eventsWsUrl()).resolves.toBe('ws://127.0.0.1:3001/events?token=tok-ws&client=mac_app');
+    await expect(api.eventsWsUrl('act')).resolves.toBe(
+      'ws://127.0.0.1:3001/events?token=tok-ws&browser_bridge=act&client=mac_app',
+    );
+  });
+
   it('recovers the token on a later reconnect after an early failure', async () => {
     let calls = 0;
     const api = await apiInTauri(async () => {

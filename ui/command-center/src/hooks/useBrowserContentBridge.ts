@@ -8,6 +8,7 @@ import {
   type InboxCapture,
   type PageContentResult,
 } from '../lib/pageContentAnswer';
+import { waitForPanelTurn } from './browserPanelTurn';
 import type { MutableRefObject } from 'react';
 import type { BrowserNavigationTiming, BrowserPageLoadState } from '../components/browser/tabIdentity';
 
@@ -27,9 +28,13 @@ interface BrowserReadExpectation {
 export function useBrowserContentBridge(
   activeWebviewId: string | null | undefined,
   pageLoadStatesRef: MutableRefObject<Map<string, BrowserPageLoadState>>,
+  /** Whether the panel is on the workspace its window shows. */
+  shown = true,
 ) {
   const webviewIdRef = useRef(activeWebviewId);
   webviewIdRef.current = activeWebviewId;
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
   // Navigation acknowledgements consult the same ref the read bridge uses,
   // rather than trusting Browser.tsx's separate tab state alone.
   const isActiveWebview = useCallback((webviewId: string) => webviewIdRef.current === webviewId, []);
@@ -63,6 +68,16 @@ export function useBrowserContentBridge(
           if (!requestId) return;
           const expected = event.payload?.expected as BrowserReadExpectation | null | undefined;
 
+          // A read that names its tab is for the panel showing that tab. To it,
+          // a panel on another page is one without a page.
+          const active = webviewIdRef.current;
+          if (!active || active !== expected?.webview_id) {
+            await waitForPanelTurn(event.payload?.panels, {
+              hasPage: Boolean(active) && !expected,
+              shown: shownRef.current,
+            });
+            if (!isCurrent()) return;
+          }
           const wvId = webviewIdRef.current;
 
           // Failure mode 1: no browser tab open

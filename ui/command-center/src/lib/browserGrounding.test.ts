@@ -7,7 +7,7 @@
 // so we wrap it in `new Function` and return the pieces under test; free
 // references to `document` / `window` / `location` resolve to the jsdom globals.
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -41,6 +41,11 @@ interface ActResult {
   error?: string;
   snapshot?: Snapshot;
 }
+interface ChangeState {
+  changed: boolean;
+  quiet_ms: number;
+  loading: boolean;
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scriptPath = resolve(here, '../../../desktop/src-tauri/src/browser_grounding.js');
@@ -53,7 +58,9 @@ const grounding = new Function(
     ' act: __permagentAct,' +
     ' isWebScheme: __permagentIsWebScheme,' +
     ' name: __permagentName,' +
-    ' role: __permagentRole' +
+    ' role: __permagentRole,' +
+    ' changeState: __permagentChangeState,' +
+    ' stopWatch: __permagentStopWatch' +
     ' };',
 )() as {
   snapshot: (max?: number, gen?: string) => Snapshot;
@@ -66,6 +73,8 @@ const grounding = new Function(
   isWebScheme: (protocol: string) => boolean;
   name: (el: Element) => string;
   role: (el: Element) => string;
+  changeState: () => ChangeState;
+  stopWatch: () => void;
 };
 
 /** Find the ref a snapshot assigned to the first element matching `predicate`. */
@@ -76,6 +85,7 @@ function refOf(snap: Snapshot, predicate: (e: SnapshotElement) => boolean): numb
 }
 
 beforeEach(() => {
+  grounding.stopWatch();
   document.body.innerHTML = '';
 });
 
@@ -611,5 +621,134 @@ describe('fast snapshots and live action checks', () => {
     expect(snap.elements.map((e) => e.consequence)).toEqual([
       'desktop_purchase', 'desktop_delete', 'desktop_purchase', 'desktop_purchase',
     ]);
+  });
+});
+
+describe('click settle watch (__permagentChangeState)', () => {
+  it('observes a DOM change 200 ms after the click and then becomes quiet', () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = '<button>Save</button><div id="status">idle</div>';
+      const btn = document.querySelector('button')!;
+      btn.addEventListener('click', () => {
+        setTimeout(() => {
+          document.getElementById('status')!.textContent = 'Saved';
+          const done = document.createElement('button');
+          done.textContent = 'Continue';
+          document.body.appendChild(done);
+        }, 200);
+      });
+
+      const before = grounding.snapshot(150, 'g1');
+      const clicked = grounding.act({ ref: before.elements[0].ref, action: 'click' }, 150, 'g1', 'g2');
+      expect(clicked.ok).toBe(true);
+      // Stamping data-permagent-* attributes during snapshot is not a page change.
+      expect(grounding.changeState().changed).toBe(false);
+
+      vi.advanceTimersByTime(150);
+      expect(grounding.changeState().changed).toBe(false);
+
+      vi.advanceTimersByTime(50);
+      const rightAfter = grounding.changeState();
+      expect(rightAfter.changed).toBe(true);
+      expect(rightAfter.quiet_ms).toBe(0);
+
+      vi.advanceTimersByTime(260);
+      const settled = grounding.changeState();
+      expect(settled.changed).toBe(true);
+      expect(settled.loading).toBe(false);
+      expect(settled.quiet_ms).toBeGreaterThanOrEqual(250);
+
+      grounding.stopWatch();
+      const after = grounding.snapshot(150, 'g3');
+      expect(after.elements.map((e) => e.name)).toContain('Continue');
+      expect(after.generation).toBe('g3');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays unchanged on an inert click even if another snapshot stamps refs', () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = '<button>Noop</button>';
+      const snap = grounding.snapshot(150, 'g1');
+      expect(grounding.act({ ref: snap.elements[0].ref, action: 'click' }, 150, 'g1', 'g2').ok).toBe(true);
+      // Another session's snapshot only touches data-permagent-* attributes.
+      grounding.snapshot(150, 'g-other');
+      vi.advanceTimersByTime(1500);
+      const state = grounding.changeState();
+      expect(state.changed).toBe(false);
+      expect(state.loading).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never reports quiet on a page that keeps mutating', () => {
+    vi.useFakeTimers();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    try {
+      document.body.innerHTML = '<button>Start</button><span id="tick">0</span>';
+      let count = 0;
+      document.querySelector('button')!.addEventListener('click', () => {
+        timer = setInterval(() => {
+          count += 1;
+          document.getElementById('tick')!.textContent = String(count);
+        }, 50);
+      });
+      const snap = grounding.snapshot(150, 'g1');
+      expect(grounding.act({ ref: snap.elements[0].ref, action: 'click' }, 150, 'g1', 'g2').ok).toBe(true);
+
+      for (let i = 0; i < 30; i += 1) {
+        vi.advanceTimersByTime(50);
+        const state = grounding.changeState();
+        expect(state.changed).toBe(true);
+        expect(state.quiet_ms).toBeLessThan(250);
+      }
+    } finally {
+      if (timer) clearInterval(timer);
+      vi.useRealTimers();
+    }
+  });
+
+  it('treats a missing watch (after navigation to a new document) as changed', () => {
+    vi.useFakeTimers();
+    try {
+      // No watch is installed on a freshly navigated document.
+      grounding.stopWatch();
+      const first = grounding.changeState();
+      expect(first.changed).toBe(true);
+      expect(first.quiet_ms).toBe(0);
+      vi.advanceTimersByTime(260);
+      const settled = grounding.changeState();
+      expect(settled.changed).toBe(true);
+      expect(settled.loading).toBe(false);
+      expect(settled.quiet_ms).toBeGreaterThanOrEqual(250);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks beforeunload as loading and observes checkbox toggles without DOM mutation', () => {
+    document.body.innerHTML = '<button>Submit</button><input type="checkbox" aria-label="Agree" />';
+    const snap = grounding.snapshot(150, 'g1');
+    expect(grounding.act({ ref: refOf(snap, (e) => e.tag === 'button'), action: 'click' }, 150, 'g1', 'g2').ok).toBe(true);
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(grounding.changeState().loading).toBe(true);
+
+    const snap2 = grounding.snapshot(150, 'g3');
+    expect(grounding.act({ ref: refOf(snap2, (e) => e.tag === 'input'), action: 'click' }, 150, 'g3', 'g4').ok).toBe(true);
+    expect(grounding.changeState().changed).toBe(true);
+  });
+
+  it('stops the watch when a click handler throws', () => {
+    document.body.innerHTML = '<button>Boom</button>';
+    const snap = grounding.snapshot(150, 'g1');
+    const btn = document.querySelector('button')!;
+    btn.click = () => { throw new Error('handler exploded'); };
+    const res = grounding.act({ ref: snap.elements[0].ref, action: 'click' }, 150, 'g1', 'g2');
+    expect(res.ok).toBe(false);
+    expect((window as unknown as { __permagentWatching?: unknown }).__permagentWatching).toBeUndefined();
   });
 });

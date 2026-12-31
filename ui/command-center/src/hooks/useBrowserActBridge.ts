@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { eventsWsUrl, apiFetch } from '../lib/api';
 import { wireEventType } from '../lib/wireEvent';
+import { waitForPanelTurn } from './browserPanelTurn';
 
 /**
  * Act-on-page bridge (#649 / #622) — the acting counterpart to
@@ -20,9 +21,13 @@ export function useBrowserActBridge(
    *  it: an act still targets the snapshot's webview after the user switches
    *  tabs, but only the client holding that webview runs it (#939). */
   ownedWebviewIds: ReadonlyArray<string | null> = [],
+  /** Whether the panel is on the workspace its window shows. */
+  shown = true,
 ) {
   const webviewIdRef = useRef(activeWebviewId);
   webviewIdRef.current = activeWebviewId;
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
   const ownedRef = useRef(ownedWebviewIds);
   ownedRef.current = ownedWebviewIds;
 
@@ -50,6 +55,11 @@ export function useBrowserActBridge(
           const eventType = wireEventType(event);
 
           if (eventType === 'browser_snapshot_requested') {
+            await waitForPanelTurn(event.payload?.panels, {
+              hasPage: Boolean(webviewIdRef.current),
+              shown: shownRef.current,
+            });
+            if (!isCurrent()) return;
             await handleSnapshot(event.payload?.request_id, webviewIdRef.current, isCurrent);
             return;
           }
@@ -95,6 +105,8 @@ interface ActResult {
   ok: boolean;
   error?: string;
   snapshot?: SnapshotResult;
+  /** What the app saw after a click; passed on to the daemon as it came. */
+  observed?: string;
 }
 
 async function handleSnapshot(

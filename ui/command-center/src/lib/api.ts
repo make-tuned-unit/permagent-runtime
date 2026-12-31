@@ -437,13 +437,21 @@ function browserCredential(): Promise<string> {
  *  reconnect loop then retried it forever — the World page left open in
  *  Chrome put a /events 401 in daemon.err every few seconds. Holding the URL
  *  back keeps each caller's socket unopened with no change to the callers:
- *  they all re-check their own disposal after this await. */
+ *  they all re-check their own disposal after this await.
+ *
+ *  This is the one place where a window says that it is the Mac app: the
+ *  daemon counts the app as open only while such a socket is, and asks nothing
+ *  of the in-app browser without it. */
 export async function eventsWsUrl(browserBridge?: 'act' | 'content'): Promise<string> {
   if (!isTauri) await browserCredential();
   const token = await getStreamToken();
   const base = getApiBaseUrl().replace(/^http/, 'ws');
-  const url = token ? `${base}/events?token=${encodeURIComponent(token)}` : `${base}/events`;
-  return browserBridge ? `${url}${token ? '&' : '?'}browser_bridge=${browserBridge}` : url;
+  const query = [
+    token && `token=${encodeURIComponent(token)}`,
+    browserBridge && `browser_bridge=${browserBridge}`,
+    isTauri && 'client=mac_app',
+  ].filter(Boolean).join('&');
+  return query ? `${base}/events?${query}` : `${base}/events`;
 }
 
 // --- Daemon types ---

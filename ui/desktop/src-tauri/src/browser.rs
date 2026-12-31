@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::{NewWindowFeatures, PageLoadEvent};
@@ -1699,6 +1700,11 @@ pub struct ActResult {
     /// on a stale ref (Playwright-MCP discipline).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<PageSnapshot>,
+    /// What was seen after a click: "changed", "unchanged" or "changing" (still,
+    /// when we stopped looking). "unknown" when the page never answered the
+    /// action itself. The browser tool has a sentence for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<String>,
 }
 
 /// Args handed to `__permagentAct` — serialized to a JSON object literal and
@@ -1722,6 +1728,20 @@ fn new_generation() -> String {
 fn snapshot_js(cap: usize, generation_json: &str) -> String {
     format!(
         "(function(){{\n{GROUNDING_JS}\nreturn JSON.stringify(__permagentSnapshot({cap}, {generation_json}));\n}})()"
+    )
+}
+
+/// The snapshot that ends the look after a click. An ordinary one leaves the
+/// watch alone: it can come from another session in the middle of a look.
+fn settled_snapshot_js(cap: usize, generation_json: &str) -> String {
+    format!(
+        "(function(){{\n{GROUNDING_JS}\n__permagentStopWatch();\nreturn JSON.stringify(__permagentSnapshot({cap}, {generation_json}));\n}})()"
+    )
+}
+
+fn change_js() -> String {
+    format!(
+        "(function(){{\n{GROUNDING_JS}\nreturn JSON.stringify(__permagentChangeState());\n}})()"
     )
 }
 
@@ -1757,6 +1777,95 @@ fn eval_returning_json<R: tauri::Runtime, T: serde::de::DeserializeOwned>(
         .map_err(|_| "Timed out waiting for the page to respond".to_string())?;
     let json_str: String = serde_json::from_str(&raw).unwrap_or_else(|_| raw.clone());
     serde_json::from_str(&json_str).map_err(|e| format!("Parse failed: {e}"))
+}
+
+// One action must fit the 15 s of the daemon's act route (`browser_act.rs`):
+// these four, one after the other. A test adds them up.
+const ACT_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a page may keep us looking after a click...
+const SETTLE_LIMIT: Duration = Duration::from_millis(1500);
+/// ...and how long one look may take, which is what the last one can add.
+const LOOK_TIMEOUT: Duration = Duration::from_millis(300);
+const SETTLED_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(4);
+
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+/// A page that did not change for this long is done with what the click began.
+const SETTLE_QUIET_MS: u64 = 250;
+
+/// What `__permagentChangeState` says of the page since the click.
+#[derive(Deserialize)]
+struct PageChange {
+    changed: bool,
+    quiet_ms: u64,
+    /// The page is loading, or on its way out.
+    loading: bool,
+}
+
+/// Look at a page after a click until what the click did is on it. `look` gives
+/// `None` when the page did not answer, as during a navigation or while its
+/// script is busy.
+fn settle(mut look: impl FnMut() -> Option<PageChange>) -> &'static str {
+    let started = Instant::now();
+    loop {
+        let seen = look();
+        let over = started.elapsed() >= SETTLE_LIMIT;
+        match seen {
+            Some(page) if page.changed && !page.loading && page.quiet_ms >= SETTLE_QUIET_MS => {
+                return "changed"
+            }
+            Some(page) if over && !page.changed && !page.loading => return "unchanged",
+            _ if over => return "changing",
+            _ => std::thread::sleep(LOOK_EVERY),
+        }
+    }
+}
+
+/// A click that ran: say what it did to the page, and answer with the page as
+/// it is then. The snapshot taken right after the click is dropped even when
+/// there is no newer one, because it would pass for the current page.
+fn after_click(
+    mut result: ActResult,
+    look: impl FnMut() -> Option<PageChange>,
+    snapshot: impl FnOnce() -> Option<PageSnapshot>,
+) -> ActResult {
+    result.observed = Some(settle(look).to_string());
+    result.snapshot = snapshot();
+    result
+}
+
+/// The action was sent and nobody knows its end. Not a plain failure: a model
+/// told that a click failed clicks again.
+fn unanswered(reason: impl std::fmt::Display) -> ActResult {
+    ActResult {
+        ok: false,
+        error: Some(format!("the page did not answer ({reason}).")),
+        snapshot: None,
+        observed: Some("unknown".to_string()),
+    }
+}
+
+/// Blocks for as long as the page takes, off the page's own thread: every look
+/// is a short question from outside.
+fn act_and_look<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    js: &str,
+    is_click: bool,
+) -> ActResult {
+    let result: ActResult = match eval_returning_json(webview, js, ACT_TIMEOUT) {
+        Ok(result) => result,
+        Err(e) => return unanswered(e),
+    };
+    if !result.ok || !is_click {
+        return result;
+    }
+    let generation_json = serde_json::json!(new_generation()).to_string();
+    let snapshot = settled_snapshot_js(MAX_SNAPSHOT_ELEMENTS, &generation_json);
+    let change = change_js();
+    after_click(
+        result,
+        || eval_returning_json(webview, &change, LOOK_TIMEOUT).ok(),
+        || eval_returning_json(webview, &snapshot, SETTLED_SNAPSHOT_TIMEOUT).ok(),
+    )
 }
 
 /// List the page's interactive elements as stable refs (#649). Injects the same
@@ -1813,7 +1922,12 @@ pub async fn act_on_ref(
         &next_generation_json,
         MAX_SNAPSHOT_ELEMENTS,
     );
-    eval_returning_json(&webview, &js, std::time::Duration::from_secs(8))
+    let is_click = action == "click";
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || act_and_look(&webview, &js, is_click))
+            .await
+            .unwrap_or_else(unanswered),
+    )
 }
 
 #[cfg(test)]
@@ -1918,6 +2032,126 @@ mod tests {
     fn snapshot_script_stamps_the_generation() {
         let js = snapshot_js(MAX_SNAPSHOT_ELEMENTS, r#""gen-1""#);
         assert!(js.contains("__permagentSnapshot(150, \"gen-1\")"));
+    }
+
+    /// What the looks see of a page that changes `at` ms after the click, once
+    /// or, when `restless`, from then on without a pause. The page's own half is
+    /// tested in `browserGrounding.test.ts`.
+    fn page_changing(at: Option<u64>, restless: bool) -> impl FnMut() -> Option<PageChange> {
+        let clicked = Instant::now();
+        move || {
+            let now = clicked.elapsed().as_millis() as u64;
+            let since = at.and_then(|at| now.checked_sub(at));
+            Some(PageChange {
+                changed: since.is_some(),
+                quiet_ms: if restless { 0 } else { since.unwrap_or(now) },
+                loading: false,
+            })
+        }
+    }
+
+    fn page(generation: &str) -> PageSnapshot {
+        PageSnapshot {
+            url: "https://fixture.invalid/".to_string(),
+            elements: Vec::new(),
+            truncated: false,
+            status: "ok".to_string(),
+            generation: generation.to_string(),
+        }
+    }
+
+    fn click_that_ran() -> ActResult {
+        ActResult {
+            ok: true,
+            error: None,
+            snapshot: Some(page("right after the click")),
+            observed: None,
+        }
+    }
+
+    #[test]
+    fn a_change_200_ms_after_the_click_is_in_the_snapshot() {
+        let clicked = Instant::now();
+        let result = after_click(click_that_ran(), page_changing(Some(200), false), || {
+            let changed = clicked.elapsed() >= Duration::from_millis(200);
+            Some(page(if changed {
+                "after the change"
+            } else {
+                "before"
+            }))
+        });
+        assert_eq!(result.observed.as_deref(), Some("changed"));
+        assert_eq!(result.snapshot.unwrap().generation, "after the change");
+        assert!(clicked.elapsed() < SETTLE_LIMIT);
+    }
+
+    #[test]
+    fn a_page_that_never_rests_is_reported_as_still_changing() {
+        let clicked = Instant::now();
+        assert_eq!(settle(page_changing(Some(0), true)), "changing");
+        assert!(clicked.elapsed() >= SETTLE_LIMIT);
+        assert!(clicked.elapsed() < SETTLE_LIMIT * 2);
+    }
+
+    #[test]
+    fn an_unchanged_page_is_neither_changed_nor_still_changing() {
+        assert_eq!(settle(page_changing(None, false)), "unchanged");
+    }
+
+    /// A submitted form leaves the old page up, unchanged, until the server
+    /// answers; then the page is gone for a moment.
+    #[test]
+    fn a_page_on_its_way_out_is_not_called_unchanged() {
+        let leaving = || {
+            Some(PageChange {
+                changed: false,
+                quiet_ms: 900,
+                loading: true,
+            })
+        };
+        assert_eq!(settle(leaving), "changing");
+
+        let mut looks = 0;
+        let arrives = || {
+            looks += 1;
+            (looks > 3).then_some(PageChange {
+                changed: true,
+                quiet_ms: 300,
+                loading: looks < 6,
+            })
+        };
+        assert_eq!(settle(arrives), "changed");
+        assert_eq!(looks, 6);
+    }
+
+    /// The snapshot from right after the click would pass for the current page.
+    #[test]
+    fn a_page_that_stops_answering_gets_no_old_snapshot() {
+        let result = after_click(click_that_ran(), || None, || None);
+        assert_eq!(result.observed.as_deref(), Some("changing"));
+        assert!(result.snapshot.is_none());
+    }
+
+    #[test]
+    fn an_action_without_an_answer_is_unknown() {
+        let result = unanswered("Timed out");
+        assert!(!result.ok);
+        assert_eq!(result.observed.as_deref(), Some("unknown"));
+    }
+
+    /// `browser_act.rs` in the daemon answers the tool after 15 s.
+    #[test]
+    fn an_action_fits_the_time_of_the_daemon_route() {
+        let longest = ACT_TIMEOUT + SETTLE_LIMIT + LOOK_TIMEOUT + SETTLED_SNAPSHOT_TIMEOUT;
+        assert!(longest + Duration::from_secs(1) < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn only_the_last_snapshot_after_a_click_ends_the_watch() {
+        let stops = "\n__permagentStopWatch();\nreturn JSON.stringify(__permagentSnapshot(";
+        assert!(settled_snapshot_js(150, r#""gen-1""#).contains(stops));
+        assert!(!snapshot_js(150, r#""gen-1""#).contains(stops));
+        assert!(change_js().ends_with("return JSON.stringify(__permagentChangeState());\n})()"));
     }
 
     #[test]

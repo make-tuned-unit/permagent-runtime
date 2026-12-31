@@ -28,6 +28,7 @@ use crate::middleware::auth::{
     audit_events_upgrade, authenticate_stream_token, bearer_token, AuthPrincipal, StreamPrincipal,
     TokenQuery,
 };
+use crate::middleware::loopback::is_direct_local_request;
 
 pub fn routes(state: Arc<crate::state::AppState>) -> Router {
     // The event bus itself is global; AppState is needed only to validate the
@@ -37,11 +38,23 @@ pub fn routes(state: Arc<crate::state::AppState>) -> Router {
         .with_state(state)
 }
 
-/// Browser requests have a waiting caller and are valid only once. Their
-/// dedicated sockets opt out of both history and unrelated live traffic.
+/// What a socket says about itself.
 #[derive(serde::Deserialize)]
 struct EventOptions {
+    /// Browser requests have a waiting caller and are valid only once. Their
+    /// dedicated sockets opt out of both history and unrelated live traffic.
     browser_bridge: Option<BrowserBridge>,
+    /// `mac_app` from a window of the Mac's own app. A claim, not a proof:
+    /// see [`is_mac_app`].
+    client: Option<String>,
+}
+
+/// Whether a socket counts as the Mac's own app: it says so, holds the Mac's
+/// own credential and is on this machine. A paired device is never believed,
+/// and a socket that says nothing (the CLI, a browser tab) is not the app even
+/// on the master token.
+fn is_mac_app(client: Option<&str>, own_credential: bool, on_this_mac: bool) -> bool {
+    client == Some("mac_app") && own_credential && on_this_mac
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -59,6 +72,13 @@ impl BrowserBridge {
             Self::Content => matches!(event, BrowserContentRequested),
         }
     }
+
+    fn panel(self) -> events::BrowserPanel {
+        match self {
+            Self::Act => events::BrowserPanel::Act,
+            Self::Content => events::BrowserPanel::Content,
+        }
+    }
 }
 
 /// Token-gated upgrade (C2 launch audit): the bus carries live agent/session
@@ -73,11 +93,23 @@ async fn ws_handler(
     Query(options): Query<EventOptions>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
+    request: axum::extract::Request,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
+    let on_this_mac = is_direct_local_request(&request);
     let provided = bearer_token(&headers).or(query.token.as_deref());
     let admitted = authenticate_stream_token(&state, provided, query.token.as_deref());
     audit_events_upgrade(admitted.as_ref().map_err(|status| *status), provided).await;
-    let device = match admitted? {
+    let principal = admitted?;
+    let scoped_by_master = query
+        .token
+        .as_deref()
+        .is_some_and(|token| state.stream_tokens.minted_by_master(token));
+    let mac_app = is_mac_app(
+        options.client.as_deref(),
+        super::voice::on_owner_credential(&principal, scoped_by_master),
+        on_this_mac,
+    );
+    let device = match principal {
         StreamPrincipal::Long(AuthPrincipal::Device(id)) => Some(id),
         _ => None,
     };
@@ -86,7 +118,7 @@ async fn ws_handler(
         tokio::select! {
             biased;
             () = state.device_registry.until_revoked(device.as_deref()) => {}
-            () = handle_socket(socket, options.browser_bridge) => {}
+            () = handle_socket(socket, options.browser_bridge, mac_app) => {}
         }
     }))
 }
@@ -107,15 +139,10 @@ fn handle_client_control_message(text: &str) -> bool {
     events::acknowledge_app_navigation(event_id, accepted)
 }
 
-async fn handle_socket(socket: WebSocket, browser_bridge: Option<BrowserBridge>) {
+async fn handle_socket(socket: WebSocket, browser_bridge: Option<BrowserBridge>, mac_app: bool) {
     // Subscribe before advertising a live browser. A request arriving during
     // the usual resume window must reach the bridge as a live frame.
     let live_browser = browser_bridge.map(|_| events::subscribe());
-
-    // Marks a real UI as attached for as long as this socket lives, so the
-    // browser/terminal bridges can refuse honestly when nothing is listening.
-    // Dropped on every exit path, including a lost connection.
-    let _ui_client = permagent::events::UiClientGuard::register();
     let (mut sender, mut receiver) = socket.split();
 
     debug!("WebSocket client connected to /events");
@@ -196,6 +223,12 @@ async fn handle_socket(socket: WebSocket, browser_bridge: Option<BrowserBridge>)
     // Subscribe to live events
     let mut rx = live_browser.unwrap_or_else(events::subscribe);
 
+    // Counted only from here on, when a request sent now is heard live: one
+    // that arrives as a replay is never acted on. Dropped on every exit path,
+    // including a lost connection.
+    let _mac_app =
+        mac_app.then(|| events::MacAppGuard::register(browser_bridge.map(BrowserBridge::panel)));
+
     // Stream live events. Also listen for client disconnect via the receiver half.
     loop {
         tokio::select! {
@@ -222,7 +255,7 @@ async fn handle_socket(socket: WebSocket, browser_bridge: Option<BrowserBridge>)
             }
             msg = receiver.next() => {
                 match msg {
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(Message::Ping(data))) => {
                         let _ = sender.send(Message::Pong(data)).await;
                     }
@@ -271,6 +304,18 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// What each socket may count as goes through the real route in
+    /// `tests/browser_presence.rs`; this is the rule for the tailnet case, which
+    /// a loopback test client cannot produce.
+    #[test]
+    fn only_the_macs_own_app_on_this_mac_counts() {
+        assert!(is_mac_app(Some("mac_app"), true, true));
+        assert!(!is_mac_app(Some("mac_app"), false, true));
+        assert!(!is_mac_app(Some("mac_app"), true, false));
+        assert!(!is_mac_app(None, true, true));
+        assert!(!is_mac_app(Some("ios_app"), true, true));
     }
 
     #[tokio::test]

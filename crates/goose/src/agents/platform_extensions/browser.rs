@@ -226,6 +226,10 @@ struct ActResult {
     error: Option<String>,
     #[serde(default)]
     snapshot: Option<PageSnapshot>,
+    /// What the app saw after a click: "changed", "unchanged", "changing" or
+    /// "unknown"; absent for the other actions and from an older app.
+    #[serde(default)]
+    observed: Option<String>,
 }
 
 /// Client-side mirror of the daemon's `validate_act`: fail-closed on the action
@@ -423,15 +427,56 @@ fn act_snapshot_identity(result: &ActResult) -> Option<PageIdentity> {
         .and_then(page_identity_from_snapshot)
 }
 
+/// What can be said of an action that ran. A click says what was seen on the
+/// page, never "done": a model that takes an unchanged page for a failure
+/// clicks again, and that has sent a form twice.
+fn act_outcome(action: &str, ref_id: u32, observed: Option<&str>) -> String {
+    if action != "click" {
+        return format!("Done: {action} on ref {ref_id}.");
+    }
+    match observed {
+        Some("changed") => format!(
+            "Clicked ref {ref_id}. The page changed after the click. That alone does not prove \
+             that it worked: check the page before you report success."
+        ),
+        Some("unchanged") => format!(
+            "Clicked ref {ref_id}, but nothing on the page was seen to change. This is neither a \
+             failure nor a success: it could not be confirmed, and the click may have gone \
+             through out of sight (on the server, in another tab). Read the page with \
+             read_browser_content or get_page_snapshot before you repeat the click or report \
+             success."
+        ),
+        Some("changing") => format!(
+            "Clicked ref {ref_id}. The page may still be changing or loading. Look again with \
+             get_page_snapshot before the next step, and do not repeat the click."
+        ),
+        _ => format!(
+            "Clicked ref {ref_id}. The app did not say whether the page changed. Read the page \
+             before you repeat the click or report success."
+        ),
+    }
+}
+
+/// An action that was sent and whose end nobody saw. Never worded as a failure,
+/// for the same reason as in [`act_outcome`].
+fn act_outcome_unknown(action: &str, ref_id: u32, why: &str) -> String {
+    format!(
+        "It is not known whether the {action} on ref {ref_id} went through: {why} Look at the \
+         page with get_page_snapshot or read_browser_content before you repeat it or report \
+         success."
+    )
+}
+
 fn format_act_success(
     action: &str,
     ref_id: u32,
+    observed: Option<&str>,
     snapshot: Option<&PageSnapshot>,
     snapshot_binding_current: bool,
 ) -> String {
-    let mut out = format!("Done: {action} on ref {ref_id}.");
+    let mut out = act_outcome(action, ref_id, observed);
     if !snapshot_binding_current {
-        out.push_str(" The action completed, but a newer browser request replaced its snapshot. Call get_page_snapshot before acting again.");
+        out.push_str(" A newer browser request replaced its snapshot. Call get_page_snapshot before acting again.");
     } else if let Some(snap) = snapshot {
         out.push_str("\n\n");
         out.push_str(&format_snapshot(snap));
@@ -462,15 +507,52 @@ fn is_allowed_browser_page_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
+/// The daemon's refusals of a request that no browser panel can answer. It sends
+/// them before anything reaches a page. A panel comes up when the app opens a
+/// page, which is what `open_website` asks for.
+fn no_browser_panel(status: reqwest::StatusCode) -> Option<&'static str> {
+    match status {
+        reqwest::StatusCode::SERVICE_UNAVAILABLE => Some(
+            "The Permagent app is not open on this Mac, so there is no browser to use. Open it \
+             with wake_desktop_app, wait a few seconds and try again. read_webpage reads a public \
+             page without the app.",
+        ),
+        reqwest::StatusCode::CONFLICT => Some(
+            "The Permagent app is open, but its browser is not, so there is no page to read or \
+             act on. Open the page with open_website: that brings the browser up.",
+        ),
+        _ => None,
+    }
+}
+
 fn bridge_http_error(operation: &str, status: reqwest::StatusCode) -> String {
+    if let Some(reason) = no_browser_panel(status) {
+        return reason.to_string();
+    }
     if status == reqwest::StatusCode::GATEWAY_TIMEOUT {
         return format!("Timed out waiting for the browser UI to {operation}.");
     }
-    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-        return "The Permagent desktop browser is not connected. Open the desktop app and retry."
-            .to_string();
-    }
     format!("Browser {operation} failed with status {status}.")
+}
+
+/// Refusal/error text for `open_website`. Unlike reads and actions, opening a
+/// page only needs the Mac app (it brings the browser panel up itself).
+fn open_website_http_error(url: &str, status: reqwest::StatusCode) -> String {
+    match status {
+        reqwest::StatusCode::SERVICE_UNAVAILABLE => format!(
+            "The Permagent app is not open on this Mac, so there is no browser to open {url} in. \
+             Open it with wake_desktop_app, wait a few seconds and try again. read_webpage reads \
+             a public page without the app."
+        ),
+        reqwest::StatusCode::GATEWAY_TIMEOUT => {
+            "Timed out waiting for the Permagent browser to create and select the requested tab."
+                .to_string()
+        }
+        reqwest::StatusCode::BAD_GATEWAY => {
+            "The Permagent browser could not create or select the requested tab.".to_string()
+        }
+        other => format!("Browser navigate rejected: {other}"),
+    }
 }
 
 fn page_snapshot_error(snapshot: &PageSnapshot) -> Option<String> {
@@ -489,6 +571,13 @@ fn page_snapshot_error(snapshot: &PageSnapshot) -> Option<String> {
 fn act_result_error(result: &ActResult, action: &str, ref_id: u32) -> Option<String> {
     if result.ok {
         return None;
+    }
+    if result.observed.as_deref() == Some("unknown") {
+        let why = result
+            .error
+            .as_deref()
+            .unwrap_or("the page did not answer.");
+        return Some(act_outcome_unknown(action, ref_id, why));
     }
     let reason = result.error.as_deref().unwrap_or("unknown error");
     Some(format!("Couldn't {action} on ref {ref_id}: {reason}"))
@@ -1067,8 +1156,8 @@ impl BrowserClient {
         if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
             return Err("Timed out waiting for the Permagent browser UI to return page content. The page may still be loading; retry after it finishes.".to_string());
         }
-        if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            return Err("The Permagent desktop browser is not connected. Open the desktop app and a browser tab, then retry.".to_string());
+        if let Some(reason) = no_browser_panel(resp.status()) {
+            return Err(reason.to_string());
         }
 
         if !resp.status().is_success() {
@@ -1115,27 +1204,8 @@ impl BrowserClient {
             .send()
             .await
             .map_err(|e| format!("Failed to reach the browser bridge: {e}"))?;
-        if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            // The daemon is up (it answered) but no desktop UI is attached —
-            // the Mac's app is closed, which is normal for a phone-only
-            // session since the daemon runs under launchd independently.
-            return Err(format!(
-                "The Permagent desktop app is not open on your Mac, so there is no browser to \
-                 open {url} in. Ask me to open the app (I can launch it remotely), or use \
-                 read_webpage instead — it fetches the page server-side and needs no app."
-            ));
-        }
         if !resp.status().is_success() {
-            if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
-                return Err("Timed out waiting for the Permagent browser to create and select the requested tab.".to_string());
-            }
-            if resp.status() == reqwest::StatusCode::BAD_GATEWAY {
-                return Err(
-                    "The Permagent browser could not create or select the requested tab."
-                        .to_string(),
-                );
-            }
-            return Err(format!("Browser navigate rejected: {}", resp.status()));
+            return Err(open_website_http_error(&url, resp.status()));
         }
         let ack: serde_json::Value = resp.json().await.map_err(|_| {
             "The browser returned an invalid navigation acknowledgement.".to_string()
@@ -1359,21 +1429,37 @@ impl BrowserClient {
             }))
             .send()
             .await
-            .map_err(|e| format!("Failed to reach the browser bridge: {e}"))?;
+            .map_err(|e| {
+                if e.is_connect() {
+                    format!("Failed to reach the browser bridge: {e}")
+                } else {
+                    act_outcome_unknown(action, ref_id, "the browser bridge did not answer.")
+                }
+            })?;
 
-        if resp.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
             return Err(format!(
                 "That act was rejected: action '{action}' with value {value:?}."
             ));
         }
-        if !resp.status().is_success() {
-            return Err(bridge_http_error("act on the page", resp.status()));
+        // From here on the request was with the app: no answer is not a failure.
+        if status == reqwest::StatusCode::GATEWAY_TIMEOUT
+            || status == reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        {
+            return Err(act_outcome_unknown(
+                action,
+                ref_id,
+                "the app did not answer in time.",
+            ));
+        }
+        if !status.is_success() {
+            return Err(bridge_http_error("act on the page", status));
         }
 
-        let result: ActResult = resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse act result: {e}"))?;
+        let result: ActResult = resp.json().await.map_err(|_| {
+            act_outcome_unknown(action, ref_id, "the app's answer could not be read.")
+        })?;
 
         let act_error = act_result_error(&result, action, ref_id);
         let returned_identity = act_snapshot_identity(&result);
@@ -1420,6 +1506,7 @@ impl BrowserClient {
         Ok(vec![Content::text(format_act_success(
             action,
             ref_id,
+            result.observed.as_deref(),
             if has_valid_snapshot {
                 result.snapshot.as_ref()
             } else {
@@ -1837,11 +1924,11 @@ mod tests {
         bearer_allowed, begin_snapshot_request, bridge_http_error, browser_page_content_result,
         complete_snapshot_request, consume_snapshot_identity, display_host, format_act_failure,
         format_act_success, format_open_website_confirmation, format_snapshot, guard_fetch_host,
-        guard_webview_url, host_of, is_private_ip, origin_of, page_snapshot_error,
-        parse_browser_ref, parse_control_plane_port, pin_key, reject_control_plane_on,
-        unknown_key_refusal, validate_act_args, validate_content_length, ActResult, PageContent,
-        PageIdentity, PageSnapshot, SnapshotBinding, SnapshotElement, NO_DAEMON_TOKEN,
-        READ_BYTE_CAP,
+        guard_webview_url, host_of, is_private_ip, open_website_http_error, origin_of,
+        page_snapshot_error, parse_browser_ref, parse_control_plane_port, pin_key,
+        reject_control_plane_on, unknown_key_refusal, validate_act_args, validate_content_length,
+        ActResult, PageContent, PageIdentity, PageSnapshot, SnapshotBinding, SnapshotElement,
+        NO_DAEMON_TOKEN, READ_BYTE_CAP,
     };
     use std::collections::HashMap;
     use std::net::IpAddr;
@@ -2001,9 +2088,29 @@ mod tests {
             reqwest::StatusCode::GATEWAY_TIMEOUT,
         )
         .contains("Timed out"));
+        // A closed app and a missing browser need different next steps.
+        let closed = bridge_http_error("act on the page", reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        assert!(closed.contains("app is not open") && closed.contains("wake_desktop_app"));
+        let no_panel = bridge_http_error("act on the page", reqwest::StatusCode::CONFLICT);
+        assert!(no_panel.contains("app is open") && no_panel.contains("open_website"));
+        assert!(!no_panel.contains("wake_desktop_app"));
+
+        let open_closed = open_website_http_error(
+            "https://example.com/",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        );
+        assert!(open_closed.contains("app is not open"));
+        assert!(open_closed.contains("https://example.com/"));
+        assert!(open_closed.contains("wake_desktop_app"));
+        assert!(open_closed.contains("read_webpage"));
+        assert!(open_website_http_error(
+            "https://example.com/",
+            reqwest::StatusCode::GATEWAY_TIMEOUT,
+        )
+        .contains("Timed out"));
         assert!(
-            bridge_http_error("act on the page", reqwest::StatusCode::SERVICE_UNAVAILABLE,)
-                .contains("desktop browser is not connected")
+            open_website_http_error("https://example.com/", reqwest::StatusCode::BAD_GATEWAY,)
+                .contains("could not create or select")
         );
 
         let snapshot = PageSnapshot {
@@ -2025,6 +2132,7 @@ mod tests {
             ok: false,
             error: Some("target became stale".into()),
             snapshot: None,
+            observed: None,
         };
         assert_eq!(
             act_result_error(&failed, "click", 7).as_deref(),
@@ -2096,8 +2204,47 @@ mod tests {
             ok: true,
             error: None,
             snapshot: None,
+            observed: None,
         };
         assert!(act_result_error(&success, "click", 7).is_none());
+    }
+
+    /// The reply is all the model has to go by, so an unchanged page must read
+    /// as neither "done" nor "failed", and no reply may invite a second click.
+    #[test]
+    fn a_click_reports_what_was_seen_and_nothing_more() {
+        let reply = |observed| format_act_success("click", 7, observed, None, true);
+        for observed in [None, Some("changed"), Some("unchanged"), Some("changing")] {
+            let reply = reply(observed);
+            assert!(reply.starts_with("Clicked ref 7"), "{observed:?}: {reply}");
+            assert!(!reply.contains("Done"), "{observed:?}: {reply}");
+        }
+        assert!(reply(Some("changed")).contains("The page changed"));
+        assert!(reply(Some("changed")).contains("does not prove"));
+
+        let unchanged = reply(Some("unchanged"));
+        assert!(unchanged.contains("neither a failure nor a success"));
+        assert!(unchanged.contains("could not be confirmed"));
+        assert!(unchanged.contains("before you repeat the click or report success"));
+
+        let changing = reply(Some("changing"));
+        assert!(changing.contains("may still be changing"));
+        assert!(changing.contains("before the next step"));
+
+        assert!(reply(None).contains("did not say whether the page changed"));
+        assert!(format_act_success("type", 7, None, None, true).starts_with("Done: type on ref 7."));
+    }
+
+    #[test]
+    fn an_action_nobody_saw_the_end_of_is_not_called_a_failure() {
+        let lost: ActResult = serde_json::from_str(
+            r#"{"ok":false,"error":"the page did not answer.","observed":"unknown"}"#,
+        )
+        .unwrap();
+        let reply = act_result_error(&lost, "click", 7).unwrap();
+        assert!(reply.starts_with("It is not known whether the click on ref 7 went through"));
+        assert!(reply.contains("before you repeat it or report success"));
+        assert!(!reply.contains("Couldn't"));
     }
 
     #[test]
@@ -2119,8 +2266,8 @@ mod tests {
             status: "ok".into(),
             generation: "old-generation".into(),
         };
-        let output = format_act_success("click", 7, Some(&stale_snapshot), false);
-        assert!(output.starts_with("Done: click on ref 7."));
+        let output = format_act_success("click", 7, Some("changed"), Some(&stale_snapshot), false);
+        assert!(output.starts_with("Clicked ref 7."));
         assert!(output.contains("newer browser request replaced its snapshot"));
         assert!(output.contains("get_page_snapshot"));
         assert!(!output.contains("Old action"));

@@ -292,7 +292,7 @@ fn navigation_result(target: &str, reason: &str, delivery: NavigationDelivery) -
             "The navigation request for {target} is queued until the voice response finishes."
         ),
         NavigationDelivery::NoConnectedApp => format!(
-            "No app window is connected, so the navigation request for {target} was not sent."
+            "The Permagent app is not open on this Mac, so {target} was not opened. Open the app first (wake_desktop_app), wait a few seconds and try again."
         ),
         NavigationDelivery::Accepted => format!(
             "The app accepted the route request for {target}; rendering is not confirmed."
@@ -447,7 +447,7 @@ impl AppConductorClient {
         };
         let delivery = if crate::events::nav_intercept::capture(session_id, intent) {
             NavigationDelivery::VoiceQueued
-        } else if !crate::events::has_listeners() {
+        } else if !crate::events::mac_app_attached() {
             NavigationDelivery::NoConnectedApp
         } else {
             let event = crate::events::app_navigate(
@@ -806,6 +806,13 @@ mod tests {
         let timed_out =
             navigation_result("Finance", "Read-only QA.", NavigationDelivery::Unconfirmed);
         assert!(timed_out.contains("did not acknowledge selecting the route"));
+        let closed = navigation_result(
+            "Finance",
+            "Read-only QA.",
+            NavigationDelivery::NoConnectedApp,
+        );
+        assert!(closed.contains("Permagent app is not open on this Mac"));
+        assert!(closed.contains("wake_desktop_app"));
         let voice = navigation_result("Finance", "Read-only QA.", NavigationDelivery::VoiceQueued);
         assert!(voice.contains("queued until the voice response finishes"));
         assert!(item_is_valid("card"));

@@ -637,6 +637,85 @@ function __permagentClick(el) {
   }
 }
 
+// ── What a click did ────────────────────────────────────────────────────────
+//
+// A page often answers a click later: a request, a timer, a navigation. So the
+// document is watched from just before the click, and `browser.rs` asks again
+// and again from outside until the page is quiet. Nothing in here waits, which
+// keeps the page's own thread free and lets the question outlive a navigation:
+// that one takes this script and the watch with it.
+
+function __permagentNow() {
+  return window.performance && window.performance.now ? window.performance.now() : Date.now();
+}
+
+function __permagentStopWatch() {
+  var watch = window.__permagentWatching;
+  window.__permagentWatching = undefined;
+  if (watch && typeof watch.stop === 'function') watch.stop();
+}
+
+// `changed` is true for a document that is itself the change.
+function __permagentWatch(changed) {
+  __permagentStopWatch();
+  var watch = { changed: changed, at: __permagentNow(), url: location.href, leaving: false };
+  window.__permagentWatching = watch;
+  function mark() {
+    watch.changed = true;
+    watch.at = __permagentNow();
+  }
+  function read(records) {
+    for (var i = 0; i < records.length; i++) {
+      // The refs a snapshot writes are not the page's doing.
+      if (records[i].type === 'attributes' && records[i].attributeName && records[i].attributeName.indexOf('data-permagent-') === 0) continue;
+      mark();
+      return;
+    }
+  }
+  function leave() {
+    watch.leaving = true;
+  }
+  try {
+    var observer = new window.MutationObserver(read);
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    // Ticking a box changes the page without touching the document.
+    document.addEventListener('input', mark, true);
+    document.addEventListener('change', mark, true);
+    // A submitted form leaves the old page up, and quiet, until the server answers.
+    window.addEventListener('beforeunload', leave);
+    watch.flush = function () {
+      read(observer.takeRecords());
+      if (location.href !== watch.url) {
+        watch.url = location.href;
+        mark();
+      }
+    };
+    watch.stop = function () {
+      observer.disconnect();
+      document.removeEventListener('input', mark, true);
+      document.removeEventListener('change', mark, true);
+      window.removeEventListener('beforeunload', leave);
+    };
+  } catch (e) {
+    // The click matters more than the watch. "Still changing" is the answer
+    // that claims nothing.
+    leave();
+  }
+}
+
+// What the watch has seen so far. A document without a watch took the place of
+// the one that was clicked.
+function __permagentChangeState() {
+  if (!window.__permagentWatching) __permagentWatch(true);
+  var watch = window.__permagentWatching;
+  if (watch.flush) watch.flush();
+  return {
+    changed: watch.changed,
+    quiet_ms: Math.max(0, Math.round(__permagentNow() - watch.at)),
+    loading: watch.leaving || document.readyState === 'loading',
+  };
+}
+
 // Set an input/textarea value through the NATIVE setter so React's controlled
 // inputs (which shadow the value property) still observe the change.
 function __permagentSetNativeValue(el, value) {
@@ -765,6 +844,7 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
           snapshot: __permagentSnapshot(maxEls, nextGen),
         };
       }
+      __permagentWatch(false);
       __permagentClick(el);
     } else if (action === 'type') {
       if (__permagentIsSensitive(el)) {
@@ -811,6 +891,7 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
       return { ok: false, error: 'unknown action: ' + action };
     }
   } catch (e) {
+    __permagentStopWatch();
     return { ok: false, error: 'action failed: ' + (e && e.message ? e.message : String(e)) };
   }
   return { ok: true, snapshot: __permagentSnapshot(maxEls, nextGen) };

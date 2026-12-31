@@ -346,10 +346,12 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       .catch(() => { /* webview gone — the tab close path handles it */ });
   }, [ingest]);
 
+  const workspaceVisible = useWorkspaceVisible();
   // Bridge: daemon MCP tool → Tauri webview content extraction → daemon fulfillment
   const contentBridgeHasActiveWebview = useBrowserContentBridge(
     activeTab?.webviewId ?? null,
     pageLoadStatesRef,
+    workspaceVisible,
   );
   // Bridge: daemon MCP tool → Tauri webview snapshot/act (#649) → daemon fulfillment
   // Owned webviews (all tabs), not just the active one: the act event fans out
@@ -357,6 +359,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   useBrowserActBridge(
     activeTab?.webviewId ?? null,
     tabs.map((t) => t.webviewId),
+    workspaceVisible,
   );
 
   // Initialize Tauri API
@@ -1380,7 +1383,6 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   // Keyboard shortcuts — scoped to the visible workspace and focused browser
   // pane (or a detached browser window) so Cmd+T/W/L/R never collide with the
   // adjacent Terminal pane or fire from a hidden workspace.
-  const workspaceVisible = useWorkspaceVisible();
   useEffect(() => {
     if (!workspaceVisible) return;
     const handler = (e: KeyboardEvent) => {
