@@ -1,6 +1,5 @@
 import AVFoundation
 import BackgroundTasks
-import CryptoKit
 import Security
 import SwiftUI
 import UserNotifications
@@ -45,7 +44,7 @@ private extension LibraryPair {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 12
         guard let url = markerURL, let host = url.host else { throw URLError(.badURL) }
-        let tls = LibraryTLS(host: host, port: url.port ?? 443, pin: pin)
+        let tls = PinnedHomeTLS(host: host, port: url.port ?? 443, pin: pin)
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
@@ -64,38 +63,6 @@ private extension LibraryPair {
               marker.wholeMatch(of: /[0-9a-f]{32}/) != nil else { throw URLError(.badServerResponse) }
         return marker
     }
-}
-
-private final class LibraryTLS: NSObject, URLSessionTaskDelegate {
-    let host: String
-    let port: Int
-    let pin: String
-
-    init(host: String, port: Int, pin: String) {
-        self.port = port
-        self.host = host
-        self.pin = pin
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let space = challenge.protectionSpace
-        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              space.host.caseInsensitiveCompare(host) == .orderedSame, space.port == port, let trust = space.serverTrust,
-              let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-              SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map({ String(format: "%02x", $0) }).joined() == pin,
-              SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
-              SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
-              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
-              SecTrustEvaluateWithError(trust, nil) else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest) async -> URLRequest? { nil }
 }
 
 @MainActor

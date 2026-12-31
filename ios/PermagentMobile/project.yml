@@ -377,6 +377,8 @@ targets:
         createIntermediateGroups: false
         buildPhase: resources
       - path: PermagentMobile/PrivateMediaChat.swift
+      - path: PermagentMobile/HomeServer.swift
+      - path: PermagentMobile/PinnedHomeTLS.swift
       - path: PermagentMobile/DevicePush.swift
       - path: PermagentMobile/VoiceVAD.swift
       - path: PermagentMobile/VoiceAudioRoute.swift

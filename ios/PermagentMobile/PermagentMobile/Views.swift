@@ -23,6 +23,7 @@ struct PairingView: View {
     @State private var scanRequested = false
     @State private var scannerID = UUID()
     @State private var isPairing = false
+    @State private var showingHome = false
     /// A link to a different host, waiting for the owner's yes.
     @State private var pendingSwitch: (link: String, change: HubSwitch)?
     /// Bumped by a failed pairing attempt only (never a keystroke) — drives the shake.
@@ -94,6 +95,22 @@ struct PairingView: View {
             }
             .shake(trigger: shakeCount)
             cameraContent
+            if !repairing {
+                Button { showingHome = true } label: {
+                    Label("Open Home Server", systemImage: "house.fill")
+                }
+                .disabled(isPairing)
+                .sheet(isPresented: $showingHome) {
+                    NavigationStack {
+                        HomeServerView().toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showingHome = false }
+                            }
+                        }
+                    }
+                    .tint(ChatSurface.spark)
+                }
+            }
             DisclosureGroup("Network setup") {
                 Text("Connect this iPhone to the same tailnet as your Mac. In Settings → Devices on the Mac, enable Tailscale Serve.")
                     .font(.brandCaption)

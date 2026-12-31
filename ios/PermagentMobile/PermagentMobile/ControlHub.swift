@@ -14,10 +14,16 @@ struct ControlHubView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    Text("Direct control of your hub — glance and act, no chat required. Everything here runs on your Mac and shows live on your desktop.")
+                    Text("Manage your Mac and home server directly from this iPhone.")
                         .font(.brandCaption)
                         .foregroundStyle(ChatSurface.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
+
+                    hubLink(destination: HomeServerView(),
+                            icon: "house.fill",
+                            title: "Home Server",
+                            subtitle: "Control devices and run tools over Tailscale",
+                            accent: ChatSurface.spark)
 
                     YourMacCard()
 

@@ -2,6 +2,14 @@
 
 Run the following commands on the computer running your Permagent hub, as the account that runs the hub. Pair your iPhone to that hub once. The hub reaches your home service over your LAN or VPN.
 
+## Direct iPhone controls
+
+Open **Control → Home Server** in the iPhone app or **Open Home Server** on the Mac pairing screen. Connect Tailscale and scan a phone-specific code from the home server operator. This connection has its own Keychain item, certificate pin and bearer. It works independently of Mac pairing. Opening it does not load the chat tool registry, invoke an agent or require a model.
+
+The direct connection uses the private IPv4 HTTPS gateway on port 8920 under `/henry-media/v1`. It requires a v1 schema with `home_control` set to 1. **Devices** uses GET and POST on `/home` for selected entities. **Tools** generates fields from the returned tool catalog and sends confirmed operations to `/tools/{name}`. The iPhone keeps the same request ID for an unchanged manual retry on the same screen. Chat credentials cannot call the home device worker. A server-side revocation disables the phone key, while disconnecting locally removes it from Keychain.
+
+For the Henry deployment see HOME-SERVER.md in the companion HomeServer repository. The chat gateway commands below configure a separate feature.
+
 ## General tools
 
 For a household service that exposes an MCP Streamable HTTP endpoint, run `permagent home-server add-tools`. Enter the name, endpoint and authentication headers for that service in the setup dialog. This registers its tools as an ordinary agent extension. Tool results can reach the model selected for that chat. You can add more than one service and manage them in the Tools settings.
