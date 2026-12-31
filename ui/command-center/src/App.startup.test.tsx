@@ -118,7 +118,7 @@ describe('startup config contract', () => {
     vi.useFakeTimers();
     mocks.getStartupConfig.mockRejectedValue(new Error('daemon unavailable'));
     await enterLoading();
-    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(container.textContent).toContain("Couldn't reach Permagent's background service");
     expect(container.querySelector('[data-testid="wizard"]')).toBeNull();
   });

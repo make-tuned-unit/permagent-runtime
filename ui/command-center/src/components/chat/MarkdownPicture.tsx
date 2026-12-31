@@ -1,4 +1,4 @@
-import { Children, isValidElement, useState, type AnchorHTMLAttributes, type ReactNode } from 'react';
+import { Children, isValidElement, useState, type AnchorHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Lightbox } from './Lightbox';
 import { defaultUrlTransform, type Components } from 'react-markdown';
@@ -55,8 +55,8 @@ function RemotePicture({ src, label, host }: { src: string; label: string; host:
   const { colors } = useTheme();
   return (
     <>
-      <button type="button" className="inline-flex flex-col items-center justify-center gap-1 rounded-lg align-middle overflow-hidden text-pa-caption"
-        style={{ width: 'min(100%, 20rem)', height: '9rem', background: colors.surface, border: '1px solid ' + colors.border }}
+      <button type="button" className="pa-btn pa-btn--composite inline-flex flex-col items-center justify-center gap-1 rounded-lg align-middle overflow-hidden text-pa-caption"
+        style={{ width: 'min(100%, 20rem)', height: '9rem', '--pa-btn-pad': '0', '--pa-btn-bg': colors.surface, '--pa-btn-border': colors.border } as CSSProperties}
         aria-label={shown ? 'View larger picture from ' + host : 'Show picture from ' + host}
         onClick={event => {
           event.preventDefault();
