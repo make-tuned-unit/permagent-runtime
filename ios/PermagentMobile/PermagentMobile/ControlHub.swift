@@ -59,7 +59,7 @@ struct ControlHubView: View {
                     hubLink(destination: FeaturesView(),
                             icon: "switch.2",
                             title: "Features",
-                            subtitle: "Initiative, Playbook, Concierge, Steward, Guard — same switches as the Mac",
+                            subtitle: "Initiative, Playbook, Steward, Guard — same switches as the Mac",
                             accent: Brand.violet)
 
                     hubLink(destination: PronunciationView(),

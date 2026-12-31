@@ -3375,7 +3375,6 @@ mod tests {
         // model that does not know the exact key cannot call configure_set.
         "initiative_enabled",
         "playbook_enabled",
-        "concierge_enabled",
         "strix_enabled",
         "dev_roots",
         "watcher_topics",
