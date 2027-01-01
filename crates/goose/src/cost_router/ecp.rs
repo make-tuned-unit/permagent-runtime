@@ -586,65 +586,83 @@ pub fn choose_node_route(
             .expect("options always includes the solo strategy")
     };
 
-    let mut ranked: Vec<(&PosteriorEstimate, f64, f64, f64, f64, Option<RoleModel>)> = primary_pool
+    #[derive(Clone)]
+    struct RankedCandidate<'a> {
+        est: &'a PosteriorEstimate,
+        ecp: f64,
+        exp_esc: f64,
+        lat_pen: f64,
+        combined_p: f64,
+        esc_model: Option<RoleModel>,
+    }
+
+    let mut ranked: Vec<RankedCandidate<'_>> = primary_pool
         .iter()
         .copied()
         .map(|est| {
             let (ecp, exp_esc, lat_pen, combined_p, esc_model) = best_strategy_for(est);
-            (est, ecp, exp_esc, lat_pen, combined_p, esc_model)
+            RankedCandidate {
+                est,
+                ecp,
+                exp_esc,
+                lat_pen,
+                combined_p,
+                esc_model,
+            }
         })
         .collect();
 
     // Prefer candidates that meet the node's quality bar; if none meet the bar
     // (e.g. a single weak local model is all that's configured), fall back to
     // the highest combined pass probability.
-    let mut qualified: Vec<_> = ranked
+    let mut qualified: Vec<RankedCandidate<'_>> = ranked
         .iter()
+        .filter(|c| c.combined_p + 1e-9 >= min_quality)
         .cloned()
-        .filter(|(_, _, _, _, combined_p, _)| *combined_p + 1e-9 >= min_quality)
         .collect();
 
     if qualified.is_empty() {
         ranked.sort_by(|a, b| {
-            b.4.total_cmp(&a.4)
-                .then_with(|| a.1.total_cmp(&b.1))
-                .then_with(|| a.0.provider.cmp(&b.0.provider))
-                .then_with(|| a.0.model.cmp(&b.0.model))
+            b.combined_p
+                .total_cmp(&a.combined_p)
+                .then_with(|| a.ecp.total_cmp(&b.ecp))
+                .then_with(|| a.est.provider.cmp(&b.est.provider))
+                .then_with(|| a.est.model.cmp(&b.est.model))
         });
         qualified = ranked;
     } else {
         qualified.sort_by(|a, b| {
-            a.1.total_cmp(&b.1)
-                .then_with(|| b.4.total_cmp(&a.4))
-                .then_with(|| a.0.provider.cmp(&b.0.provider))
-                .then_with(|| a.0.model.cmp(&b.0.model))
+            a.ecp
+                .total_cmp(&b.ecp)
+                .then_with(|| b.combined_p.total_cmp(&a.combined_p))
+                .then_with(|| a.est.provider.cmp(&b.est.provider))
+                .then_with(|| a.est.model.cmp(&b.est.model))
         });
     }
 
-    let (best, best_ecp, best_esc_usd, best_lat_pen, best_combined_p, best_esc_model) =
-        qualified.first()?.clone();
+    let best = qualified.first()?.clone();
     let runner_up = qualified.get(1);
 
     Some(EcpRouteDecision {
         primary: RoleModel {
-            provider: best.provider.clone(),
-            model: best.model.clone(),
+            provider: best.est.provider.clone(),
+            model: best.est.model.clone(),
         },
-        escalation: best_esc_model,
-        p_primary: best.p_hat,
-        p_primary_lcb: best.p_lcb,
-        p_prior: best.p_prior,
-        sample_n: best.sample_n,
-        direct_cost_usd: best.attempt_cost_usd,
-        expected_escalation_usd: best_esc_usd,
-        latency_penalty_usd: best_lat_pen,
-        combined_pass_prob: best_combined_p,
-        ecp_usd: best_ecp,
+        escalation: best.esc_model,
+        p_primary: best.est.p_hat,
+        p_primary_lcb: best.est.p_lcb,
+        p_prior: best.est.p_prior,
+        sample_n: best.est.sample_n,
+        direct_cost_usd: best.est.attempt_cost_usd,
+        expected_escalation_usd: best.exp_esc,
+        latency_penalty_usd: best.lat_pen,
+        combined_pass_prob: best.combined_p,
+        ecp_usd: best.ecp,
         runner_up: runner_up.map(|r| RoleModel {
-            provider: r.0.provider.clone(),
-            model: r.0.model.clone(),
+            provider: r.est.provider.clone(),
+            model: r.est.model.clone(),
         }),
-        runner_up_ecp_usd: runner_up.map(|r| r.1),
+        runner_up_ecp_usd: runner_up.map(|r| r.ecp),
         candidates_evaluated: eligible.len(),
     })
 }
@@ -921,7 +939,7 @@ pub fn plan_dag_routes(
         let mut local_n = 0;
         let mut cloud_n = 0;
         let mut assignments = Vec::with_capacity(chosen.len());
-        for ((id, deps, profile), decision) in profiles.iter().zip(chosen.into_iter()) {
+        for ((id, deps, profile), decision) in profiles.iter().zip(chosen) {
             total_cost += expected_decision_cost(&decision);
             whole_p *= decision.combined_pass_prob.clamp(0.0, 1.0);
             if local_lookup
