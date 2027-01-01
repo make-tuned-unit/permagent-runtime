@@ -362,7 +362,7 @@ describe('the widget shows the same Henry as World', () => {
     expect(read('../components/world/forum/heroRobot.ts')).toMatch(/world\/garden-hero\/hero-kit-v3b\.glb/);
   });
   it('uses the shared motion tokens, press feedback and native transparency fallback', () => {
-    const widget = read('../FloatWidgetApp.tsx');
+    const widget = `${read('../FloatWidgetApp.tsx')}\n${read('../floatWidget.css')}`;
     expect(widget).toMatch(/transform-origin:100% 100%/);
     expect(widget).toMatch(/from\{opacity:0;transform:scale\(\.97\)\}/);
     expect(widget).not.toMatch(/translate\(70px,90px\)|scale\(\.4\)/);

@@ -6,6 +6,7 @@
  * without importing the view that used to own them.
  */
 
+import './growChrome.css';
 import { slabAttrs } from '../common/Slab';
 import { ease, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
@@ -26,7 +27,6 @@ import { CARD_R } from './growGeometry';
 export function SkeletonCards({ colors, count = 2, height = 76 }: { colors: ThemeColors; count?: number; height?: number }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg }} aria-hidden>
-      <style>{'@keyframes pa-skeleton { 0%,100% { opacity: 0.5; } 50% { opacity: 0.85; } }'}</style>
       {Array.from({ length: count }, (_, i) => (
         <div
           key={i}

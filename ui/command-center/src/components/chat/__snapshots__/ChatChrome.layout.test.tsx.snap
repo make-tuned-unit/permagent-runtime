@@ -315,7 +315,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); --pa-browser-placeholder: #B0B7C3; outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -339,9 +339,6 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
             <datalist
               id="browser-history-main"
             />
-            <style>
-              .browser-url-input::placeholder { color: #B0B7C3; opacity: 0.6; }
-            </style>
           </div>
         </div>
         <div
@@ -504,11 +501,6 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
       </div>
     </div>
   </main>
-  <style
-    data-testid="chat-launcher-clearance"
-  >
-    [data-pa-launcher-clearance]::after{content:'';display:block;flex:none;grid-column:1/-1;height:84px;pointer-events:none;}
-  </style>
   <button
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
@@ -854,7 +846,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); --pa-browser-placeholder: #B0B7C3; outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -878,9 +870,6 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
             <datalist
               id="browser-history-main"
             />
-            <style>
-              .browser-url-input::placeholder { color: #B0B7C3; opacity: 0.6; }
-            </style>
           </div>
         </div>
         <div
@@ -1057,7 +1046,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 74px; box-sizing: border-box; border-bottom: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; background: rgb(30, 36, 51); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(140, 150, 168);"
+          style="font-size: 15px; line-height: 20px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255);"
         >
           Chat
         </span>
@@ -1843,7 +1832,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); --pa-browser-placeholder: #4B5563; outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -1867,9 +1856,6 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
             <datalist
               id="browser-history-main"
             />
-            <style>
-              .browser-url-input::placeholder { color: #4B5563; opacity: 0.6; }
-            </style>
           </div>
         </div>
         <div
@@ -2032,11 +2018,6 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
       </div>
     </div>
   </main>
-  <style
-    data-testid="chat-launcher-clearance"
-  >
-    [data-pa-launcher-clearance]::after{content:'';display:block;flex:none;grid-column:1/-1;height:84px;pointer-events:none;}
-  </style>
   <button
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
@@ -2382,7 +2363,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); --pa-browser-placeholder: #4B5563; outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -2406,9 +2387,6 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
             <datalist
               id="browser-history-main"
             />
-            <style>
-              .browser-url-input::placeholder { color: #4B5563; opacity: 0.6; }
-            </style>
           </div>
         </div>
         <div
@@ -2585,7 +2563,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 74px; box-sizing: border-box; border-bottom: 1px solid rgba(167, 176, 190, 0.35); flex-shrink: 0; background: rgb(255, 255, 255); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(101, 111, 127);"
+          style="font-size: 15px; line-height: 20px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48);"
         >
           Chat
         </span>
@@ -3371,7 +3349,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); --pa-browser-placeholder: #B0B7C3; outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -3395,9 +3373,6 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
             <datalist
               id="browser-history-main"
             />
-            <style>
-              .browser-url-input::placeholder { color: #B0B7C3; opacity: 0.6; }
-            </style>
           </div>
         </div>
         <div
@@ -3560,11 +3535,6 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
       </div>
     </div>
   </main>
-  <style
-    data-testid="chat-launcher-clearance"
-  >
-    [data-pa-launcher-clearance]::after{content:'';display:block;flex:none;grid-column:1/-1;height:84px;pointer-events:none;}
-  </style>
   <button
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
@@ -3910,7 +3880,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); --pa-browser-placeholder: #B0B7C3; outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -3934,9 +3904,6 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
             <datalist
               id="browser-history-main"
             />
-            <style>
-              .browser-url-input::placeholder { color: #B0B7C3; opacity: 0.6; }
-            </style>
           </div>
         </div>
         <div
@@ -4134,7 +4101,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 74px; box-sizing: border-box; border-bottom: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; background: rgb(30, 36, 51); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(140, 150, 168);"
+          style="font-size: 15px; line-height: 20px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255);"
         >
           Chat
         </span>
@@ -4920,7 +4887,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); --pa-browser-placeholder: #4B5563; outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -4944,9 +4911,6 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
             <datalist
               id="browser-history-main"
             />
-            <style>
-              .browser-url-input::placeholder { color: #4B5563; opacity: 0.6; }
-            </style>
           </div>
         </div>
         <div
@@ -5109,11 +5073,6 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
       </div>
     </div>
   </main>
-  <style
-    data-testid="chat-launcher-clearance"
-  >
-    [data-pa-launcher-clearance]::after{content:'';display:block;flex:none;grid-column:1/-1;height:84px;pointer-events:none;}
-  </style>
   <button
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
@@ -5459,7 +5418,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); --pa-browser-placeholder: #4B5563; outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -5483,9 +5442,6 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
             <datalist
               id="browser-history-main"
             />
-            <style>
-              .browser-url-input::placeholder { color: #4B5563; opacity: 0.6; }
-            </style>
           </div>
         </div>
         <div
@@ -5683,7 +5639,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 74px; box-sizing: border-box; border-bottom: 1px solid rgba(167, 176, 190, 0.35); flex-shrink: 0; background: rgb(255, 255, 255); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(101, 111, 127);"
+          style="font-size: 15px; line-height: 20px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48);"
         >
           Chat
         </span>

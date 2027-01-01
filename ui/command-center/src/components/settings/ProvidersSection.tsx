@@ -187,6 +187,7 @@ export function ProvidersSection() {
       <div
         role="tabpanel"
         aria-label={activeTab === 'connected' ? 'Connected providers' : activeTab === 'ready' ? 'Providers ready to use' : 'Available providers'}
+        style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}
       >
       {providers.length > 0 && visible.length === 0 && (
         <div className="text-xs py-4 text-center" style={{ fontFamily: font.body, color: colors.textMuted }}>

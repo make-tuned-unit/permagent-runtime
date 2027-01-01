@@ -1,0 +1,7 @@
+/* Browser chrome placeholder tinting (static stylesheet; color passed via CSS
+   custom property so no runtime <style> element is needed). */
+.browser-url-input::placeholder,
+.bookmarks-set-name::placeholder {
+  color: var(--pa-browser-placeholder, currentColor);
+  opacity: 0.6;
+}

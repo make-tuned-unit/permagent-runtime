@@ -71,23 +71,8 @@ import { ChangedValue } from '../common/ChangedValue';
 import { useEnteringIds } from '../common/useEnteringIds';
 import { useFlipDisclosure } from '../common/useFlipDisclosure';
 import { AskAriaButton } from '../common/AskAriaButton';
+import './financeLayout.css';
 import { CategoryBreakdown } from './FinanceCategories';
-
-/** Keep each selected area readable at the width left by docked panels. */
-const FINANCE_CSS = `
-.pa-fin-scroll { container-type: inline-size; }
-.pa-fin-layout { max-width: 1120px; margin: 0 auto; width: 100%; }
-`;
-
-function ensureFinanceStyles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById('pa-finance-view')) return;
-  const el = document.createElement('style');
-  el.id = 'pa-finance-view';
-  el.textContent = FINANCE_CSS;
-  document.head.appendChild(el);
-}
-ensureFinanceStyles();
 
 interface Quote {
   symbol: string;

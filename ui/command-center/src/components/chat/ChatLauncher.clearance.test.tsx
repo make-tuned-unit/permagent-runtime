@@ -16,6 +16,8 @@
  * withdrawn when the pill hides. It does not prove the pixels line up in
  * WebKit — that needs the real app.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -137,10 +139,14 @@ describe('chat launcher scroll clearance', () => {
 
   it('reserves the pill height plus a margin above and below it', async () => {
     await render();
-    const style = container.querySelector('style[data-testid="chat-launcher-clearance"]');
-    expect(style?.textContent).toContain(`[${ATTR}]::after`);
-    expect(style?.textContent).toContain(`height:${PILL_HEIGHT + 2 * CHAT_LAUNCHER_MARGIN}px`);
-    expect(style?.textContent).toContain('display:block');
+    // Clearance lives in static index.css (CSP-safe in Tauri) and reads the
+    // measured height from the root custom property synced via CSSOM.
+    const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    expect(css).toContain(`[${ATTR}]::after`);
+    expect(css).toContain('var(--pa-launcher-clearance');
+    expect(css).toContain('display: block');
+    expect(document.documentElement.style.getPropertyValue('--pa-launcher-clearance'))
+      .toBe(`${PILL_HEIGHT + 2 * CHAT_LAUNCHER_MARGIN}px`);
   });
 
   it('withdraws every mark when a chat surface opens and the pill hides', async () => {
@@ -151,6 +157,7 @@ describe('chat launcher scroll clearance', () => {
     expect(container.querySelector('button')).toBeNull();
     expect(column.hasAttribute(ATTR)).toBe(false);
     expect(page.hasAttribute(ATTR)).toBe(false);
+    expect(document.documentElement.style.getPropertyValue('--pa-launcher-clearance')).toBe('');
   });
 
   it('picks up a scroll region that mounts after the pill (a tab switch)', async () => {

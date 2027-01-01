@@ -23,7 +23,7 @@ import { CHAT_DRAFT_FINAL, CHAT_DRAFT_FINAL_ACK, CHAT_DRAFT_SYNC, applyFinalDraf
 import { CHAT_SETUP_INTENT_EVENT, receiveChatSetupIntentChange, type ChatSetupIntentChange } from '../../lib/wizardIntent';
 import { useTheme } from '../../styles/useTheme';
 import { setSpeakReplies, useSpeakReplies } from '../../lib/speakReplies';
-import { duration, ease, focusRing, font, radius, space, z, textSize } from '../../styles/tokens';
+import { duration, ease, focusRing, font, radius, space, z, type } from '../../styles/tokens';
 import { animateSpring, releaseVelocity, rubberBandClamp, type SpringHandle } from '../../lib/motion';
 
 import { Tooltip } from '../common/Tooltip';
@@ -378,7 +378,7 @@ export function ChatDock() {
             ...hardScrollEdgeSurface(colors.surface),
           }}
         >
-          <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
+          <span style={{ ...type.heading, fontFamily: font.display, color: colors.text }}>
             Chat
           </span>
           <div style={{ flex: 1 }} />

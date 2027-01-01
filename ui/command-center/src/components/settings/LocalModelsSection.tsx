@@ -91,6 +91,7 @@ export function LocalModelsSection() {
   };
 
   return (
+    <>
     <Section
       title="Local models (GGUF)"
       sub="Models that run entirely on this machine, no cloud call — separate from the Ollama models above. Download once, then route Chat, Voice, or Harness to a provider that uses it."
@@ -176,16 +177,17 @@ export function LocalModelsSection() {
           })}
         </div>
       )}
-      {confirmDeleteId && (
-        <ConfirmDialog
-          title="Delete this local model?"
-          consequence={`Removes the downloaded weights from disk (${models?.find(m => m.id === confirmDeleteId)?.id ?? confirmDeleteId}). Any role routed to it stops working until you download it again.`}
-          confirmLabel="Delete"
-          failureLabel="Couldn't delete it"
-          onConfirm={() => doDelete(confirmDeleteId)}
-          onCancel={() => setConfirmDeleteId(null)}
-        />
-      )}
     </Section>
+    {confirmDeleteId && (
+      <ConfirmDialog
+        title="Delete this local model?"
+        consequence={`Removes the downloaded weights from disk (${models?.find(m => m.id === confirmDeleteId)?.id ?? confirmDeleteId}). Any role routed to it stops working until you download it again.`}
+        confirmLabel="Delete"
+        failureLabel="Couldn't delete it"
+        onConfirm={() => doDelete(confirmDeleteId)}
+        onCancel={() => setConfirmDeleteId(null)}
+      />
+    )}
+    </>
   );
 }

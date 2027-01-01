@@ -159,12 +159,14 @@ export function NotificationHost() {
         }}>
           <ShapeInsetContext.Provider value={{ radius: shape.popover, padding: space.md }}>
           <div style={{
-            ...type.label, color: colors.textMutedOnGlass,
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md,
             padding: `${space.xs}px ${space.lg}px ${space.md}px`,
-          }}>Notifications</div>
-          {items.some(n => !n.read) && (
-            <Button colors={colors} variant="ghost" size="regular" onClick={markAllRead}>Mark all read</Button>
-          )}
+          }}>
+            <span style={{ ...type.label, color: colors.textMutedOnGlass }}>Notifications</span>
+            {items.some(n => !n.read) && (
+              <Button colors={colors} variant="ghost" size="small" onClick={markAllRead}>Mark all read</Button>
+            )}
+          </div>
           {/* The Decision Inbox's own count. The rows below are only the live
               pings since launch, so they alone can't say "nothing needs you"
               (QA 2026-09-24: "all quiet" over 23 pending decisions). */}

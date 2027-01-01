@@ -1,3 +1,4 @@
+import './browserChrome.css';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiStar, FiX, FiLayers, FiTrash2, FiCornerUpLeft } from 'react-icons/fi';
 import { font, radius, textSize } from '../../styles/tokens';
@@ -344,11 +345,11 @@ export function BookmarksBar({
                   fontFamily: font.mono,
                   fontSize: textSize.micro,
                   color: colors.text,
+                  '--pa-browser-placeholder': colors.textMuted,
                   padding: `${CHROME_GEOM.bookmarksGap}px`,
                   borderRadius: CHIP_RADIUS,
-                }}
+                } as CSSProperties}
               />
-              <style>{`.bookmarks-set-name::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
               <Button size="legacy"
                 colors={colors}
                 variant="bare"
