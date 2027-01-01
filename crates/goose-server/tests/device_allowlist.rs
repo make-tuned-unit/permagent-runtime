@@ -711,8 +711,8 @@ const COMPOSED: &[Composed] = &[
 
 /// `COMPOSED` literals the app uses more than once: `(file, literal, uses)`.
 const REPEATED: &[(&str, &str, usize)] = &[
-    // Dictation is uploaded from three places, all POST.
-    ("APIClient.swift", "/api/dictation/transcribe", 3),
+    // Dictation is uploaded from two places (transcribe and transcribeSegment), both POST.
+    ("APIClient.swift", "/api/dictation/transcribe", 2),
     // The live turn and a reattach, both GET.
     ("APIClient.swift", "/sessions/{}/events", 2),
     // The project list, read two ways, both GET.

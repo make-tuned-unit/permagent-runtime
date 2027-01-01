@@ -155,7 +155,33 @@ jobs:
           ) &
           monitor_pid=$!
           trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
-          cargo test --locked --workspace --exclude permagent-brain-tests --lib --tests
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            prune_test_bins() {
+              find target/debug/deps -maxdepth 1 -type f -perm +111 -size +100M ! -name '*.dylib' \
+                | grep -E -- '-[0-9a-f]{16}$' | while IFS= read -r bin; do rm -f "$bin"; done || true
+            }
+            cargo test --locked --workspace --exclude permagent-brain-tests --lib
+            prune_test_bins
+            # Link permagent's integration test binaries in small batches and prune between
+            # batches so macos-15 runners do not ENOSPC holding ~40 large linked binaries at once.
+            core_tests=()
+            for f in crates/goose/tests/*.rs; do
+              core_tests+=("$(basename "$f" .rs)")
+            done
+            for ((i=0; i<${#core_tests[@]}; i+=6)); do
+              batch=("${core_tests[@]:i:6}")
+              args=()
+              for t in "${batch[@]}"; do args+=(--test "$t"); done
+              cargo test --locked -p permagent "${args[@]}"
+              prune_test_bins
+            done
+            cargo test --locked -p permagent-daemon --tests
+            prune_test_bins
+            cargo test --locked --workspace --exclude permagent-brain-tests --exclude permagent --exclude permagent-daemon --tests
+            prune_test_bins
+          else
+            cargo test --locked --workspace --exclude permagent-brain-tests --lib --tests
+          fi
         env:
           # Exercise deep orchestration futures with the production runtime's stack size.
           RUST_MIN_STACK: "67108864"
@@ -254,6 +280,12 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CFLAGS: "-g0"
+      CXXFLAGS: "-g0"
     steps:
       - name: Free disk space
         run: |
