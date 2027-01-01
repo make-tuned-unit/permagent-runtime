@@ -153,6 +153,49 @@ pub async fn run_for_goal_with_cfg(
     .await
 }
 
+/// Resolve the worker's completion evidence for the verifier/rubric prompt.
+///
+/// Prefers an explicit non-empty `metadata_json.claimed_evidence` string.
+/// When absent (the common path for dispatched goals), falls back to the
+/// orchestrator's recorded `metadata_json.dispatch_evidence` (`worker_summary`
+/// plus optional `diffstat`), so real goals no longer feed `"(none provided)"`
+/// into `Q2_EVIDENCE` (goal-D6).
+pub(crate) fn resolve_claimed_evidence(
+    meta: &serde_json::Map<String, serde_json::Value>,
+) -> String {
+    if let Some(explicit) = meta
+        .get("claimed_evidence")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return explicit.to_string();
+    }
+    if let Some(ev) = meta.get("dispatch_evidence").and_then(|v| v.as_object()) {
+        let mut parts = Vec::new();
+        if let Some(summary) = ev
+            .get("worker_summary")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(summary.to_string());
+        }
+        if let Some(diffstat) = ev
+            .get("diffstat")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("Diffstat:\n{diffstat}"));
+        }
+        if !parts.is_empty() {
+            return parts.join("\n\n");
+        }
+    }
+    "(none provided)".to_string()
+}
+
 /// As [`run_for_goal_with_cfg`] but with an injectable reviewer
 /// ([`review::ReviewDeps`]). The one seam that lets a test drive the WIRED gate
 /// — checks pass, reviewer rejects, goal does not complete — with no network
@@ -331,11 +374,7 @@ pub async fn run_for_goal_with_review(
                 .collect()
         })
         .unwrap_or_default();
-    let claimed_evidence = meta
-        .get("claimed_evidence")
-        .and_then(|v| v.as_str())
-        .unwrap_or("(none provided)")
-        .to_string();
+    let claimed_evidence = resolve_claimed_evidence(&meta);
     // ── 2b. Gameable-check lint ──
     // A check that could not have failed is not evidence. Stamp the reason onto
     // the result so it travels into the digest and the verifier's prompt; the
@@ -1122,11 +1161,10 @@ async fn run_independent_review(
     let mut body =
         review::diff_text(working_dir.as_deref(), &record_diff_range(meta, record)).await;
     if body.trim().is_empty() && mode == review::ReviewMode::Rubric {
-        body = meta
-            .get("claimed_evidence")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
+        let evidence = resolve_claimed_evidence(meta);
+        if evidence != "(none provided)" {
+            body = evidence;
+        }
     }
 
     // E7: the reviewer mandate's call-site-completeness check — see
@@ -5995,5 +6033,35 @@ mod bounded_repo_snapshot_tests {
         let snap = bounded_repo_snapshot(root.path());
         assert!(snap.iter().all(|(path, _)| path != "big.ts"));
         assert!(snap.iter().any(|(path, _)| path == "small.ts"));
+    }
+
+    #[test]
+    fn goal_d6_resolve_claimed_evidence_prefers_explicit_then_dispatch_evidence() {
+        let empty = serde_json::Map::new();
+        assert_eq!(resolve_claimed_evidence(&empty), "(none provided)");
+
+        let with_dispatch: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(serde_json::json!({
+                "dispatch_evidence": {
+                    "worker_summary": "Fixed parser edge case and ran cargo test (12 passed).",
+                    "diffstat": " src/parser.rs | 8 ++++++--\n 1 file changed"
+                }
+            }))
+            .unwrap();
+        let resolved = resolve_claimed_evidence(&with_dispatch);
+        assert!(resolved.contains("Fixed parser edge case"));
+        assert!(resolved.contains("Diffstat:"));
+        assert!(resolved.contains("src/parser.rs"));
+
+        let with_explicit: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(serde_json::json!({
+                "claimed_evidence": "Explicit owner evidence",
+                "dispatch_evidence": { "worker_summary": "Ignored summary" }
+            }))
+            .unwrap();
+        assert_eq!(
+            resolve_claimed_evidence(&with_explicit),
+            "Explicit owner evidence"
+        );
     }
 }

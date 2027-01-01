@@ -13,6 +13,7 @@
 
 use permagent::cost_router::{cheap, plan_reservation_bound, KNOWN_MODELS};
 use permagent::model::ModelConfig;
+use permagent::providers::canonical::published_prices::published_pricing_upper_bound;
 use permagent::providers::canonical::{maybe_get_canonical_model, maybe_get_pricing, Pricing};
 use permagent::session::CostTier;
 use permagent_eval::Tier;
@@ -30,14 +31,20 @@ fn is_priced(p: &Pricing) -> bool {
 /// fails otherwise.
 const KB_ALIASES_WITHOUT_A_PRICE: &[(&str, &str)] = &[("openai", "gpt-5.6-mini")];
 
+fn resolved_pricing(provider: &str, model: &str) -> Option<Pricing> {
+    maybe_get_pricing(provider, model)
+        .filter(is_priced)
+        .or_else(|| published_pricing_upper_bound(provider, model).filter(is_priced))
+}
+
 #[test]
 fn every_builtin_eval_tier_model_is_priced() {
     let mut unpriced = Vec::new();
     for name in Tier::builtin_names() {
         let tier = Tier::builtin(name).unwrap_or_else(|| panic!("builtin tier {name} must exist"));
-        // A tier with no key env is a local model (Ollama): free by construction.
+        // A tier with no key env is a local model (Ollama / split): free by construction.
         if tier.required_key_env.is_some()
-            && !maybe_get_pricing(&tier.provider, &tier.model).is_some_and(|p| is_priced(&p))
+            && resolved_pricing(&tier.provider, &tier.model).is_none()
         {
             unpriced.push(format!("tier {name}: {}/{}", tier.provider, tier.model));
         }
@@ -51,9 +58,7 @@ fn every_builtin_eval_tier_model_is_priced() {
             ),
         ] {
             if let (Some(provider), Some(model)) = (provider, model) {
-                if provider != "ollama"
-                    && !maybe_get_pricing(provider, model).is_some_and(|p| is_priced(&p))
-                {
+                if provider != "ollama" && resolved_pricing(provider, model).is_none() {
                     unpriced.push(format!("tier {name} worker: {provider}/{model}"));
                 }
             }
@@ -97,8 +102,8 @@ fn every_priced_knowledge_base_row_resolves_and_agrees_with_the_pipeline() {
         {
             continue;
         }
-        match maybe_get_pricing(row.provider, row.model) {
-            Some(p) if is_priced(&p) => {
+        match resolved_pricing(row.provider, row.model) {
+            Some(p) => {
                 let (input, output) = (p.input.unwrap(), p.output.unwrap());
                 if (input - row.input_usd_per_mtok).abs() > 1e-9
                     || (output - row.output_usd_per_mtok).abs() > 1e-9

@@ -142,6 +142,23 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
     },
     ModelKnowledge {
         provider: "anthropic",
+        model: "claude-haiku-5-5",
+        display_name: "Claude Haiku 5.5",
+        family: "anthropic",
+        // edit 0.945 / orch 0.78: backed by swe-arm-30 / swe-val-30 (22-24/30 @
+        // $0.013-$0.017/solve). Pricing matches published_pricing_upper_bound
+        // ($0.50/$2.50 long-prompt envelope; short prompts <=100K settle at
+        // $0.10/$0.50 via published_exact_settlement).
+        edit_format_reliability: 0.945,
+        orchestration_strength: 0.78,
+        input_usd_per_mtok: 0.50,
+        output_usd_per_mtok: 2.50,
+        cache_support: true,
+        context_window: 200_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "anthropic",
         model: "claude-haiku-4-5-20251001",
         display_name: "Claude Haiku 4.5",
         family: "anthropic",
@@ -347,6 +364,22 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         output_usd_per_mtok: 3.96,
         cache_support: true,
         context_window: 1_000_000,
+        is_local: false,
+    },
+    ModelKnowledge {
+        provider: "custom_deepseek",
+        model: "deepseek-reasoner",
+        display_name: "DeepSeek Reasoner",
+        family: "deepseek",
+        // edit 0.950 / orch 0.84: backed by swe-arm-30 / swe-val-30 (25-27/30 @
+        // $0.020/solve). Peak rate $0.30/$1.20 matches published_prices.rs
+        // (DEEPSEEK_FLASH_PEAK).
+        edit_format_reliability: 0.950,
+        orchestration_strength: 0.84,
+        input_usd_per_mtok: 0.30,
+        output_usd_per_mtok: 1.20,
+        cache_support: true,
+        context_window: 128_000,
         is_local: false,
     },
     ModelKnowledge {
@@ -776,6 +809,22 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 4_096,
         is_local: true,
     },
+    // Local/split llama-server deployment for Qwen4-35B-A3B (35B MoE, 3.8B
+    // active, NVMe engram, 128K context window). Conservative initial scores
+    // until graduated on permagent-eval suites.
+    ModelKnowledge {
+        provider: "qwen4_split",
+        model: "qwen4-35b-a3b",
+        display_name: "Qwen4-35B-A3B (local/split)",
+        family: "qwen",
+        edit_format_reliability: 0.850,
+        orchestration_strength: 0.56,
+        input_usd_per_mtok: 0.0,
+        output_usd_per_mtok: 0.0,
+        cache_support: false,
+        context_window: 131_072,
+        is_local: true,
+    },
 ];
 
 /// Strip a trailing `-YYYYMMDD` 8-digit date suffix from a model id — e.g. the
@@ -797,7 +846,7 @@ fn strip_date_suffix(s: &str) -> &str {
 /// lists (see the module note). The numeric scores are NOT refreshed by code —
 /// a scored refresh is a reviewed, cited edit to [`KNOWN_MODELS`]. Exposed so
 /// surfaces can show how old the snapshot is ([`kb_is_stale`]).
-pub const KB_SNAPSHOT_DATE: &str = "2026-12-08";
+pub const KB_SNAPSHOT_DATE: &str = "2026-12-31";
 
 /// After this many days the snapshot is considered stale: model releases and
 /// price changes land roughly quarterly, so a recommendation built on a snapshot
@@ -1267,5 +1316,29 @@ mod tests {
             "qwen2.5 is not qwen2.5:7b"
         );
         assert!(lookup("ollama", "qwen2.5-coder:32b").is_none());
+    }
+
+    #[test]
+    fn d7_haiku55_deepseek_reasoner_and_qwen4_split_resolve_in_kb() {
+        let haiku = lookup("anthropic", "claude-haiku-5-5").expect("claude-haiku-5-5 must resolve");
+        assert_eq!(haiku.family, "anthropic");
+        assert!(!haiku.is_local);
+        assert_eq!(haiku.input_usd_per_mtok, 0.50);
+        assert_eq!(haiku.output_usd_per_mtok, 2.50);
+
+        let dsr =
+            lookup("custom_deepseek", "deepseek-reasoner").expect("deepseek-reasoner must resolve");
+        assert_eq!(dsr.family, "deepseek");
+        assert!(!dsr.is_local);
+        assert_eq!(dsr.input_usd_per_mtok, 0.30);
+        assert_eq!(dsr.output_usd_per_mtok, 1.20);
+        assert!(dsr.orchestration_strength >= 0.80);
+
+        let (qwen4, conf) = lookup_with_confidence("qwen4_split", "qwen4-35b-a3b")
+            .expect("qwen4-35b-a3b must resolve");
+        assert_eq!(conf, LookupConfidence::Exact);
+        assert!(qwen4.is_local);
+        assert_eq!(qwen4.input_usd_per_mtok, 0.0);
+        assert_eq!(qwen4.context_window, 131_072);
     }
 }

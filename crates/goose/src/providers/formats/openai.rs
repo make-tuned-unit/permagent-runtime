@@ -1545,6 +1545,30 @@ pub fn create_request_split(
         if let Some(temp) = model_config.temperature {
             payload["temperature"] = json!(temp);
         }
+        // Forward explicit, allowlisted sampling controls (needed by local MoE
+        // servers such as llama-server running Qwen4-35B-A3B, where min_p and
+        // presence_penalty prevent repetition loops). Sent only when set in
+        // `model_config.request_params` so default cloud requests stay byte-identical.
+        if let Some(params) = &model_config.request_params {
+            for key in [
+                "top_p",
+                "top_k",
+                "min_p",
+                "presence_penalty",
+                "frequency_penalty",
+            ] {
+                if let Some(val) = params.get(key) {
+                    payload[key] = val.clone();
+                }
+            }
+        }
+    }
+    if let Some(kwargs) = model_config
+        .request_params
+        .as_ref()
+        .and_then(|params| params.get("chat_template_kwargs"))
+    {
+        payload["chat_template_kwargs"] = kwargs.clone();
     }
 
     let key = if is_reasoning_model {
@@ -2376,6 +2400,68 @@ mod tests {
         )?;
         assert_eq!(set.get("reasoning_effort").unwrap(), "low");
         assert_eq!(set.get("model").unwrap(), "deepseek-reasoner");
+        Ok(())
+    }
+
+    #[test]
+    fn test_create_request_forwards_explicit_sampling_params_and_chat_template_kwargs(
+    ) -> anyhow::Result<()> {
+        let mut model_config = ModelConfig {
+            model_name: "qwen4-35b-a3b".to_string(),
+            context_limit: Some(131_072),
+            temperature: Some(0.7),
+            max_tokens: Some(2048),
+            toolshim: false,
+            toolshim_model: None,
+            fast_model_config: None,
+            request_params: None,
+            reasoning: None,
+        };
+        let baseline = create_request(
+            &model_config,
+            "system",
+            &[],
+            &[],
+            &ImageFormat::OpenAi,
+            false,
+        )?;
+        assert!(baseline.get("min_p").is_none());
+        assert!(baseline.get("presence_penalty").is_none());
+        assert!(baseline.get("chat_template_kwargs").is_none());
+
+        model_config.request_params = Some(
+            [
+                ("top_p".to_string(), json!(0.8)),
+                ("top_k".to_string(), json!(20)),
+                ("min_p".to_string(), json!(0.01)),
+                ("presence_penalty".to_string(), json!(1.5)),
+                (
+                    "chat_template_kwargs".to_string(),
+                    json!({"enable_thinking": false}),
+                ),
+                // Unknown keys are not blindly forwarded.
+                ("unexpected_key".to_string(), json!(true)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let configured = create_request(
+            &model_config,
+            "system",
+            &[],
+            &[],
+            &ImageFormat::OpenAi,
+            false,
+        )?;
+        assert_eq!(configured["top_p"], json!(0.8));
+        assert_eq!(configured["top_k"], json!(20));
+        assert_eq!(configured["min_p"], json!(0.01));
+        assert_eq!(configured["presence_penalty"], json!(1.5));
+        assert_eq!(
+            configured["chat_template_kwargs"],
+            json!({"enable_thinking": false})
+        );
+        assert!(configured.get("unexpected_key").is_none());
         Ok(())
     }
 

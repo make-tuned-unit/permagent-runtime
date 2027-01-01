@@ -57,6 +57,7 @@ pub mod discovered;
 // once and catch drift. Test-only: never built into the shipped binary.
 #[cfg(test)]
 mod directory_evidence_drift;
+pub mod ecp;
 pub mod escalation;
 pub mod execution_plan;
 pub mod fallback;
@@ -134,6 +135,10 @@ pub use derived::{
     cached_capability_directory, config_key_affects_derived_map, derive_role_map,
     derive_role_map_from_directory, derived_role_map, invalidate_derived_role_map,
     model_routing_receipt, DerivedRoleMap, Provenance, RoleSource, DERIVED_ROLE_MAP_TTL,
+};
+pub use ecp::{
+    choose_node_route, empirical_bayes_pass_rate, estimate_candidate, EcpRouteDecision,
+    NodeDifficulty, NodeOutcomeObservation, NodeProfile, PosteriorEstimate,
 };
 pub use escalation::{
     build_handoff, decide_escalation, load_max_escalations, max_escalations_from,
