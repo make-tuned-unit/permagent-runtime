@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use umya_spreadsheet::{Spreadsheet, Worksheet};
+use umya_spreadsheet::{Workbook, Worksheet};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorksheetInfo {
@@ -28,22 +28,28 @@ pub struct RangeData {
 }
 
 pub struct XlsxTool {
-    workbook: Spreadsheet,
+    workbook: Workbook,
 }
 
 impl XlsxTool {
     pub fn new<P: AsRef<Path>>(path: P) -> Result<Self> {
+        // umya-spreadsheet inflates every entry without a limit. Read the
+        // file once, check those bytes, and parse the same bytes.
+        let bytes =
+            super::ooxml_guard::read_checked(path.as_ref(), super::ooxml_guard::Limits::xlsx())
+                .map_err(|e| anyhow::anyhow!("Refusing to read Excel file: {e}"))?;
         let workbook =
-            umya_spreadsheet::reader::xlsx::read(path).context("Failed to read Excel file")?;
+            umya_spreadsheet::reader::xlsx::read_reader(std::io::Cursor::new(bytes), true)
+                .context("Failed to read Excel file")?;
         Ok(Self { workbook })
     }
 
     pub fn list_worksheets(&self) -> Result<Vec<WorksheetInfo>> {
         let mut worksheets = Vec::new();
-        for (index, worksheet) in self.workbook.get_sheet_collection().iter().enumerate() {
+        for (index, worksheet) in self.workbook.sheet_collection().iter().enumerate() {
             let (column_count, row_count) = self.get_worksheet_dimensions(worksheet)?;
             worksheets.push(WorksheetInfo {
-                name: worksheet.get_name().to_string(),
+                name: worksheet.name().to_string(),
                 index,
                 column_count,
                 row_count,
@@ -54,13 +60,13 @@ impl XlsxTool {
 
     pub fn get_worksheet_by_name(&self, name: &str) -> Result<&Worksheet> {
         self.workbook
-            .get_sheet_by_name(name)
+            .sheet_by_name(name)
             .context("Worksheet not found")
     }
 
     pub fn get_worksheet_by_index(&self, index: usize) -> Result<&Worksheet> {
         self.workbook
-            .get_sheet_collection()
+            .sheet_collection()
             .get(index)
             .context("Worksheet index out of bounds")
     }
@@ -71,12 +77,12 @@ impl XlsxTool {
         let mut max_row = 0;
 
         // Iterate through all rows
-        for row_num in 1..=worksheet.get_highest_row() {
-            for col_num in 1..=worksheet.get_highest_column() {
-                if let Some(cell) = worksheet.get_cell((col_num, row_num)) {
-                    let coord = cell.get_coordinate();
-                    max_col = max_col.max(*coord.get_col_num() as usize);
-                    max_row = max_row.max(*coord.get_row_num() as usize);
+        for row_num in 1..=worksheet.highest_row() {
+            for col_num in 1..=worksheet.highest_column() {
+                if let Some(cell) = worksheet.cell((col_num, row_num)) {
+                    let coord = cell.coordinate();
+                    max_col = max_col.max(coord.col_num() as usize);
+                    max_row = max_row.max(coord.row_num() as usize);
                 }
             }
         }
@@ -86,9 +92,9 @@ impl XlsxTool {
 
     pub fn get_column_names(&self, worksheet: &Worksheet) -> Result<Vec<String>> {
         let mut names = Vec::new();
-        for col_num in 1..=worksheet.get_highest_column() {
-            if let Some(cell) = worksheet.get_cell((col_num, 1)) {
-                names.push(cell.get_value().into_owned());
+        for col_num in 1..=worksheet.highest_column() {
+            if let Some(cell) = worksheet.cell((col_num, 1)) {
+                names.push(cell.value().into_owned());
             } else {
                 names.push(String::new());
             }
@@ -104,13 +110,13 @@ impl XlsxTool {
         for row_idx in start_row..=end_row {
             let mut row_values = Vec::new();
             for col_idx in start_col..=end_col {
-                let cell_value = if let Some(cell) = worksheet.get_cell((col_idx, row_idx)) {
+                let cell_value = if let Some(cell) = worksheet.cell((col_idx, row_idx)) {
                     CellValue {
-                        value: cell.get_value().into_owned(),
-                        formula: if cell.get_formula().is_empty() {
+                        value: cell.value().into_owned(),
+                        formula: if cell.formula().is_empty() {
                             None
                         } else {
-                            Some(cell.get_formula().to_string())
+                            Some(cell.formula().to_string())
                         },
                     }
                 } else {
@@ -142,12 +148,10 @@ impl XlsxTool {
     ) -> Result<()> {
         let worksheet = self
             .workbook
-            .get_sheet_by_name_mut(worksheet_name)
+            .sheet_by_name_mut(worksheet_name)
             .context("Worksheet not found")?;
 
-        worksheet
-            .get_cell_mut((col, row))
-            .set_value(value.to_string());
+        worksheet.cell_mut((col, row)).set_value(value.to_string());
         Ok(())
     }
 
@@ -171,18 +175,18 @@ impl XlsxTool {
             search_text.to_string()
         };
 
-        for row_num in 1..=worksheet.get_highest_row() {
-            for col_num in 1..=worksheet.get_highest_column() {
-                if let Some(cell) = worksheet.get_cell((col_num, row_num)) {
+        for row_num in 1..=worksheet.highest_row() {
+            for col_num in 1..=worksheet.highest_column() {
+                if let Some(cell) = worksheet.cell((col_num, row_num)) {
                     let cell_value = if !case_sensitive {
-                        cell.get_value().to_lowercase()
+                        cell.value().to_lowercase()
                     } else {
-                        cell.get_value().to_string()
+                        cell.value().to_string()
                     };
 
                     if cell_value.contains(&search_text) {
-                        let coord = cell.get_coordinate();
-                        matches.push((*coord.get_row_num(), *coord.get_col_num()));
+                        let coord = cell.coordinate();
+                        matches.push((coord.row_num(), coord.col_num()));
                     }
                 }
             }
@@ -192,14 +196,14 @@ impl XlsxTool {
     }
 
     pub fn get_cell_value(&self, worksheet: &Worksheet, row: u32, col: u32) -> Result<CellValue> {
-        let cell = worksheet.get_cell((col, row)).context("Cell not found")?;
+        let cell = worksheet.cell((col, row)).context("Cell not found")?;
 
         Ok(CellValue {
-            value: cell.get_value().into_owned(),
-            formula: if cell.get_formula().is_empty() {
+            value: cell.value().into_owned(),
+            formula: if cell.formula().is_empty() {
                 None
             } else {
-                Some(cell.get_formula().to_string())
+                Some(cell.formula().to_string())
             },
         })
     }
@@ -268,6 +272,19 @@ mod tests {
             .join("tests")
             .join("data")
             .join("FinancialSample.xlsx")
+    }
+
+    #[test]
+    fn an_archive_claiming_a_huge_entry_is_refused_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bomb.xlsx");
+        std::fs::write(
+            &path,
+            super::super::ooxml_guard::archive_claiming_four_gib(),
+        )
+        .unwrap();
+        let err = XlsxTool::new(&path).err().expect("must be refused");
+        assert!(err.to_string().contains("Refusing to read Excel"), "{err}");
     }
 
     #[test]
@@ -411,6 +428,80 @@ mod tests {
         );
         assert_eq!(range.values[1][1].value, "Canada", "B2 should be 'Canada'");
 
+        Ok(())
+    }
+
+    /// Editing one cell and saving must not disturb anything else in the
+    /// workbook: formulas, number formats, dates, merged ranges, other sheets.
+    #[test]
+    fn test_update_and_save_round_trips_the_rest_of_the_workbook() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let original = dir.path().join("original.xlsx");
+        let edited = dir.path().join("edited.xlsx");
+
+        let mut book = umya_spreadsheet::new_file();
+        {
+            let sheet = book.sheet_by_name_mut("Sheet1").unwrap();
+            sheet.cell_mut("A1").set_value("label");
+            sheet.cell_mut("B1").set_value_number(41.5);
+            sheet.cell_mut("C1").set_value_number(2);
+            sheet.cell_mut("D1").set_formula("B1*C1");
+            sheet
+                .cell_mut("B1")
+                .style_mut()
+                .number_format_mut()
+                .set_format_code("0.00");
+            sheet.cell_mut("A2").set_value_number(45000);
+            sheet
+                .cell_mut("A2")
+                .style_mut()
+                .number_format_mut()
+                .set_format_code("yyyy-mm-dd");
+            sheet.cell_mut("A3").set_value("merged");
+            sheet.add_merge_cells("A3:C3");
+        }
+        {
+            let second = book.new_sheet("Second").unwrap();
+            second.cell_mut("A1").set_value("other sheet");
+        }
+        umya_spreadsheet::writer::xlsx::write(&book, &original)?;
+
+        let mut tool = XlsxTool::new(&original)?;
+        tool.update_cell("Sheet1", 1, 1, "changed")?;
+        tool.save(&edited)?;
+
+        let after = umya_spreadsheet::reader::xlsx::read(&edited)?;
+        let sheet = after.sheet_by_name("Sheet1").unwrap();
+        assert_eq!(sheet.cell("A1").unwrap().value(), "changed");
+        assert_eq!(sheet.cell("B1").unwrap().value(), "41.5");
+        assert_eq!(
+            sheet
+                .cell("B1")
+                .unwrap()
+                .style()
+                .number_format()
+                .unwrap()
+                .format_code(),
+            "0.00"
+        );
+        assert_eq!(sheet.cell("D1").unwrap().formula(), "B1*C1");
+        assert_eq!(sheet.cell("A2").unwrap().value(), "45000");
+        assert_eq!(
+            sheet
+                .cell("A2")
+                .unwrap()
+                .style()
+                .number_format()
+                .unwrap()
+                .format_code(),
+            "yyyy-mm-dd"
+        );
+        let merged: Vec<String> = sheet.merge_cells().iter().map(|r| r.range()).collect();
+        assert_eq!(merged, vec!["A3:C3".to_string()]);
+        assert_eq!(sheet.cell("A3").unwrap().value(), "merged");
+        let second = after.sheet_by_name("Second").unwrap();
+        assert_eq!(second.cell("A1").unwrap().value(), "other sheet");
+        assert_eq!(after.sheet_collection().len(), 2);
         Ok(())
     }
 }

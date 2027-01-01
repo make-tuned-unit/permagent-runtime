@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::os::unix::fs::PermissionsExt;
 
 mod docx_tool;
+mod ooxml_guard;
 mod pdf_tool;
 mod text_quality;
 mod xlsx_tool;

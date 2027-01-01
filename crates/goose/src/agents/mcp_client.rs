@@ -513,8 +513,7 @@ impl McpClient {
             capabilities.clone(),
             working_dir,
         );
-        let client: rmcp::service::RunningService<rmcp::RoleClient, GooseClient> =
-            client.serve(transport).await?;
+        let client = serve_within(client, transport, initialize_deadline(timeout)).await?;
         let server_info = client.peer_info().cloned();
 
         Ok(Self {
@@ -562,6 +561,40 @@ impl McpClient {
         }?;
 
         await_response(handle, self.timeout, &cancel_token).await
+    }
+}
+
+/// Shortest time an MCP server is given to answer `initialize`, whatever the
+/// per-request timeout says. Starting a server can mean downloading it.
+const MIN_INITIALIZE_DEADLINE: Duration = super::bounded_http_client::DEFAULT_INITIALIZE_DEADLINE;
+
+/// A server that never completes the handshake must not hold its connection
+/// (and the buffers behind it) for ever. Tool-call streams get no such total
+/// deadline: a tool call may legitimately run for minutes.
+///
+/// This releases the caller. rmcp's HTTP worker is a detached task that waits
+/// on the `initialize` POST itself, so Streamable HTTP transports also get the
+/// same deadline on that request (`BoundedHttpClient::with_initialize_deadline`).
+pub(super) fn initialize_deadline(timeout: Duration) -> Duration {
+    timeout.max(MIN_INITIALIZE_DEADLINE)
+}
+
+async fn serve_within<T, E, A>(
+    client: GooseClient,
+    transport: T,
+    deadline: Duration,
+) -> Result<RunningService<RoleClient, GooseClient>, ClientInitializeError>
+where
+    T: IntoTransport<RoleClient, E, A>,
+    E: std::error::Error + From<std::io::Error> + Send + Sync + 'static,
+{
+    match tokio::time::timeout(deadline, client.serve(transport)).await {
+        Ok(result) => result,
+        // Dropping the future closes the transport.
+        Err(_) => Err(ClientInitializeError::ConnectionClosed(format!(
+            "the MCP server did not finish initialising within {} seconds",
+            deadline.as_secs()
+        ))),
     }
 }
 
@@ -851,6 +884,34 @@ mod tests {
     use crate::agents::GoosePlatform;
     use serde_json::json;
     use test_case::test_case;
+
+    #[test]
+    fn initialize_deadline_never_shortens_a_longer_timeout() {
+        assert_eq!(
+            initialize_deadline(Duration::from_secs(5)),
+            MIN_INITIALIZE_DEADLINE
+        );
+        assert_eq!(
+            initialize_deadline(Duration::from_secs(900)),
+            Duration::from_secs(900)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_answers_initialize_is_given_up_on() {
+        // The far end of the pipe is held open and silent.
+        let (near, _far) = tokio::io::duplex(1024);
+        let started = std::time::Instant::now();
+        let result = serve_within(
+            new_client(GoosePlatform::GooseCli),
+            tokio::io::split(near),
+            Duration::from_millis(200),
+        )
+        .await;
+        let error = result.err().expect("the handshake must fail");
+        assert!(error.to_string().contains("did not finish"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn mcp_create_message_cannot_bypass_shared_paid_dispatch_boundary() {

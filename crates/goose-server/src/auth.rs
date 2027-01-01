@@ -889,4 +889,115 @@ mod tests {
         );
         assert_ne!(alice.author_id(), bob.author_id());
     }
+
+    // -- crypto-library compatibility vectors ------------------------------
+    //
+    // Stored federation identities are 32-byte Ed25519 / X25519 seeds. Every
+    // library upgrade must keep deriving the same public keys, signatures and
+    // shared secrets from them, so these pin the primitives to the published
+    // RFC test vectors rather than to whatever the current crate returns.
+
+    fn hex32(s: &str) -> [u8; 32] {
+        hex::decode(s).unwrap().try_into().unwrap()
+    }
+
+    #[test]
+    fn ed25519_matches_rfc8032_vectors() {
+        // RFC 8032 section 7.1, TEST 1 (empty message) and TEST 2 (one byte).
+        let cases: [(&str, &str, &str, &str); 2] = [
+            (
+                "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                "",
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+            ),
+            (
+                "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                "72",
+                "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+            ),
+        ];
+        for (seed, public, message, signature) in cases {
+            let signing = SigningKey::from_bytes(&hex32(seed));
+            let message = hex::decode(message).unwrap();
+            assert_eq!(hex::encode(signing.verifying_key().to_bytes()), public);
+            let sig = signing.sign(&message);
+            assert_eq!(hex::encode(sig.to_bytes()), signature);
+            signing.verifying_key().verify(&message, &sig).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_stored_identity_loads_to_the_same_keys_and_signs_the_same_cert() {
+        // A made-up stored identity (the RFC 8032 TEST 1 and RFC 7748 Alice
+        // secrets), loaded through our own `from_stored` path, must keep
+        // yielding the same public keys and byte-identical signed output.
+        // The signature was computed independently with OpenSSL 3.6
+        // (`pkeyutl -sign -rawin`) over the cert message. These values pin that data written by an earlier build keeps
+        // loading and verifying after a dalek upgrade.
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let not_before = 1_700_000_000;
+        let not_after = not_before + ENC_KEY_CERT_VALIDITY_SECS;
+        let stored = StoredIdentity {
+            version: STORED_IDENTITY_VERSION,
+            ed25519_sk: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+                .to_string(),
+            x25519_sk: "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
+                .to_string(),
+            cert_not_before: not_before,
+            cert_not_after: not_after,
+            created_at: not_before,
+        };
+        let identity = FederationIdentity::from_stored(&config, stored, not_before + 100).unwrap();
+
+        assert_eq!(
+            hex::encode(identity.verifying_key().to_bytes()),
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        );
+        let cert = &identity.enc_key_cert;
+        assert_eq!(
+            cert.x25519_pub,
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+        );
+        assert_eq!((cert.not_before, cert.not_after), (not_before, not_after));
+        assert_eq!(cert.sig, "d4ff13ba957a32c04855ae18ba7965fbe0927041e2e6efb0a73d58d8f9c028e41d834999138632a290de765d9b124cb4530826b974b75f565a9dbf7f9a9b4d09");
+        cert.verify(&identity.verifying_key(), not_before + 100)
+            .unwrap();
+        // The window was not near expiry, so nothing was rewritten.
+        assert!(config
+            .get_secret::<StoredIdentity>(FEDERATION_IDENTITY_SECRET_KEY)
+            .is_err());
+    }
+
+    #[test]
+    fn x25519_matches_rfc7748_vectors() {
+        // RFC 7748 section 6.1 (Diffie-Hellman test vector).
+        let alice = StaticSecret::from(hex32(
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+        ));
+        let bob = StaticSecret::from(hex32(
+            "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+        ));
+        let alice_pub = X25519PublicKey::from(&alice);
+        let bob_pub = X25519PublicKey::from(&bob);
+        assert_eq!(
+            hex::encode(alice_pub.to_bytes()),
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+        );
+        assert_eq!(
+            hex::encode(bob_pub.to_bytes()),
+            "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+        );
+        let expected = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742";
+        assert_eq!(
+            hex::encode(alice.diffie_hellman(&bob_pub).to_bytes()),
+            expected
+        );
+        assert_eq!(
+            hex::encode(bob.diffie_hellman(&alice_pub).to_bytes()),
+            expected
+        );
+    }
 }

@@ -62,8 +62,8 @@ fn the_shared_vector() {
     let (r, s) = signature.split_scalars();
     let other = Signature::from_scalars(r.to_bytes(), (-*s).to_bytes()).unwrap();
     assert_ne!(
-        signature.normalize_s().is_some(),
-        other.normalize_s().is_some(),
+        signature.normalize_s() != signature,
+        other.normalize_s() != other,
         "one of the two is high-s"
     );
     assert!(signature_ok(&key, &message, &phone::signature_text(&other)));
@@ -346,12 +346,7 @@ async fn a_phone_proves_the_owner_and_only_then_acts() {
         point[0] = 4;
         point
     });
-    let compressed = phone::base64url(
-        phone::key(7)
-            .verifying_key()
-            .to_encoded_point(true)
-            .as_bytes(),
-    );
+    let compressed = phone::base64url(phone::key(7).verifying_key().to_sec1_point(true).as_bytes());
     let mut enrolled_wrongly = Vec::new();
     for case in [
         "no fields",

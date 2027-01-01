@@ -23,7 +23,7 @@ pub fn key(seed: u8) -> SigningKey {
 }
 
 pub fn public_key(key: &SigningKey) -> String {
-    base64url(key.verifying_key().to_encoded_point(false).as_bytes())
+    base64url(key.verifying_key().to_sec1_point(false).as_bytes())
 }
 
 pub fn enrol_proof(secret: &str, code: &str, key: &str) -> String {

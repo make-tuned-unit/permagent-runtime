@@ -11,17 +11,43 @@
 
 use std::io::{Cursor, Read};
 
+/// Most `word/document.xml` bytes we will decompress. A dropped file is
+/// untrusted: a few KiB of deflate can declare gigabytes, so the cap is
+/// enforced on what is actually read, not on the size the archive claims.
+const MAX_DOCUMENT_XML_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Extract plain text from a `.docx` file's raw bytes.
 pub fn extract_docx_text(bytes: &[u8]) -> Result<String, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("not a valid .docx (zip open failed): {e}"))?;
-    let mut xml = String::new();
-    archive
+    let entry = archive
         .by_name("word/document.xml")
-        .map_err(|e| format!("not a valid .docx (missing word/document.xml): {e}"))?
-        .read_to_string(&mut xml)
-        .map_err(|e| format!("could not read word/document.xml: {e}"))?;
+        .map_err(|e| format!("not a valid .docx (missing word/document.xml): {e}"))?;
+    if entry.size() > MAX_DOCUMENT_XML_BYTES {
+        return Err(format!(
+            "word/document.xml is too large ({} bytes, limit {MAX_DOCUMENT_XML_BYTES})",
+            entry.size()
+        ));
+    }
+    let xml = read_to_string_capped(entry, MAX_DOCUMENT_XML_BYTES)?;
     Ok(xml_runs_to_text(&xml))
+}
+
+/// Read at most `limit` bytes of UTF-8 text. One byte past the limit is
+/// requested so an entry that understates its size is rejected rather than
+/// silently truncated.
+fn read_to_string_capped(reader: impl Read, limit: u64) -> Result<String, String> {
+    let mut text = String::new();
+    reader
+        .take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("could not read word/document.xml: {e}"))?;
+    if text.len() as u64 > limit {
+        return Err(format!(
+            "word/document.xml is too large (limit {limit} bytes)"
+        ));
+    }
+    Ok(text)
 }
 
 /// Walk WordprocessingML and pull run text, honoring paragraph/line breaks.
@@ -167,6 +193,49 @@ mod tests {
 </w:document>"#;
         let text = xml_runs_to_text(xml);
         assert_eq!(text.trim(), "Tom & Jerry <3");
+    }
+
+    #[test]
+    fn oversized_declared_document_is_rejected() {
+        let mut bytes = build_test_docx(&["small"]);
+        // Claim ~4 GiB of uncompressed XML in the local and central headers.
+        let local = bytes.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
+        bytes[local + 22..local + 26].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        bytes[central + 24..central + 28].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        let err = extract_docx_text(&bytes).unwrap_err();
+        assert!(err.contains("too large"), "got: {err}");
+    }
+
+    #[test]
+    fn read_side_cap_rejects_a_stream_that_outgrows_the_limit() {
+        // No declared size is involved: this is the check that catches an
+        // archive whose headers understate what it really decompresses to.
+        let err = read_to_string_capped(Cursor::new(vec![b'a'; 11]), 10).unwrap_err();
+        assert!(err.contains("too large"), "got: {err}");
+        assert_eq!(
+            read_to_string_capped(Cursor::new(vec![b'a'; 10]), 10).unwrap(),
+            "a".repeat(10)
+        );
+    }
+
+    #[test]
+    fn traversal_style_entry_names_are_not_read_from_disk() {
+        // Only the fixed `word/document.xml` entry is ever opened; an archive
+        // whose other entries use hostile names is harmless to this reader.
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("../../escape.txt", opts).unwrap();
+            zip.write_all(b"x").unwrap();
+            zip.add_symlink("word/link", "/etc/passwd", opts).unwrap();
+            zip.start_file("word/document.xml", opts).unwrap();
+            zip.write_all(b"<w:p><w:r><w:t>ok</w:t></w:r></w:p>")
+                .unwrap();
+            zip.finish().unwrap();
+        }
+        assert_eq!(extract_docx_text(&buf).unwrap().trim(), "ok");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 use std::{
     fs::OpenOptions,
     io::Read,
+    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -39,14 +40,35 @@ pub(crate) struct Apns {
 impl Apns {
     pub(crate) fn configured() -> Option<Arc<Self>> {
         let path = std::env::var_os("PERMAGENT_APNS_KEY_FILE")?;
+        let sender = Self::load(
+            Path::new(&path),
+            std::env::var("PERMAGENT_APNS_ENVIRONMENT").ok(),
+            std::env::var("PERMAGENT_APNS_KEY_ID").ok(),
+            std::env::var("PERMAGENT_APNS_TEAM_ID").ok(),
+        )
+        .map(Arc::new);
+        if sender.is_none() {
+            tracing::warn!("Media push configuration unavailable; check the APNs environment, team ID, key ID and private signing file");
+        }
+        sender
+    }
+
+    /// The loader behind [`Apns::configured`], with its settings passed in so
+    /// tests can run it without touching the process environment.
+    fn load(
+        path: &Path,
+        environment: Option<String>,
+        key_id: Option<String>,
+        team_id: Option<String>,
+    ) -> Option<Self> {
         let build = || -> Option<Self> {
-            let environment = match std::env::var("PERMAGENT_APNS_ENVIRONMENT").ok()?.as_str() {
+            let environment = match environment?.as_str() {
                 "sandbox" => AlertEnvironment::Sandbox,
                 "production" => AlertEnvironment::Production,
                 _ => return None,
             };
-            let key_id = std::env::var("PERMAGENT_APNS_KEY_ID").ok()?;
-            let team_id = std::env::var("PERMAGENT_APNS_TEAM_ID").ok()?;
+            let key_id = key_id?;
+            let team_id = team_id?;
             if [&key_id, &team_id].iter().any(|s| {
                 s.len() != 10
                     || !s
@@ -101,11 +123,7 @@ impl Apns {
                 wake: Arc::new(Notify::new()),
             })
         };
-        let sender = build().map(Arc::new);
-        if sender.is_none() {
-            tracing::warn!("Media push configuration unavailable; check the APNs environment, team ID, key ID and private signing file");
-        }
-        sender
+        build()
     }
 
     fn bearer(&self) -> Result<String, jsonwebtoken::errors::Error> {
@@ -335,6 +353,78 @@ pub(crate) fn wake(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load(path: &Path) -> Option<Apns> {
+        Apns::load(
+            path,
+            Some("sandbox".to_owned()),
+            Some("TESTKEY123".to_owned()),
+            Some("TESTTEAM12".to_owned()),
+        )
+    }
+
+    fn key_file(dir: &Path, name: &str, contents: &[u8], mode: u32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, contents).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_apns_key_loader_accepts_an_ec_pem_and_refuses_anything_else() {
+        // Everything here goes through the loader the daemon uses, so a change
+        // to its checks (key format, file ownership, mode, links, size) fails
+        // a test rather than passing around it.
+        let dir = tempfile::tempdir().unwrap();
+        let pem = rcgen::KeyPair::generate().unwrap().serialize_pem();
+        let good = key_file(dir.path(), "good.p8", pem.as_bytes(), 0o600);
+        assert!(load(&good).is_some(), "a real EC key loads");
+
+        let garbage = key_file(dir.path(), "garbage.p8", b"not a key", 0o600);
+        assert!(load(&garbage).is_none());
+        let truncated = key_file(
+            dir.path(),
+            "truncated.p8",
+            &pem.as_bytes()[..pem.len() / 2],
+            0o600,
+        );
+        assert!(load(&truncated).is_none());
+        let readable = key_file(dir.path(), "readable.p8", pem.as_bytes(), 0o644);
+        assert!(load(&readable).is_none(), "group/world readable key");
+        let huge = key_file(dir.path(), "huge.p8", &vec![b'a'; 20_000], 0o600);
+        assert!(load(&huge).is_none(), "oversized key file");
+        assert!(load(&dir.path().join("missing.p8")).is_none());
+
+        let link = dir.path().join("link.p8");
+        std::os::unix::fs::symlink(&good, &link).unwrap();
+        assert!(load(&link).is_none(), "a symlinked key file");
+        let twin = dir.path().join("twin.p8");
+        std::fs::hard_link(&good, &twin).unwrap();
+        assert!(load(&twin).is_none(), "a hard-linked key file");
+    }
+
+    #[test]
+    fn the_apns_loader_refuses_bad_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let pem = rcgen::KeyPair::generate().unwrap().serialize_pem();
+        let path = key_file(dir.path(), "k.p8", pem.as_bytes(), 0o600);
+        let with = |env: Option<&str>, key: Option<&str>, team: Option<&str>| {
+            Apns::load(
+                &path,
+                env.map(str::to_owned),
+                key.map(str::to_owned),
+                team.map(str::to_owned),
+            )
+        };
+        assert!(with(Some("production"), Some("ABCDE12345"), Some("ABCDE12345")).is_some());
+        assert!(with(Some("staging"), Some("ABCDE12345"), Some("ABCDE12345")).is_none());
+        assert!(with(None, Some("ABCDE12345"), Some("ABCDE12345")).is_none());
+        assert!(with(Some("sandbox"), Some("short"), Some("ABCDE12345")).is_none());
+        assert!(with(Some("sandbox"), Some("abcde12345"), Some("ABCDE12345")).is_none());
+        assert!(with(Some("sandbox"), Some("ABCDE12345"), None).is_none());
+    }
+
     #[test]
     fn push_contains_only_the_generic_alert_and_the_enrolled_apple_destination() {
         let pem = rcgen::KeyPair::generate().unwrap().serialize_pem();

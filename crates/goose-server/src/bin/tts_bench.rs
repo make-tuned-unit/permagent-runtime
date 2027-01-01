@@ -426,7 +426,9 @@ fn load_npz_voice(data: &[u8], voice_name: &str) -> anyhow::Result<Vec<f32>> {
     let mut archive = zip::ZipArchive::new(cursor)?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let name = entry.name().trim_end_matches(".npy").to_string();
+        let name = String::from_utf8_lossy(entry.name_raw())
+            .trim_end_matches(".npy")
+            .to_string();
         if name != voice_name {
             continue;
         }

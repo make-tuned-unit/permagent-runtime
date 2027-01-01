@@ -296,6 +296,32 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # Stage sherpa-onnx prebuilt libs outside target/ (same as `test`) so
+      # rust-cache pruning .so files while leaving target/sherpa-onnx-prebuilt
+      # empty cannot break sherpa-onnx-sys's build script when Cargo.lock updates.
+      - name: Resolve sherpa-onnx prebuilt lib paths
+        shell: bash
+        run: |
+          SHERPA_ONNX_VERSION="$(python3 .github/scripts/sherpa-onnx-version.py)"
+          echo "SHERPA_ONNX_VERSION=$SHERPA_ONNX_VERSION" >> "$GITHUB_ENV"
+          stem="sherpa-onnx-v${SHERPA_ONNX_VERSION}-linux-x64-shared-lib"
+          echo "SHERPA_ONNX_STEM=${stem}" >> "$GITHUB_ENV"
+          echo "SHERPA_ONNX_LIB_DIR=${HOME}/sherpa-onnx-prebuilt/${stem}/lib" >> "$GITHUB_ENV"
+      - name: Cache sherpa-onnx prebuilt libs
+        id: sherpa-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/sherpa-onnx-prebuilt
+          key: sherpa-onnx-v${{ env.SHERPA_ONNX_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Download sherpa-onnx prebuilt libs
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p "${HOME}/sherpa-onnx-prebuilt"
+          curl -fsSL --retry 3 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}/${SHERPA_ONNX_STEM}.tar.bz2" \
+            | tar xj -C "${HOME}/sherpa-onnx-prebuilt"
+          ls "${SHERPA_ONNX_LIB_DIR}"
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy

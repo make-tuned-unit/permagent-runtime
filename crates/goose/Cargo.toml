@@ -85,6 +85,7 @@ native-tls = [
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 permagent-eval = { path = "../permagent-eval" }
 spectral = { workspace = true }
 lru = { workspace = true }
@@ -100,6 +101,8 @@ arboard = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 futures = { workspace = true }
+# Same version rmcp already locks; the bounded MCP HTTP client builds its own SSE stream.
+sse-stream = "0.2"
 dirs = { workspace = true }
 reqwest = { workspace = true, features = ["json", "cookies", "gzip", "brotli", "deflate", "zstd", "charset", "http2", "stream", "blocking", "multipart", "system-proxy"], default-features = false }
 tokio = { workspace = true }
@@ -122,7 +125,7 @@ sha2 = { workspace = true }
 hex = "0.4.3"
 # Reader (#296) Phase 2: PDF text-layer extraction (same lopdf approach as the
 # computercontroller pdf_tool; reused here to route output to the Brain).
-lopdf = "0.41.0"
+lopdf = "0.42"
 # Grow stills: branded PNG posters when the local mflux sidecar is down; valid
 # sidecar JPEG responses are decoded and normalized to the Calendar's PNG.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -171,7 +174,7 @@ aws-sdk-bedrockruntime = { version = "=1.124.0", default-features = false, featu
 aws-sdk-sagemakerruntime = { version = "1.62.0", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
 
 # For GCP Vertex AI provider auth
-jsonwebtoken = { version = "11.0.0", default-features = false, features = ["use_pem"] }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["use_pem"] }
 
 blake3 = "1.8"
 fs2 = { workspace = true }

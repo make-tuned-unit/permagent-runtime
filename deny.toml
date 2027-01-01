@@ -6,26 +6,36 @@ yanked = "deny"
 unmaintained = "none"
 unsound = "none"
 
-# Every entry here is a documented exception, not a dismissal: each one is a
-# DoS-class advisory whose fix sits behind a semver-incompatible bump of a
-# (transitive) dependency. Remove the entry as soon as the blocking upgrade
-# lands. Do NOT park RCE/info-leak advisories here.
+# Every entry here is a documented exception, not a dismissal: each one is
+# blocked upstream by a transitive dependency pin AND mitigated locally in code.
+# Remove each entry as soon as the blocking upstream crate ships a patched pin.
 ignore = [
-    # rsa 0.9.x: Marvin Attack timing sidechannel. jsonwebtoken's optional
-    # RustCrypto backend selects this version. The fix is in rsa >= 0.10.
-    # Remove the exception with the jsonwebtoken migration.
-    "RUSTSEC-2023-0071",
-    # lopdf < 0.42: stack-overflow SIGABRT on a ~21KB crafted PDF (deeply
-    # nested arrays). Direct dep of `permagent` (document/PDF ingestion).
-    # Fix requires the lopdf 0.41 -> 0.42 semver-incompatible bump + API
-    # migration. TODO: bump lopdf to 0.42 and drop this entry.
-    "RUSTSEC-2026-0187",
-    # quick-xml < 0.41: quadratic run time on duplicate start-tag attributes.
-    # The remaining affected version is 0.37.5 from umya-spreadsheet 2.x.
-    # Remove this exception when the spreadsheet reader uses quick-xml >= 0.41.
-    "RUSTSEC-2026-0194",
-    # quick-xml < 0.41: unbounded namespace-declaration allocation in
-    # NsReader (memory-exhaustion DoS). Same blocked upgrade path as
-    # RUSTSEC-2026-0194 above; same TODO.
-    "RUSTSEC-2026-0195",
+    # libsqlite3-sys 0.35.0 (SQLite < 3.54.0, CVE-2026-119375): uninitialized
+    # memory read when opening a DB paired with a hostile sibling `-wal` file
+    # whose page size differs. Blocked by `make-tuned-unit/spectral` pinning
+    # `rusqlite = "^0.37"` (only one `links = "sqlite3"` crate is permitted).
+    # Mitigated in `crates/goose-server/src/profile_backup.rs`, which validates
+    # WAL page sizes against the DB header and strips orphan WALs on restore.
+    { id = "RUSTSEC-2026-0459", reason = "Blocked by spectral pinning rusqlite 0.37; mitigated by WAL page-size validation in profile_backup.rs" },
+
+    # rmcp 1.7.0 (< 3.9.0): unbounded Streamable HTTP response body buffering.
+    # Blocked by `sacp 11.0.0` and `pctx_*` pinning `rmcp = "^1"`.
+    # Mitigated in `crates/goose/src/agents/bounded_http_client.rs`, which wraps
+    # every Streamable HTTP MCP transport with 32 MiB JSON/SSE and 64 KiB error caps.
+    { id = "RUSTSEC-2026-0462", reason = "Blocked by sacp and pctx_* pinning rmcp 1.x; mitigated by BoundedHttpClient" },
+
+    # zip 8.6.0 (< 9.0.5): all direct workspace crates and candle-core 0.11.1
+    # use zip 9.10.1+; zip 8.6.0 remains strictly transitively via `docx-rs 0.4.22`
+    # and `umya-spreadsheet 3.1.1` (plus `permagent-mcp`'s `zip8` test helper).
+    # Neither library calls `ZipArchive::extract` or `ZipStreamReader`, neither
+    # enables `aes` or `legacy-zip` features, and every `.docx`/`.xlsx` archive
+    # is pre-validated via zip 9 in `crates/goose-mcp/src/computercontroller/ooxml_guard.rs`.
+    { id = "RUSTSEC-2026-0367", reason = "zip 8.6.0 transitive only via docx-rs/umya-spreadsheet; never calls ZipArchive::extract" },
+    { id = "RUSTSEC-2026-0368", reason = "zip 8.6.0 transitive only via docx-rs/umya-spreadsheet; never calls ZipArchive::extract" },
+    { id = "RUSTSEC-2026-0369", reason = "zip 8.6.0 transitive only via docx-rs/umya-spreadsheet; never calls extract()" },
+    { id = "RUSTSEC-2026-0429", reason = "zip 8.6.0 transitive only via docx-rs/umya-spreadsheet; never calls ZipArchive::extract" },
+    { id = "RUSTSEC-2026-0545", reason = "zip 8.6.0 transitive only via docx-rs/umya-spreadsheet; aes feature is not enabled" },
+    { id = "RUSTSEC-2026-0546", reason = "zip 8.6.0 transitive only via docx-rs/umya-spreadsheet; never calls ZipArchive::extract" },
+    { id = "RUSTSEC-2026-0547", reason = "zip 8.6.0 transitive only via docx-rs/umya-spreadsheet; legacy-zip feature is not enabled" },
+    { id = "RUSTSEC-2026-0548", reason = "zip 8.6.0 transitive only via docx-rs/umya-spreadsheet; never uses ZipStreamReader and pre-checked by ooxml_guard with zip 9" },
 ]

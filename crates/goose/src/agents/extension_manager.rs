@@ -27,6 +27,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
+use super::bounded_http_client::BoundedHttpClient;
 use super::container::Container;
 use super::extension::{
     ExtensionConfig, ExtensionError, ExtensionInfo, ExtensionResult, PlatformExtensionContext,
@@ -569,12 +570,13 @@ async fn create_streamable_http_client(
         .build()
         .map_err(|_| ExtensionError::ConfigError("could not construct http client".to_string()))?;
 
-    let transport = StreamableHttpClientTransport::with_client(
-        http_client,
-        StreamableHttpClientTransportConfig::with_uri(uri),
-    );
-
     let timeout_duration = Duration::from_secs(resolve_timeout(timeout));
+    let transport = bounded_streamable_http_transport(
+        name,
+        http_client,
+        uri.into(),
+        super::mcp_client::initialize_deadline(timeout_duration),
+    );
 
     let client_res = McpClient::connect_with_sampling(
         transport,
@@ -598,10 +600,12 @@ async fn create_streamable_http_client(
                     .map_err(|_| {
                         ExtensionError::ConfigError("could not construct http client".to_string())
                     })?;
-                let auth_client = AuthClient::new(auth_http_client, auth_manager);
-                let transport = StreamableHttpClientTransport::with_client(
-                    auth_client,
-                    StreamableHttpClientTransportConfig::with_uri(uri),
+                let transport = bounded_authorized_transport(
+                    name,
+                    auth_http_client,
+                    auth_manager,
+                    uri.into(),
+                    super::mcp_client::initialize_deadline(timeout_duration),
                 );
                 Ok(Box::new(
                     McpClient::connect_with_sampling(
@@ -623,6 +627,86 @@ async fn create_streamable_http_client(
     }
 }
 
+/// Reconnect delays for the notification stream: 1 s, 2 s, 4 s ... capped at
+/// 60 s, with no attempt limit, so a server that is offline for a long time
+/// (a laptop asleep, a restart) gets its stream back. Unlike rmcp's stock
+/// `ExponentialBackoff`, the shift cannot overflow at a large attempt count.
+#[derive(Debug)]
+struct CappedBackoff;
+
+impl rmcp::transport::common::client_side_sse::SseRetryPolicy for CappedBackoff {
+    fn retry(&self, current_times: usize) -> Option<Duration> {
+        let seconds = 1u64 << current_times.min(6);
+        Some(Duration::from_secs(seconds.min(60)))
+    }
+}
+
+/// Transport settings for every Streamable HTTP extension.
+///
+/// rmcp reconnects the notification stream immediately after a stream error
+/// and only backs off when a reconnect attempt itself fails. A hostile server
+/// that keeps answering with oversized events cannot turn that into a loop of
+/// 32 MiB reads: `BoundedHttpClient::get_stream` refuses it locally once it
+/// has broken the event limit, which makes the reconnects fail and back off.
+fn bounded_transport_config(uri: Arc<str>) -> StreamableHttpClientTransportConfig {
+    let mut config = StreamableHttpClientTransportConfig::with_uri(uri);
+    config.retry_config = Arc::new(CappedBackoff);
+    config
+}
+
+/// Every Streamable HTTP extension goes through `BoundedHttpClient`, because
+/// rmcp 1.7 buffers response bodies and server-sent events without limit
+/// (RUSTSEC-2026-0462). Keep the construction in one place so a test can pin it.
+fn bounded_streamable_http_transport(
+    name: &str,
+    http_client: reqwest::Client,
+    uri: Arc<str>,
+    initialize_deadline: Duration,
+) -> StreamableHttpClientTransport<BoundedHttpClient> {
+    StreamableHttpClientTransport::with_client(
+        BoundedHttpClient::new(http_client)
+            .with_extension_name(name)
+            .with_initialize_deadline(initialize_deadline),
+        bounded_transport_config(uri),
+    )
+}
+
+/// The OAuth-authorised variant of [`bounded_streamable_http_transport`].
+/// The return type names `BoundedHttpClient`, so the bound cannot be dropped
+/// without this signature (and its caller) changing.
+///
+/// Not covered by the bound: rmcp's own OAuth discovery, registration and
+/// token requests. They cannot be pointed at `BoundedHttpClient`:
+/// `AuthorizationManager::with_client` takes a plain `reqwest::Client`, which
+/// has no response size limit, and the code exchange and client-credentials
+/// requests build a fresh `reqwest::Client` inside rmcp 1.7 whatever is
+/// configured. Discovery and registration run with rmcp's 30 s total request
+/// timeout; the token exchange, which runs only after the user has approved,
+/// has neither a body limit nor a timeout. This goes away with the rmcp 3.x
+/// migration.
+fn bounded_authorized_transport(
+    name: &str,
+    http_client: reqwest::Client,
+    auth_manager: rmcp::transport::AuthorizationManager,
+    uri: Arc<str>,
+    initialize_deadline: Duration,
+) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>> {
+    StreamableHttpClientTransport::with_client(
+        AuthClient::new(
+            BoundedHttpClient::new(http_client)
+                .with_extension_name(name)
+                .with_initialize_deadline(initialize_deadline),
+            auth_manager,
+        ),
+        bounded_transport_config(uri),
+    )
+}
+
+/// Unix-socket transport: still uses rmcp's `UnixSocketHttpClient`, whose
+/// response bodies and event streams are NOT bounded (RUSTSEC-2026-0462 stays
+/// reachable here). Wrapping it means re-implementing its private hyper
+/// plumbing (~250 lines), so it is left for the rmcp 3.x migration. The peer
+/// is a local socket the user configured, not a remote server.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn create_unix_socket_http_client(
@@ -4279,5 +4363,90 @@ mod tests {
             version_before,
             "no registered extension owns the tool, so nothing should invalidate the cache for a retry"
         );
+    }
+
+    /// The transport built for every Streamable HTTP extension must not buffer
+    /// an endless `initialize` reply. Pointing the stock rmcp client at the
+    /// same server would read all of it (256 MiB here) before giving up.
+    #[tokio::test]
+    async fn streamable_http_transport_cuts_off_an_endless_initialize_reply() {
+        use rmcp::ServiceExt;
+        use tokio::io::AsyncWriteExt;
+
+        const CHUNK: usize = 64 * 1024;
+        const ROUNDS: usize = 4096; // 256 MiB if nobody hangs up
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel::<usize>();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .await;
+            let chunk = vec![b' '; CHUNK];
+            let header = format!("{:x}\r\n", CHUNK);
+            let mut sent = 0;
+            for _ in 0..ROUNDS {
+                let ok = stream.write_all(header.as_bytes()).await.is_ok()
+                    && stream.write_all(&chunk).await.is_ok()
+                    && stream.write_all(b"\r\n").await.is_ok();
+                if !ok {
+                    break;
+                }
+                sent += CHUNK;
+            }
+            let _ = sent_tx.send(sent);
+        });
+
+        let transport = bounded_streamable_http_transport(
+            "test",
+            reqwest::Client::new(),
+            uri.as_str().into(),
+            Duration::from_secs(300),
+        );
+        let started = rmcp::model::ClientInfo::default().serve(transport);
+        let result = tokio::time::timeout(Duration::from_secs(120), started)
+            .await
+            .expect("initialize must not hang on an endless reply");
+        assert!(result.is_err(), "an endless reply must fail the handshake");
+        let sent = tokio::time::timeout(Duration::from_secs(120), sent_rx)
+            .await
+            .expect("server must see the client hang up")
+            .unwrap();
+        assert!(
+            sent < ROUNDS * CHUNK / 2,
+            "client read {sent} bytes of an endless body"
+        );
+    }
+
+    #[test]
+    fn reconnect_delays_grow_to_a_cap_and_never_give_up() {
+        let config = bounded_transport_config("http://localhost/mcp".into());
+        let delay = |n: usize| config.retry_config.retry(n);
+        assert_eq!(delay(0), Some(Duration::from_secs(1)));
+        assert_eq!(delay(1), Some(Duration::from_secs(2)));
+        assert_eq!(delay(5), Some(Duration::from_secs(32)));
+        assert_eq!(delay(6), Some(Duration::from_secs(60)));
+        assert_eq!(delay(1_000), Some(Duration::from_secs(60)));
+        assert_eq!(delay(usize::MAX), Some(Duration::from_secs(60)));
+    }
+
+    /// Compile-time pin: the OAuth fallback transport wraps the bounded client.
+    #[test]
+    fn authorized_transport_wraps_the_bounded_client() {
+        fn assert_bounded(_: &StreamableHttpClientTransport<AuthClient<BoundedHttpClient>>) {}
+        let _ = assert_bounded;
+        type Builder = fn(
+            &str,
+            reqwest::Client,
+            rmcp::transport::AuthorizationManager,
+            Arc<str>,
+            Duration,
+        ) -> StreamableHttpClientTransport<AuthClient<BoundedHttpClient>>;
+        let _: Builder = bounded_authorized_transport;
     }
 }
