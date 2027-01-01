@@ -4,11 +4,10 @@
 //! rmcp before 3.9.0 reads non-streaming response bodies into memory with no
 //! limit (RUSTSEC-2026-0462). A malicious or compromised MCP server can answer
 //! the `initialize` POST with a chunked `application/json` body that never
-//! ends and take the whole host down. rmcp 3.x fixes this upstream, but
-//! `pctx_*` and `sacp` still pin rmcp 1.x, so the dependency cannot be removed
-//! yet. Until the migration lands, every Streamable HTTP extension we start
-//! goes through this client, which mirrors rmcp 1.7's reqwest client and adds
-//! limits of its own:
+//! ends and take the whole host down. Our lockfile resolves `pctx_*` and
+//! `sacp` to the same rmcp 1.7.0. Every Streamable HTTP extension we start
+//! uses this client, which mirrors rmcp 1.7's reqwest client and enforces
+//! the following limits.
 //!
 //! * a successful JSON body is capped at 32 MiB, counted while streaming and
 //!   after decompression;
