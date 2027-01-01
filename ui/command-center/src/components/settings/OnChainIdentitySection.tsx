@@ -53,16 +53,18 @@ export function PermagentIdentitySection({ personaDirty = false }: { personaDirt
       <Row label="Verified groups" hint="Manage memberships and check live peer verification in Agora.">
         <Button colors={colors} size="regular" flashSuccess={false} disabled={personaDirty || legacyDirty || issuerDirty}
           onClick={() => setMissingWorld(!openIdentityAgora())}>Open Agora</Button>
-        {issuerDirty ? <div role="status">Finish or cancel your issuer changes before opening Agora.</div>
-          : (personaDirty || legacyDirty) && <div role="status">Save your {legacyDirty ? 'legacy link' : 'persona'} changes before opening Agora.</div>}
-        {missingWorld && <div role="alert">World is missing from your workspaces. Add World to open Agora.</div>}
+        {issuerDirty ? <div role="status" style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.sm }}>Finish or cancel your issuer changes before opening Agora.</div>
+          : (personaDirty || legacyDirty) && <div role="status" style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.sm }}>Save your {legacyDirty ? 'legacy link' : 'persona'} changes before opening Agora.</div>}
+        {missingWorld && <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, marginTop: space.sm }}>World is missing from your workspaces. Add World to open Agora.</div>}
       </Row>
     </Section>
-    <details onToggle={event => { if (event.currentTarget.open) setLegacyOpened(true); }}>
+    <details className="pa-set-details" onToggle={event => { if (event.currentTarget.open) setLegacyOpened(true); }}>
       <summary style={{ cursor: 'pointer', color: colors.textMuted, fontSize: textSize.caption }}>
         Legacy on-chain identity (optional)
       </summary>
-      {legacyOpened && <OnChainIdentitySection onDirty={setLegacyDirty} />}
+      <div style={{ marginTop: space.lg }}>
+        {legacyOpened && <OnChainIdentitySection onDirty={setLegacyDirty} />}
+      </div>
     </details>
   </>;
 }
@@ -134,6 +136,7 @@ export function OnChainIdentitySection({ onDirty }: { onDirty?: (dirty: boolean)
   </div> : <div role="status">Loading legacy links…</div>;
 
   return (
+    <>
     <Section
       title="Chitin and Base"
       sub="These optional links are separate from Permagent ID. Saving a link allows lookups through Chitin or a Base RPC provider. Clear the fields and save to unlink."
@@ -152,10 +155,11 @@ export function OnChainIdentitySection({ onDirty }: { onDirty?: (dirty: boolean)
       <Row label="Owner wallet" hint="The address that should own both tokens.">
         <TextInput mono value={f.owner} onChange={set('owner')} placeholder="0x…" />
       </Row>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: space.xl }}>
-        {error && <span role="alert" style={{ fontSize: textSize.caption, color: colors.danger }}>{error}</span>}
-        <SaveButton onClick={() => { void save(); }} disabled={!dirty || saving} saving={saving} />
-      </div>
     </Section>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: space.xl, marginBottom: space.huge }}>
+      {error && <span role="alert" style={{ fontSize: textSize.caption, color: colors.danger }}>{error}</span>}
+      <SaveButton onClick={() => { void save(); }} disabled={!dirty || saving} saving={saving} />
+    </div>
+    </>
   );
 }

@@ -73,12 +73,13 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
       >
         {/* Header */}
         <div
-          className="flex items-center justify-between px-4 py-2.5"
+          data-tauri-drag-region
+          className="flex items-center justify-between px-6 py-3"
           style={{ borderBottom: `1px solid ${colors.border}` }}
         >
           <span
-            className="text-pa-micro"
-            style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
+            className="text-pa-heading"
+            style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}
           >
             Skills Library
           </span>

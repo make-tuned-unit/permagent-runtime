@@ -40,12 +40,13 @@ function TrafficTimeline({ log }: { log: EgressLogEntry[] }) {
   const barW = w / buckets.length;
   const allEmpty = buckets.every(b => b.allowed + b.blocked === 0);
   return (
-    <div>
+    <div style={{ width: '100%', maxWidth: 420 }}>
       <svg
         role="img"
         aria-label={allEmpty ? 'No cloud calls in the last 24 hours' : 'Cloud calls per hour, last 24 hours'}
         viewBox={`0 0 ${w} ${h}`}
-        width={w}
+        preserveAspectRatio="none"
+        width="100%"
         height={h}
         style={{ display: 'block' }}
       >

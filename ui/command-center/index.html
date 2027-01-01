@@ -26,23 +26,12 @@
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Permagent</title>
+    <!-- Static stylesheet (not an inline <style> tag): Tauri v2 adds a per-load
+         nonce to any inline <style> in index.html, which per CSP3 disables
+         'unsafe-inline' for every runtime <style> element (including xterm.js). -->
+    <link rel="stylesheet" href="./launch.css" />
   </head>
   <body>
-    <style>
-      #pa-launch {
-        position: fixed; inset: 0; z-index: 1; display: grid; place-content: center;
-        justify-items: center; gap: 12px; padding: 16px; text-align: center;
-        font: 500 15px/1.5 system-ui, sans-serif; color: #184456;
-      }
-      .dark #pa-launch { color: #dcebf7 }
-      #pa-launch svg { color: #087c8b }
-      .dark #pa-launch svg { color: #5ad9d0 }
-      #pa-launch[hidden], #pa-launch button[hidden] { display: none }
-      #pa-launch button {
-        border-radius: 12px; border: 1px solid currentColor; color: inherit;
-        background: transparent; font: inherit; padding: 8px 16px; cursor: pointer;
-      }
-    </style>
     <div id="root"></div>
     <!-- This screen must work even when the entry bundle cannot load. -->
     <div id="pa-launch" role="status" aria-live="polite" hidden>

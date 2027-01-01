@@ -18,7 +18,7 @@ import { useTheme } from '../../styles/useTheme';
 export function H1({ children, sub }: { children: React.ReactNode; sub?: string }) {
   const { colors } = useTheme();
   return (
-    <div style={{ marginBottom: space.huge }}>
+    <div data-tauri-drag-region style={{ marginBottom: space.huge }}>
       <h1 style={{ ...type.title, margin: 0, fontFamily: font.display, color: colors.text }}>{children}</h1>
       {sub && (
         <div style={{

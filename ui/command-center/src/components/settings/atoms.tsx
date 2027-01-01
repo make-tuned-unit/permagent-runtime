@@ -1,3 +1,4 @@
+import './settingsLayout.css';
 import { Children, Fragment, isValidElement } from 'react';
 import type { CSSProperties } from 'react';
 import { font, radius, space, textSize, type } from '../../styles/tokens';
@@ -21,79 +22,15 @@ import { ToggleLabelContext } from '../common/Toggle';
  * layout and grouping."*
  *
  * So the shape is Apple's grouped inset list:
- *   - a small uppercase section header OUTSIDE the group, inset to the row text;
- *   - one opaque rounded group holding the rows;
- *   - separators BETWEEN rows only, inset past the label column;
- *   - no shadow, no glass.
+ *   - a small section header OUTSIDE the group, inset to the row text;
+ *   - one rounded group holding the rows;
+ *   - inset separators BETWEEN rows only, never touching the rounded slab rim;
+ *   - no `backdropFilter` anywhere in this file.
  *
- * Opaque is not an aesthetic preference here. Settings content is the content
- * layer, and Apple's rule for the content layer has no exceptions: *"Don't use
- * Liquid Glass in the content layer."* Glass belongs to the floating control
- * layer — toolbars, popovers, the sidebar — and the Settings body is none of
- * those. There is deliberately no `backdropFilter` anywhere in this file.
+ * All `.pa-set-*` layout rules live in static `settingsLayout.css` (imported
+ * above), never injected via runtime `document.createElement('style')`, so
+ * Tauri's CSP never blocks them in desktop builds.
  */
-
-/**
- * The label column of a `Row`, and the group width below which a row stops
- * being two columns and stacks its label above its control.
- *
- * The threshold is a CONTAINER width, not a viewport width. How wide the
- * settings column is depends on whether the chat panel is docked beside it,
- * not on the window: at 1162px with chat docked the column is under 400px, and
- * a 196px label plus a 24px gap plus the row padding left the control ~50px —
- * inputs vanished off the card's edge and selects ran past it. 520 is the
- * label column, the gap and the padding plus room for a 240px select.
- */
-const ROW_LABEL_WIDTH = 196;
-const ROW_STACK_BELOW = 520;
-
-/**
- * The things inline styles cannot say: a separator on every row but the
- * first, a hover fill on a row that is actually a target, and a row layout
- * that answers to the width of the group it sits in (`@container`, with the
- * group as the container — an inline `display: flex` could not be overridden
- * by the query, so the row's layout lives here rather than on the element).
- *
- * `.pa-set-egress` is the Privacy pane's egress-audit table on the same rule:
- * four fixed columns needed ~460px and, in a narrow column, scrolled sideways
- * inside the card so its RESULT pills read as clipped. Narrow, it drops the
- * Kind column (`.pa-set-wide-only`; the kind moves into the row's tooltip).
- *
- * Injected once, from the module, rather than added to `index.css` — this is
- * the Settings surface's own vocabulary and it should travel with the file that
- * defines it. The custom properties are set per-group inline, so the rules
- * carry the live theme without the stylesheet knowing anything about themes.
- */
-const SETTINGS_CSS = `
-.pa-set-group { container-type: inline-size; }
-.pa-set-body { padding: 32px 40px 60px; }
-@container (max-width: 560px) { .pa-set-body { padding: ${space.huge}px ${space.xxxl}px 40px; } }
-.pa-set-group > * + * { border-top: 1px solid var(--pa-set-sep); }
-.pa-set-row { display: flex; align-items: flex-start; gap: ${space.huge}px; }
-.pa-set-row-label { width: ${ROW_LABEL_WIDTH}px; flex-shrink: 0; padding-top: ${space.xs}px; }
-.pa-set-row-control { flex: 1; min-width: 0; }
-.pa-set-egress { display: grid; grid-template-columns: 150px minmax(0, 1fr) 90px 80px; gap: ${space.xl}px; align-items: center; }
-@container (max-width: ${ROW_STACK_BELOW}px) {
-  .pa-set-row { flex-direction: column; align-items: stretch; gap: ${space.md}px; }
-  .pa-set-row-label { width: auto; padding-top: 0; }
-  .pa-set-egress { grid-template-columns: 64px minmax(0, 1fr) 80px; gap: ${space.md}px; }
-  .pa-set-wide-only { display: none; }
-}
-.pa-set-row-tap { cursor: pointer; transition: background var(--pa-set-dur) var(--pa-set-ease); }
-.pa-set-row-tap:hover { background: var(--pa-set-hover); }
-.pa-set-row-tap:active { background: var(--pa-set-active); }
-@media (prefers-reduced-motion: reduce) { .pa-set-row-tap { transition: none; } }
-`;
-
-function ensureSettingsStyles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById('pa-settings-atoms')) return;
-  const el = document.createElement('style');
-  el.id = 'pa-settings-atoms';
-  el.textContent = SETTINGS_CSS;
-  document.head.appendChild(el);
-}
-ensureSettingsStyles();
 
 /**
  * The Settings select/input look. Lived in `SettingsView` until the Guard,
@@ -377,7 +314,7 @@ export function SaveButton({ onClick, disabled, saving }: {
 export function Details({ summary, children }: { summary: string; children: React.ReactNode }) {
   const { colors } = useTheme();
   return (
-    <details style={{ marginTop: space.md, marginBottom: space.huge }}>
+    <details className="pa-set-details">
       <summary
         style={{
           cursor: 'pointer', fontSize: textSize.micro, color: colors.textMuted,

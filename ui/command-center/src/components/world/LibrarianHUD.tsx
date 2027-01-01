@@ -1,3 +1,4 @@
+import './worldHud.css';
 import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react';
 import { COLORS } from './constants';
 import { api, eventsWsUrl } from '../../lib/api';
@@ -403,11 +404,3 @@ const actionBtnVars = {
 const cursorStyle: React.CSSProperties = {
   animation: 'blink 1s step-end infinite',
 };
-
-// Inject blink keyframes once
-if (typeof document !== 'undefined' && !document.getElementById('librarian-hud-styles')) {
-  const style = document.createElement('style');
-  style.id = 'librarian-hud-styles';
-  style.textContent = `@keyframes blink { 50% { opacity: 0; } }`;
-  document.head.appendChild(style);
-}

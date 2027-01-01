@@ -415,6 +415,22 @@ export function ChatLauncher() {
     }
   }, [openChatDock, setChatWindowOpen]);
 
+  const clearance = launcherClearance(pillHeight ?? 44);
+  // Sync the trailing clearance height through a root custom property (CSSOM)
+  // rather than rendering a runtime <style> element, which Tauri v2's CSP nonce
+  // silently blocks in desktop builds. Static rule lives in index.css.
+  useLayoutEffect(() => {
+    const rootStyle = document.documentElement.style;
+    if (!visible) {
+      rootStyle.removeProperty('--pa-launcher-clearance');
+      return;
+    }
+    rootStyle.setProperty('--pa-launcher-clearance', `${clearance}px`);
+    return () => {
+      rootStyle.removeProperty('--pa-launcher-clearance');
+    };
+  }, [visible, clearance]);
+
   // Hide whenever chat is already showing — in the detached window OR in the
   // dock. Dock-first made the dock the default surface, but the pill still only
   // checked the window, so it stayed on screen over an open chat.
@@ -438,19 +454,7 @@ export function ChatLauncher() {
   const base = glass.background ?? colors.surface;
   const layered = (ink: string) => `linear-gradient(0deg, ${ink}, ${ink}), ${base}`;
 
-  // The clearance itself: a trailing block on each marked region. `flex: none`
-  // keeps a column flex box from shrinking it away; `grid-column: 1 / -1` makes
-  // it a full-width row of its own in a multi-column grid instead of taking a
-  // cell. Until the pill has been measured, the pill's rendered height at the
-  // default type size stands in.
-  const clearance = launcherClearance(pillHeight ?? 44);
-  const clearanceRule =
-    `[${LAUNCHER_CLEARANCE_ATTR}]::after{content:'';display:block;flex:none;` +
-    `grid-column:1/-1;height:${clearance}px;pointer-events:none;}`;
-
   return (
-    <>
-    <style data-testid="chat-launcher-clearance">{clearanceRule}</style>
     <Tooltip content={`Chat with ${agentName}`} disabled={!compact} placement="left">
     <Button size="legacy"
       colors={colors}
@@ -504,6 +508,5 @@ export function ChatLauncher() {
       {!compact && <>Chat with {agentName}</>}
     </Button>
     </Tooltip>
-    </>
   );
 }

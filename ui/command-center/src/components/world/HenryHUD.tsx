@@ -1,3 +1,4 @@
+import './worldHud.css';
 import { useState, useEffect } from 'react';
 import { COLORS } from './constants';
 import { AGENT_TRIM } from './shared/palette';
@@ -320,11 +321,3 @@ const spinnerStyle: React.CSSProperties = {
   display: 'inline-block',
   animation: 'henrySpin 1s linear infinite',
 };
-
-// Inject keyframes once
-if (typeof document !== 'undefined' && !document.getElementById('henry-hud-styles')) {
-  const style = document.createElement('style');
-  style.id = 'henry-hud-styles';
-  style.textContent = `@keyframes henrySpin { to { transform: rotate(360deg); } }`;
-  document.head.appendChild(style);
-}

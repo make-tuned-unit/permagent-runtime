@@ -1421,3 +1421,15 @@ a[href]:active,
   .pa-chat-start img { display: none; }
   .pa-chat-composer { padding-block: var(--pa-space-xs); }
 }
+
+/* Floating chat launcher scroll clearance (ChatLauncher.tsx). Static rule so
+   Tauri's CSP never drops it; height arrives through --pa-launcher-clearance
+   via CSSOM (setProperty on :root). */
+[data-pa-launcher-clearance]::after {
+  content: '';
+  display: block;
+  flex: none;
+  grid-column: 1 / -1;
+  height: var(--pa-launcher-clearance, 0px);
+  pointer-events: none;
+}

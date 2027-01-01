@@ -1,3 +1,4 @@
+import './browserChrome.css';
 import { useState, useCallback, useRef, useEffect, useId, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
@@ -1642,7 +1643,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               // (and the flex-1 webview leftover) stays pixel-identical.
               className="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               // The containing address bar already supplies a visible focus border.
-              style={{ fontFamily: font.mono, color: colors.text, outline: 'none', minWidth: 0 }}
+              style={{ fontFamily: font.mono, color: colors.text, '--pa-browser-placeholder': colors.textMuted, outline: 'none', minWidth: 0 } as CSSProperties}
               aria-label="Search or enter URL"
             />
             <select
@@ -1667,7 +1668,6 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
                 <option key={entry.url} value={entry.url}>{entry.title}</option>
               ))}
             </datalist>
-            <style>{`.browser-url-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
           </div>
         </div>
 
