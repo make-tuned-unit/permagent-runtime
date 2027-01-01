@@ -276,56 +276,10 @@ fn summary_from_sql(
     })
 }
 
-impl BudgetProjection {
-    /// Recompute the projection from one canonical SessionManager/Spectral
-    /// query seam. This is the only production entry point; callers must not
-    /// add session rollups or copied snapshots to these values.
-    pub async fn query(
-        manager: &SessionManager,
-        root_session_id: &str,
-        config: BudgetConfig,
-    ) -> Result<Self, ProjectionError> {
-        let pool = manager
-            .pool_clone()
-            .await
-            .map_err(|error| ProjectionError::Store(error.to_string()))?;
-        let mut tx = pool.begin().await?;
-        // A caller can hand us any descendant session. Resolve the canonical
-        // top-level root first so parent, sibling, and grandchild callers all
-        // observe the same projection. UNION (rather than UNION ALL) makes a
-        // malformed parent cycle terminate safely; no root then fails closed.
-        let canonical_root_id = sqlx::query_scalar::<_, String>(
-            "WITH RECURSIVE ancestors(id, parent_id) AS (
-                 SELECT id, parent_session_id FROM sessions WHERE id = ?
-                 UNION
-                 SELECT s.id, s.parent_session_id
-                 FROM sessions s JOIN ancestors a ON s.id = a.parent_id
-             )
-             SELECT id FROM ancestors WHERE parent_id IS NULL LIMIT 1",
-        )
-        .bind(root_session_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| {
-            ProjectionError::Invalid(
-                "session does not resolve to a canonical top-level root".to_string(),
-            )
-        })?;
-        let root = sqlx::query_as::<_, (String, Option<String>, String)>(
-            "SELECT id, parent_session_id, extension_data FROM sessions WHERE id = ?",
-        )
-        .bind(&canonical_root_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let task_id = serde_json::from_str::<crate::session::ExtensionData>(&root.2)
-            .ok()
-            .and_then(|data| crate::session::budget_task_id(&data));
-
-        // All scope totals and evidence are read in this one transaction. The
-        // first SELECT establishes SQLite's read snapshot, preventing a
-        // concurrent ledger append from producing torn task/session totals.
-        let aggregate_row = sqlx::query(
-            "WITH RECURSIVE session_tree(id) AS (
+/// Totals for the task and the session tree. The `CROSS JOIN` on the ledger
+/// pins the join order (see the comment where this is run); a test checks the
+/// plan.
+const AGGREGATE_SQL: &str = "WITH RECURSIVE session_tree(id) AS (
                  SELECT id FROM sessions WHERE id = ?
                  UNION
                  SELECT s.id FROM sessions s JOIN session_tree t
@@ -335,7 +289,7 @@ impl BudgetProjection {
                  SELECT * FROM cost_ledger WHERE task_id = ?
              ),
              session_ledger AS (
-                 SELECT l.* FROM cost_ledger l JOIN session_tree t ON t.id = l.session_id
+                 SELECT l.* FROM session_tree t CROSS JOIN cost_ledger l ON t.id = l.session_id
              ),
              task_reservations AS (
                  SELECT * FROM cost_reservations
@@ -393,13 +347,79 @@ impl BudgetProjection {
                (SELECT COALESCE(SUM(CASE WHEN amount_usd IS NULL OR amount_usd < 0
                                   OR amount_usd != amount_usd THEN 1 ELSE 0 END), 0)
                   FROM session_reservations) AS session_invalid_reservation,
-               (SELECT COUNT(*) FROM session_reservations) AS session_active_reservations",
+               (SELECT COUNT(*) FROM session_reservations) AS session_active_reservations";
+
+/// The newest billing-evidence row of the session tree.
+const SESSION_LATEST_LEDGER_SQL: &str = "WITH RECURSIVE session_tree(id) AS (
+                 SELECT id FROM sessions WHERE id = ?
+                 UNION
+                 SELECT s.id FROM sessions s JOIN session_tree t
+                   ON s.parent_session_id = t.id
+             )
+             SELECT l.session_id, l.task_id, l.cost_usd, l.cost_tier,
+                    l.provider, l.model, l.call_id, l.is_estimated, l.ts
+             FROM session_tree t CROSS JOIN cost_ledger l ON t.id = l.session_id
+             WHERE l.ts IS NOT NULL AND julianday(l.ts) IS NOT NULL
+             ORDER BY julianday(l.ts) DESC, l.call_id DESC LIMIT 1";
+
+impl BudgetProjection {
+    /// Recompute the projection from one canonical SessionManager/Spectral
+    /// query seam. This is the only production entry point; callers must not
+    /// add session rollups or copied snapshots to these values.
+    pub async fn query(
+        manager: &SessionManager,
+        root_session_id: &str,
+        config: BudgetConfig,
+    ) -> Result<Self, ProjectionError> {
+        let pool = manager
+            .pool_clone()
+            .await
+            .map_err(|error| ProjectionError::Store(error.to_string()))?;
+        let mut tx = pool.begin().await?;
+        // A caller can hand us any descendant session. Resolve the canonical
+        // top-level root first so parent, sibling, and grandchild callers all
+        // observe the same projection. UNION (rather than UNION ALL) makes a
+        // malformed parent cycle terminate safely; no root then fails closed.
+        let canonical_root_id = sqlx::query_scalar::<_, String>(
+            "WITH RECURSIVE ancestors(id, parent_id) AS (
+                 SELECT id, parent_session_id FROM sessions WHERE id = ?
+                 UNION
+                 SELECT s.id, s.parent_session_id
+                 FROM sessions s JOIN ancestors a ON s.id = a.parent_id
+             )
+             SELECT id FROM ancestors WHERE parent_id IS NULL LIMIT 1",
+        )
+        .bind(root_session_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            ProjectionError::Invalid(
+                "session does not resolve to a canonical top-level root".to_string(),
+            )
+        })?;
+        let root = sqlx::query_as::<_, (String, Option<String>, String)>(
+            "SELECT id, parent_session_id, extension_data FROM sessions WHERE id = ?",
         )
         .bind(&canonical_root_id)
-        .bind(task_id.as_deref())
-        .bind(task_id.as_deref())
         .fetch_one(&mut *tx)
         .await?;
+        let task_id = serde_json::from_str::<crate::session::ExtensionData>(&root.2)
+            .ok()
+            .and_then(|data| crate::session::budget_task_id(&data));
+
+        // `session_tree t CROSS JOIN cost_ledger l` pins the join order: the
+        // planner otherwise scans all of `cost_ledger` for every projection
+        // (about 5-7 ms at 10k rows, per run, 64 runs per history read) instead
+        // of searching `idx_cost_ledger_session` once per session in the tree.
+        // All scope totals and evidence are read in this one transaction. The
+        // first SELECT establishes SQLite's read snapshot, preventing a
+        // concurrent ledger append from producing torn task/session totals.
+        let aggregate_row = sqlx::query(AGGREGATE_SQL)
+            .bind(&canonical_root_id)
+            .bind(task_id.as_deref())
+            .bind(task_id.as_deref())
+            .fetch_one(&mut *tx)
+            .await?;
         let task_aggregate = summary_from_sql(&aggregate_row, "task")?;
         let session_aggregate = summary_from_sql(&aggregate_row, "session")?;
 
@@ -418,24 +438,12 @@ impl BudgetProjection {
         .await?
         .map(read_ledger_row)
         .transpose()?;
-        let session_latest_ledger = sqlx::query(
-            "WITH RECURSIVE session_tree(id) AS (
-                 SELECT id FROM sessions WHERE id = ?
-                 UNION
-                 SELECT s.id FROM sessions s JOIN session_tree t
-                   ON s.parent_session_id = t.id
-             )
-             SELECT l.session_id, l.task_id, l.cost_usd, l.cost_tier,
-                    l.provider, l.model, l.call_id, l.is_estimated, l.ts
-             FROM cost_ledger l JOIN session_tree t ON t.id = l.session_id
-             WHERE l.ts IS NOT NULL AND julianday(l.ts) IS NOT NULL
-             ORDER BY julianday(l.ts) DESC, l.call_id DESC LIMIT 1",
-        )
-        .bind(&canonical_root_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .map(read_ledger_row)
-        .transpose()?;
+        let session_latest_ledger = sqlx::query(SESSION_LATEST_LEDGER_SQL)
+            .bind(&canonical_root_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(read_ledger_row)
+            .transpose()?;
 
         tx.commit().await?;
 
@@ -782,6 +790,47 @@ fn billing_evidence<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ledger joins must search `idx_cost_ledger_session` once per session
+    /// in the tree, never scan the whole ledger (that cost ~7 ms per run at 10k
+    /// rows and made the 64-run history endpoint take seconds).
+    #[tokio::test]
+    async fn ledger_joins_use_the_session_index_not_a_full_scan() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        for (name, sql, binds) in [
+            ("aggregate", AGGREGATE_SQL, 3),
+            ("latest", SESSION_LATEST_LEDGER_SQL, 1),
+        ] {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+            for _ in 0..binds {
+                query = query.bind(Option::<String>::None);
+            }
+            let plan: Vec<String> =
+                futures::TryStreamExt::try_collect::<Vec<_>>(query.fetch(&pool))
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|row| sqlx::Row::get::<String, _>(row, "detail"))
+                    .collect();
+            assert!(
+                !plan.iter().any(|d| d.starts_with("SCAN l")),
+                "{name} scans the whole cost_ledger: {plan:#?}"
+            );
+            assert!(
+                plan.iter()
+                    .any(|d| d.starts_with("SEARCH l USING")
+                        && d.contains("idx_cost_ledger_session")),
+                "{name} does not search idx_cost_ledger_session: {plan:#?}"
+            );
+        }
+    }
 
     fn config() -> BudgetConfig {
         crate::cost_router::budget::budget_config_from(
@@ -1298,7 +1347,7 @@ mod tests {
         assert!(source.contains("total(CASE WHEN cost_usd"));
         assert!(source.contains("LIMIT 1"));
         assert!(source.contains("WHERE task_id = ?"));
-        assert!(source.contains("JOIN session_tree t ON t.id = l.session_id"));
+        assert!(source.contains("session_tree t CROSS JOIN cost_ledger l ON t.id = l.session_id"));
         assert!(source.contains("JOIN session_tree t ON t.id = r.session_id"));
         let schema = include_str!("spectral_schema.rs");
         assert!(schema.contains("idx_sessions_parent ON sessions(parent_session_id)"));

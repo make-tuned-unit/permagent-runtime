@@ -571,6 +571,10 @@ impl ProviderDef for OpenAiProvider {
 
 #[async_trait]
 impl Provider for OpenAiProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     // Request/retry operations are direct awaits; no spawned request transport.
     fn supports_native_pretransport_gate(&self) -> bool {
         true
@@ -590,6 +594,13 @@ impl Provider for OpenAiProvider {
 
     fn get_model_config(&self) -> ModelConfig {
         self.model.clone()
+    }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        match self.fetch_models_from_api().await {
+            Err(e) if e.is_endpoint_not_found() => Ok(None),
+            listed => listed.map(Some),
+        }
     }
 
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {

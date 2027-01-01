@@ -753,10 +753,11 @@ mod tests {
 
         crate::cost_router::derived::seed_caches_for_test();
         let stable_generation = crate::cost_router::inventory::decision_generation();
+        let stable_marks = crate::cost_router::inventory::stale_marks_on_this_thread_for_test();
         assert!(!write_custom_provider_file(&path, "{\"models\":[\"alpha\"]}").unwrap());
         assert_eq!(
-            crate::cost_router::inventory::decision_generation(),
-            stable_generation,
+            crate::cost_router::inventory::stale_marks_on_this_thread_for_test(),
+            stable_marks,
             "an identical provider definition does not churn the snapshot generation"
         );
         assert!(crate::cost_router::derived::caches_populated_for_test());
@@ -765,11 +766,12 @@ mod tests {
         assert!(crate::cost_router::inventory::decision_generation() > stable_generation);
         assert!(!crate::cost_router::derived::caches_populated_for_test());
         crate::cost_router::derived::seed_caches_for_test();
-        let after_remove_generation = crate::cost_router::inventory::decision_generation();
+        let after_remove_marks =
+            crate::cost_router::inventory::stale_marks_on_this_thread_for_test();
         assert!(!remove_custom_provider_file(&path).unwrap());
         assert_eq!(
-            crate::cost_router::inventory::decision_generation(),
-            after_remove_generation,
+            crate::cost_router::inventory::stale_marks_on_this_thread_for_test(),
+            after_remove_marks,
             "removing an absent provider file is a no-op"
         );
     }

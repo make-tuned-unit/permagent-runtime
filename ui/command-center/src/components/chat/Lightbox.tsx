@@ -119,6 +119,7 @@ export function Lightbox({ images, startIndex, onClose: onClosed }: LightboxProp
       <img
         key={index}
         src={images[index]}
+        referrerPolicy="no-referrer"
         alt=""
         className={`${travel ? slideClass(travel) + ' ' : ''}max-h-[90vh] max-w-[90vw] object-contain rounded-lg shadow-2xl`}
         onClick={(e) => e.stopPropagation()}

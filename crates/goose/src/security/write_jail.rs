@@ -347,7 +347,7 @@ impl JailRole {
 /// still jailed to the whole worktree, and a path that names only the
 /// namespace directory itself (`…/.permagent-goal-worktrees`) yields `None`
 /// rather than a root that would contain every worker's tree.
-fn goal_worktree_root(path: &Path) -> Option<PathBuf> {
+pub(crate) fn goal_worktree_root(path: &Path) -> Option<PathBuf> {
     let mut root = PathBuf::new();
     let mut components = path.components();
     let mut found_namespace = false;

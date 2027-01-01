@@ -82,6 +82,35 @@ static SPAWN_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 /// Set by [`stop_daemon`] so startup and supervision stop on app exit. The
 /// child mutex serializes spawn/publication with shutdown taking the child.
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+static STARTING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Health {
+    Ready,
+    Starting,
+    Database,
+    Silent,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Startup {
+    status: String,
+    step: String,
+}
+
+impl Startup {
+    fn health(&self) -> Health {
+        match (self.status.as_str(), self.step.as_str()) {
+            ("starting", "opening") => Health::Starting,
+            ("starting", "copying_database" | "updating_database") => Health::Database,
+            _ => Health::Silent,
+        }
+    }
+
+    pub(crate) fn recognized(&self) -> bool {
+        self.health() != Health::Silent
+    }
+}
 
 /// Consecutive restarts before we stop trying. A daemon that cannot stay up is
 /// a real fault; restarting it forever would hide that and burn CPU.
@@ -301,12 +330,31 @@ pub fn stop_daemon(_app: &tauri::AppHandle) {
     // Give the graceful shutdown up to 2 s (it normally completes in well
     // under one — by exit time our webviews' SSE connections are gone, so
     // the axum drain is immediate).
-    for _ in 0..20 {
+    // During startup the daemon may need to settle a database migration
+    // before it exits. Keep the normal two-second limit for a ready daemon.
+    let tries = if STARTING.load(Ordering::Relaxed) {
+        300
+    } else {
+        20
+    };
+    for _ in 0..tries {
         if unsafe { libc::kill(pid, 0) } != 0 {
             eprintln!("[permagent-app] spawned daemon exited cleanly");
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // A large copy may still be running after the grace period. SIGTERM
+    // is already pending. Let the child settle the database and exit on
+    // its own if it can still confirm that step on the local listener.
+    if daemon_client(Some(Duration::from_millis(500))).is_ok_and(|client| {
+        daemon_health(
+            &client,
+            &crate::runtime_target::target().url("/api/version"),
+        ) == Health::Database
+    }) {
+        eprintln!("[permagent-app] allowing the sidecar to finish its database step and exit");
+        return;
     }
     eprintln!("[permagent-app] spawned daemon still up after SIGTERM grace; killing");
     let _ = child.kill();
@@ -442,18 +490,22 @@ fn wait_for_daemon(timeout_secs: u64) -> bool {
     }
 }
 
-/// Generic bounded poll: `Healthy` as soon as `healthy()`, `Aborted` as soon
-/// as `aborted()`, `TimedOut` after `timeout_secs`.
+/// A validated progress response renews the silence budget. An unrelated
+/// HTTP service cannot keep us waiting just by occupying the port.
 fn poll_until(
     timeout_secs: u64,
-    healthy: impl Fn() -> bool,
+    health: impl Fn() -> Health,
     aborted: impl Fn() -> bool,
     step_ms: u64,
 ) -> PollOutcome {
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
-        if healthy() {
-            return PollOutcome::Healthy;
+        match health() {
+            Health::Ready => return PollOutcome::Healthy,
+            Health::Starting | Health::Database => {
+                deadline = Instant::now() + Duration::from_secs(timeout_secs)
+            }
+            Health::Silent => {}
         }
         if aborted() {
             return PollOutcome::Aborted;
@@ -477,13 +529,19 @@ fn poll_daemon(timeout_secs: u64, aborted: impl Fn() -> bool) -> PollOutcome {
     };
     poll_until(
         timeout_secs,
-        || daemon_ready(&client, &url),
+        || {
+            let health = daemon_health(&client, &url);
+            if health != Health::Silent {
+                STARTING.store(health != Health::Ready, Ordering::Relaxed);
+            }
+            health
+        },
         aborted,
         POLL_STEP_MS,
     )
 }
 
-fn daemon_ready(client: &reqwest::Client, url: &str) -> bool {
+fn daemon_health(client: &reqwest::Client, url: &str) -> Health {
     #[derive(serde::Deserialize)]
     struct Version {
         permagentd_version: String,
@@ -491,14 +549,24 @@ fn daemon_ready(client: &reqwest::Client, url: &str) -> bool {
 
     tauri::async_runtime::block_on(async {
         let Ok(response) = client.get(url).send().await else {
-            return false;
+            return Health::Silent;
         };
-        response.status() == reqwest::StatusCode::OK
-            && response.url().as_str() == url
-            && response
-                .json::<Version>()
+        if response.url().as_str() != url {
+            return Health::Silent;
+        }
+        if response.status() == reqwest::StatusCode::OK {
+            return match response.json::<Version>().await {
+                Ok(version) if !version.permagentd_version.is_empty() => Health::Ready,
+                _ => Health::Silent,
+            };
+        }
+        if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            return response
+                .json::<Startup>()
                 .await
-                .is_ok_and(|version| !version.permagentd_version.is_empty())
+                .map_or(Health::Silent, |s| s.health());
+        }
+        Health::Silent
     })
 }
 
@@ -653,24 +721,36 @@ mod tests {
 
     #[test]
     fn poll_until_healthy_immediately() {
-        assert_eq!(poll_until(1, || true, || false, 1), PollOutcome::Healthy);
+        assert_eq!(
+            poll_until(1, || Health::Ready, || false, 1),
+            PollOutcome::Healthy
+        );
     }
 
     #[test]
     fn poll_until_aborts_on_child_death() {
-        assert_eq!(poll_until(1, || false, || true, 1), PollOutcome::Aborted);
+        assert_eq!(
+            poll_until(1, || Health::Silent, || true, 1),
+            PollOutcome::Aborted
+        );
     }
 
     #[test]
     fn poll_until_health_wins_over_abort() {
         // A daemon that binds the port and then our stale exited flag must
         // report healthy — health is checked first.
-        assert_eq!(poll_until(1, || true, || true, 1), PollOutcome::Healthy);
+        assert_eq!(
+            poll_until(1, || Health::Ready, || true, 1),
+            PollOutcome::Healthy
+        );
     }
 
     #[test]
     fn poll_until_times_out() {
-        assert_eq!(poll_until(0, || false, || false, 1), PollOutcome::TimedOut);
+        assert_eq!(
+            poll_until(0, || Health::Silent, || false, 1),
+            PollOutcome::TimedOut
+        );
     }
 
     #[test]
@@ -678,7 +758,28 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/api/version", listener.local_addr().unwrap());
         let client = daemon_client(Some(Duration::from_millis(60))).unwrap();
-        assert!(!daemon_ready(&client, &url));
+        assert_eq!(
+            poll_until(0, || daemon_health(&client, &url), || false, 1),
+            PollOutcome::TimedOut
+        );
+    }
+
+    #[test]
+    fn only_a_confirmed_database_step_defers_forced_shutdown() {
+        for (status, step, expected) in [
+            ("starting", "copying_database", Health::Database),
+            ("starting", "updating_database", Health::Database),
+            ("starting", "opening", Health::Starting),
+            ("starting", "other", Health::Silent),
+            ("failed", "updating_database", Health::Silent),
+        ] {
+            let reply = Startup {
+                status: status.into(),
+                step: step.into(),
+            };
+            assert_eq!(reply.health(), expected);
+            assert_eq!(reply.recognized(), expected != Health::Silent);
+        }
     }
 
     #[test]
@@ -695,6 +796,22 @@ mod tests {
                     r#"{"permagentd_version":"test"}"#,
                 ),
                 ("200 OK", "ok"),
+                (
+                    "503 Service Unavailable",
+                    r#"{"status":"starting","step":"unknown"}"#,
+                ),
+                (
+                    "503 Service Unavailable",
+                    r#"{"status":"starting","step":"opening"}"#,
+                ),
+                (
+                    "503 Service Unavailable",
+                    r#"{"status":"starting","step":"copying_database"}"#,
+                ),
+                (
+                    "503 Service Unavailable",
+                    r#"{"status":"starting","step":"updating_database"}"#,
+                ),
                 ("200 OK", r#"{"permagentd_version":"test"}"#),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -717,9 +834,14 @@ mod tests {
             }
         });
         let client = daemon_client(Some(Duration::from_secs(2))).unwrap();
-        assert!(!daemon_ready(&client, &url));
-        assert!(!daemon_ready(&client, &url));
-        assert!(daemon_ready(&client, &url));
+        assert_eq!(daemon_health(&client, &url), Health::Silent);
+        assert_eq!(daemon_health(&client, &url), Health::Silent);
+        assert_eq!(daemon_health(&client, &url), Health::Silent);
+        // The third progress reply is already beyond the original deadline.
+        assert_eq!(
+            poll_until(1, || daemon_health(&client, &url), || false, 550),
+            PollOutcome::Healthy
+        );
         server.join().unwrap();
     }
 

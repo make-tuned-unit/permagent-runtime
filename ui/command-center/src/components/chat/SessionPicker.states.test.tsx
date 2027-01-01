@@ -105,6 +105,47 @@ describe('SessionPicker states', () => {
     expect(document.body.textContent).toContain("Couldn't start a new session");
     expect(container.querySelector('[aria-label="Choose chat session"]')?.getAttribute('aria-expanded')).toBe('true');
   });
+  it('filters locally, moves focus to a result and starts fresh on reopen', async () => {
+    getSessions.mockResolvedValue([
+      { id: 'sess-1', name: 'Original', message_count: 2, updated_at: 'invalid' },
+      { id: 's2', name: 'Travel', user_set_name: true, first_user_text: 'Tickets to Halifax', message_count: 1 },
+    ]);
+    act(() => { root.render(<SessionPicker />); });
+    openPicker();
+    await flush();
+    const search = () => document.querySelector<HTMLInputElement>('[aria-label="Search conversations"]')!;
+    const results = () => document.querySelectorAll<HTMLElement>('[data-chat-result]');
+    const input = search();
+    const filter = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(results()).toHaveLength(2);
+    // The title, check and message count share the selection ink in both
+    // themes. A block row would drop the check onto a third line.
+    const current = results()[0];
+    expect(current.style.display).toBe('flex');
+    expect(current.style.color).toContain('--pa-row-selected-fg');
+    expect(current.querySelector(':scope > svg')).not.toBeNull();
+    expect(document.body.textContent).not.toContain('NaN');
+    input.focus();
+    filter('zzz');
+    expect(results()).toHaveLength(0);
+    expect(document.body.textContent).toContain('No matching conversations');
+    filter('  HALIFAX ');
+    expect(results()).toHaveLength(1);
+    expect(results()[0].textContent).toContain('Travel');
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+    expect(document.activeElement).toBe(results()[0]);
+    expect(getSessions).toHaveBeenCalledTimes(1);
+    expect(useCommandCenter.getState().chatSessionId).toBe('sess-1');
+    openPicker();
+    openPicker();
+    await flush();
+    expect(search().value).toBe('');
+    expect(results()).toHaveLength(2);
+  });
+
   it('opens with focus on the current session, never on "+ New session" (R2-M3)', async () => {
     let resolve!: (v: unknown) => void;
     getSessions.mockReturnValueOnce(new Promise(r => { resolve = r; }));

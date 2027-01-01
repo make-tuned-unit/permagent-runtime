@@ -21,6 +21,7 @@
 //! so windowing is deterministic and testable.
 
 use crate::events::activity::{ActivityEvent, ActivityEventType};
+use crate::privacy::CREDENTIAL_MASK;
 use crate::steward::secret_scan::scan_content;
 use chrono::{DateTime, Duration, Utc};
 use std::collections::VecDeque;
@@ -52,8 +53,11 @@ impl CommandPattern {
     }
 }
 
+/// Recorded commands arrive with their credentials already masked
+/// (`emit_activity`). The mask counts as one: a command that holds it cannot run
+/// again as recorded.
 fn command_contains_credential(command: &str) -> bool {
-    scan_content(command).is_some()
+    command.contains(CREDENTIAL_MASK) || scan_content(command).is_some()
 }
 
 /// Rolling, in-memory counter of normalized command occurrences.
@@ -249,6 +253,25 @@ mod tests {
 
         let benign = r#"curl -H "Authorization: false" https://example.invalid"#;
         assert!(counter.record(&cmd_event(benign, 0, t(1))).is_some());
+    }
+
+    #[test]
+    fn commands_with_a_masked_credential_do_not_enter_the_counter() {
+        let mut counter = CommandCounter::new(1, DEFAULT_WINDOW_SECS);
+        let cmd = crate::privacy::mask_recorded_credentials(
+            r#"curl -H "Authorization: Bearer abc.def-123" https://example.invalid"#,
+        );
+        assert!(counter.record(&cmd_event(&cmd, 0, t(0))).is_none());
+        assert!(counter.entries.is_empty());
+    }
+
+    #[test]
+    fn commands_without_text_do_not_enter_the_counter() {
+        let mut counter = CommandCounter::new(1, DEFAULT_WINDOW_SECS);
+        let mut unknown = cmd_event("", 0, t(0));
+        unknown.payload["command"] = json!(null);
+        assert!(counter.record(&unknown).is_none());
+        assert!(counter.entries.is_empty());
     }
 
     #[test]

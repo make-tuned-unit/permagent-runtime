@@ -94,8 +94,8 @@ export function EvidenceDigest({ projectId, goalId, compact = false, leadFacts =
     let cancelled = false;
     setState({ kind: 'loading' });
     // Two independent producers, fetched together: the deterministic dispatch
-    // evidence (always present for a worktree+push goal) and the L2 verifier
-    // digest (present only once the local grader has run).
+    // evidence (always present for a goal worked in a worktree) and the L2
+    // verifier digest (present only once the local grader has run).
     Promise.all([
       decisionsClient.evidence(projectId, goalId),
       decisionsClient.dispatchEvidence(projectId, goalId),
@@ -227,7 +227,7 @@ function DispatchEvidenceView({ ev }: { ev: DispatchEvidenceData }) {
   const headline =
     ev.commits.length === 0
       ? 'Worker exited cleanly but produced no commits.'
-      : `Commit ${head} ${pushed ? `pushed to ${ev.push_target}` : 'committed to worktree (not pushed)'}`;
+      : `Commit ${head} ${pushed ? `pushed to ${ev.push_target}` : 'on this Mac, not pushed'}`;
   const diffLine = `${ev.files_changed} file${ev.files_changed === 1 ? '' : 's'} changed, +${ev.insertions} / -${ev.deletions}`;
 
   return (

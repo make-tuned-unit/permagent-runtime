@@ -10,7 +10,7 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use crate::session_event_bus::SessionEventBus;
+use crate::session_event_bus::{SessionBuses, SessionEventBus};
 use crate::tunnel::TunnelManager;
 use permagent::agents::ExtensionLoadResult;
 use permagent::gateway::manager::GatewayManager;
@@ -24,21 +24,44 @@ type ExtensionLoadingTasks =
 /// deliberately not consulted by the bearer middleware for protected routes.
 #[derive(Clone, Default)]
 pub struct StreamTokenStore {
-    entries: Arc<StdMutex<HashMap<String, Instant>>>,
+    /// token -> (expiry, minted with the master daemon credential).
+    entries: Arc<StdMutex<HashMap<String, (Instant, bool)>>>,
 }
 
 impl StreamTokenStore {
+    /// Insert a token whose minter is unknown (treated as not master-minted).
+    #[cfg(test)]
     pub fn insert(&self, token: String, expires_at: Instant) {
+        self.insert_minted(token, expires_at, false);
+    }
+
+    /// Insert a token and record whether the MASTER daemon credential minted
+    /// it. A paired device can mint one too, so a stream token alone proves
+    /// nothing about who holds it; the desktop voice profile admits only
+    /// master-minted ones.
+    pub fn insert_minted(&self, token: String, expires_at: Instant, by_master: bool) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        entries.retain(|_, expiry| *expiry > now);
-        entries.insert(token, expires_at);
+        entries.retain(|_, (expiry, _)| *expiry > now);
+        entries.insert(token, (expires_at, by_master));
+    }
+
+    /// True when `provided` is a live token minted with the master credential.
+    pub fn minted_by_master(&self, provided: &str) -> bool {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let mut matched = subtle::Choice::from(0);
+        for (token, (expiry, master)) in entries.iter() {
+            let live = subtle::Choice::from((*expiry > now && *master) as u8);
+            matched |= subtle::ConstantTimeEq::ct_eq(token.as_bytes(), provided.as_bytes()) & live;
+        }
+        bool::from(matched)
     }
 
     pub fn contains_unexpired(&self, provided: &str) -> bool {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        entries.retain(|_, expiry| *expiry > now);
+        entries.retain(|_, (expiry, _)| *expiry > now);
 
         // Do not use HashMap::contains_key for a secret. Scan all live entries
         // and compare every candidate in constant time.
@@ -60,7 +83,7 @@ pub struct AppState {
     pub extension_loading_tasks: ExtensionLoadingTasks,
     #[cfg(feature = "local-inference")]
     pub inference_runtime: Arc<InferenceRuntime>,
-    session_buses: Arc<Mutex<HashMap<String, Arc<SessionEventBus>>>>,
+    session_buses: SessionBuses,
     /// SafeBrain handle for long-term memory (recall + remember).
     /// All Brain operations go through SafeBrain's async methods (spawn_blocking inside).
     pub brain: Option<permagent::brain_handle::SafeBrain>,
@@ -149,15 +172,11 @@ impl AppState {
         // in-process headless agents (scheduled jobs) are excluded agent-side.
         permagent::decisions::mark_process_serves_inbox();
 
-        let agent_manager = match agent_manager {
-            Some(manager) => manager,
-            None => AgentManager::instance().await?,
-        };
-        let tunnel_manager = Arc::new(TunnelManager::new(tls));
-        let gateway_manager = Arc::new(GatewayManager::new(agent_manager.clone())?);
-
         // ── Pre-migration backup: spectral/permagent.db ──
-        // pool_clone() triggers lazy schema migration, so snapshot BEFORE it.
+        // The first open of the database runs the schema migration, and building
+        // the AgentManager opens it (the scheduler's claim sweep), so this copy
+        // has to come first. If a migration is due this is its pre-migration
+        // copy, and SessionStorage reuses it instead of taking another.
         {
             let source = permagent::config::paths::Paths::spectral_db();
             let backup_root = permagent::config::paths::Paths::data_dir().join("backups");
@@ -170,13 +189,23 @@ impl AppState {
                 // the desktop shell's health-wait budget.
                 crate::backup::SnapshotMode::Fast,
             ) {
-                tracing::error!(
+                tracing::warn!(
                     target: "permagentd::backup",
                     error = %e,
                     "Startup backup of spectral/permagent.db failed (non-fatal)"
                 );
             }
         }
+
+        // Let a quit received during the synchronous copy take effect
+        // before constructing the manager that opens the database.
+        tokio::task::yield_now().await;
+        let agent_manager = match agent_manager {
+            Some(manager) => manager,
+            None => AgentManager::instance().await?,
+        };
+        let tunnel_manager = Arc::new(TunnelManager::new(tls));
+        let gateway_manager = Arc::new(GatewayManager::new(agent_manager.clone())?);
 
         // Initialize TaskLogger with the same Spectral DB pool
         if let Ok(pool) = agent_manager.session_manager().pool_clone().await {
@@ -497,6 +526,11 @@ impl AppState {
         // Inert registration only: never checks dependencies or starts a scan.
         permagent::agents::platform_extensions::guard_status::register_service(Arc::new(
             crate::strix::GuardReadService,
+        ));
+        // The agent's traffic tool asks the daemon for one bounded refresh when
+        // stored analytics are stale. Inert until a tool call asks.
+        permagent::analytics_explain::register_drain_service(Arc::new(
+            crate::analytics_agent_bridge::DaemonDrain,
         ));
         permagent::agents::platform_extensions::recipe_author::set_global_scheduler(
             agent_manager.scheduler(),
@@ -1086,7 +1120,7 @@ impl AppState {
             extension_loading_tasks: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(feature = "local-inference")]
             inference_runtime: InferenceRuntime::get_or_init(),
-            session_buses: Arc::new(Mutex::new(HashMap::new())),
+            session_buses: SessionBuses::default(),
             brain,
             persona,
             agent_config,
@@ -1211,24 +1245,20 @@ impl AppState {
         }
     }
 
+    /// The session's event bus, made if it has none. A bus that never carries
+    /// an event goes with its last holder (see [`SessionBuses`]).
     pub async fn get_or_create_event_bus(&self, session_id: &str) -> Arc<SessionEventBus> {
-        let mut buses = self.session_buses.lock().await;
-        buses
-            .entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(SessionEventBus::new()))
-            .clone()
+        self.session_buses.get_or_create(session_id)
     }
 
     /// Get an existing event bus for a session without creating one.
     pub async fn get_event_bus(&self, session_id: &str) -> Option<Arc<SessionEventBus>> {
-        let buses = self.session_buses.lock().await;
-        buses.get(session_id).cloned()
+        self.session_buses.get(session_id)
     }
 
     /// Remove the event bus for a session, freeing its replay buffer.
     pub async fn remove_event_bus(&self, session_id: &str) {
-        let mut buses = self.session_buses.lock().await;
-        buses.remove(session_id);
+        self.session_buses.remove(session_id);
     }
 
     pub async fn get_agent(
@@ -1258,10 +1288,16 @@ fn init_voice_providers(
     stt_paths: &crate::voice::sherpa_backend::VoiceModelPaths,
 ) -> VoiceProviders {
     // STT: sherpa-onnx Moonshine (no espeak dependency for recognition)
+    // Moonshine tiny is the default recognizer. The optional better model
+    // (Parakeet) is never loaded here: it loads lazily when a voice socket
+    // opens, only if the owner opted in, and is swapped in behind this switch.
     let stt: Option<Arc<dyn crate::voice::SpeechToText>> = if stt_paths.models_exist() {
         match crate::voice::sherpa_backend::SherpaMoonshineStt::new(&stt_paths.stt_model_dir, 4) {
-            Ok(s) => {
-                let batch: Arc<dyn crate::voice::SpeechToText> = Arc::new(s);
+            Ok(moonshine) => {
+                let switch = crate::voice::parakeet::SwitchableStt::new(Arc::new(moonshine));
+                crate::voice::parakeet::register_global_switch(switch.clone());
+                let batch: Arc<dyn crate::voice::SpeechToText> = switch;
+                let label = "Moonshine";
                 let online_paths = stt_paths.online_stt_model_dir();
                 if crate::voice::sherpa_backend::streaming_stt_opted_in()
                     && stt_paths.online_models_exist()
@@ -1274,7 +1310,7 @@ fn init_voice_providers(
                             let online = online.with_batch_fallback(batch.clone());
                             tracing::info!(
                                 target: "permagentd::voice",
-                                "STT loaded: opt-in sherpa-onnx online transducer with Moonshine batch fallback"
+                                "STT loaded: opt-in sherpa-onnx online transducer with batch fallback ({label})"
                             );
                             Some(Arc::new(online))
                         }
@@ -1289,7 +1325,7 @@ fn init_voice_providers(
                 } else {
                     tracing::info!(
                         target: "permagentd::voice",
-                        "STT loaded: Moonshine via sherpa-onnx"
+                        "STT loaded: {label} via sherpa-onnx"
                     );
                     Some(batch)
                 }

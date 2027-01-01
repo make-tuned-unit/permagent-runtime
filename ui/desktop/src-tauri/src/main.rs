@@ -23,6 +23,7 @@ mod meeting_restart;
 mod meeting_store;
 mod menu;
 mod runtime_target;
+mod shell_marks;
 mod system_audio;
 mod terminal;
 
@@ -408,6 +409,7 @@ fn main() {
             terminal::resize_pty,
             terminal::kill_pty,
             terminal::get_pty_output,
+            terminal::take_pty_command_output,
             terminal::list_pty_sessions,
             browser::create_browser_webview,
             system_audio::start_system_audio,

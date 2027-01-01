@@ -3,6 +3,7 @@ use crate::mcp_utils::extract_text_from_resource;
 use crate::model::ModelConfig;
 use crate::providers::base::Usage;
 use crate::providers::errors::ProviderError;
+use crate::providers::formats::openai::{parse_tool_call, tool_call_from_json};
 use anyhow::{anyhow, Result};
 use rmcp::model::{object, CallToolRequestParams, Role, Tool};
 use rmcp::object;
@@ -258,8 +259,11 @@ pub fn response_to_message(response: &Value) -> Result<Message> {
                     .ok_or_else(|| anyhow!("Missing tool input"))?
                     .clone();
 
-                let tool_call = CallToolRequestParams::new(name).with_arguments(object(input));
-                message = message.with_tool_request(id, Ok(tool_call));
+                let tool_call = match input.as_str() {
+                    Some(raw) => parse_tool_call(id, name, raw),
+                    None => tool_call_from_json(id, name, input),
+                };
+                message = message.with_tool_request(id, tool_call);
             }
             Some("thinking") => {
                 let thinking = content

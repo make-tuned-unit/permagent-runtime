@@ -1219,9 +1219,65 @@ pub fn default_roster() -> HashMap<String, WorkerPersona> {
 /// alternative is re-adding one the user deliberately dropped.
 ///
 /// In-memory only. Persisting belongs to the existing PUT/save path.
+#[cfg(test)]
 fn merge_missing_default_workers(workers: &mut HashMap<String, WorkerPersona>) {
+    merge_missing_default_workers_except(workers, &[]);
+}
+
+/// `config.yaml` key listing shipped-default workers the owner deliberately
+/// deleted, so the additive merge above does not bring them back on the next
+/// load. Saving a worker under the same key (PUT) takes it off the list.
+pub const REMOVED_DEFAULT_WORKERS_KEY: &str = "removed_default_workers";
+
+/// Shipped-default worker keys the owner has deleted.
+pub fn removed_default_workers() -> Vec<String> {
+    use crate::config::worker_probe::{read_list_with_memory, OffList};
+    // Read the way the turned-off list is read: a failed read keeps the last good
+    // list rather than reviving every deleted default for a moment.
+    static LAST_GOOD: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+    static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    match read_list_with_memory(
+        crate::config::Config::global().get_param::<Vec<String>>(REMOVED_DEFAULT_WORKERS_KEY),
+        &LAST_GOOD,
+        &FAILED,
+        "removed default workers list",
+    ) {
+        OffList::Known(list) => list,
+        OffList::Unreadable => Vec::new(),
+    }
+}
+
+/// Record (or clear) that the owner deleted a worker key. Only keys that ship in
+/// the default roster need remembering; others are simply gone from agent.yaml.
+pub fn set_default_worker_removed(worker_key: &str, removed: bool) -> Result<(), String> {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // Strict read: a list that cannot be read must not be saved over.
+    let mut list = crate::config::worker_probe::read_list_strict(REMOVED_DEFAULT_WORKERS_KEY)?;
+    let before = list.clone();
+    list.retain(|k| k != worker_key);
+    if removed && default_roster().contains_key(worker_key) {
+        list.push(worker_key.to_string());
+    }
+    list.sort();
+    list.dedup();
+    if list == before {
+        return Ok(());
+    }
+    crate::config::Config::global()
+        .set_param(REMOVED_DEFAULT_WORKERS_KEY, &list)
+        .map_err(|e| format!("could not save the setting: {e}"))
+}
+
+fn merge_missing_default_workers_except(
+    workers: &mut HashMap<String, WorkerPersona>,
+    removed: &[String],
+) {
     let defaults = default_roster();
     for (key, persona) in &defaults {
+        if removed.iter().any(|r| r == key) {
+            continue;
+        }
         workers
             .entry(key.clone())
             .or_insert_with(|| persona.clone());
@@ -1285,7 +1341,7 @@ pub fn load_agent_config() -> AgentConfig {
             }
         }
     };
-    merge_missing_default_workers(&mut config.workers);
+    merge_missing_default_workers_except(&mut config.workers, &removed_default_workers());
     config
 }
 
@@ -1827,6 +1883,18 @@ workers:
     /// The staleness class that hid three workers on this machine: an
     /// `agent.yaml` written before they existed never received them, because
     /// seeding only fired on an ABSENT or empty roster.
+    #[test]
+    fn a_deleted_default_worker_is_not_merged_back() {
+        let mut workers = HashMap::new();
+        merge_missing_default_workers_except(&mut workers, &["cursor".to_string()]);
+        assert!(!workers.contains_key("cursor"));
+        assert!(workers.contains_key("claude_code"));
+        // Without the removal record the shipped default returns, as before.
+        let mut again = HashMap::new();
+        merge_missing_default_workers_except(&mut again, &[]);
+        assert!(again.contains_key("cursor"));
+    }
+
     #[test]
     fn workers_added_to_the_default_roster_reach_an_existing_config() {
         let mut workers = HashMap::new();

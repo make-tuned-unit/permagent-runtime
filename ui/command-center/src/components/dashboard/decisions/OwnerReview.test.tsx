@@ -391,6 +391,36 @@ describe('why another review is not offered', () => {
   });
 });
 
+describe('a security fix is declined, never sent back', () => {
+  const fix = (): Decision => ({ ...goal(), reject_ends_goal: true });
+
+  it('while a review runs, the question also says that it stops the review', async () => {
+    render([fix()], { 'dec-001': review() });
+    expect(card()!.textContent).toContain('Declining the fix stops the review.');
+    await click('Decline fix…');
+    expect(text()).toContain("It won't be offered again. The branch stays on your Mac. This also stops the independent review. Spend already made on this review is not refunded.");
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(text()).not.toContain('Send back');
+  });
+
+  it('while it is landing, the question says that it may be too late', async () => {
+    render([fix()], { 'dec-001': review({ state: 'approved', outcome: 'approved' }) });
+    expect(card()!.textContent).toContain('Declining now may be too late');
+    await click('Decline fix…');
+    expect(text()).toContain('It may already have landed, and declining will not undo that.');
+    expect(text()).not.toMatch(/Send(ing)? back/);
+  });
+
+  it.each([
+    ['changes_requested', 'The reviewer asked for changes, so this fix can only be declined.'],
+    ['cap_reached', 'This commit has been reviewed 3 times, so this fix can only be declined.'],
+    [null, "Another review isn't available for this change, so this fix can only be declined."],
+  ] as const)('says why no other review is offered (%s)', (reviewAgainBlocked, line) => {
+    render([fix()], { 'dec-001': review({ state: 'not_approved', outcome: 'request_changes', reviewAgainBlocked, reviewsOfThisCommit: 3 }) });
+    expect(document.body.querySelector('[data-testid="owner-review-blocked"]')?.textContent).toBe(line);
+  });
+});
+
 describe('approving past a review is not possible by key or by a staged verdict', () => {
   const spoken = (): Decision => ({ ...goal(), staged_answer: { answer: 'approve', note: null, staged_at: new Date().toISOString(), staged_via: 'voice' } });
 

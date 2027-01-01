@@ -9,7 +9,9 @@ const mocks = vi.hoisted(() => ({
   answer: vi.fn(), showAll: vi.fn(), refresh: vi.fn(), discard: vi.fn(), history: vi.fn(),
   cancelGoal: vi.fn(), dispatchEvidence: vi.fn(),
 }));
-vi.mock('../../../lib/api', () => ({ apiFetch: mocks.apiFetch }));
+vi.mock('../../../lib/api', () => ({
+  apiFetch: mocks.apiFetch, getApiBaseUrl: () => 'http://daemon.test', loadDaemonToken: async () => 'master-test',
+}));
 vi.mock('../../../lib/store', () => ({
   useCommandCenter: (select: (state: Record<string, unknown>) => unknown) => select(mocks),
 }));
@@ -87,7 +89,137 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
 
+describe('paired requests', () => {
+  const work = (patch: Partial<Decision> = {}) => {
+    const detail = 'Create project “Aurora”.\n\nSave note\nPrivate draft.\n\nReview within 15 minutes.';
+    return decision('phone-1', { headline: 'Create Aurora?', detail, payload: {
+      action_class: 'voice_project_work', requested_by: 'paired_phone_request', description: detail,
+    }, ...patch });
+  };
+  const header = 'X-Permagent-Reviewed-Decision';
+  const json = (body: unknown) => new Response(JSON.stringify(body));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['voice_project_audit', 'voice_project_work', 'voice_guard_fixes'])(
+    'approves %s only from the complete scope and a fresh, exact read', async action_class => {
+      const { realDecisionsClient } = await vi.importActual<typeof import('./client')>('./client');
+      const detail = 'Update project “Aurora”.\n' + 'Long scope. '.repeat(65) + 'Final manifest.';
+      const d = work({
+        project_id: 'project-1', detail, headline: 'Update Aurora?',
+        payload: { action_class, description: detail, requested_by: action_class === 'voice_guard_fixes' ? 'Guard' : 'paired_phone_voice' },
+        staged_answer: { answer: 'approve', note: 'go ahead', staged_at: new Date().toISOString(), staged_via: 'voice' },
+      });
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(json({ items: [d] }))
+        .mockResolvedValueOnce(json({ decision: { ...d, status: 'answered', answer: 'approve' }, effectError: 'Dispatch failed' }));
+      vi.stubGlobal('fetch', fetch);
+      mocks.answer.mockImplementationOnce(async (...args: Parameters<typeof realDecisionsClient.answer>) => ({
+        ok: true, ...await realDecisionsClient.answer(...args),
+      }));
+      render([d], action_class === 'voice_project_work' ? 'contained' : 'center');
+      expect(barLabels()).toEqual(["Don't allow"]);
+      expect(document.body.textContent).not.toContain('Commit approve');
+      key('1'); key('Enter');
+      await elapse(UNDO_MS + 1);
+      expect(mocks.answer).not.toHaveBeenCalled();
+      const buttonEl = button('Approve request');
+      expect(buttonEl.tabIndex).toBe(0);
+      expect(buttonEl.closest('[role="toolbar"]')).toBeNull();
+      expect(document.querySelector('[data-mobile-scope]')?.textContent).toBe(detail);
+      buttonEl.focus();
+      key('Enter', {}, buttonEl);
+      await click('Approve request');
+      expect(localStorage.getItem(HELD_STORE_KEY)).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls[0][0]).toBe('http://daemon.test/api/decisions?all=1');
+      expect(fetch.mock.calls[0][1]).toMatchObject({ cache: 'no-store', redirect: 'error' });
+      expect(fetch.mock.calls[0][1].headers[header]).toBeUndefined();
+      expect(fetch.mock.calls[1][0]).toBe('http://daemon.test/api/decisions/phone-1/answer');
+      expect(fetch.mock.calls[1][1]).toMatchObject({
+        method: 'POST', body: '{"answer":"approve"}', redirect: 'error',
+        headers: { [header]: d.id, Authorization: 'Bearer master-test' },
+      });
+      expect(mocks.toast).toHaveBeenCalledWith('Approval recorded, but the request failed', 'Dispatch failed', undefined, expect.objectContaining({ tone: 'danger' }));
+    });
+
+  it('never approves a durable placeholder, missing project, mismatched scope or unresolved owner', () => {
+    const detail = 'Review the full scope on the originating phone or Mac within 15 minutes.';
+    const payload = work().payload!;
+    for (const patch of [
+      { headline: 'Project request from a phone', detail, payload: { ...payload, description: detail } },
+      { headline: 'Update Aurora?' }, { project_id: 'wrong' }, { tier: 1 },
+      { payload: { ...payload, description: 'short' } },
+      { payload: { ...payload, requested_by: 'agent' } },
+      { payload: { ...payload, action_class: 'voice_project_audit' } },
+    ]) {
+      render([work(patch)]);
+      expect(document.body.textContent).not.toContain('Approve request');
+      expect(barLabels()).toEqual(["Don't allow"]);
+    }
+  });
+
+  it('keeps the reject hold generic and free of the hydrated title and staged note', async () => {
+    render([work({ staged_answer: { answer: 'reject', note: 'Private draft', staged_at: new Date().toISOString(), staged_via: 'voice' } })]);
+    await click("Don't allow");
+    const stored = localStorage.getItem(HELD_STORE_KEY)!;
+    expect(stored).toContain('Mobile request');
+    expect(stored).not.toMatch(/Aurora|Private draft/);
+    await elapse(UNDO_MS + 1);
+    expect(mocks.answer.mock.calls[0][1]).toEqual({ answer: 'reject' });
+    expect(mocks.answer.mock.calls[0][2]?.reviewed).toBeUndefined();
+  });
+
+  it.each(['closed', 'changed', 'duplicate', 'hidden', 'replaced'])('blocks a %s scope before the POST', async condition => {
+    const { realDecisionsClient } = await vi.importActual<typeof import('./client')>('./client');
+    const d = work();
+    const fetch = vi.fn(async () => {
+      if (condition === 'hidden') button('Approve request').closest('article')!.style.display = 'none';
+      if (condition === 'replaced') document.querySelector('[data-mobile-scope]')!.textContent = 'partial';
+      const rows = condition === 'closed' ? [] : condition === 'changed' ? [{ ...d, headline: 'Create Another?' }] : condition === 'duplicate' ? [d, d] : [d];
+      return json({ items: rows });
+    });
+    vi.stubGlobal('fetch', fetch);
+    mocks.answer.mockImplementationOnce(realDecisionsClient.answer);
+    render([d]);
+    await click('Approve request');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.refresh).toHaveBeenCalled();
+    expect(localStorage.getItem(HELD_STORE_KEY)).toBeNull();
+  });
+
+  it('cannot attach review to an orphan send, altered answer, different ID, cloned context or second tap replay', async () => {
+    const { realDecisionsClient: client } = await vi.importActual<typeof import('./client')>('./client');
+    const d = work();
+    render([d]);
+    await click('Approve request');
+    const [, body, opts] = mocks.answer.mock.calls[0];
+    expect(JSON.stringify(opts)).not.toMatch(/Aurora|Private draft/);
+    const fetch = vi.fn().mockResolvedValueOnce(json({ items: [d] }))
+      .mockResolvedValueOnce(json({ decision: { ...d, status: 'answered', answer: 'approve' } }))
+      .mockResolvedValueOnce(json({ items: [d] }))
+      .mockResolvedValueOnce(json({ decision: d }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(client.answer(d.id, body, { ...opts, keepalive: true })).rejects.toThrow();
+    await expect(client.answer(d.id, { answer: 'reject' }, opts)).rejects.toThrow();
+    await expect(client.answer('elsewhere', body, opts)).rejects.toThrow();
+    await expect(client.answer(d.id, body, JSON.parse(JSON.stringify(opts)))).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+    await client.answer(d.id, body, opts);
+    await expect(client.answer(d.id, body, opts)).rejects.toThrow();
+    await client.answer(d.id, body, { keepalive: true });
+    expect(fetch.mock.calls.map(([, init]) => init.headers[header])).toEqual([undefined, d.id, undefined, undefined]);
+  });
+});
+
 describe('layout: one question, read top to bottom', () => {
+  it.each(['voice_project_audit', 'voice_project_work', 'voice_guard_fixes'])('shows the full %s scope above the action without opening technical details', action_class => {
+    const detail = 'The approved project and address.\n\n' + 'Long scope. '.repeat(60) + 'Final manifest.';
+    render([decision('voice', { detail, payload: { action_class, description: detail } })]);
+    const scope = document.querySelector('[data-testid="mobile-action-scope"]')!;
+    expect(scope.textContent).toBe(detail);
+    expect(scope.closest('details')).toBeNull();
+  });
+
   it('the screenshot case shows the full title and a plain cause — raw detail only under Technical details (U1, U2)', () => {
     const d = fixture('dec-004a-wallclock');
     render([d]);
@@ -280,6 +412,48 @@ describe('fields and irreversible actions', () => {
     await click('Send back');
     await elapse(UNDO_MS);
     expect(mocks.answer).toHaveBeenCalledWith('dec-001', { answer: 'reject', note: 'Missing tests' });
+  });
+
+  it('Return after a spoken no cannot approve a security fix, even after the undo period', async () => {
+    render([{ ...fixture('dec-001'), reject_ends_goal: true,
+      staged_answer: { answer: 'reject', note: null, staged_at: new Date().toISOString(), staged_via: 'voice' } }]);
+    key('Enter');
+    await elapse(UNDO_MS + 1);
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(current()).toBe('decision-dec-001');
+  });
+
+  it.each([
+    [null, null, 'Answer recorded'],
+    ['goal already advanced out of Review', null, 'Answer recorded'],
+    [null, 'Could not apply the answer', 'Answer recorded — but the follow-through failed'],
+    ['security fix declined: archived, and it will not be offered again', null, 'Fix declined'],
+  ])('reports the actual outcome of declining a fix (%s, %s)', async (effect, effect_error, title) => {
+    const d = { ...fixture('dec-001'), reject_ends_goal: true };
+    mocks.answer.mockResolvedValueOnce({ ...ok(d), effect, effect_error });
+    render([d]);
+    await click('Decline fix…');
+    await click('Decline fix');
+    expect(mocks.toast.mock.calls[mocks.toast.mock.calls.length - 1]?.[0]).toBe(title);
+    expect(live().includes('Fix declined')).toBe(title === 'Fix declined');
+  });
+
+  it('Decline fix… asks first, sends the agreement at once, and has no key', async () => {
+    render([{ ...fixture('dec-001'), reject_ends_goal: true }]);
+    expect(buttons().some(b => b.textContent?.includes('Send back'))).toBe(false);
+    key('3');
+    expect(document.body.querySelector('textarea[id^="field-"]')).toBeNull();
+    await click('Decline fix…');
+    expect(document.body.textContent).toContain('Decline this security fix?');
+    expect(document.body.textContent).toContain("It won't be offered again. The branch stays on your Mac.");
+    await click('Keep it');
+    await elapse(UNDO_MS);
+    expect(document.body.textContent).not.toContain('Decline this security fix?');
+    expect(mocks.answer).not.toHaveBeenCalled();
+    await click('Decline fix…');
+    await click('Decline fix');
+    expect(mocks.answer).toHaveBeenCalledTimes(1);
+    expect(mocks.answer).toHaveBeenCalledWith('dec-001', { answer: 'reject', end_goal: true });
   });
 
   it('Cancel goal… asks through ConfirmDialog, and Escape closes only the confirm', async () => {

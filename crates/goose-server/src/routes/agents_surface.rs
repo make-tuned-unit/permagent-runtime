@@ -488,7 +488,8 @@ async fn dispatch_roster(state: &AppState, flags: FeatureFlags) -> Vec<DispatchP
         workers
             .into_iter()
             .map(|(key, worker)| {
-                let (available, reason) = worker_probe::probe_worker(&worker.availability_check);
+                let (available, reason) =
+                    worker_probe::probe_worker_for(&key, &worker.availability_check);
                 let availability = if available {
                     Availability::Available
                 } else {
@@ -1112,17 +1113,20 @@ async fn detail(
     if let Some(worker) = persona {
         let key = id.clone();
         let check = worker.availability_check.clone();
-        let availability =
-            match tokio::task::spawn_blocking(move || worker_probe::probe_worker(&check)).await {
-                Ok((true, _)) => Availability::Available,
-                Ok((false, reason)) => Availability::Unavailable {
-                    reason: reason
-                        .unwrap_or_else(|| "availability probe returned no reason".into()),
-                },
-                Err(error) => Availability::ProbeFailed {
-                    reason: error.to_string(),
-                },
-            };
+        let probe_key = key.clone();
+        let availability = match tokio::task::spawn_blocking(move || {
+            worker_probe::probe_worker_for(&probe_key, &check)
+        })
+        .await
+        {
+            Ok((true, _)) => Availability::Available,
+            Ok((false, reason)) => Availability::Unavailable {
+                reason: reason.unwrap_or_else(|| "availability probe returned no reason".into()),
+            },
+            Err(error) => Availability::ProbeFailed {
+                reason: error.to_string(),
+            },
+        };
         return Ok(Json(AgentDetail::DispatchPersona(dispatch_persona(
             key,
             worker,
@@ -1505,16 +1509,20 @@ async fn set_grants(
         worker
     };
     let check = worker.availability_check.clone();
-    let availability =
-        match tokio::task::spawn_blocking(move || worker_probe::probe_worker(&check)).await {
-            Ok((true, _)) => Availability::Available,
-            Ok((false, reason)) => Availability::Unavailable {
-                reason: reason.unwrap_or_else(|| "availability probe returned no reason".into()),
-            },
-            Err(error) => Availability::ProbeFailed {
-                reason: error.to_string(),
-            },
-        };
+    let probe_key = id.clone();
+    let availability = match tokio::task::spawn_blocking(move || {
+        worker_probe::probe_worker_for(&probe_key, &check)
+    })
+    .await
+    {
+        Ok((true, _)) => Availability::Available,
+        Ok((false, reason)) => Availability::Unavailable {
+            reason: reason.unwrap_or_else(|| "availability probe returned no reason".into()),
+        },
+        Err(error) => Availability::ProbeFailed {
+            reason: error.to_string(),
+        },
+    };
     // Read fresh rather than threaded in: the grants write is unrelated to the
     // gate, and the response must describe the flag as it stands right now.
     Ok(Json(dispatch_persona(

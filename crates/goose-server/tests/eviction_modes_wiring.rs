@@ -72,12 +72,14 @@ async fn eviction_ordering_and_effective_mode_wiring() {
         app_context: None,
         attachment_ids: Vec::new(),
         expected_chat_route: None,
+        chat_state: None,
+        approved_actions: None,
     };
 
     // ── Wire 1: active bus request → 400 BEFORE any eviction ──
     let bus = state.get_or_create_event_bus(&session.id).await;
     let parked_request_id = uuid::Uuid::new_v4().to_string();
-    let _parked_token = bus
+    let (_parked_token, parked_registration) = bus
         .try_register_request(parked_request_id.clone())
         .await
         .expect("bus starts free");
@@ -110,7 +112,8 @@ async fn eviction_ordering_and_effective_mode_wiring() {
     );
 
     // Free the bus slot for wire 2.
-    bus.cleanup_request(&parked_request_id).await;
+    bus.cleanup_request(&parked_request_id, parked_registration)
+        .await;
     assert!(bus.active_request_ids().await.is_empty());
 
     // ── Wire 2: bus free, but an orchestrator-style turn is live ──
@@ -165,7 +168,11 @@ async fn eviction_ordering_and_effective_mode_wiring() {
 
     // ── Wire 3: effective_goose_mode resolves env over YAML ──
     std::env::set_var("GOOSE_MODE", "approve");
-    let resp = read_all_config().await.unwrap();
+    let resp = read_all_config(Some(axum::extract::Extension(
+        permagent_daemon::middleware::auth::AuthPrincipal::Master,
+    )))
+    .await
+    .unwrap();
     assert_eq!(
         resp.0.effective_goose_mode, "approve",
         "effective mode must honor the env var"
@@ -181,7 +188,11 @@ async fn eviction_ordering_and_effective_mode_wiring() {
     );
 
     std::env::remove_var("GOOSE_MODE");
-    let resp = read_all_config().await.unwrap();
+    let resp = read_all_config(Some(axum::extract::Extension(
+        permagent_daemon::middleware::auth::AuthPrincipal::Master,
+    )))
+    .await
+    .unwrap();
     assert_eq!(
         resp.0.effective_goose_mode, "auto",
         "with no env override and no YAML value, effective mode is the default"

@@ -112,7 +112,7 @@ it('does not dismiss Chat through a higher dialog', async () => {
   act(() => host.querySelector('[aria-label="Close chat"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   expect(useCommandCenter.getState().chatDockOpen).toBe(true); dialog.remove();
 });
-it('updates the response without rerunning chat setup for each token', async () => {
+it('holds the response while it streams, without rerunning chat setup for each token', async () => {
   const check = vi.spyOn(setup, 'modelSetupReadiness');
   useCommandCenter.setState({
     chatDockOpen: true, isStreaming: true,
@@ -122,8 +122,11 @@ it('updates the response without rerunning chat setup for each token', async () 
   expect(check).toHaveBeenCalled();
   check.mockClear();
   act(() => useCommandCenter.setState(s => ({ chatMessages: [{ ...s.chatMessages[0], content: 'Hello again' }] })));
-  expect(host.querySelector('[data-message-role="assistant"]')?.textContent).toContain('Hello again');
+  // The turn's words are held until it ends (lib/chatHold.ts), then shown whole.
+  expect(host.querySelector('[data-message-role="assistant"]')).toBeNull();
   expect(check).not.toHaveBeenCalled();
+  act(() => useCommandCenter.setState({ isStreaming: false }));
+  expect(host.querySelector('[data-message-role="assistant"]')?.textContent).toContain('Hello again');
 });
 for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['dark', 'silver'] as const) for (const open of [false, true]) {
   it(`DOM Browser and Chat ${width}x${height} ${theme} dock-${open ? 'open' : 'closed'}`, async () => {

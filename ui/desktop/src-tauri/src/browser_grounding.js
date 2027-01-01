@@ -60,13 +60,15 @@ function __permagentClamp(s) {
 // jsdom does no layout, so the geometry branch is gated on layout actually being
 // available — that keeps the walker testable while still filtering offscreen /
 // display:none elements in a real browser.
-function __permagentVisible(el) {
+function __permagentHasLayout() {
+  return !!(document.body && document.body.getClientRects && document.body.getClientRects().length);
+}
+
+function __permagentVisible(el, layoutReady) {
   if (el.closest && el.closest('[hidden], [aria-hidden="true"]')) return false;
   if (el.matches && el.matches(':disabled')) return false;
   var inline = (el.getAttribute && el.getAttribute('style')) || '';
   if (/display\s*:\s*none/i.test(inline) || /visibility\s*:\s*hidden/i.test(inline)) return false;
-  var layoutReady =
-    document.body && document.body.getClientRects && document.body.getClientRects().length > 0;
   if (layoutReady) {
     if (el.getClientRects().length === 0) return false;
     var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
@@ -209,7 +211,7 @@ function __permagentTokens(label) {
     .filter(Boolean);
 }
 
-function __permagentLabelIsSensitive(label, addressContext, plain) {
+function __permagentLabelIsSensitive(label, hasAddress, plain) {
   var raw = '' + label;
   var toks0 = __permagentTokens(raw);
   // A composer that merely NAMES a channel or contact ("Message #secret") is
@@ -220,7 +222,7 @@ function __permagentLabelIsSensitive(label, addressContext, plain) {
   if (composer) {
     raw = raw.replace(/[#@][A-Za-z0-9_-]+/g, ' ');
   }
-  var toks = __permagentTokens(raw);
+  var toks = composer ? __permagentTokens(raw) : toks0;
   for (var t = 0; t < toks.length; t++) {
     var tok = toks[t];
     if (__PERMAGENT_SENSITIVE_ALIASES.indexOf(tok) !== -1) return true;
@@ -243,7 +245,7 @@ function __permagentLabelIsSensitive(label, addressContext, plain) {
       if (composer && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1 && i > 0 && toks[i - 1] === 'to') continue;
       // Indian "PIN code" is a postal code when the form around it is an address
       // form; on its own ("Enter your PIN code") it stays a secret.
-      if (phrase.length === 1 && phrase[0] === 'pin' && next === 'code' && addressContext) continue;
+      if (phrase.length === 1 && phrase[0] === 'pin' && next === 'code' && hasAddress()) continue;
       return true;
     }
   }
@@ -305,7 +307,7 @@ var __PERMAGENT_PLAIN_AUTOCOMPLETE = [
 // `tel` is in neither list: card, PIN and OTP boxes use it for the keypad.
 var __PERMAGENT_PLAIN_TYPES = ['search', 'email', 'url', 'date', 'time'];
 
-function __permagentIsSensitive(el) {
+function __permagentIsSensitive(el, knownName) {
   var tag = el.tagName.toLowerCase();
   if (tag !== 'input' && tag !== 'textarea') return false;
   var type = ((el.getAttribute && el.getAttribute('type')) || 'text').toLowerCase();
@@ -321,30 +323,36 @@ function __permagentIsSensitive(el) {
     if (__PERMAGENT_PLAIN_AUTOCOMPLETE.indexOf(ac[a]) !== -1) plain = true;
   }
   var labels = [
-    __permagentName(el),
+    knownName === undefined ? __permagentName(el) : knownName,
     el.getAttribute && el.getAttribute('name'),
     el.getAttribute && el.getAttribute('id'),
     el.getAttribute && el.getAttribute('aria-label'),
     el.getAttribute && el.getAttribute('placeholder'),
   ];
-  var addressContext = __permagentHasAddressContext(el);
+  // Only the ambiguous "PIN code" rule needs neighboring form fields.
+  // Scan on demand and never reuse an earlier action's decision.
+  var addressContext;
+  function hasAddress() {
+    if (addressContext === undefined) addressContext = __permagentHasAddressContext(el);
+    return addressContext;
+  }
   for (var k = 0; k < labels.length; k++) {
-    if (labels[k] && __permagentLabelIsSensitive(labels[k], addressContext, plain)) return true;
+    if (labels[k] && __permagentLabelIsSensitive(labels[k], hasAddress, plain)) return true;
   }
   return false;
 }
 
 // Current value/state for form controls, so the agent can read what's filled in.
 // Passwords are masked; non-form elements return undefined (field omitted).
-function __permagentValue(el) {
+function __permagentValue(el, knownName) {
   var tag = el.tagName.toLowerCase();
   if (tag === 'input') {
     var type = (el.getAttribute('type') || 'text').toLowerCase();
     if (type === 'checkbox' || type === 'radio') return el.checked ? 'checked' : 'unchecked';
-    if (__permagentIsSensitive(el)) return el.value ? '••••' : '';
+    if (__permagentIsSensitive(el, knownName)) return el.value ? '••••' : '';
     return el.value != null ? String(el.value) : '';
   }
-  if (tag === 'textarea' && __permagentIsSensitive(el)) return el.value ? '••••' : '';
+  if (tag === 'textarea' && __permagentIsSensitive(el, knownName)) return el.value ? '••••' : '';
   if (tag === 'textarea' || tag === 'select') {
     return el.value != null ? String(el.value) : '';
   }
@@ -486,30 +494,52 @@ function __permagentLabelClass(label) {
 var __PERMAGENT_CQ_ACTION_PURCHASE = ['checkout', 'pay', 'payment', 'purchase', 'buy', 'order', 'subscribe', 'subscription', 'donate'];
 var __PERMAGENT_CQ_ACTION_DELETE = ['delete', 'remove', 'destroy', 'unsubscribe'];
 
+// Roles that hold text or a value. Clicking one focuses, toggles or picks; its
+// label names the setting ("Send me news"), not an action.
+var __PERMAGENT_VALUE_ROLES = [
+  'textbox', 'searchbox', 'combobox', 'slider', 'spinbutton', 'checkbox', 'radio', 'switch', 'option', 'tab',
+];
+// A custom control with more text than this is an area (a card, a list row), not
+// a button: a word deep in its prose says nothing about what a click does.
+var __PERMAGENT_CQ_LABEL_CHARS = 80;
+
 // The consequence class of a live element ('' = none): by accessible name,
 // aria-label, title, button text / value, and - for a submit control - the
 // form's action. Only controls that can be clicked are judged; a SUBMIT-class
 // word ("Accept all" on a cookie banner) counts only on a real form submit.
-function __permagentConsequence(el) {
+function __permagentConsequence(el, knownName) {
   try {
     var tag = el.tagName.toLowerCase();
     var attr = function (k) { return (el.getAttribute && el.getAttribute(k)) || ''; };
     var type = attr('type').toLowerCase();
     var roleAttr = attr('role').toLowerCase();
     var inputButton = tag === 'input' && ['submit', 'button', 'image', 'reset'].indexOf(type) !== -1;
-    var clickable = tag === 'button' || tag === 'a' || tag === 'summary' || inputButton ||
+    var has = function (k) { return !!(el.hasAttribute && el.hasAttribute(k)); };
+    var pressable = tag === 'button' || tag === 'a' || tag === 'summary' || inputButton ||
       ['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio'].indexOf(roleAttr) !== -1;
-    if (!clickable) return '';
+    // The snapshot also offers any element with a click handler or a tab stop.
+    // A rich text editor is one of those only through its tab stop.
+    var editor = has('contenteditable') && attr('contenteditable').toLowerCase() !== 'false';
+    var custom = !pressable && tag !== 'input' && tag !== 'textarea' && tag !== 'select' &&
+      __PERMAGENT_VALUE_ROLES.indexOf(roleAttr) === -1 &&
+      (has('onclick') || (!editor && has('tabindex') && attr('tabindex') !== '-1'));
+    if (!pressable && !custom) return '';
     var form = el.form || (el.closest && el.closest('form')) || null;
     var isSubmit = inputButton
       ? (type === 'submit' || type === 'image')
       : (tag === 'button' && (type === '' || type === 'submit') && !!form);
-    var texts = [__permagentName(el), attr('aria-label'), attr('title')];
-    if (inputButton) texts.push(el.value != null ? String(el.value) : '');
+    var name = knownName === undefined ? __permagentName(el) : knownName;
     var own = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (custom && own.length > __PERMAGENT_CQ_LABEL_CHARS) {
+      // Keep how an area begins ("Buy now - arrives tomorrow ..."), drop the rest.
+      if (name === __permagentClamp(own)) name = '';
+      own = own.split(' ').slice(0, 3).join(' ');
+    }
+    var texts = [name, attr('aria-label'), attr('title')];
+    if (inputButton) texts.push(el.value != null ? String(el.value) : '');
     if (own) texts.push(own.slice(0, 120));
     for (var i = 0; i < texts.length; i++) {
-      if (!texts[i]) continue;
+      if (!texts[i] || texts.indexOf(texts[i]) !== i) continue;
       var c = __permagentLabelClass(texts[i]);
       if (c === 'desktop_submit' && !isSubmit) continue;
       if (c) return c;
@@ -541,25 +571,24 @@ function __permagentSnapshot(maxEls, gen) {
   for (var sc = 0; sc < staleCq.length; sc++) staleCq[sc].removeAttribute('data-permagent-cq');
 
   var nodes = document.querySelectorAll(__PERMAGENT_INTERACTIVE_SELECTOR);
+  var layoutReady = __permagentHasLayout();
+  var targets = [];
   var elements = [];
   var truncated = false;
   var remainingOptions = __PERMAGENT_SELECT_OPTIONS_PER_SNAPSHOT;
   var n = 0;
   for (var i = 0; i < nodes.length; i++) {
     var el = nodes[i];
-    if (!__permagentVisible(el)) continue;
+    if (!__permagentVisible(el, layoutReady)) continue;
     if (n >= cap) {
       truncated = true;
       break;
     }
-    el.setAttribute('data-permagent-ref', String(n));
+    targets.push(el);
     var entry = { ref: n, role: __permagentRole(el), name: __permagentName(el), tag: el.tagName.toLowerCase() };
-    var cq = __permagentConsequence(el);
-    if (cq) {
-      entry.consequence = cq;
-      el.setAttribute('data-permagent-cq', cq);
-    }
-    var val = __permagentValue(el);
+    var cq = __permagentConsequence(el, entry.name);
+    if (cq) entry.consequence = cq;
+    var val = __permagentValue(el, entry.name);
     if (val !== undefined && val !== null) entry.value = val;
     if (entry.tag === 'select') {
       var optionData = __permagentSelectOptionData(el, remainingOptions);
@@ -569,6 +598,11 @@ function __permagentSnapshot(maxEls, gen) {
     }
     elements.push(entry);
     n++;
+  }
+  // Finish geometry and label reads before writing any new handles.
+  for (var r = 0; r < targets.length; r++) {
+    targets[r].setAttribute('data-permagent-ref', String(r));
+    if (elements[r].consequence) targets[r].setAttribute('data-permagent-cq', elements[r].consequence);
   }
   return {
     url: url,
@@ -601,6 +635,85 @@ function __permagentClick(el) {
   } else {
     el.dispatchEvent(new window.MouseEvent('click', opts));
   }
+}
+
+// ── What a click did ────────────────────────────────────────────────────────
+//
+// A page often answers a click later: a request, a timer, a navigation. So the
+// document is watched from just before the click, and `browser.rs` asks again
+// and again from outside until the page is quiet. Nothing in here waits, which
+// keeps the page's own thread free and lets the question outlive a navigation:
+// that one takes this script and the watch with it.
+
+function __permagentNow() {
+  return window.performance && window.performance.now ? window.performance.now() : Date.now();
+}
+
+function __permagentStopWatch() {
+  var watch = window.__permagentWatching;
+  window.__permagentWatching = undefined;
+  if (watch && typeof watch.stop === 'function') watch.stop();
+}
+
+// `changed` is true for a document that is itself the change.
+function __permagentWatch(changed) {
+  __permagentStopWatch();
+  var watch = { changed: changed, at: __permagentNow(), url: location.href, leaving: false };
+  window.__permagentWatching = watch;
+  function mark() {
+    watch.changed = true;
+    watch.at = __permagentNow();
+  }
+  function read(records) {
+    for (var i = 0; i < records.length; i++) {
+      // The refs a snapshot writes are not the page's doing.
+      if (records[i].type === 'attributes' && records[i].attributeName && records[i].attributeName.indexOf('data-permagent-') === 0) continue;
+      mark();
+      return;
+    }
+  }
+  function leave() {
+    watch.leaving = true;
+  }
+  try {
+    var observer = new window.MutationObserver(read);
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    // Ticking a box changes the page without touching the document.
+    document.addEventListener('input', mark, true);
+    document.addEventListener('change', mark, true);
+    // A submitted form leaves the old page up, and quiet, until the server answers.
+    window.addEventListener('beforeunload', leave);
+    watch.flush = function () {
+      read(observer.takeRecords());
+      if (location.href !== watch.url) {
+        watch.url = location.href;
+        mark();
+      }
+    };
+    watch.stop = function () {
+      observer.disconnect();
+      document.removeEventListener('input', mark, true);
+      document.removeEventListener('change', mark, true);
+      window.removeEventListener('beforeunload', leave);
+    };
+  } catch (e) {
+    // The click matters more than the watch. "Still changing" is the answer
+    // that claims nothing.
+    leave();
+  }
+}
+
+// What the watch has seen so far. A document without a watch took the place of
+// the one that was clicked.
+function __permagentChangeState() {
+  if (!window.__permagentWatching) __permagentWatch(true);
+  var watch = window.__permagentWatching;
+  if (watch.flush) watch.flush();
+  return {
+    changed: watch.changed,
+    quiet_ms: Math.max(0, Math.round(__permagentNow() - watch.at)),
+    loading: watch.leaving || document.readyState === 'loading',
+  };
 }
 
 // Set an input/textarea value through the NATIVE setter so React's controlled
@@ -705,6 +818,18 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
     };
   }
   try {
+    // Visibility and editability can change without a navigation or a new
+    // generation. Check before even the first pointer or input event.
+    var editing = action === 'type' || action === 'select';
+    if (!__permagentVisible(el, __permagentHasLayout()) ||
+        (el.closest && el.closest('[inert], [aria-disabled="true"]')) ||
+        (editing && (el.readOnly || el.getAttribute('aria-readonly') === 'true'))) {
+      return {
+        ok: false,
+        error: 'This control is hidden, disabled or read only. Check the refreshed page.',
+        snapshot: __permagentSnapshot(maxEls, nextGen),
+      };
+    }
     if (action === 'click') {
       // The control may have become consequential since the snapshot the
       // approval gate judged ("Next" turned into "Place order"): refuse it.
@@ -719,6 +844,7 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
           snapshot: __permagentSnapshot(maxEls, nextGen),
         };
       }
+      __permagentWatch(false);
       __permagentClick(el);
     } else if (action === 'type') {
       if (__permagentIsSensitive(el)) {
@@ -765,6 +891,7 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
       return { ok: false, error: 'unknown action: ' + action };
     }
   } catch (e) {
+    __permagentStopWatch();
     return { ok: false, error: 'action failed: ' + (e && e.message ? e.message : String(e)) };
   }
   return { ok: true, snapshot: __permagentSnapshot(maxEls, nextGen) };

@@ -60,6 +60,11 @@ pub fn worker_stack_bytes() -> usize {
 /// The multi-thread runtime `#[tokio::main]` would build (all drivers enabled,
 /// one worker per core, tokio's thread name), with [`worker_stack_bytes`] of
 /// stack per thread.
+///
+/// Every runtime thread runs [`crate::icloud::thread_start_hook`], which turns
+/// the iCloud download policy OFF for the thread only in the daemon (after
+/// `permagentd` calls [`crate::icloud::init_daemon_policy`]), and not at all in
+/// the command line tool.
 pub fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     build_runtime_with_stack(worker_stack_bytes())
 }
@@ -69,6 +74,7 @@ fn build_runtime_with_stack(stack_bytes: usize) -> std::io::Result<tokio::runtim
         .enable_all()
         .thread_name("tokio-rt-worker")
         .thread_stack_size(stack_bytes)
+        .on_thread_start(crate::icloud::thread_start_hook)
         .build()
 }
 

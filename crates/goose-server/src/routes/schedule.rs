@@ -1,24 +1,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::fs;
 
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Extension, Json, Router,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::middleware::approval::{face_id_required, owner_approved, OwnerPresence};
+use crate::middleware::auth::AuthPrincipal;
 use crate::routes::errors::ErrorResponse;
 use crate::routes::recipe_utils::validate_recipe;
 use crate::state::AppState;
+use permagent::agents::platform_extensions::recipe_author::create_scheduled_recipe;
 use permagent::recipe::Recipe;
-use permagent::scheduler::{get_default_scheduled_recipes_dir, ScheduledJob};
-
-// Serialize create requests so a retry cannot pass the ID check and overwrite
-// a recipe while another request is registering its schedule.
-static CREATE_SCHEDULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+use permagent::scheduler::ScheduledJob;
 
 fn validate_schedule_id(id: &str) -> Result<(), ErrorResponse> {
     let is_valid = !id.is_empty()
@@ -228,39 +227,19 @@ async fn create_schedule(
     }
     if let Err(err) = validate_recipe(&req.recipe) {
         return Err(ErrorResponse {
+            code: None,
             message: err.message,
             status: err.status,
         });
     }
-    let _create_guard = CREATE_SCHEDULE_LOCK.lock().await;
-    let scheduler = state.scheduler();
-    if scheduler
-        .list_scheduled_jobs()
-        .await
-        .iter()
-        .any(|job| job.id == id)
-    {
-        return Err(ErrorResponse {
-            message: format!("Job ID already exists: {id}"),
-            status: StatusCode::CONFLICT,
-        });
-    }
-    let scheduled_recipes_dir = get_default_scheduled_recipes_dir().map_err(|e| {
-        ErrorResponse::internal(format!("Failed to get scheduled recipes directory: {}", e))
-    })?;
-
-    let recipe_path = scheduled_recipes_dir.join(format!("{}.yaml", id));
     let yaml_content = req
         .recipe
         .to_yaml()
         .map_err(|e| ErrorResponse::internal(format!("Failed to convert recipe to YAML: {}", e)))?;
-    fs::write(&recipe_path, yaml_content)
-        .await
-        .map_err(|e| ErrorResponse::internal(format!("Failed to save recipe file: {}", e)))?;
 
     let job = ScheduledJob {
         id,
-        source: recipe_path.to_string_lossy().into_owned(),
+        source: String::new(), // filled by create_scheduled_recipe
         cron: req.cron,
         last_run: None,
         currently_running: false,
@@ -279,8 +258,8 @@ async fn create_schedule(
         ..Default::default()
     };
 
-    scheduler
-        .add_scheduled_job(job.clone(), false)
+    let scheduler = state.scheduler();
+    let job = create_scheduled_recipe(scheduler.as_ref(), job, &yaml_content)
         .await
         .map_err(|e| match e {
             permagent::scheduler::SchedulerError::CronParseError(msg) => {
@@ -293,6 +272,7 @@ async fn create_schedule(
                 ErrorResponse::bad_request(format!("Recipe load error: {}", msg))
             }
             permagent::scheduler::SchedulerError::JobIdExists(msg) => ErrorResponse {
+                code: None,
                 message: format!("Job ID already exists: {}", msg),
                 status: StatusCode::CONFLICT,
             },
@@ -426,8 +406,13 @@ async fn delete_schedule(
 #[axum::debug_handler]
 async fn run_now_handler(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
+    presence: Option<Extension<OwnerPresence>>,
     Path(id): Path<String>,
-) -> Result<Json<RunNowResponse>, ErrorResponse> {
+) -> Result<Response, ErrorResponse> {
+    if !owner_approved(principal.as_ref().map(|p| &p.0), presence.as_ref()) {
+        return Ok(face_id_required());
+    }
     let scheduler = state.scheduler();
 
     let (recipe_display_name, recipe_version_opt) = if let Some(job) = scheduler
@@ -493,7 +478,7 @@ async fn run_now_handler(
         ErrorResponse::internal(format!("Schedule run task failed to complete: {e}"))
     })?;
     match result {
-        Ok(session_id) => Ok(Json(RunNowResponse { session_id })),
+        Ok(session_id) => Ok(Json(RunNowResponse { session_id }).into_response()),
         Err(e) => match e {
             permagent::scheduler::SchedulerError::JobNotFound(msg) => Err(
                 ErrorResponse::not_found(format!("Schedule not found: {}", msg)),
@@ -504,7 +489,8 @@ async fn run_now_handler(
                     // Return a special session_id to indicate cancellation
                     Ok(Json(RunNowResponse {
                         session_id: "CANCELLED".to_string(),
-                    }))
+                    })
+                    .into_response())
                 } else {
                     Err(ErrorResponse::internal(format!(
                         "Error running schedule: {}",
@@ -676,9 +662,17 @@ async fn pause_schedule(
 #[axum::debug_handler]
 async fn unpause_schedule(
     State(state): State<Arc<AppState>>,
-    Extension(principal): Extension<crate::middleware::auth::AuthPrincipal>,
+    principal: Option<Extension<AuthPrincipal>>,
+    presence: Option<Extension<OwnerPresence>>,
     Path(id): Path<String>,
-) -> Result<StatusCode, ErrorResponse> {
+) -> Result<Response, ErrorResponse> {
+    if !owner_approved(principal.as_ref().map(|p| &p.0), presence.as_ref()) {
+        return Ok(face_id_required());
+    }
+    // Only the Mac app passes that without a principal, so it has one.
+    let Some(Extension(principal)) = principal else {
+        return Ok(face_id_required());
+    };
     let scheduler = state.scheduler();
 
     let job = scheduler
@@ -735,6 +729,7 @@ async fn unpause_schedule(
                 permagent::decisions::AnswerError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
             };
             ErrorResponse {
+                code: None,
                 status,
                 message: error.to_string(),
             }
@@ -742,7 +737,7 @@ async fn unpause_schedule(
         _ => ErrorResponse::internal(format!("Error unpausing schedule: {}", e)),
     })?;
     // `schedule_changed(unpaused)` comes from `Scheduler::unpause_schedule`.
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[utoipa::path(
@@ -934,4 +929,82 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/schedule/sessions_recent", get(recent_sessions_handler))
         .route("/schedule/{id}/reset_to_default", post(reset_to_default))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use serial_test::serial;
+    use tower::ServiceExt;
+
+    /// A wrong schedule leaves nothing behind, so the corrected one can have the
+    /// same id. After that the id is taken, and its recipe stays as it is.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn create_leaves_no_recipe_when_refused_and_never_replaces_one() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        // A shared scheduler can outlive the test runtime that started its
+        // cron tasks. Create one on this runtime with its own schedule file.
+        let manager = permagent::execution::manager::AgentManager::new(
+            Arc::new(permagent::session::SessionManager::new(
+                home.path().to_owned(),
+            )),
+            home.path().join("schedules.json"),
+            None,
+            permagent::config::GooseMode::default(),
+        )
+        .await
+        .unwrap();
+        let state = AppState::with_agent_manager(true, Some(Arc::new(manager)))
+            .await
+            .unwrap();
+        let recipe_file = permagent::scheduler::get_default_scheduled_recipes_dir()
+            .unwrap()
+            .join("create-route-test.yaml");
+        let app = routes(state.clone());
+        let create = |prompt: &str, cron: &str| {
+            let body = serde_json::json!({
+                "id": "create-route-test",
+                "recipe": { "title": "Test", "description": "Test", "prompt": prompt },
+                "cron": cron,
+            });
+            let request = Request::builder()
+                .method("POST")
+                .uri("/schedule/create")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+
+        let refused = create("Text A.", "not a cron").await.unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert!(!recipe_file.exists());
+
+        let created = create("Text A.", "0 8 * * *").await.unwrap();
+        let status = created.status();
+        let body = axum::body::to_bytes(created.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let recipe = std::fs::read_to_string(&recipe_file).unwrap();
+        assert!(recipe.contains("Text A."), "{recipe}");
+
+        let taken = create("Text B.", "0 9 * * *").await.unwrap();
+        assert_eq!(taken.status(), StatusCode::CONFLICT);
+        assert_eq!(std::fs::read_to_string(&recipe_file).unwrap(), recipe);
+
+        state
+            .scheduler()
+            .remove_scheduled_job("create-route-test", true)
+            .await
+            .unwrap();
+    }
 }

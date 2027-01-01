@@ -10,22 +10,26 @@ import type { OpticShaderBinding } from './heroOptic';
 export { sharedRobotMaterialCount };
 export const HERO_KIT_URL = `${import.meta.env.BASE_URL}world/garden-hero/hero-kit-v3b.glb?v=e114f28bedaa`;
 export const AGENT_V4_KIT_URL = `${import.meta.env.BASE_URL}world/agents-v4/agents-v4.glb?v=3699f61e8261`;
-const AGENTS_KEY = 'permagent.world.agents';
 const HERO_MANIFEST_URL = `${import.meta.env.BASE_URL}world/garden-hero/manifest.json`;
 const AGENTS_V4_MANIFEST_URL = `${import.meta.env.BASE_URL}world/agents-v4/manifest.json`;
 
 export type WorldAgents = 'v3' | 'v4';
-/** Agent kit switch: `?worldAgents=v4|v3`, then localStorage, default v4. */
+/** Agent kit switch for development only: `?worldAgents=v3` selects the old robots. A stored value is
+ * deliberately ignored, so an old experiment in localStorage can never bring them back. Default v4. */
 export function getWorldAgents(): WorldAgents {
   try {
     const q = new URLSearchParams(window.location.search).get('worldAgents');
     if (q === 'v3' || q === 'v4') return q;
-    const s = window.localStorage.getItem(AGENTS_KEY);
-    if (s === 'v3' || s === 'v4') return s;
-  } catch { /* storage unavailable */ }
+  } catch { /* no location */ }
   return 'v4';
 }
-export const agentKitUrl = () => (getWorldAgents() === 'v4' ? AGENT_V4_KIT_URL : HERO_KIT_URL);
+/** A retry asks for a different URL, so it can never join (or reuse the cached failure of) the request that hung. */
+export const withKitAttempt = (url: string, attempt: number) => (attempt > 0 ? `${url}${url.includes('?') ? '&' : '?'}retry=${attempt}` : url);
+/** The URL of the agent kit the garden currently uses. It changes only after that kit failed or hung, and
+ * the portraits and the Agora follow it, so every surface shares the one kit copy that actually loaded. */
+let agentKitAttempt = 0;
+export const setAgentKitAttempt = (attempt: number) => { agentKitAttempt = attempt; };
+export const agentKitUrl = (attempt = agentKitAttempt) => withKitAttempt(getWorldAgents() === 'v4' ? AGENT_V4_KIT_URL : HERO_KIT_URL, attempt);
 export const heroKitManifestUrl = () => HERO_MANIFEST_URL;
 export const agentsKitManifestUrl = () => AGENTS_V4_MANIFEST_URL;
 export function acceptsHeroKitManifestVersion(version: string | undefined) {

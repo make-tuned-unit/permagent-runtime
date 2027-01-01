@@ -66,6 +66,8 @@ describe('token attachment (paired browser device)', () => {
   it('eventsWsUrl attaches the token for the global /events WebSocket', async () => {
     const fresh = await apiWithPairedToken('tok 456');
     await expect(fresh.eventsWsUrl()).resolves.toBe('/events?token=tok%20456');
+    await expect(fresh.eventsWsUrl('act')).resolves.toBe('/events?token=tok%20456&browser_bridge=act');
+    await expect(fresh.eventsWsUrl('content')).resolves.toBe('/events?token=tok%20456&browser_bridge=content');
   });
 
   // No longer "falls back to the bare URL": a tokenless /events socket is a

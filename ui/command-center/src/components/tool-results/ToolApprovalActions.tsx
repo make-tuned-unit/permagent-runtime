@@ -47,6 +47,8 @@ const ACTION_MAX = 600;
 type Lookup = 'searching' | 'found' | 'missing';
 type Outcome = null | 'approved' | 'denied';
 
+/** The lookup asks for the whole open list (`?all=1`), not the default top-10
+ *  page: a crowded inbox must never hide the approval a turn is parked on. */
 /** The open approval for THIS call in THIS session: both ids must match, so a
  *  request id reused in another session can never be answered from here. */
 function findApproval(decisions: Decision[], requestId: string, sessionId: string): Decision | null {
@@ -128,7 +130,7 @@ function BoundApproval({ call, client, session }: {
     const attempt = async (n: number) => {
       let found: Decision | null = null;
       try {
-        found = findApproval((await client.list()).decisions, call.id as string, session);
+        found = findApproval((await client.list({ all: true })).decisions, call.id as string, session);
       } catch { /* retry below */ }
       if (cancelled) return;
       if (found) { setDecision(found); setLookup('found'); return; }

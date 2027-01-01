@@ -114,8 +114,8 @@ async fn world_strata(
     Json(query_strata(n))
 }
 
-/// Core read. Mirrors `henry_status::query_brain_memory_stats`: open the
-/// read-only Brain conn, COUNT real rows, never error out — zeros on failure.
+/// Core read: open the read-only Brain conn, COUNT real rows, never error out —
+/// zeros on failure.
 fn query_strata(n: u32) -> StrataResponse {
     let conn = match crate::brain_ops::read_only_brain_conn() {
         Ok(c) => c,

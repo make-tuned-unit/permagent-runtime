@@ -24,11 +24,13 @@ fn pin_config_for_daemon_tests() {
 pub mod agent_health_sweep;
 pub mod agent_state_tick;
 pub mod analytics;
+pub mod analytics_agent_bridge;
 pub mod analytics_drain;
 pub mod analytics_sessions;
 pub mod app_catalog;
 pub mod auth;
 pub mod automation;
+pub mod grow_prewarm;
 pub use permagent::backup;
 pub mod brain_bootstrap;
 pub mod brain_ops;
@@ -55,6 +57,7 @@ pub mod pricing_refresh;
 pub mod routes;
 pub mod security_autopatch;
 pub mod session_event_bus;
+pub mod start_gate;
 pub mod state;
 pub mod strix;
 #[cfg(test)]

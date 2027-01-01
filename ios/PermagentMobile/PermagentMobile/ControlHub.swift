@@ -59,7 +59,7 @@ struct ControlHubView: View {
                     hubLink(destination: FeaturesView(),
                             icon: "switch.2",
                             title: "Features",
-                            subtitle: "Initiative, Playbook, Concierge, Steward, Guard — same switches as the Mac",
+                            subtitle: "Initiative, Playbook, Steward, Guard — same switches as the Mac",
                             accent: Brand.violet)
 
                     hubLink(destination: PronunciationView(),
@@ -147,6 +147,7 @@ struct VoiceIdentityView: View {
 
     @StateObject private var engine = VoiceEngine()
     @State private var preparing = true
+    @State private var setupAttempt = 0
     @State private var preparationError: String?
 
     var body: some View {
@@ -185,7 +186,7 @@ struct VoiceIdentityView: View {
                 .padding(20)
             }
         }
-        .task { await prepare() }
+        .task(id: setupAttempt) { await prepare() }
         .onDisappear { engine.stop() }
         .onChange(of: engine.printEnrolled) { wasEnrolled, enrolled in
             guard onboarding, !wasEnrolled, enrolled else { return }
@@ -248,11 +249,14 @@ struct VoiceIdentityView: View {
                     Text(preparationError)
                         .font(.brandCaption)
                         .foregroundStyle(ChatSurface.muted)
-                    Button("Try again") { Task { await prepare() } }
+                    Button("Try again") { setupAttempt &+= 1 }
                         .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .transition(.enterScaleFade)
+            } else if engine.state == .paused {
+                Button("Resume voice setup") { setupAttempt &+= 1 }
+                    .buttonStyle(.borderedProminent)
             } else if engine.enrolling, let prompt = engine.enrollPrompt {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Sentence \(min(engine.enrollHave + 1, engine.enrollNeed)) of \(engine.enrollNeed)")

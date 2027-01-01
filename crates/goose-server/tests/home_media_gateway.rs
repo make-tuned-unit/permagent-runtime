@@ -102,10 +102,7 @@ async fn household_gateway_binds_tools_jobs_links_and_retries_to_one_enrollment(
     tokio::spawn(async move { axum::serve(ollama, model).await.unwrap() });
 
     let state = AppState::new(false).await?;
-    let (device, _) = state
-        .device_registry
-        .pair("fixture phone")
-        .expect("pair fixture device");
+    let (device, _) = private_chat::phone::pair(&state.device_registry, "fixture phone");
     let socket = TcpListener::bind("127.0.0.1:0").await?;
     let hub = format!("http://{}", socket.local_addr()?);
     let app = routes::configure(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
@@ -129,7 +126,15 @@ async fn household_gateway_binds_tools_jobs_links_and_retries_to_one_enrollment(
             .get(format!("{hub}/api/sessions/{session}"))
             .bearer_auth(&device)
     };
-    let answer = send_turn(reply(), &state, session, "Request Fixture Film", history()).await?;
+    let answer = send_turn(
+        reply(),
+        &device,
+        &state,
+        session,
+        "Request Fixture Film",
+        history(),
+    )
+    .await?;
     assert!(answer.contains(JOB), "{answer}");
     {
         let calls = calls.lock().unwrap();
@@ -176,7 +181,15 @@ async fn household_gateway_binds_tools_jobs_links_and_retries_to_one_enrollment(
     replacement.events_vault = Some(dir);
     Enrollment::PrivateMedia(replacement).save()?;
     assert_eq!(callback(RELAY, &packet).send().await?.status(), 403);
-    let held = send_turn(reply(), &state, session, "Request Fixture Film", history()).await?;
+    let held = send_turn(
+        reply(),
+        &device,
+        &state,
+        session,
+        "Request Fixture Film",
+        history(),
+    )
+    .await?;
     assert!(held.contains("different home server connection"), "{held}");
     assert_eq!(calls.lock().unwrap().len(), 1);
     Enrollment::Disabled.save()?;

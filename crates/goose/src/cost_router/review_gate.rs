@@ -1408,7 +1408,8 @@ pub fn classify_path(path: &str) -> FileClass {
 /// The outcome of the review trigger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ReviewTrigger {
-    /// A non-trivial product-source diff — run the reviewer gate.
+    /// A non-trivial product-source diff, or one nobody can name — run the
+    /// reviewer gate.
     Review,
     /// A trivial or pure test/doc/format diff — skip the reviewer.
     Skip { reason: String },
@@ -1425,7 +1426,14 @@ impl ReviewTrigger {
 /// Decide whether a completed diff warrants an independent review. A review is
 /// required only when it touches product source AND changed more than a few
 /// lines; a diff that is pure test/doc/format, or tiny, skips the gate.
+///
+/// `paths` must be every name the change touches: a shortened list can hide the
+/// one source file. An empty list means nobody could say what changed, so the
+/// answer is `Review`.
 pub fn review_required<S: AsRef<str>>(paths: &[S], changed_lines: usize) -> ReviewTrigger {
+    if paths.is_empty() {
+        return ReviewTrigger::Review;
+    }
     let any_product = paths
         .iter()
         .any(|p| classify_path(p.as_ref()) == FileClass::ProductSource);
@@ -4820,6 +4828,18 @@ mod tests {
             review_required(&paths, TRIVIAL_MAX_LINES + 1),
             ReviewTrigger::Review
         );
+    }
+
+    /// No names is no answer: it must not read as "no product source touched".
+    #[test]
+    fn an_empty_list_of_paths_is_reviewed() {
+        for lines in [0, TRIVIAL_MAX_LINES, 500] {
+            assert_eq!(
+                review_required::<&str>(&[], lines),
+                ReviewTrigger::Review,
+                "{lines} lines"
+            );
+        }
     }
 
     #[test]

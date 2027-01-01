@@ -131,6 +131,15 @@ describe('routeGlobalFrame — replayed frames are recorded, never acted on', ()
     expect(h.browserNavigate).not.toHaveBeenCalled();
   });
 
+  it('leaves a phone-approved browser measurement for the Mac when this listener is web-only', () => {
+    const h = handlers();
+    routeGlobalFrame(frame('browser_navigate_requested', {
+      url: 'https://example.test/', request_id: 'phone', deadline_unix_ms: Date.now() + 5_000, remote_audit: true,
+    }, LIVE_TS), EPOCH, h);
+    expect(useCommandCenter.getState().events.map(e => e.event_type)).toEqual(['browser_navigate_requested']);
+    expect(h.browserNavigate).not.toHaveBeenCalled();
+  });
+
   it('dispatches a live browser navigation to the app-level browser host', () => {
     const h = handlers();
     const payload = { url: 'https://example.test/', request_id: 'live-1', deadline_unix_ms: Date.now() + 5_000 };

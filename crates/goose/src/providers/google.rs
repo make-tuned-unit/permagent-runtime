@@ -147,6 +147,10 @@ impl ProviderDef for GoogleProvider {
 
 #[async_trait]
 impl Provider for GoogleProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -161,6 +165,17 @@ impl Provider for GoogleProvider {
             .request(None, "v1beta/models")
             .response_get()
             .await?;
+        // Google answers a wrong key with 400, not 401. This request carries
+        // nothing else that could be wrong.
+        if response.status() == reqwest::StatusCode::BAD_REQUEST {
+            let body = response.text().await.unwrap_or_default();
+            return Err(if body.contains("API_KEY_INVALID") {
+                ProviderError::Authentication("Google does not accept this API key".to_string())
+            } else {
+                ProviderError::RequestFailed("Bad request (400) for the list of models".into())
+            });
+        }
+        let response = handle_status_openai_compat(response).await?;
         let json: serde_json::Value = response.json().await?;
         let arr = json
             .get("models")
@@ -210,7 +225,7 @@ impl Provider for GoogleProvider {
             let message_stream = response_to_streaming_message(framed);
             pin!(message_stream);
             while let Some(message) = message_stream.next().await {
-                let (message, usage) = message.map_err(ProviderError::stream_decode)?;
+                let (message, usage) = message.map_err(ProviderError::from_stream_failure)?;
                 if message.is_some() || usage.is_some() {
                     log.write(&message, usage.as_ref().map(|f| f.usage).as_ref())?;
                 }

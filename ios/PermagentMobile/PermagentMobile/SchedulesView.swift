@@ -50,6 +50,7 @@ struct SchedulesView: View {
     @State private var errorText: String?
     @State private var busy: Set<String> = []
     @State private var actionCount = 0
+    @State private var approvalProblem: ApprovalError?
     /// Per-job counter, bumped when that job's run / pause / stop fails — shakes its card.
     @State private var failedCommands: [String: Int] = [:]
 
@@ -93,6 +94,7 @@ struct SchedulesView: View {
         .refreshable { await load() }
         .task { await load() }
         .sensoryFeedback(.success, trigger: actionCount)
+        .approvalPrompt($approvalProblem)
     }
 
     private func jobCard(_ job: ScheduleJob) -> some View {
@@ -193,9 +195,12 @@ struct SchedulesView: View {
         errorText = nil
         Task {
             do {
-                try await APIClient.shared.send("/schedule/\(job.id)/\(verb)")
+                try await APIClient.shared.send("/schedule/\(job.id)/\(verb)", mode: .whenRequired)
                 actionCount += 1
                 await load()
+            } catch let problem as ApprovalError {
+                // Cancelled: nothing was sent.
+                if problem != .cancelled { approvalProblem = problem }
             } catch {
                 failedCommands[job.id, default: 0] += 1
                 errorText = "Couldn't \(label(for: verb)) \(job.name) — check the hub, or use the desktop."

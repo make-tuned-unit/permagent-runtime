@@ -1,7 +1,7 @@
 //! Per-project publish sequence (#457) — the ordered post-push steps a project
 //! needs before a change is actually LIVE (e.g. Reckonize: seed prod DB, then
 //! `vercel --prod` so static pages regenerate). A git push alone runs NONE of
-//! them, so a worker that pushed has not shipped anything user-visible.
+//! them, so work that is pushed is not user-visible yet.
 //!
 //! Storage: `projects.metadata_json.publish_sequence` (the schema-v26 metadata
 //! bag that already hosts `build_command`, §3d ruling 3 in
@@ -109,21 +109,22 @@ fn numbered_steps(steps: &[PublishStep]) -> String {
 /// the project declares a publish sequence. `None` when there is no sequence.
 ///
 /// This is the dispatch-side surface of "push ≠ live": the worker learns what
-/// remains after its push and is told never to claim the change is live.
+/// remains after a push, and is told to leave that to whoever publishes and never
+/// to claim the change is live.
 pub fn dispatch_instructions_block(steps: &[PublishStep]) -> Option<String> {
     if steps.is_empty() {
         return None;
     }
     Some(format!(
         "PUBLISH SEQUENCE — for this project a git push is NOT live. After \
-         commit + push, these ordered steps are still required before the \
-         change is user-visible:\n{}\n\
-         These steps run in the project checkout and may source secrets from \
-         the project's .env.local — never inline secret values into commands \
-         or output. The daemon does not run these steps automatically yet. \
-         Unless you have actually run them and can show their output, report \
-         the work as 'pushed — publish sequence pending', and never claim it \
-         is live or deployed.",
+         the change is landed and pushed, these ordered steps are still \
+         required before it is user-visible:\n{}\n\
+         Your work is not reviewed or landed yet: do not run these steps unless \
+         this goal's own task asks for exactly that. They run in the project \
+         checkout and may source secrets from the project's .env.local — never \
+         inline secret values into commands or output. Unless you were asked to \
+         run them and can show their output, report the work as 'committed — \
+         publish sequence pending', and never claim it is live or deployed.",
         numbered_steps(steps)
     ))
 }
@@ -245,7 +246,8 @@ mod tests {
         assert!(block.contains("git push is NOT live"));
         assert!(block.contains("1. npx tsx scripts/reseed-threads.ts   (timeout 300s)"));
         assert!(block.contains("2. vercel --prod"));
-        assert!(block.contains("pushed — publish sequence pending"));
+        assert!(block.contains("do not run these steps unless this goal's own task asks"));
+        assert!(block.contains("'committed — publish sequence pending'"));
         assert!(block.contains("never claim it is live"));
     }
 

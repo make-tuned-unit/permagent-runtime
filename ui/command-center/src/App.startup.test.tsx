@@ -70,6 +70,7 @@ vi.mock('./components/workspaces/WorkspaceSaveErrorChip', () => ({ WorkspaceSave
 vi.mock('./components/chat/ChatLauncher', () => ({ ChatLauncher: () => null }));
 vi.mock('./components/chat/ChatDock', () => ({ ChatDock: () => null }));
 vi.mock('./components/voice/VoiceHost', () => ({ VoiceHost: () => null }));
+vi.mock('./components/voice/FloatHenryHost', () => ({ FloatHenryHost: () => null }));
 vi.mock('./components/voice/VoiceConfirmCard', () => ({ VoiceConfirmCard: () => null }));
 vi.mock('./components/goals/GoalDetailModal', () => ({ GoalDetailModalHost: () => null }));
 vi.mock('./components/projects/PersonDetailModal', () => ({ PersonDetailModalHost: () => null }));
@@ -117,7 +118,7 @@ describe('startup config contract', () => {
     vi.useFakeTimers();
     mocks.getStartupConfig.mockRejectedValue(new Error('daemon unavailable'));
     await enterLoading();
-    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(container.textContent).toContain("Couldn't reach Permagent's background service");
     expect(container.querySelector('[data-testid="wizard"]')).toBeNull();
   });

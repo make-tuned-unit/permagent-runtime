@@ -1,5 +1,11 @@
 //! This module contains tests for the scenario runner and various scenarios.
-//! You can set the GOOSE_TEST_PROVIDER to just run a specific provider.
+//! You can set the GOOSE_TEST_PROVIDER to just run a specific provider; one that a
+//! scenario skips stays skipped.
+//!
+//! The tests replay the files in `recordings/` and fail when one is missing. To record
+//! a missing one from the real provider, set PERMAGENT_SCENARIO_RECORD=1 (never on CI).
+//! Record one scenario at a time, with an exact test filter:
+//! `cargo test -p permagent-cli --lib scenario_tests::scenarios::tests::test_weather_tool -- --exact`.
 
 #[cfg(test)]
 mod tests {

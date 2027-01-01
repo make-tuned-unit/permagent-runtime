@@ -44,6 +44,16 @@ pub(crate) async fn apply_schema(pool: &Pool<Sqlite>) -> Result<()> {
         UNIQUE(goal_id, ordinal))").execute(pool).await?;
     crate::goal_candidates::apply_schema(pool).await?;
     crate::goal_recovery::apply_schema(pool).await?;
+    // CLI activity is read frequently on Home. Index only journaled launches,
+    // after the recovery migration has added execution_kind to older databases.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_goal_attempts_cli_starts
+         ON goal_attempts(worker_key, started_at)
+         WHERE execution_kind='external' AND process_id > 0
+           AND started_at IS NOT NULL AND finalized_at IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
     crate::native_provider_calls::apply_schema(pool).await?;
     crate::native_owner_review::apply_schema(pool).await?;
     crate::owner_handoff::apply_schema(pool).await?;
@@ -138,6 +148,30 @@ pub(crate) async fn insert_original_binding_tx(
     native_contract: Option<&serde_json::Value>,
     session_root: Option<&str>,
 ) -> Result<()> {
+    insert_original_binding_tx_with_head(
+        tx,
+        goal_id,
+        project_id,
+        native_task,
+        coordinator,
+        native_contract,
+        session_root,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_original_binding_tx_with_head(
+    tx: &mut Transaction<'_, Sqlite>,
+    goal_id: &str,
+    project_id: &str,
+    native_task: Option<&str>,
+    coordinator: Option<&str>,
+    native_contract: Option<&serde_json::Value>,
+    session_root: Option<&str>,
+    pinned_head: Option<&str>,
+) -> Result<()> {
     let known = native_task.is_some()
         && native_contract
             .and_then(|v| v.get("text"))
@@ -166,7 +200,9 @@ pub(crate) async fn insert_original_binding_tx(
         (_, Some(_)) => "resolved",
         _ => "invalid",
     };
-    let head = if let Some(root) = root.as_ref() {
+    let head = if let Some(pinned) = pinned_head {
+        Some(pinned.to_owned())
+    } else if let Some(root) = root.as_ref() {
         tokio::process::Command::new("git")
             .arg("-C")
             .arg(root)
@@ -193,6 +229,165 @@ pub async fn passive_advisory_task(pool: &Pool<Sqlite>, goal: &str) -> Result<Op
         "SELECT task_id FROM goal_execution_bindings WHERE goal_id=? AND task_id=goal_id
          AND authority='native' AND json_extract(contract_json,'$.source')='owner_selected_passive_advisory'",
     ).bind(goal).fetch_optional(pool).await?)
+}
+
+/// What an owner-approved project-code goal may change: any file in its
+/// project. Creation records it in the contract and as the card's
+/// `declared_paths`, which verification grades the diff against. Without it
+/// the verdict can never be better than uncertain, and Approve needs a pass.
+pub const OWNER_CODE_DECLARED_PATHS: [&str; 1] = ["**"];
+
+/// Only the owner-approved project-code creation boundary issues this standalone task.
+pub async fn owner_project_code_task(pool: &Pool<Sqlite>, goal: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(OWNER_PROJECT_CODE_TASK_SQL)
+        .bind(goal)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// Same lookup on an open transaction, for writers that must decide under
+/// their own write lock.
+pub(crate) async fn owner_project_code_task_in_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    goal: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(OWNER_PROJECT_CODE_TASK_SQL)
+        .bind(goal)
+        .fetch_optional(&mut **tx)
+        .await?)
+}
+
+const OWNER_PROJECT_CODE_TASK_SQL: &str =
+    "SELECT task_id FROM goal_execution_bindings WHERE goal_id=? AND task_id=goal_id
+     AND authority='native' AND json_extract(contract_json,'$.source')='owner_approved_project_code'";
+
+/// Verify an owner-approved project-code goal card against its immutable
+/// creation-time contract before dispatching any paid route.
+pub async fn check_owner_project_code_card(
+    pool: &Pool<Sqlite>,
+    card: &crate::cards::Card,
+) -> Result<()> {
+    check_owner_project_code_scope(pool, &card.id, &card.project_id, Some(card)).await
+}
+
+/// Card-metadata half of the owner project-code projection check, shared by
+/// the claim-time and landing-time guards so they cannot drift apart.
+/// `acceptance_criteria` must be missing/null (empty) or an array equal to the
+/// contract's. `declared_paths` must equal the contract's exactly.
+/// `original_task_contract` may be absent; when present it must be an object
+/// whose `text` equals the contract's `text`. Any other shape fails.
+pub(crate) fn owner_code_card_metadata_matches(
+    contract: &serde_json::Value,
+    meta: &serde_json::Value,
+) -> bool {
+    use serde_json::Value;
+    fn criteria(v: Option<&Value>) -> Option<&[Value]> {
+        match v {
+            None | Some(Value::Null) => Some(&[]),
+            Some(Value::Array(a)) => Some(a.as_slice()),
+            Some(_) => None,
+        }
+    }
+    let (Some(expected), Some(actual)) = (
+        criteria(contract.get("acceptance_criteria")),
+        criteria(meta.get("acceptance_criteria")),
+    ) else {
+        return false;
+    };
+    if expected != actual || contract.get("declared_paths") != meta.get("declared_paths") {
+        return false;
+    }
+    match meta.get("original_task_contract") {
+        None => true,
+        Some(Value::Object(record)) => {
+            let text = record.get("text").and_then(Value::as_str);
+            text.is_some() && text == contract.get("text").and_then(Value::as_str)
+        }
+        Some(_) => false,
+    }
+}
+
+async fn check_owner_project_code_scope<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+    goal: &str,
+    project: &str,
+    snapshot: Option<&crate::cards::Card>,
+) -> Result<()> {
+    use serde_json::Value;
+    let row = sqlx::query(
+        "SELECT b.contract_json, b.contract_sha256, b.canonical_root, b.initial_git_head,
+                b.coordinator_session_id, p.status AS project_status, p.root_path,
+                c.project_id AS card_project, c.title, c.description, c.metadata_json, c.archived_at
+         FROM goal_execution_bindings b
+         JOIN projects p ON p.id=b.project_id
+         JOIN cards c ON c.id=b.goal_id AND c.card_type='goal'
+         WHERE b.goal_id=? AND b.project_id=? AND b.task_id=b.goal_id AND b.authority='native'",
+    )
+    .bind(goal)
+    .bind(project)
+    .fetch_optional(executor)
+    .await?
+    .ok_or_else(|| anyhow!("Owner project-code binding is missing"))?;
+
+    let raw_contract: String = row.try_get("contract_json")?;
+    let sha: String = row.try_get("contract_sha256")?;
+    if hex::encode(Sha256::digest(raw_contract.as_bytes())) != sha {
+        bail!("Owner project-code contract digest mismatch");
+    }
+    if row
+        .try_get::<Option<String>, _>("coordinator_session_id")?
+        .is_some()
+    {
+        bail!("Owner project-code binding carries an unexpected coordinator session");
+    }
+    let contract: Value = serde_json::from_str(&raw_contract)?;
+    let bound_root: String = row
+        .try_get::<Option<String>, _>("canonical_root")?
+        .ok_or_else(|| anyhow!("Owner project-code goal has no frozen root"))?;
+    let initial_head: String = row
+        .try_get::<Option<String>, _>("initial_git_head")?
+        .ok_or_else(|| anyhow!("Owner project-code goal has no pinned base revision"))?;
+    let project_status: String = row.try_get("project_status")?;
+    if project_status != "active" {
+        bail!("Project is no longer active for this owner project-code contract");
+    }
+    let live_root = row
+        .try_get::<Option<String>, _>("root_path")?
+        .and_then(|r| std::fs::canonicalize(r).ok())
+        .map(|p| p.to_string_lossy().into_owned());
+    if live_root.as_deref() != Some(bound_root.as_str()) {
+        bail!("Project root changed after the owner project-code contract was created");
+    }
+    if row.try_get::<Option<String>, _>("archived_at")?.is_some()
+        || row.try_get::<String, _>("card_project")? != project
+    {
+        bail!("Owner project-code goal card is archived or moved");
+    }
+    let live_title: String = row.try_get("title")?;
+    let live_desc: String = row.try_get("description")?;
+    let live_meta: Value = serde_json::from_str(&row.try_get::<String, _>("metadata_json")?)?;
+    let check_projection = |title: &str, desc: &str, meta: &Value| -> Result<()> {
+        if contract["source"] != "owner_approved_project_code"
+            || contract["task_id"].as_str() != Some(goal)
+            || contract["project_id"].as_str() != Some(project)
+            || contract["canonical_root"].as_str() != Some(bound_root.as_str())
+            || contract["base_revision"].as_str() != Some(initial_head.as_str())
+            || contract["title"].as_str() != Some(title)
+            || contract["text"].as_str() != Some(desc)
+            || !owner_code_card_metadata_matches(&contract, meta)
+        {
+            bail!("Owner project-code goal changed after creation and cannot be dispatched");
+        }
+        Ok(())
+    };
+    check_projection(&live_title, &live_desc, &live_meta)?;
+    if let Some(card) = snapshot {
+        if card.project_id != project {
+            bail!("Owner project-code snapshot project mismatch");
+        }
+        check_projection(&card.title, &card.description, &card.metadata_json)?;
+    }
+    Ok(())
 }
 
 /// The attempt owns its worktree. An ended attempt cannot reuse this client.
@@ -222,6 +417,149 @@ pub(crate) async fn passive_file_scope(
     )))
 }
 
+/// The dispatcher assembles the worker's instructions before it opens the
+/// claim transaction. Compare that exact snapshot as well as the live row
+/// during the claim. A stale or subsequently edited card must not broaden
+/// the original assignment. Normal roadmap goals never use this path.
+pub async fn check_passive_card(pool: &Pool<Sqlite>, card: &crate::cards::Card) -> Result<()> {
+    check_passive_scope(pool, &card.id, &card.project_id, Some(card)).await?;
+    Ok(())
+}
+
+async fn check_passive_scope<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+    goal: &str,
+    project: &str,
+    snapshot: Option<&crate::cards::Card>,
+) -> Result<usize> {
+    use crate::security_autopatch as sa;
+    use serde_json::Value;
+
+    let row = sqlx::query(
+        "SELECT b.contract_json, b.contract_sha256, b.canonical_root, p.root_path,
+                COALESCE(NULLIF(p.metadata_json,''),'{}') AS policy,
+                c.title, c.description, c.metadata_json
+         FROM goal_execution_bindings b
+         JOIN projects p ON p.id=b.project_id
+         JOIN cards c ON c.id=b.goal_id AND c.project_id=b.project_id
+         WHERE b.goal_id=? AND b.project_id=? AND b.task_id=b.goal_id
+           AND b.authority='native' AND b.coordinator_session_id IS NULL
+           AND json_extract(b.contract_json,'$.source')='owner_selected_passive_advisory'
+           AND p.status='active' AND c.card_type='goal' AND c.archived_at IS NULL",
+    )
+    .bind(goal)
+    .bind(project)
+    .fetch_one(executor)
+    .await?;
+    let root: String = row.try_get("root_path")?;
+    let bound: &str = row.try_get("canonical_root")?;
+    if std::fs::canonicalize(root)? != Path::new(bound) {
+        bail!("The project root changed after the advisory was approved");
+    }
+    let raw: &str = row.try_get("contract_json")?;
+    if row.try_get::<&str, _>("contract_sha256")? != hex::encode(Sha256::digest(raw.as_bytes())) {
+        bail!("The original advisory assignment cannot be confirmed");
+    }
+    let contract: Value = serde_json::from_str(raw)?;
+    let title: &str = row.try_get("title")?;
+    let text: &str = row.try_get("description")?;
+    let metadata: Value = serde_json::from_str(row.try_get("metadata_json")?)?;
+    // A planner contract, when present, is also sent to the worker and the
+    // reviewer. A standalone task cannot acquire a second assignment there.
+    let matches_task = |meta: &Value| {
+        meta["acceptance_criteria"] == contract["acceptance_criteria"]
+            && meta
+                .get("original_task_contract")
+                .is_none_or(|record| record["text"] == contract["text"])
+    };
+    if contract["task_id"] != goal
+        || contract["text"] != text
+        || contract
+            .get("title")
+            .is_some_and(|original| original != title)
+        || !contract["acceptance_criteria"].is_array()
+        || !matches_task(&metadata)
+        || snapshot.is_some_and(|c| {
+            c.title != title || c.description != text || !matches_task(&c.metadata_json)
+        })
+    {
+        bail!("The advisory task changed. Restore the approved scope before dispatch");
+    }
+
+    // Prior versions recorded severity in the frozen, system-generated text.
+    // Do not infer it from an editable field or reject a valid earlier import.
+    let severity = contract["severity"]
+        .as_str()
+        .or_else(|| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("Severity: "))
+        })
+        .ok_or_else(|| anyhow!("The advisory severity cannot be confirmed"))?;
+    if let Some(data) = metadata.get(sa::META_KEY) {
+        if contract["finding_id"] != data["finding_id"] || data["severity"] != severity {
+            bail!("Advisory metadata differs from the original finding");
+        }
+        // Earlier contracts omitted the title. The protected Guard state
+        // still carries the normalized original title on completed imports.
+        if contract.get("title").is_none() {
+            if let Some(original) = data["title"].as_str() {
+                let finding = sa::FindingInput {
+                    title: original.into(),
+                    ..Default::default()
+                };
+                if sa::goal_title(&finding).trim() != title {
+                    bail!("The advisory title changed after approval");
+                }
+            }
+        }
+    }
+    let policy: Value = serde_json::from_str(row.try_get("policy")?)?;
+    let settings = sa::Settings::from_project_meta(&policy);
+    if !settings.enabled
+        || settings.excluded
+        || sa::severity_rank(severity) < sa::severity_rank(&settings.min_severity)
+        || contract
+            .get("max_files")
+            .is_some_and(|n| n.as_u64() != Some(settings.max_files as u64))
+        || contract
+            .get("max_lines")
+            .is_some_and(|n| n.as_u64() != Some(settings.max_lines as u64))
+    {
+        bail!("Current project settings do not authorize this advisory assignment");
+    }
+    Ok(settings.max_in_flight)
+}
+
+/// The writer lock is held until the caller moves this goal to In Progress.
+/// The selection-time capacity snapshot can be stale by the time a worker
+/// claims a card. Never turn a failed count into an available slot.
+async fn reserve_passive_slot(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    per_project: usize,
+    global: usize,
+) -> Result<()> {
+    let (here, all): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(CASE WHEN c.project_id=? THEN 1 END), COUNT(*)
+         FROM cards c WHERE c.card_type='goal' AND c.archived_at IS NULL
+           AND json_extract(c.metadata_json,'$.goal_state')='in_progress'
+           AND (c.metadata_json LIKE '%\"security_fix\"%' OR EXISTS (
+               SELECT 1 FROM goal_execution_bindings b
+               WHERE b.goal_id=c.id AND b.task_id=b.goal_id AND b.authority='native'
+               AND json_extract(b.contract_json,'$.source')='owner_selected_passive_advisory'
+           ))",
+    )
+    .bind(project_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if crate::security_autopatch::free_slots(per_project, global, here.try_into()?, all.try_into()?)
+        == 0
+    {
+        bail!("No dependency fix slots are free. This goal stays ready");
+    }
+    Ok(())
+}
+
 pub(crate) async fn claim_tx(
     tx: &mut Transaction<'_, Sqlite>,
     goal_id: &str,
@@ -237,27 +575,37 @@ pub(crate) async fn claim_tx(
     .bind(project_id)
     .execute(&mut **tx)
     .await?;
-    let binding_project: String =
-        sqlx::query_scalar("SELECT project_id FROM goal_execution_bindings WHERE goal_id=?")
-            .bind(goal_id)
-            .fetch_one(&mut **tx)
-            .await?;
+    let (binding_project, root_status, bound_root, passive, owner_code): (
+        String,
+        String,
+        Option<String>,
+        bool,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT project_id, root_status, canonical_root,
+            CASE WHEN task_id=goal_id AND authority='native'
+            THEN COALESCE(json_extract(contract_json,'$.source')='owner_selected_passive_advisory',0)
+            ELSE 0 END,
+            CASE WHEN task_id=goal_id AND authority='native'
+            THEN COALESCE(json_extract(contract_json,'$.source')='owner_approved_project_code',0)
+            ELSE 0 END
+         FROM goal_execution_bindings WHERE goal_id=?",
+    )
+    .bind(goal_id)
+    .fetch_one(&mut **tx)
+    .await?;
     if binding_project != project_id {
         bail!("Goal journal project mismatch");
     }
-    let root_status: String =
-        sqlx::query_scalar("SELECT root_status FROM goal_execution_bindings WHERE goal_id=?")
-            .bind(goal_id)
-            .fetch_one(&mut **tx)
-            .await?;
     if root_status == "invalid" {
         bail!("Selected native execution root could not be resolved");
     }
-    let bound_root: Option<String> =
-        sqlx::query_scalar("SELECT canonical_root FROM goal_execution_bindings WHERE goal_id=?")
-            .bind(goal_id)
-            .fetch_one(&mut **tx)
-            .await?;
+    if passive {
+        let cap = check_passive_scope(&mut **tx, goal_id, project_id, None).await?;
+        reserve_passive_slot(tx, project_id, cap, crate::security_autopatch::global_cap()).await?;
+    } else if owner_code {
+        check_owner_project_code_scope(&mut **tx, goal_id, project_id, None).await?;
+    }
     if bound_root
         .as_ref()
         .is_some_and(|root| input.execution_root.as_ref() != Some(root))
@@ -540,6 +888,252 @@ pub(crate) async fn mark_unreported_delegation(pool: &Pool<Sqlite>, session: &st
     }
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod passive_tests {
+    use super::*;
+    use crate::{
+        cards::Card,
+        goal_state::GoalAction,
+        goal_transition::{self, TransitionEffects},
+        projects::PERSONAL_PROJECT_ID as PROJECT,
+        security_autopatch::{FindingInput, Settings},
+    };
+    use serde_json::{json, Value};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    async fn fixture() -> (tempfile::TempDir, Pool<Sqlite>, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(3)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(root.join("fixture.db"))
+                    .create_if_missing(true)
+                    .busy_timeout(std::time::Duration::from_secs(5)),
+            )
+            .await
+            .unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE projects SET root_path=? WHERE id=?")
+            .bind(root.to_str().unwrap())
+            .bind(PROJECT)
+            .execute(&pool)
+            .await
+            .unwrap();
+        (dir, pool, root)
+    }
+
+    async fn issued(pool: &Pool<Sqlite>, root: &Path, id: &str) -> Card {
+        let finding = FindingInput {
+            id: id.into(),
+            title: format!("Fixture {id}"),
+            location: Some("Cargo.lock".into()),
+            severity: "high".into(),
+            source: Some("local-sarif:fixture".into()),
+            ..Default::default()
+        };
+        goal_transition::insert_passive_advisory_goal(
+            pool,
+            PROJECT,
+            &finding,
+            &Settings::default(),
+            root,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn two_ready_advisories_compete_for_one_live_project_slot() {
+        let (_dir, pool, root) = fixture().await;
+        let first = issued(&pool, &root, "one").await;
+        let second = issued(&pool, &root, "two").await;
+        let dispatch = |card: &Card| {
+            let effects = TransitionEffects {
+                attempt_claim: Some(ClaimInput {
+                    claim_id: card.id.clone(),
+                    lifecycle_id: "fixture".into(),
+                    worker_key: "permagent".into(),
+                    execution_root: Some(root.display().to_string()),
+                    input_head: None,
+                }),
+                ..Default::default()
+            };
+            let id = card.id.clone();
+            let pool = pool.clone();
+            async move {
+                goal_transition::advance_goal_checked(
+                    &pool,
+                    &id,
+                    GoalAction::Dispatch,
+                    crate::decisions::ACTOR_SYSTEM,
+                    None,
+                    effects,
+                )
+                .await
+            }
+        };
+        let (a, b) = tokio::join!(dispatch(&first), dispatch(&second));
+        let outcomes = [a, b];
+        assert_eq!(
+            outcomes.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes
+                .iter()
+                .filter_map(|r| r.as_ref().err())
+                .any(|e| e.to_string().contains("No dependency fix slots are free")),
+            "{outcomes:?}"
+        );
+        let attempts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goal_attempts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(attempts, 1);
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        // A different project is blocked only by the global limit. A larger
+        // project allowance is respected when a global slot is available.
+        assert!(reserve_passive_slot(&mut tx, "other", 1, 1).await.is_err());
+        reserve_passive_slot(&mut tx, "other", 1, 2).await.unwrap();
+        reserve_passive_slot(&mut tx, PROJECT, 2, 2).await.unwrap();
+        assert!(reserve_passive_slot(&mut tx, PROJECT, 1, 2).await.is_err());
+        tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_advisory_cannot_reuse_an_edited_snapshot_or_revoked_policy() {
+        let (_dir, pool, root) = fixture().await;
+        let card = issued(&pool, &root, "bound").await;
+        check_passive_card(&pool, &card).await.unwrap();
+        let mut stale = card.clone();
+        stale.description.push_str("additional work");
+        assert!(check_passive_card(&pool, &stale).await.is_err());
+        let mut injected = card.clone();
+        injected.metadata_json["original_task_contract"] = json!({"text":"a second assignment"});
+        assert!(check_passive_card(&pool, &injected).await.is_err());
+        for settings in [
+            json!({"enabled": false}),
+            json!({"excluded": true}),
+            json!({"min_severity":"critical"}),
+            json!({"max_files":1}),
+            json!({"max_lines": 1}),
+        ] {
+            sqlx::query("UPDATE projects SET metadata_json=? WHERE id=?")
+                .bind(json!({"security_autopatch": settings}).to_string())
+                .bind(PROJECT)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(check_passive_card(&pool, &card).await.is_err());
+        }
+        sqlx::query("UPDATE projects SET metadata_json='{}', status='paused' WHERE id=?")
+            .bind(PROJECT)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(check_passive_card(&pool, &card).await.is_err());
+        sqlx::query("UPDATE projects SET status='active' WHERE id=?")
+            .bind(PROJECT)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Recreate the earlier native contract shape. The earlier task
+        // remains usable, including its ordinary retry metadata.
+        let raw: String =
+            sqlx::query_scalar("SELECT contract_json FROM goal_execution_bindings WHERE goal_id=?")
+                .bind(&card.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let mut contract: Value = serde_json::from_str(&raw).unwrap();
+        for key in ["title", "severity", "max_files", "max_lines"] {
+            contract.as_object_mut().unwrap().remove(key);
+        }
+        let earlier = contract.to_string();
+        sqlx::query(
+            "UPDATE goal_execution_bindings SET contract_json=?,contract_sha256=? WHERE goal_id=?",
+        )
+        .bind(&earlier)
+        .bind(hex::encode(Sha256::digest(earlier.as_bytes())))
+        .bind(&card.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.attempt_count',1,'$.review_notes','retry') WHERE id=?")
+            .bind(&card.id).execute(&pool).await.unwrap();
+        check_passive_card(&pool, &card).await.unwrap();
+        sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.security_fix', json(?)) WHERE id=?")
+            .bind(json!({"title":"Fixture bound","severity":"high","finding_id":"bound"}).to_string())
+            .bind(&card.id).execute(&pool).await.unwrap();
+        check_passive_card(&pool, &card).await.unwrap();
+        sqlx::query(
+            "UPDATE goal_execution_bindings SET contract_sha256='unconfirmed' WHERE goal_id=?",
+        )
+        .bind(&card.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(check_passive_card(&pool, &card).await.is_err());
+    }
+
+    #[test]
+    fn owner_code_metadata_rejects_injected_contract_shapes() {
+        let contract = json!({"text":"fix it","acceptance_criteria":["a"]});
+        let ok = |meta: Value| owner_code_card_metadata_matches(&contract, &meta);
+        assert!(ok(json!({"acceptance_criteria":["a"]})));
+        assert!(ok(
+            json!({"acceptance_criteria":["a"],"original_task_contract":{"text":"fix it"}})
+        ));
+        assert!(!ok(
+            json!({"acceptance_criteria":["a"],"original_task_contract":{"text":"other"}})
+        ));
+        assert!(!ok(
+            json!({"acceptance_criteria":["a"],"original_task_contract":"other"})
+        ));
+        assert!(!ok(
+            json!({"acceptance_criteria":["a"],"original_task_contract":"fix it"})
+        ));
+        assert!(!ok(
+            json!({"acceptance_criteria":["a"],"original_task_contract":7})
+        ));
+        assert!(!ok(
+            json!({"acceptance_criteria":["a"],"original_task_contract":{}})
+        ));
+        assert!(!ok(
+            json!({"acceptance_criteria":["a"],"original_task_contract":null})
+        ));
+        assert!(!ok(json!({"acceptance_criteria":["b"]})));
+        assert!(!ok(json!({"acceptance_criteria":"a"})));
+        assert!(!ok(json!({})));
+        let none = json!({"text":"fix it"});
+        assert!(owner_code_card_metadata_matches(&none, &json!({})));
+        assert!(owner_code_card_metadata_matches(
+            &none,
+            &json!({"acceptance_criteria":null})
+        ));
+        assert!(!owner_code_card_metadata_matches(
+            &none,
+            &json!({"acceptance_criteria":"x"})
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_capacity_read_does_not_authorize_a_claim() {
+        let pool = SqlitePoolOptions::new()
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        assert!(reserve_passive_slot(&mut tx, PROJECT, 2, 2).await.is_err());
+    }
 }
 
 #[cfg(test)]

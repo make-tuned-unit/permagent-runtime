@@ -644,6 +644,11 @@ pub struct MessageMetadata {
     /// owner-instruction pass (`security::owner_quote`) reads only this flag.
     #[serde(default, skip_serializing_if = "is_false")]
     pub owner_typed: bool,
+    /// The text came from a paired device. Only the Mac sets it, it is stripped
+    /// from anything a client sends, and merges, copies and visibility changes
+    /// keep it: the phone uses it to tell its own words from the Mac's notes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_device: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -657,6 +662,7 @@ impl Default for MessageMetadata {
             agent_visible: true,
             user_turn_start: false,
             owner_typed: false,
+            from_device: false,
         }
     }
 }
@@ -669,6 +675,7 @@ impl MessageMetadata {
             agent_visible: true,
             user_turn_start: false,
             owner_typed: false,
+            from_device: false,
         }
     }
 
@@ -679,6 +686,7 @@ impl MessageMetadata {
             agent_visible: false,
             user_turn_start: false,
             owner_typed: false,
+            from_device: false,
         }
     }
 
@@ -689,6 +697,7 @@ impl MessageMetadata {
             agent_visible: false,
             user_turn_start: false,
             owner_typed: false,
+            from_device: false,
         }
     }
 
@@ -1051,7 +1060,10 @@ impl Message {
     }
 
     pub fn with_metadata(mut self, metadata: MessageMetadata) -> Self {
+        // Where the text came from survives a change of visibility.
+        let from_device = self.metadata.from_device || metadata.from_device;
         self.metadata = metadata;
+        self.metadata.from_device = from_device;
         self
     }
 

@@ -252,10 +252,49 @@ impl ToolInspector for BrowserGateInspector {
         if goose_mode == GooseMode::Chat {
             return Ok(results);
         }
+        // A snapshot binds exactly one action. Parallel calls race for that
+        // binding, so even the "last" click can run before the first edit.
+        let mut references = 0;
+        let mut has_action = false;
+        for call in tool_requests
+            .iter()
+            .filter_map(|r| r.tool_call.as_ref().ok())
+        {
+            match base_name(&call.name) {
+                "act_on_page" => {
+                    references += 1;
+                    has_action = true;
+                }
+                "get_page_snapshot" => references += 1,
+                _ => {}
+            }
+        }
         for request in tool_requests {
             let Ok(call) = &request.tool_call else {
                 continue;
             };
+            // A read racing a click may return the previous page as apparent
+            // confirmation. Leave the action's normal approval path intact.
+            let reason = match base_name(&call.name) {
+                "act_on_page" if references > 1 => Some(
+                    "Browser actions in this batch were skipped. Use one act_on_page with the latest refs and wait for its snapshot.",
+                ),
+                "read_browser_content" if has_action => Some(
+                    "Skipped this parallel read. Check the action result first, then call read_browser_content separately to verify the page.",
+                ),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                results.push(InspectionResult {
+                    tool_request_id: request.id.clone(),
+                    action: InspectionAction::Deny,
+                    reason: reason.to_string(),
+                    confidence: 1.0,
+                    inspector_name: INSPECTOR_NAME.to_string(),
+                    finding_id: Some("browser_concurrent_actions".to_string()),
+                });
+                continue;
+            }
             let args = call.arguments.as_ref().map(|m| Value::Object(m.clone()));
             let Some(c) = judge_call(session_id, &call.name, args.as_ref()) else {
                 continue;
@@ -379,6 +418,71 @@ mod tests {
     }
 
     const SHOP: &str = "https://shop.example.com/cart";
+
+    #[tokio::test]
+    async fn a_batch_cannot_race_an_edit_against_submit_or_judge_the_wrong_snapshot() {
+        let session = "bg-batch";
+        snapshot(session, SHOP, &[(4, "Submit", Some(consequence::SUBMIT))]);
+        let gate = BrowserGateInspector::for_test(HashMap::new(), true);
+        let mut edit = click("edit", 1, None);
+        edit.tool_call = Ok(
+            CallToolRequestParams::new("browser__act_on_page".to_string()).with_arguments(
+                json!({"ref": 1, "action": "type", "value": "Ada"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        );
+        let submit = click("submit", 4, None);
+        let mut read = click("read", 0, None);
+        read.tool_call = Ok(CallToolRequestParams::new("get_page_snapshot".to_string()));
+        for calls in [
+            vec![edit.clone(), submit.clone()],
+            vec![submit.clone(), edit.clone()],
+            vec![read.clone(), submit],
+        ] {
+            let results = gate
+                .inspect(session, &calls, &[], GooseMode::Auto)
+                .await
+                .unwrap();
+            let denied: Vec<_> = results
+                .iter()
+                .map(|result| {
+                    assert!(matches!(result.action, InspectionAction::Deny));
+                    result.tool_request_id.as_str()
+                })
+                .collect();
+            assert!(denied.contains(&"submit"));
+            assert_eq!(
+                denied.contains(&"edit"),
+                calls.iter().any(|call| call.id == "edit")
+            );
+            assert!(!denied.contains(&"read"));
+            assert!(require_judged(session, "click", 4).is_err());
+        }
+        read.tool_call = Ok(CallToolRequestParams::new(
+            "browser__read_browser_content".to_string(),
+        ));
+        let results = gate
+            .inspect(session, &[read.clone(), edit.clone()], &[], GooseMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].tool_request_id, "read");
+        assert_eq!(results[0].action, InspectionAction::Deny);
+        assert!(gate
+            .inspect(session, std::slice::from_ref(&read), &[], GooseMode::Auto)
+            .await
+            .unwrap()
+            .is_empty());
+        read.tool_call = Ok(CallToolRequestParams::new("read_webpage".to_string()));
+        assert!(gate
+            .inspect(session, &[read, edit], &[], GooseMode::Auto)
+            .await
+            .unwrap()
+            .is_empty());
+        forget(session);
+    }
 
     #[tokio::test]
     async fn buy_now_asks_in_automatic_mode() {

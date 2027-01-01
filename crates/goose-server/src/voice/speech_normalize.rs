@@ -37,12 +37,36 @@ pub fn fold_apostrophes(text: &str) -> String {
     out
 }
 
+/// The stream and Kokoro's own sentence splitter must agree on these
+/// periods. A model delta can end halfway through "Dr. Jones" or "U.S.".
+pub(crate) fn period_continues(text: &str, at: usize) -> bool {
+    let Some(head) = text.get(..at) else {
+        return false;
+    };
+    let word = head.split_whitespace().next_back().unwrap_or_default();
+    if matches!(
+        word,
+        "Dr" | "Mr" | "Ms" | "Mrs" | "Prof" | "Sr" | "Jr" | "e.g" | "i.e"
+    ) {
+        return true;
+    }
+    let bytes = word.as_bytes();
+    if bytes.len() == 1 && bytes[0].is_ascii_uppercase() {
+        return true;
+    }
+    if !matches!(bytes, [.., a, b'.', b] if a.is_ascii_uppercase() && b.is_ascii_uppercase()) {
+        return false;
+    }
+    // "U.S. tariffs" continues, but "the U.S. Canada ..." starts anew.
+    text.get(at + 1..)
+        .and_then(|tail| tail.chars().find(|ch| !ch.is_whitespace()))
+        .is_none_or(char::is_lowercase)
+}
+
 /// Pre-G2P cleanup so Kokoro speaks prose, not symbols.
 ///
-/// Apostrophes first (contractions), then marks the model cannot say:
-/// `=` → a comma breath, en/minus dashes → the em dash Kokoro already
-/// pauses on, and ALL-CAPS hyphen respellings (`EL-speth`) → spaces so
-/// he does not say "dash".
+/// Fold apostrophes, say negative signs explicitly, and turn equals signs
+/// and en dashes into pauses. Split respellings like `EL-speth` on the hyphen.
 pub fn for_speech(text: &str) -> String {
     let folded = fold_apostrophes(text);
     let chars: Vec<char> = folded.chars().collect();
@@ -71,6 +95,14 @@ pub fn for_speech(text: &str) -> String {
                     i += 1;
                 }
             }
+            '-' | '−' if starts_negative_number(&chars, i) => out.push_str("minus "),
+            '.' if chars.get(i + 1).is_some_and(char::is_ascii_digit)
+                && (out.is_empty()
+                    || out.ends_with("minus ")
+                    || out.ends_with(['$', '£', '€'])) =>
+            {
+                out.push_str("0.");
+            }
             '\u{2013}' | '\u{2212}' => out.push('\u{2014}'), // – − → —
             '-' if is_caps_respelling_hyphen(&chars, i) => out.push(' '),
             _ => out.push(ch),
@@ -78,6 +110,20 @@ pub fn for_speech(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// Only a leading sign counts. Keep bullets, ranges, dates and word hyphens.
+fn starts_negative_number(chars: &[char], i: usize) -> bool {
+    if i > 0
+        && !chars[i - 1].is_whitespace()
+        && !matches!(chars[i - 1], '(' | ':' | '=' | '"' | '\'')
+    {
+        return false;
+    }
+    let start = i + 1 + usize::from(matches!(chars.get(i + 1), Some('$' | '£' | '€')));
+    chars.get(start).is_some_and(char::is_ascii_digit)
+        || (chars.get(start) == Some(&'.')
+            && chars.get(start + 1).is_some_and(char::is_ascii_digit))
 }
 
 /// `EL-speth` / `PRID-ayn`: two or more capitals, then a hyphen, then a letter.
@@ -157,6 +203,24 @@ pub fn looks_like_contraction(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negative_values_keep_their_sign_without_changing_ranges_or_bullets() {
+        assert_eq!(
+            for_speech("It fell from -3 to −5."),
+            "It fell from minus 3 to minus 5."
+        );
+        assert_eq!(for_speech("Change (-$1.25)."), "Change (minus $1.25).");
+        for s in [
+            "- 5 items",
+            "10-12 minutes",
+            "2026-12-30",
+            "twenty-one",
+            "B-52",
+        ] {
+            assert_eq!(for_speech(s), s);
+        }
+    }
 
     #[test]
     fn curly_shouldve_becomes_ascii_contraction() {

@@ -33,6 +33,14 @@ describe('orbLabel', () => {
       .toBe(MIC_FAULT_MESSAGE);
   });
 
+  it('shows a temporary rejection while ready, then restores the wake prompt', () => {
+    const wakeHint = 'Say "Hey Henry"';
+    const errorText = 'Voice verification is unavailable. Try again shortly.';
+    expect(orbLabel({ state: 'ready', wakeHint, errorText })).toBe(errorText);
+    expect(orbLabel({ state: 'ready', wakeHint, errorText: null })).toBe(wakeHint);
+    expect(orbLabel({ state: 'recording', errorText })).toBe('Listening');
+  });
+
   it('falls back to the generic error word without a diagnosis (mirror window)', () => {
     expect(orbLabel({ state: 'error' })).toBe('Voice unavailable');
   });

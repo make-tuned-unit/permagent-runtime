@@ -7,7 +7,7 @@
 // so we wrap it in `new Function` and return the pieces under test; free
 // references to `document` / `window` / `location` resolve to the jsdom globals.
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -41,6 +41,11 @@ interface ActResult {
   error?: string;
   snapshot?: Snapshot;
 }
+interface ChangeState {
+  changed: boolean;
+  quiet_ms: number;
+  loading: boolean;
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scriptPath = resolve(here, '../../../desktop/src-tauri/src/browser_grounding.js');
@@ -53,7 +58,9 @@ const grounding = new Function(
     ' act: __permagentAct,' +
     ' isWebScheme: __permagentIsWebScheme,' +
     ' name: __permagentName,' +
-    ' role: __permagentRole' +
+    ' role: __permagentRole,' +
+    ' changeState: __permagentChangeState,' +
+    ' stopWatch: __permagentStopWatch' +
     ' };',
 )() as {
   snapshot: (max?: number, gen?: string) => Snapshot;
@@ -66,6 +73,8 @@ const grounding = new Function(
   isWebScheme: (protocol: string) => boolean;
   name: (el: Element) => string;
   role: (el: Element) => string;
+  changeState: () => ChangeState;
+  stopWatch: () => void;
 };
 
 /** Find the ref a snapshot assigned to the first element matching `predicate`. */
@@ -76,6 +85,7 @@ function refOf(snap: Snapshot, predicate: (e: SnapshotElement) => boolean): numb
 }
 
 beforeEach(() => {
+  grounding.stopWatch();
   document.body.innerHTML = '';
 });
 
@@ -516,5 +526,229 @@ describe('consequential controls (the browser gate)', () => {
     document.body.innerHTML = '<button type="button">Accept all</button>';
     const snap = grounding.snapshot(50, 'g1');
     expect(snap.elements[0].consequence).toBeUndefined();
+  });
+});
+
+describe('fast snapshots and live action checks', () => {
+  it('reads an ordinary form without scanning all peers for every field', () => {
+    document.body.innerHTML = '<form>' + Array.from({ length: 40 }, (_, i) =>
+      '<input name="recipient' + i + '" value="value' + i + '">').join('') + '</form>';
+    const form = document.querySelector('form')!;
+    const query = form.querySelectorAll.bind(form);
+    let scans = 0;
+    form.querySelectorAll = ((selector: string) => {
+      scans++;
+      return query(selector);
+    }) as typeof form.querySelectorAll;
+    const snap = grounding.snapshot(150, 'plain');
+    expect(snap.elements).toHaveLength(40);
+    expect(snap.elements[39].value).toBe('value39');
+    expect(scans).toBe(0);
+  });
+
+  it('rechecks postal context at action time when the surrounding form changes', () => {
+    document.body.innerHTML =
+      '<form><input aria-label="PIN code" value="123"><input name="city"><input name="street"></form>';
+    expect(grounding.snapshot(150, 'address').elements[0].value).toBe('123');
+    document.querySelector('form')!.insertAdjacentHTML('beforeend', '<input autocomplete="cc-number">');
+    const result = grounding.act({ ref: 0, action: 'type', value: '456' }, 150, 'address', 'payment');
+    expect(result.ok).toBe(false);
+    expect(result.snapshot?.elements[0].value).toBe('••••');
+    expect(document.querySelector('input')!.value).toBe('123');
+  });
+
+  it.each(['hidden', 'disabled', 'aria-disabled'])('does not click a target that became %s', attr => {
+    document.body.innerHTML = '<button>Next</button>';
+    grounding.snapshot(150, 'open');
+    const button = document.querySelector('button')!;
+    let fired = 0;
+    button.addEventListener('pointerdown', () => fired++);
+    button.addEventListener('click', () => fired++);
+    button.setAttribute(attr, 'true');
+    const result = grounding.act({ ref: 0, action: 'click' }, 150, 'open', 'changed');
+    expect(result.ok).toBe(false);
+    expect(fired).toBe(0);
+    expect(result.snapshot?.generation).toBe('changed');
+  });
+
+  it('does not overwrite a field that became read only', () => {
+    document.body.innerHTML = '<input value="Original">';
+    grounding.snapshot(150, 'edit');
+    const field = document.querySelector('input')!;
+    field.readOnly = true;
+    const result = grounding.act({ ref: 0, action: 'type', value: 'Other' }, 150, 'edit', 'locked');
+    expect(result.ok).toBe(false);
+    expect(field.value).toBe('Original');
+  });
+
+  it('classifies custom click targets and refuses a changed action before firing', () => {
+    document.body.innerHTML = '<span onclick="">Buy now</span><div tabindex="0">Next</div>';
+    const initial = grounding.snapshot(150, 'custom');
+    expect(initial.elements[0].consequence).toBe('desktop_purchase');
+    const next = document.querySelector('div')!;
+    next.textContent = 'Delete item';
+    let clicked = false;
+    next.addEventListener('click', () => { clicked = true; });
+    const result = grounding.act({ ref: 1, action: 'click' }, 150, 'custom', 'changed');
+    expect(result.ok).toBe(false);
+    expect(clicked).toBe(false);
+    expect(result.snapshot?.elements[1].consequence).toBe('desktop_delete');
+  });
+
+  it('does not ask before focusing an editor, toggling a setting or opening a card', () => {
+    const prose = 'Blue enamel mug, 350 ml. You can order it in four colours, send it as a gift or pay on delivery.';
+    document.body.innerHTML =
+      '<div contenteditable="true" tabindex="0">Please delete the old draft</div>' +
+      '<div role="textbox" contenteditable="true" tabindex="0" aria-label="Reply"></div>' +
+      '<div role="checkbox" tabindex="0">Send me news</div>' +
+      '<div role="tab" tabindex="0" onclick="">Share</div>' +
+      '<div tabindex="0">' + prose + '</div>';
+    const snap = grounding.snapshot(150, 'quiet');
+    expect(snap.elements).toHaveLength(5);
+    expect(snap.elements.map((e) => e.consequence)).toEqual(Array(5).fill(undefined));
+    // Opening the card still works; the gate only stays out of the way.
+    expect(grounding.act({ ref: 4, action: 'click' }, 150, 'quiet', 'next').ok).toBe(true);
+  });
+
+  it('still asks when an area names the action itself or begins with it', () => {
+    const tail = ' and get it tomorrow at your default address, with free returns for the next thirty days.';
+    document.body.innerHTML =
+      '<div onclick="">Buy now' + tail + '</div>' +
+      '<div tabindex="0" aria-label="Delete account">Everything you saved goes away' + tail + '</div>' +
+      '<div contenteditable="true" onclick="">Place order</div>' +
+      '<div role="button" tabindex="0">Choose this plan, then confirm your order' + tail + '</div>';
+    const snap = grounding.snapshot(150, 'area');
+    expect(snap.elements.map((e) => e.consequence)).toEqual([
+      'desktop_purchase', 'desktop_delete', 'desktop_purchase', 'desktop_purchase',
+    ]);
+  });
+});
+
+describe('click settle watch (__permagentChangeState)', () => {
+  it('observes a DOM change 200 ms after the click and then becomes quiet', () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = '<button>Save</button><div id="status">idle</div>';
+      const btn = document.querySelector('button')!;
+      btn.addEventListener('click', () => {
+        setTimeout(() => {
+          document.getElementById('status')!.textContent = 'Saved';
+          const done = document.createElement('button');
+          done.textContent = 'Continue';
+          document.body.appendChild(done);
+        }, 200);
+      });
+
+      const before = grounding.snapshot(150, 'g1');
+      const clicked = grounding.act({ ref: before.elements[0].ref, action: 'click' }, 150, 'g1', 'g2');
+      expect(clicked.ok).toBe(true);
+      // Stamping data-permagent-* attributes during snapshot is not a page change.
+      expect(grounding.changeState().changed).toBe(false);
+
+      vi.advanceTimersByTime(150);
+      expect(grounding.changeState().changed).toBe(false);
+
+      vi.advanceTimersByTime(50);
+      const rightAfter = grounding.changeState();
+      expect(rightAfter.changed).toBe(true);
+      expect(rightAfter.quiet_ms).toBe(0);
+
+      vi.advanceTimersByTime(260);
+      const settled = grounding.changeState();
+      expect(settled.changed).toBe(true);
+      expect(settled.loading).toBe(false);
+      expect(settled.quiet_ms).toBeGreaterThanOrEqual(250);
+
+      grounding.stopWatch();
+      const after = grounding.snapshot(150, 'g3');
+      expect(after.elements.map((e) => e.name)).toContain('Continue');
+      expect(after.generation).toBe('g3');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays unchanged on an inert click even if another snapshot stamps refs', () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = '<button>Noop</button>';
+      const snap = grounding.snapshot(150, 'g1');
+      expect(grounding.act({ ref: snap.elements[0].ref, action: 'click' }, 150, 'g1', 'g2').ok).toBe(true);
+      // Another session's snapshot only touches data-permagent-* attributes.
+      grounding.snapshot(150, 'g-other');
+      vi.advanceTimersByTime(1500);
+      const state = grounding.changeState();
+      expect(state.changed).toBe(false);
+      expect(state.loading).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never reports quiet on a page that keeps mutating', () => {
+    vi.useFakeTimers();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    try {
+      document.body.innerHTML = '<button>Start</button><span id="tick">0</span>';
+      let count = 0;
+      document.querySelector('button')!.addEventListener('click', () => {
+        timer = setInterval(() => {
+          count += 1;
+          document.getElementById('tick')!.textContent = String(count);
+        }, 50);
+      });
+      const snap = grounding.snapshot(150, 'g1');
+      expect(grounding.act({ ref: snap.elements[0].ref, action: 'click' }, 150, 'g1', 'g2').ok).toBe(true);
+
+      for (let i = 0; i < 30; i += 1) {
+        vi.advanceTimersByTime(50);
+        const state = grounding.changeState();
+        expect(state.changed).toBe(true);
+        expect(state.quiet_ms).toBeLessThan(250);
+      }
+    } finally {
+      if (timer) clearInterval(timer);
+      vi.useRealTimers();
+    }
+  });
+
+  it('treats a missing watch (after navigation to a new document) as changed', () => {
+    vi.useFakeTimers();
+    try {
+      // No watch is installed on a freshly navigated document.
+      grounding.stopWatch();
+      const first = grounding.changeState();
+      expect(first.changed).toBe(true);
+      expect(first.quiet_ms).toBe(0);
+      vi.advanceTimersByTime(260);
+      const settled = grounding.changeState();
+      expect(settled.changed).toBe(true);
+      expect(settled.loading).toBe(false);
+      expect(settled.quiet_ms).toBeGreaterThanOrEqual(250);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks beforeunload as loading and observes checkbox toggles without DOM mutation', () => {
+    document.body.innerHTML = '<button>Submit</button><input type="checkbox" aria-label="Agree" />';
+    const snap = grounding.snapshot(150, 'g1');
+    expect(grounding.act({ ref: refOf(snap, (e) => e.tag === 'button'), action: 'click' }, 150, 'g1', 'g2').ok).toBe(true);
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(grounding.changeState().loading).toBe(true);
+
+    const snap2 = grounding.snapshot(150, 'g3');
+    expect(grounding.act({ ref: refOf(snap2, (e) => e.tag === 'input'), action: 'click' }, 150, 'g3', 'g4').ok).toBe(true);
+    expect(grounding.changeState().changed).toBe(true);
+  });
+
+  it('stops the watch when a click handler throws', () => {
+    document.body.innerHTML = '<button>Boom</button>';
+    const snap = grounding.snapshot(150, 'g1');
+    const btn = document.querySelector('button')!;
+    btn.click = () => { throw new Error('handler exploded'); };
+    const res = grounding.act({ ref: snap.elements[0].ref, action: 'click' }, 150, 'g1', 'g2');
+    expect(res.ok).toBe(false);
+    expect((window as unknown as { __permagentWatching?: unknown }).__permagentWatching).toBeUndefined();
   });
 });

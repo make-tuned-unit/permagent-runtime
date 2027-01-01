@@ -104,6 +104,10 @@ impl OpenAiCompatibleProvider {
 
 #[async_trait::async_trait]
 impl Provider for OpenAiCompatibleProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     // Request/retry operations are direct awaits; no spawned request transport.
     fn supports_native_pretransport_gate(&self) -> bool {
         true
@@ -380,15 +384,19 @@ pub fn map_http_error_with_retry_after(
     };
 
     if !status.is_success() {
-        tracing::warn!(
-            "Provider request failed with status: {}. Payload: {:?}. Returning error: {:?}",
-            status,
-            payload,
-            error
-        );
+        tracing::warn!("{}", failure_for_log(status, &payload, &error));
     }
 
     error
+}
+
+/// A provider that refuses a key can quote it, so then only the status is
+/// logged.
+fn failure_for_log(status: StatusCode, payload: &Option<Value>, error: &ProviderError) -> String {
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return format!("Provider request failed with status: {status}");
+    }
+    format!("Provider request failed with status: {status}. Payload: {payload:?}. Returning error: {error:?}")
 }
 
 pub async fn handle_status_openai_compat(response: Response) -> Result<Response, ProviderError> {
@@ -597,6 +605,22 @@ pub fn stream_openai_compat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_of_a_refused_key_holds_only_the_status() {
+        let payload = Some(serde_json::json!({"error": {"message": "bad key: sk-typed"}}));
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let error = map_http_error_to_provider_error(status, payload.clone());
+            assert!(error.to_string().contains("sk-typed"));
+            assert_eq!(
+                failure_for_log(status, &payload, &error),
+                format!("Provider request failed with status: {status}")
+            );
+        }
+        let status = StatusCode::BAD_GATEWAY;
+        let error = map_http_error_to_provider_error(status, payload.clone());
+        assert!(failure_for_log(status, &payload, &error).contains("Payload"));
+    }
 
     /// The Responses-API consumer reuses this wrapper; a connection that never
     /// sends a line must end in a typed first-byte stall, not wait forever.
@@ -1022,7 +1046,7 @@ mod tests {
     /// than content while queued. Six `: keep-alive` lines, 400ms apart
     /// (2.4s total — more than double the 1s stall window below, so this
     /// proves EVERY keep-alive resets the clock, not just the first one),
-    /// then the connection ends cleanly with no content ever sent. None of
+    /// then the stream ends with `[DONE]` and no content ever sent. None of
     /// that may trip the stall — pre-R19b it would have, because
     /// `response_to_streaming_message` silently discards every one of these
     /// lines (they are not `data: …`) without ever yielding, so a budget
@@ -1046,14 +1070,13 @@ mod tests {
 
         let interval = std::time::Duration::from_millis(400);
         let body_stream = futures::stream::unfold(0u32, move |i| async move {
-            if i >= 6 {
-                return None;
-            }
+            let line = match i {
+                0..=5 => ": keep-alive\n",
+                6 => "data: [DONE]\n",
+                _ => return None,
+            };
             tokio::time::sleep(interval).await;
-            Some((
-                Ok::<_, std::io::Error>(bytes::Bytes::from(": keep-alive\n")),
-                i + 1,
-            ))
+            Some((Ok::<_, std::io::Error>(bytes::Bytes::from(line)), i + 1))
         });
         let body = reqwest::Body::wrap_stream(body_stream);
         let log = throwaway_log();

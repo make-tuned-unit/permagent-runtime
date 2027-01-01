@@ -77,6 +77,7 @@ struct ChatHistorySheet: View {
     @State private var sessions: [SessionSummary] = []
     @State private var loaded = false
     @State private var error: String?
+    @State private var approvalProblem: ApprovalError?
     @State private var query = ""
 
     private var filtered: [SessionSummary] {
@@ -139,6 +140,7 @@ struct ChatHistorySheet: View {
             .motion(Motion.enter, value: filtered.isEmpty)
             .background(ChatSurface.bg.ignoresSafeArea())
             .navigationTitle("Conversations")
+            .approvalPrompt($approvalProblem)
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "Search conversations")
             .toolbar {
@@ -200,7 +202,11 @@ struct ChatHistorySheet: View {
         let snapshot = sessions
         Motion.animate(Motion.expand) { sessions.removeAll { $0.id == s.id } }
         do {
-            try await APIClient.shared.send("/api/sessions/\(s.id)", method: "DELETE")
+            try await APIClient.shared.send("/api/sessions/\(s.id)", method: "DELETE", mode: .whenRequired)
+        } catch let problem as ApprovalError {
+            // Cancelled: nothing was sent, the row comes back.
+            Motion.animate(Motion.expand) { sessions = snapshot }
+            if problem != .cancelled { approvalProblem = problem }
         } catch {
             Motion.animate(Motion.expand) { sessions = snapshot }
             self.error = "Couldn't delete that conversation."

@@ -41,6 +41,24 @@ export interface PtyDataPayload {
   seq?: number;
 }
 
+/** A command of the shell ended: the `pty_command_ended` event, and `ended` in the
+ *  replay for those that no panel has claimed. Comes from what the shell itself
+ *  reports, so only from zsh, and only when zsh knew it — see shell_marks.rs. */
+export interface PtyCommandEndedPayload {
+  session_id: string;
+  /** 0 for the first command of this PTY. */
+  number: number;
+  /** Its first line. */
+  command: string;
+  /** The folder it started in. Empty when the shell did not know it. */
+  folder: string;
+  exit_code: number;
+  /** Stream positions (`PtyDataPayload.seq`) at which its output starts and ends. */
+  start: number;
+  end: number;
+  duration_ms: number;
+}
+
 export interface PtyStreamSink {
   /** Write PTY bytes to the terminal — must be called with the payload verbatim. */
   write: (data: string) => void;

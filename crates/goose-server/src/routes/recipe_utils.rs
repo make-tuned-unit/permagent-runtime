@@ -163,6 +163,7 @@ pub async fn get_recipe_file_path_by_id(
     state.set_recipe_file_hash_map(recipe_file_hash_map).await;
 
     resolved_path.ok_or_else(|| ErrorResponse {
+        code: None,
         message: format!("Recipe not found: {}", id),
         status: StatusCode::NOT_FOUND,
     })
@@ -175,7 +176,7 @@ pub async fn load_recipe_by_id(state: &AppState, id: &str) -> Result<Recipe, Err
         if !permagent::workspace_trust::WorkspaceTrustStore::default_store()
             .allows_active_config(parent)
         {
-            return Err(ErrorResponse {
+            return Err(ErrorResponse { code: None,
                 message: format!(
                     "Recipe at {} is in an untrusted directory. Cloning a repository is not consent to run its recipes. Trust this workspace first.",
                     parent.display()
@@ -186,6 +187,7 @@ pub async fn load_recipe_by_id(state: &AppState, id: &str) -> Result<Recipe, Err
     }
 
     let mut recipe = Recipe::from_file_path(&path).map_err(|err| ErrorResponse {
+        code: None,
         message: format!("Failed to load recipe: {}", err),
         status: StatusCode::INTERNAL_SERVER_ERROR,
     })?;
@@ -240,6 +242,7 @@ pub async fn apply_recipe_to_agent(
         .map_err(|err| {
             error!("Recipe response schema rejected: {}", err);
             ErrorResponse {
+                code: None,
                 message: err.to_string(),
                 status: StatusCode::BAD_REQUEST,
             }

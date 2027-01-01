@@ -11,10 +11,12 @@ it('excludes the stop token and measures nearest-rank gaps from acceptance', () 
       timer.returned();
     }
     expect(timer.finish(4)).toEqual({
-      firstTokenMs: 40, totalMs: 300, medianGapMs: 20, p95GapMs: 30,
+      firstTokenMs: 40, decodeTokensPerSecond: 50, totalMs: 300, medianGapMs: 20, p95GapMs: 30,
       generatedTokens: 4, promptPositions: 1, activationPacketBytes: 1800,
     });
     expect(timer.finish(1).medianGapMs).toBeNull();
+    expect(timer.finish(1).decodeTokensPerSecond).toBeNull();
+    expect(timer.finish(0).decodeTokensPerSecond).toBeNull();
     expect(timer.finish(0).firstTokenMs).toBeNull();
   } finally { now.mockRestore(); }
 });

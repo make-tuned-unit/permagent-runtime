@@ -16,8 +16,8 @@ use permagent::config::paths::Paths;
 use permagent::config::permission::PermissionLevel;
 use permagent::config::signup_tetrate::TetrateAuth;
 use permagent::config::{
-    configure_tetrate, Config, ConfigError, ExperimentManager, ExtensionEntry, GooseMode,
-    PermissionManager,
+    configure_tetrate, Candidates, Config, ConfigError, ExperimentManager, ExtensionEntry,
+    GooseMode, PermissionManager,
 };
 use permagent::model::ModelConfig;
 #[cfg(feature = "telemetry")]
@@ -167,6 +167,9 @@ async fn handle_first_time_setup(config: &Config) -> anyhow::Result<()> {
         }
         "manual" => handle_manual_provider_setup(config).await?,
         _ => unreachable!(),
+    }
+    if setup_method != "manual" {
+        println!("{RESTART_HINT}");
     }
     println!("Next, open a trusted Git checkout and run `permagent code`.");
     Ok(())
@@ -549,12 +552,84 @@ fn try_store_secret(config: &Config, key_name: &str, value: String) -> anyhow::R
     }
 }
 
+/// A value given in the dialog. It is stored only after its test passed.
+struct Typed {
+    name: String,
+    value: Value,
+    secret: bool,
+}
+
+impl Typed {
+    fn new(name: &str, value: impl Into<Value>, secret: bool) -> Self {
+        Self {
+            name: name.to_string(),
+            value: value.into(),
+            secret,
+        }
+    }
+}
+
+fn candidates(typed: &[Typed]) -> Candidates {
+    typed.iter().fold(Candidates::new(), |all, t| {
+        all.with(&t.name, t.value.clone())
+    })
+}
+
+/// Why nothing was stored. The provider's own text can quote a key.
+fn not_saved(typed: &[Typed], error: &anyhow::Error) -> anyhow::Error {
+    let shown = typed
+        .iter()
+        .filter(|t| t.secret)
+        .filter_map(|t| t.value.as_str().filter(|key| !key.is_empty()))
+        .fold(error.to_string(), |text, key| text.replace(key, "<key>"));
+    anyhow::anyhow!("{shown}\nNothing was saved. Your earlier settings were not changed.")
+}
+
+/// Send one message with the typed values, then store them and make the
+/// provider the default. A failed test changes nothing.
+async fn test_then_save(
+    config: &Config,
+    typed: &[Typed],
+    provider_name: &str,
+    model: &str,
+) -> anyhow::Result<()> {
+    let toolshim_enabled = std::env::var("GOOSE_TOOLSHIM")
+        .map(|val| val == "1" || val.to_lowercase() == "true")
+        .unwrap_or(false);
+    let toolshim_model = std::env::var("GOOSE_TOOLSHIM_OLLAMA_MODEL").ok();
+    candidates(typed)
+        .scope(test_provider_configuration(
+            provider_name,
+            model,
+            toolshim_enabled,
+            toolshim_model,
+        ))
+        .await
+        .map_err(|e| not_saved(typed, &e))?;
+
+    // Secrets first: only they can be refused.
+    let (secrets, settings): (Vec<&Typed>, Vec<&Typed>) = typed.iter().partition(|t| t.secret);
+    for t in secrets {
+        match config.set_secret(&t.name, &t.value) {
+            Ok(()) | Err(ConfigError::FallbackToFileStorage) => {}
+            Err(e) => anyhow::bail!("The key works, but {} could not be stored: {e}", t.name),
+        }
+    }
+    for t in settings {
+        config.set_param(&t.name, &t.value)?;
+    }
+    config.set_goose_provider(provider_name)?;
+    config.set_goose_model(model)?;
+    Ok(())
+}
+
 async fn configure_single_key(
     config: &Config,
     provider_name: &str,
     display_name: &str,
     key: &ConfigKey,
-) -> anyhow::Result<bool> {
+    typed: &mut Vec<Typed>,
+) -> anyhow::Result<()> {
     let from_env = std::env::var(&key.name).ok();
 
     match from_env {
@@ -564,14 +639,7 @@ async fn configure_single_key(
                 .initial_value(true)
                 .interact()?
             {
-                if key.secret {
-                    if !try_store_secret(config, &key.name, env_value)? {
-                        return Ok(false);
-                    }
-                } else {
-                    config.set_param(&key.name, &env_value)?;
-                }
-                let _ = cliclack::log::info(format!("Saved {} to {}", key.name, config.path()));
+                typed.push(Typed::new(&key.name, env_value, key.secret));
             }
         }
         None => {
@@ -601,13 +669,7 @@ async fn configure_single_key(
                                 input.interact()?
                             };
 
-                            if key.secret {
-                                if !try_store_secret(config, &key.name, value)? {
-                                    return Ok(false);
-                                }
-                            } else {
-                                config.set_param(&key.name, &value)?;
-                            }
+                            typed.push(Typed::new(&key.name, value, key.secret));
                         }
                     }
                 }
@@ -626,9 +688,7 @@ async fn configure_single_key(
                                 cliclack::password(format!("Enter value for {}", key.name))
                                     .mask('▪')
                                     .interact()?;
-                            if !try_store_secret(config, &key.name, value)? {
-                                return Ok(false);
-                            }
+                            typed.push(Typed::new(&key.name, value, true));
                         }
                     } else {
                         let prompt = if key.required {
@@ -653,23 +713,15 @@ async fn configure_single_key(
                             input.interact()?
                         };
 
-                        if value.is_empty() {
-                            return Ok(true);
-                        }
-
-                        if key.secret {
-                            if !try_store_secret(config, &key.name, value)? {
-                                return Ok(false);
-                            }
-                        } else {
-                            config.set_param(&key.name, &value)?;
+                        if !value.is_empty() {
+                            typed.push(Typed::new(&key.name, value, key.secret));
                         }
                     }
                 }
             }
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
@@ -705,14 +757,14 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
         .find(|(p, _)| &p.name == provider_name)
         .expect("Selected provider must exist in metadata");
 
+    let mut typed = Vec::new();
+    let display_name = &provider_meta.display_name;
     for key in provider_meta
         .config_keys
         .iter()
         .filter(|k| k.primary || k.oauth_flow)
     {
-        if !configure_single_key(config, provider_name, &provider_meta.display_name, key).await? {
-            return Ok(false);
-        }
+        configure_single_key(config, provider_name, display_name, key, &mut typed).await?;
     }
 
     let non_primary_keys: Vec<_> = provider_meta
@@ -726,36 +778,34 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
             .interact()?
     {
         for key in non_primary_keys {
-            if !configure_single_key(config, provider_name, &provider_meta.display_name, key)
-                .await?
-            {
-                return Ok(false);
-            }
+            configure_single_key(config, provider_name, display_name, key, &mut typed).await?;
         }
     }
 
     let spin = spinner();
     spin.start("Attempting to fetch supported models...");
-    let models_res = {
-        let temp_model_config =
-            ModelConfig::new(&provider_meta.default_model)?.with_canonical_limits(provider_name);
-        let temp_provider = create(provider_name, temp_model_config, Vec::new()).await?;
-        retry_operation(&RetryConfig::default(), || async {
-            temp_provider.fetch_recommended_models().await
+    let temp_model_config =
+        ModelConfig::new(&provider_meta.default_model)?.with_canonical_limits(provider_name);
+    let models_res = candidates(&typed)
+        .scope(async {
+            let temp_provider = create(provider_name, temp_model_config, Vec::new()).await?;
+            let models = retry_operation(&RetryConfig::default(), || async {
+                temp_provider.fetch_recommended_models().await
+            })
+            .await?;
+            anyhow::Ok(models)
         })
-        .await
-    };
-    spin.stop(style("Model fetch complete").green());
+        .await;
+    // A list that cannot be read decides nothing: a key may work without it, and
+    // the test message below shows whether it does.
+    spin.stop(match &models_res {
+        Ok(_) => style("Model fetch complete").green(),
+        Err(_) => style("The list of models could not be read").yellow(),
+    });
 
-    // Select a model: on fetch error show styled error and abort; if models available, show list; otherwise free-text input
     let model: String = match models_res {
-        Err(e) => {
-            // Provider hook error
-            cliclack::outro(style(e.to_string()).on_red().white())?;
-            return Ok(false);
-        }
         Ok(models) if !models.is_empty() => select_model_from_list(&models, provider_meta)?,
-        Ok(_) => {
+        _ => {
             let default_model =
                 std::env::var("GOOSE_MODEL").unwrap_or(provider_meta.default_model.clone());
             cliclack::input("Enter a model from that provider:")
@@ -769,7 +819,7 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
             .item("low", "Low - Better latency, lighter reasoning", "")
             .item("high", "High - Deeper reasoning, higher latency", "")
             .interact()?;
-        config.set_gemini3_thinking_level(thinking_level)?;
+        typed.push(Typed::new("GEMINI3_THINKING_LEVEL", thinking_level, false));
     }
 
     if model.to_lowercase().starts_with("claude-") {
@@ -792,7 +842,7 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
             thinking_select = thinking_select.initial_value("disabled");
         }
         let thinking_type: &str = thinking_select.interact()?;
-        config.set_claude_thinking_type(thinking_type)?;
+        typed.push(Typed::new("CLAUDE_THINKING_TYPE", thinking_type, false));
 
         if thinking_type == "adaptive" {
             let effort: &str = cliclack::select("Select adaptive thinking effort level:")
@@ -806,7 +856,7 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
                 )
                 .initial_value("high")
                 .interact()?;
-            config.set_claude_thinking_effort(effort)?;
+            typed.push(Typed::new("CLAUDE_THINKING_EFFORT", effort, false));
         } else if thinking_type == "enabled" {
             let budget: String = cliclack::input("Enter thinking budget (tokens):")
                 .default_input("16000")
@@ -815,7 +865,8 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
                     _ => Err("Please enter a valid positive number"),
                 })
                 .interact()?;
-            config.set_claude_thinking_budget(budget.parse::<i32>()?)?;
+            let budget = budget.parse::<i32>()?;
+            typed.push(Typed::new("CLAUDE_THINKING_BUDGET", budget, false));
         }
     }
 
@@ -835,7 +886,7 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
             }
             select = select.initial_value("medium");
             let effort: &str = select.interact()?;
-            config.set_chatgpt_codex_reasoning_effort(effort.to_string())?;
+            typed.push(Typed::new("CHATGPT_CODEX_REASONING_EFFORT", effort, false));
         }
     }
 
@@ -843,16 +894,8 @@ pub async fn configure_provider_dialog() -> anyhow::Result<bool> {
     let spin = spinner();
     spin.start("Checking your configuration...");
 
-    let toolshim_enabled = std::env::var("GOOSE_TOOLSHIM")
-        .map(|val| val == "1" || val.to_lowercase() == "true")
-        .unwrap_or(false);
-    let toolshim_model = std::env::var("GOOSE_TOOLSHIM_OLLAMA_MODEL").ok();
-
-    match test_provider_configuration(provider_name, &model, toolshim_enabled, toolshim_model).await
-    {
+    match test_then_save(config, &typed, provider_name, &model).await {
         Ok(()) => {
-            config.set_goose_provider(provider_name)?;
-            config.set_goose_model(&model)?;
             print_config_file_saved()?;
             Ok(true)
         }
@@ -2181,11 +2224,90 @@ pub async fn configure_custom_provider_dialog() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The running service does not notice a key that is stored from here.
+const RESTART_HINT: &str = "If Permagent is open, restart it so that it uses this.";
+
 fn print_config_file_saved() -> anyhow::Result<()> {
     let config = Config::global();
     cliclack::outro(format!(
         "Configuration saved successfully to {}",
         config.path()
     ))?;
+    println!("{RESTART_HINT}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{header, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn typed_values_are_stored_only_after_their_test_passed() {
+        let server = MockServer::start().await;
+        let chunk = serde_json::json!({
+            "id": "1", "object": "chat.completion.chunk", "created": 1, "model": "m-1",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}, "finish_reason": null}],
+        });
+        Mock::given(method("POST"))
+            .and(header("authorization", "Bearer new-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                "text/event-stream",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("no such key: wrong-key"))
+            .with_priority(9)
+            .mount(&server)
+            .await;
+        let provider = create_custom_provider(CreateCustomProviderParams {
+            engine: "openai_compatible".to_string(),
+            display_name: "Configure Dialog".to_string(),
+            api_url: server.uri(),
+            api_key: "old-key".to_string(),
+            models: vec!["m-1".to_string()],
+            supports_streaming: Some(true),
+            headers: None,
+            requires_auth: true,
+            catalog_provider_id: None,
+            base_path: None,
+        })
+        .unwrap();
+        permagent::providers::refresh_custom_providers()
+            .await
+            .unwrap();
+        let (id, key) = (provider.id(), provider.api_key_env.as_str());
+        let config = Config::global();
+        let stored = |key: &str| config.get_secret::<String>(key).unwrap();
+        let typed = |value: &str| {
+            [
+                Typed::new(key, value, true),
+                Typed::new("CONFIGURE_DIALOG_SETTING", "typed", false),
+            ]
+        };
+
+        let rejected = test_then_save(config, &typed("wrong-key"), id, "m-1")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(rejected.contains("Nothing was saved"), "{rejected}");
+        assert!(!rejected.contains("wrong-key"), "{rejected}");
+        assert_eq!(stored(key), "old-key");
+        assert!(config
+            .get_param::<String>("CONFIGURE_DIALOG_SETTING")
+            .is_err());
+        assert_ne!(config.get_goose_provider().ok().as_deref(), Some(id));
+
+        test_then_save(config, &typed("new-key"), id, "m-1")
+            .await
+            .unwrap();
+        assert_eq!(stored(key), "new-key");
+        assert_eq!(config.get_goose_provider().unwrap(), id);
+        for key in ["GOOSE_PROVIDER", "GOOSE_MODEL", "CONFIGURE_DIALOG_SETTING"] {
+            config.delete(key).unwrap();
+        }
+    }
 }

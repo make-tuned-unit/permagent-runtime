@@ -35,7 +35,11 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
 }
 
 fn get(uri: &str) -> Request<Body> {
-    Request::builder().uri(uri).body(Body::empty()).unwrap()
+    let mut request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(permagent_daemon::middleware::auth::AuthPrincipal::Master);
+    request
 }
 
 fn post_json(uri: &str, body: serde_json::Value) -> Request<Body> {
@@ -187,6 +191,74 @@ async fn integration_wiring_through_router_and_startup() {
         new_rank < 1.0,
         "seeded rank 9.0 must be overwritten by the curation score, got {}",
         new_rank
+    );
+
+    // ── Wire 3b: a GET with nothing to change writes nothing ──
+    // Count every UPDATE of `decisions` through a trigger: a plain read of an
+    // inbox whose order is settled and which has nothing to expire must leave
+    // the table untouched, while a stale staged verdict is still swept (once).
+    permagent::sqlx::query("CREATE TABLE decision_write_log (id TEXT)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    permagent::sqlx::query(
+        "CREATE TRIGGER decision_write_probe AFTER UPDATE ON decisions \
+         BEGIN INSERT INTO decision_write_log VALUES (NEW.id); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let writes = || async {
+        permagent::sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM decision_write_log")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    for _ in 0..3 {
+        let resp = app.clone().oneshot(get("/api/decisions")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        writes().await,
+        0,
+        "a settled inbox must be read without a write"
+    );
+
+    let stale = serde_json::json!({
+        "answer": "approve",
+        "note": null,
+        "staged_at": (chrono::Utc::now() - chrono::Duration::hours(2))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string(),
+        "staged_via": "voice",
+    })
+    .to_string();
+    permagent::sqlx::query("UPDATE decisions SET staged_answer_json = ? WHERE id = ?")
+        .bind(&stale)
+        .bind(&d_first.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let seeded = writes().await;
+    assert_eq!(seeded, 1, "the probe sees the seeding update itself");
+    let resp = app.clone().oneshot(get("/api/decisions")).await.unwrap();
+    let v = body_json(resp).await;
+    assert!(
+        v["items"][0].get("stagedAnswer").is_none() && v["items"][0].get("staged_answer").is_none(),
+        "a stale staged verdict is never offered: {v}"
+    );
+    assert_eq!(
+        writes().await,
+        seeded + 1,
+        "the stale verdict is swept by the GET"
+    );
+    for _ in 0..2 {
+        app.clone().oneshot(get("/api/decisions")).await.unwrap();
+    }
+    assert_eq!(
+        writes().await,
+        seeded + 1,
+        "and nothing more is written afterwards"
     );
 
     // ── Wire 1: choice answer on a parked goal → re-dispatch eligible ──

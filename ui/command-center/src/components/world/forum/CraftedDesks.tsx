@@ -7,7 +7,7 @@ import { instanceGardenDecor } from './staticGardenInstances';
 import { STATION_DESKS } from './habitatLayout';
 
 function DeskModels(){
-  const {scene}=useGLTF(`${import.meta.env.BASE_URL}world/garden-crafted/desk-v1.glb?v=6c23b7e65f98`,false,false,extendForumLoader);
+  const {scene}=useGLTF(`${import.meta.env.BASE_URL}world/garden-crafted/desk-v1.glb?v=23bb12134eb9`,false,false,extendForumLoader);
   const owned=useMemo(()=>instanceGardenDecor(scene,STATION_DESKS),[scene]);
   useEffect(()=>()=>owned.dispose(),[owned]);
   return <primitive object={owned.group} dispose={null}/>;

@@ -6,22 +6,26 @@
 import SwiftUI
 import WatchKit
 
-final class WatchExtensionDelegate: NSObject, WKExtensionDelegate {
+@MainActor
+final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
-        // WatchConnectivity wakes the extension without presenting a window.
-        // Activate the relay here and complete every refresh task; leaving one
-        // outstanding consumes watchOS's background budget and can terminate
-        // the app after repeated deliveries.
-        Task { @MainActor in WatchRelay.shared.start() }
+        // WatchConnectivity wakes the app without presenting a window.
+        // Activate the relay and hold connectivity refresh tasks until
+        // WCSession finishes draining pending deliveries (bounded by a safety cap).
+        WatchRelay.shared.start()
         for task in backgroundTasks {
-            task.setTaskCompletedWithSnapshot(false)
+            if let wcTask = task as? WKWatchConnectivityRefreshBackgroundTask {
+                WatchRelay.shared.registerBackgroundTask(wcTask)
+            } else {
+                task.setTaskCompletedWithSnapshot(false)
+            }
         }
     }
 }
 
 @main
 struct PermagentWatchApp: App {
-    @WKExtensionDelegateAdaptor(WatchExtensionDelegate.self) private var extensionDelegate
+    @WKApplicationDelegateAdaptor(WatchApplicationDelegate.self) private var appDelegate
     @StateObject private var relay = WatchRelay.shared
 
     var body: some Scene {

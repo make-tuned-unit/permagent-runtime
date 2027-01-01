@@ -367,34 +367,33 @@ pub async fn call(slug: &str, url: Option<&str>) -> Result<String, String> {
     }
     crate::agents::platform_extensions::browser::guard_fetch_host(target)?;
 
-    let mut req = reqwest::Client::builder()
-        .timeout(CALL_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .build()
-        .map_err(|e| e.to_string())?
-        .get(target);
-    if entry.auth.eq_ignore_ascii_case("apikey") {
-        if let Ok(key) = Config::global().get_secret::<String>(&secret_key(slug)) {
-            let key = key.trim();
-            if !key.is_empty() {
-                req = req.header("Authorization", format!("Bearer {key}"));
+    let bearer = if entry.auth.eq_ignore_ascii_case("apikey") {
+        match Config::global().get_secret::<String>(&secret_key(slug)) {
+            Ok(key) if !key.trim().is_empty() => Some(key.trim().to_string()),
+            Ok(_) => None,
+            Err(_) => {
+                return Err(format!(
+                    "{} needs an API key. Add it on Settings → Services.",
+                    entry.name
+                ));
             }
-        } else {
-            return Err(format!(
-                "{} needs an API key. Add it on Settings → Services.",
-                entry.name
-            ));
         }
-    }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    let status = resp.status();
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    let clipped = if bytes.len() > MAX_BODY {
-        &bytes[..MAX_BODY]
     } else {
-        &bytes
+        None
     };
-    let body = String::from_utf8_lossy(clipped);
+    // Guarded on every hop (see `browser::guarded_get`); the key goes only to
+    // the catalog host, never to a redirect target.
+    let (resp, _) = crate::agents::platform_extensions::browser::guarded_get(
+        target,
+        "Permagent/1.0 (public data source)",
+        CALL_TIMEOUT,
+        bearer.as_deref(),
+    )
+    .await?;
+    let status = resp.status();
+    // Streamed with the byte cap, not read whole and then clipped.
+    let bytes = crate::agents::platform_extensions::browser::read_capped(resp, MAX_BODY).await?;
+    let body = String::from_utf8_lossy(&bytes);
     if !status.is_success() {
         return Err(format!("{} answered {status}: {}", entry.name, body.trim()));
     }

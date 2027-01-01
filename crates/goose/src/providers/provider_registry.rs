@@ -2,7 +2,9 @@ use super::base::{
     endpoint_locality, normalize_endpoint, AdapterAuth, AdapterContract, AdapterLocality,
     BillingClass, ModelInfo, Provider, ProviderDef, ProviderMetadata, ProviderType,
 };
+use super::credentials::CredentialStamp;
 use super::inventory::InventoryIdentityInput;
+use super::sovereign_guard::SovereignGuardProvider;
 use crate::config::declarative_providers::{DeclarativeCostTier, EnvVarConfig, ProviderEngine};
 use crate::config::{DeclarativeProviderConfig, ExtensionConfig};
 use crate::model::ModelConfig;
@@ -187,6 +189,7 @@ impl ProviderEntry {
         extensions: Vec<ExtensionConfig>,
         cassette: Option<crate::providers::cassette::CassetteMode>,
     ) -> Result<Arc<dyn Provider>> {
+        let stamp = Some(CredentialStamp::take(&self.metadata.name));
         match cassette {
             Some(crate::providers::cassette::CassetteMode::Replay(dir)) => {
                 crate::providers::cassette::CassetteProvider::for_replay(
@@ -197,8 +200,7 @@ impl ProviderEntry {
             }
             Some(crate::providers::cassette::CassetteMode::Record(dir)) => {
                 let provider = (self.constructor)(model, extensions).await?;
-                let guarded =
-                    crate::providers::sovereign_guard::SovereignGuardProvider::wrap(provider);
+                let guarded = SovereignGuardProvider::wrap_stamped(provider, stamp);
                 crate::providers::cassette::CassetteProvider::wrap_for_record(guarded, dir)
             }
             None => {
@@ -206,7 +208,7 @@ impl ProviderEntry {
                 // Single sovereignty choke point: every provider the factory
                 // mints is wrapped so all inference egress passes through the
                 // data boundary.
-                Ok(crate::providers::sovereign_guard::SovereignGuardProvider::wrap(provider))
+                Ok(SovereignGuardProvider::wrap_stamped(provider, stamp))
             }
         }
     }
@@ -340,10 +342,11 @@ impl ProviderRegistry {
 
         let mut config_keys = base_metadata.config_keys.clone();
 
-        if let Some(api_key_index) = config_keys.iter().position(|key| key.secret) {
-            if !config.requires_auth {
-                config_keys.remove(api_key_index);
-            } else if !config.api_key_env.is_empty() {
+        if !config.requires_auth {
+            // It reads none of the secrets of the provider it is modelled on.
+            config_keys.retain(|key| !key.secret);
+        } else if let Some(api_key_index) = config_keys.iter().position(|key| key.secret) {
+            if !config.api_key_env.is_empty() {
                 // The provider's own `requires_auth` decides this, for BOTH
                 // Custom and Declarative. Hard-wiring Custom to "optional"
                 // made a user-added provider that genuinely needs a key
@@ -1037,6 +1040,9 @@ mod tests {
             ProviderType::Custom,
         );
         assert!(api_key_of(&registry, "acme_open").is_none());
+        // Nor a second secret, such as OpenAI's extra headers.
+        let keys = &registry.entries["acme_open"].metadata.config_keys;
+        assert!(keys.iter().all(|key| !key.secret));
     }
 
     // ── G3b: the adapter contract is declared, never guessed from a name ──

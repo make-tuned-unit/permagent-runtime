@@ -1,4 +1,4 @@
-import { sceneChildren, settleStartup } from './forumStartupTestUtils';
+import { sceneChildren, settleStartup, findInScene } from './forumStartupTestUtils';
 /** @vitest-environment jsdom */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -15,13 +15,16 @@ import { ForumView } from './ForumView';
 import { HabitatNavigation } from './HabitatScene';
 import { ForumLightingPreparation } from './ForumLightingPreparation';
 import { ForumEnvironment } from './ForumEnvironment';
-import { ForumStageReady } from './ForumStageStatus';
+import { ForumStageReady, ForumRevealReady } from './ForumStageStatus';
+import { HabitatScene } from './HabitatScene';
+import { HeroGardenAgents, HeroGardenDecor } from './HeroGardenKit';
 import { gardenGateApproach } from './meshPortal';
 import { HABITAT_ARRIVAL } from './habitatLayout';
 import { ForumWalk } from './ForumWalk';
 import { setTheme } from '../../../styles/tokens';
 import { useCommandCenter } from '../../../lib/store';
-import { getFloatMode } from '../../../lib/floatHenry';
+import { getFloatOpen } from '../../../lib/floatHenry';
+import { isWorldPanelOpen, isWorldSurfaceVisible } from '../../../lib/floatHenryState';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
 let shellWidth = 1024;
@@ -30,14 +33,15 @@ beforeEach(() => {
   localStorage.clear(); localStorage.setItem('permagent.forum.lighting', 'day');
   shellWidth = 1024;
   localStorage.setItem('permagent-reduce-motion', 'true');
-  window.history.replaceState({}, '', '/'); vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
+  window.history.replaceState({}, '', '/'); vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, json: async () => ({ version: String(url).includes('agents-v4') ? 'agents-kit-v4' : 'hero-kit-v3b' }) })));
   vi.stubGlobal('ResizeObserver', Observer);
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ width: shellWidth, height: 640, top: 0, bottom: 640, left: 0, right: shellWidth, x: 0, y: 0, toJSON: () => ({}) }));
   useCommandCenter.setState({ daemonAuthError: null, chatDockOpen: false, chatLauncherSize: { width: 44, height: 44 } });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); act(() => setTheme('dark')); });
-async function render() {
+/** `reveal` false leaves the scene as it is while loading (the cover is up). */
+async function render(reveal = true) {
   await act(async () => root.render(<ForumView />));
   await settleStartup();
   act(() => {
@@ -46,6 +50,15 @@ async function render() {
     children.find((c: any) => c?.type === ForumLightingPreparation).props.onPrepared('day');
   });
   act(() => sceneChildren(gpu.props!).find((c: any) => c?.type === 'group').props.children.find((c: any) => c?.type === ForumEnvironment).props.onApplied('day'));
+  if (!reveal) return;
+  // Everything the scene reports when it is complete: ground, structures, planting, decor, agents, then a drawn frame.
+  await act(async () => { await Promise.resolve(); });
+  await settleStartup();
+  const scene = () => ({ children: gpu.props!.children });
+  act(() => { const habitat = findInScene(scene(), HabitatScene)[0].props; habitat.onReady(); habitat.onArchitecture(); habitat.onPlanting(); });
+  act(() => { findInScene(scene(), HeroGardenDecor)[0]?.props.onBuilt?.(); findInScene(scene(), HeroGardenAgents)[0]?.props.onBuilt?.(); });
+  act(() => findInScene(scene(), ForumRevealReady)[0].props.onReady());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
 }
 function button(text: string) { return [...host.querySelectorAll('button')].find(b => b.textContent === text)!; }
 function click(text: string) { act(() => button(text).click()); }
@@ -72,9 +85,9 @@ it('enters the Agora directly from the garden and returns on the garden side of 
   expect(walk.props.start).toEqual(gardenGateApproach());
   expect(walk.props.gardenGate).toBe(true);
 });
-it('exposes the desktop pet pin in the default World header without starting voice', async () => {
+it('exposes the desktop avatar toggle in the default World header without starting voice', async () => {
   await render();
-  const pin = host.querySelector<HTMLButtonElement>('[aria-label="Pin avatar on the desktop"]')!;
+  const pin = host.querySelector<HTMLButtonElement>('[aria-label="Float Agent outside World"]')!;
   expect(pin).toBeTruthy();
   expect(pin.tagName).toBe('BUTTON');
   expect(pin.getAttribute('aria-pressed')).toBe('false');
@@ -85,11 +98,26 @@ it('exposes the desktop pet pin in the default World header without starting voi
     // Native button activation synthesizes this click for Enter/Space.
     pin.click();
   });
-  expect(getFloatMode()).toBe('pinned');
-  const unpin = host.querySelector<HTMLButtonElement>('[aria-label="Unpin avatar from the desktop"]')!;
+  expect(getFloatOpen()).toBe(true);
+  const unpin = host.querySelector<HTMLButtonElement>('[aria-label="Float Agent outside World"]')!;
   expect(unpin.getAttribute('aria-pressed')).toBe('true');
   expect(localStorage.getItem('permagent-voice-start')).toBeNull();
   expect(useCommandCenter.getState().voiceEngine).toBeNull();
+});
+it('reports the World panel to the float without page visibility, but still pauses its own render on hide', async () => {
+  await render();
+  expect(isWorldPanelOpen()).toBe(true);
+  expect(isWorldSurfaceVisible()).toBe(true);
+  // Minimise, Cmd-H or another Space: the page is hidden, the panel is still open.
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(isWorldPanelOpen()).toBe(true);
+  expect(isWorldSurfaceVisible()).toBe(false);
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  // Leaving World for another panel releases it.
+  act(() => root.render(<ForumView visible={false} />));
+  expect(isWorldPanelOpen()).toBe(false);
 });
 it('arrives at eye level with the desk closed and exposes exactly one explicit overview action while walking', async () => {
   await render(); expect(gpu.props!.camera.position).toEqual(HABITAT_ARRIVAL.position);
@@ -173,6 +201,17 @@ it('keeps Close outside the scrolling desk body and preserves its focus return',
   body.scrollTop = 1000; act(() => close.click());
   expect(document.activeElement).toBe(button('Agent desk'));
   expect(host.querySelector('.forum-shell')?.getAttribute('data-desk')).toBe('closed');
+});
+it('DOM World loading, cover up', async () => {
+  act(() => setTheme('dark'));
+  await render(false);
+  expect(host.querySelector('[data-testid="forum-loading-cover"]')).toBeTruthy();
+  expect(host).toMatchSnapshot();
+});
+it('DOM World revealed, cover gone', async () => {
+  await render();
+  expect(host.querySelector('[data-testid="forum-loading-cover"]')).toBeNull();
+  expect(host.querySelector('.forum-sr-only')?.textContent).toBe('World ready.');
 });
 for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['dark', 'silver'] as const) for (const dock of [false, true]) for (const screen of ['arrival', 'overview', 'appearance', 'desk', 'overview-desk'] as const) {
   it(`DOM World ${screen} ${width}x${height} ${theme} dock-${dock ? 'open' : 'closed'}`, async () => {

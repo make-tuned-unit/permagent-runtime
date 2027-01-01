@@ -41,6 +41,7 @@ function makeStore() {
     chatSessionId: string | null;
     chatHistoryLoaded: boolean;
     chatSendNonce: number;
+    _holdShown: Record<string, number>;
     loadSessionMessages: () => void;
   }>(() => ({
     chatMessages: [],
@@ -51,6 +52,11 @@ function makeStore() {
     chatSessionId: 's1',
     chatHistoryLoaded: true,
     chatSendNonce: 0,
+    // These tests pin scroll and render COST per delta, so the live row is one
+    // whose text is already on screen (lib/chatHold.ts `_holdShown`, as after an
+    // adopted turn or a long outage): each delta is then visible. The hold
+    // itself is tested in MessageList.hold.test.tsx.
+    _holdShown: { live: Number.MAX_SAFE_INTEGER, m7: Number.MAX_SAFE_INTEGER, 'row-99': Number.MAX_SAFE_INTEGER },
     loadSessionMessages: () => {},
   }));
 }
@@ -63,7 +69,7 @@ vi.mock('../../lib/store', () => {
       hoisted.reads++;
       return select(state);
     }), s);
-  return { useCommandCenter, recordStreamVisibleContent: vi.fn() };
+  return { useCommandCenter };
 });
 vi.mock('../settings/useSettings', () => ({ usePersona: () => ({ data: undefined }) }));
 vi.mock('../../lib/useVoices', () => ({ useVoicePreview: () => ({ preview: vi.fn(), playingId: null }) }));
@@ -176,20 +182,32 @@ describe('streaming does not re-parse the whole transcript', () => {
     expect(readsOnUnrelatedChange()).toBe(short);
   });
 
-  it('keeps a paced reply mounted when it becomes history and updates the author name', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  it('keeps a finished reply mounted when it becomes history and updates the author name', async () => {
     hoisted.store.setState({ _streamingMessageId: 'live' });
     await mountWithStream();
     const rows = container.querySelectorAll('[data-message-role]');
     const row = rows[rows.length - 1];
-    expect(row.textContent).toContain('Show all');
     act(() => hoisted.store.setState(s => ({
       _streamingMessageId: null, isStreaming: false, agentName: 'Ada',
       chatMessages: [...s.chatMessages, { id: 'next', role: 'user', content: 'Next', timestamp: '2026-01-02T00:00:00Z' }],
     })));
     expect(row.isConnected).toBe(true);
     expect(row.textContent).toContain('Ada');
-    expect(row.textContent).toContain('Show all');
+  });
+
+  it('on the normal held path a delta draws nothing, parses nothing and writes no scroll position', async () => {
+    hoisted.store.setState({ _holdShown: {} });
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    const writes = s.writes.length;
+    markdownParses.length = 0;
+    await streamDelta('lo');
+    await streamDelta(' there');
+    flushFrames();
+    expect(markdownParses).toEqual([]);
+    expect(s.writes.length).toBe(writes);
+    expect(container.textContent).not.toContain('Hello there');
   });
 
   it('a delta re-renders only the message that changed', async () => {
@@ -229,7 +247,7 @@ describe('autoscroll pins without animating', () => {
     expect(s.writes).toEqual([1500]);
   });
 
-  it('follows late formatting and paced text after Finish, only while reading the end', async () => {
+  it('follows late formatting after Finish, only while reading the end', async () => {
     const observed = new Map<Element, () => void>();
     vi.stubGlobal('ResizeObserver', class {
       constructor(private notify: () => void) {}
@@ -335,14 +353,14 @@ describe('autoscroll re-engages on the reader\'s own acts', () => {
     expect(container.textContent).not.toContain('Jump to latest');
   });
 
-  it('reader scrolled up, then a new turn starts streaming: pinned again', async () => {
+  it('reader scrolled up, then this window starts a new turn: pinned again', async () => {
     await mountWithStream();
     const s = instrumentScroller();
     flushFrames();
     await act(async () => { hoisted.store.setState({ isStreaming: false }); });
     await scrollReaderUp(s);
 
-    await act(async () => { hoisted.store.setState({ isStreaming: true }); });
+    await act(async () => { hoisted.store.setState({ isStreaming: true, _streamingMessageId: 'live' }); });
     flushFrames();
     expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
     expect(container.textContent).not.toContain('Jump to latest');

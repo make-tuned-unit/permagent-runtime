@@ -10,6 +10,7 @@ import { useForumActivity } from './ForumActivity';
 import { BotanicalBatches, botanicalMaterial, foldedLeaf, gardenWeather, hibiscus } from './habitatBotany';
 import { DetailBuilder, finishDetails, material as makeMaterial } from './habitatGeometry';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
+import { worldMark } from './worldMarks';
 
 /** Readable forms kept explicit so a future placement edit cannot silently
  * collapse the garden into one repeated crown silhouette. */
@@ -36,7 +37,7 @@ function GardenPlanting({ night = false, onReady }: PlantingProps) {
   useFrame((_, delta) => {
     if (active) built?.weather.advance(delta, reduced, night);
   });
-  useEffect(() => { if (built) onReady?.(); }, [built, onReady]);
+  useEffect(() => { if (built) { worldMark('planting'); onReady?.(); } }, [built, onReady]);
   return built ? <primitive object={built.group} dispose={null}/> : null;
 }
 

@@ -27,19 +27,45 @@ import type {
   FirstPartySetup, FirstPartyStats, LoadState, SnippetOptionsView, VerifyResponse,
 } from './growTypes';
 
+/** What follows "as of": a failure outranks everything (a failed request, or
+ *  the server saying its last background refresh failed), then a refresh in
+ *  progress, then a refresh the page has stopped watching. */
+function refreshNote(statsState: LoadState, stats: FirstPartyStats | null, pollExhausted: boolean): string {
+  if (statsState === 'error') return ' · refresh failed';
+  if (stats?.refreshError) {
+    const at = new Date(stats.refreshError);
+    const when = Number.isNaN(at.getTime())
+      ? ''
+      : ` at ${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    return ` · refresh failed${when}`;
+  }
+  if (statsState === 'loading') return ' · refreshing…';
+  if (stats?.refreshing) return pollExhausted ? ' · Refresh to update' : ' · refreshing…';
+  return '';
+}
+
 // ── First-party analytics panel (#23) ────────────────────────────────────────
 // The self-hosted path: enable → copy the agent prompt (a coding agent adds
 // the snippet to the site) → come back and the panel flips live on the first
 // beacon. No third-party dependency; the daemon is the collector.
 
 export function FirstPartyAnalyticsPanel({
-  colors, projectId, stats, onRefresh, deltaBadge,
+  colors, projectId, stats, statsState = 'ready', onRefresh, deltaBadge, pollExhausted = false,
 }: {
   colors: ThemeColors;
   projectId: string;
   stats: FirstPartyStats | null;
-  onRefresh: () => void;
+  /** State of the stats request. Loading and failed must never read as
+   *  "no data": only a successful answer can say that. */
+  statsState?: LoadState;
+  /** Reload the stats. Anything the owner does forces a reload; only the
+   *  background poll passes `{ poll: true }`, which may be skipped while a
+   *  request is already running. */
+  onRefresh: (opts?: { poll?: boolean }) => void;
   deltaBadge?: ReactNode;
+  /** The parent has stopped asking the server whether its refresh finished:
+   *  the label must not go on claiming the figures are about to change. */
+  pollExhausted?: boolean;
 }) {
   const [setup, setSetup] = useState<(FirstPartySetup & SnippetOptionsView) | null>(null);
   const [setupState, setSetupState] = useState<LoadState>('loading');
@@ -73,7 +99,7 @@ export function FirstPartyAnalyticsPanel({
   // needs no manual refresh. 10s is plenty; stops once live.
   useEffect(() => {
     if (!setup?.enabled || stats?.receiving) return;
-    const interval = setInterval(onRefresh, 10_000);
+    const interval = setInterval(() => onRefresh({ poll: true }), 10_000);
     return () => clearInterval(interval);
   }, [setup?.enabled, stats?.receiving, onRefresh]);
 
@@ -244,12 +270,22 @@ export function FirstPartyAnalyticsPanel({
     );
   }
 
+  // No answer yet (first load) or no answer at all (failed): say so, never
+  // "no data". Only a successful response may report there is none.
+  const statsPending = !stats && statsState === 'loading';
+  const statsFailed = !stats && statsState === 'error';
+  const statsNote = statsPending ? (
+    <div role="status" style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading analytics…</div>
+  ) : statsFailed ? (
+    <ErrorState colors={colors} inline message="Couldn't load first-party analytics." onRetry={onRefresh} />
+  ) : null;
+
   // Not yet enabled: the offer.
   if (!setup?.enabled && !stats?.receiving) {
     return (
       <div {...cardAttrs} style={shell}>
         <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>First-party analytics</div>
-        <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No first-party data yet.</div>
+        {statsNote ?? <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No first-party data yet.</div>}
         <details>
           <summary style={{ cursor: 'pointer', color: colors.text }}>Source data and installation</summary>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl, marginTop: space.md }}>
@@ -281,8 +317,13 @@ export function FirstPartyAnalyticsPanel({
         <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
           Self-hosted analytics
           {receiving && (
-            <span style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono }}>
-              ● live{stats && stats.eventsLast5m > 0 ? ` · ${stats.eventsLast5m} events / 5m` : ''}
+            <span
+              data-stats-state={statsState}
+              style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono }}
+            >
+              ● live{stats && (stats.eventsLast5m ?? 0) > 0 ? ` · ${stats.eventsLast5m} events / 5m` : ''}
+              {stats?.computedAt ? ` · as of ${new Date(stats.computedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}
+              {refreshNote(statsState, stats, pollExhausted)}
             </span>
           )}
         </div>
@@ -304,7 +345,9 @@ export function FirstPartyAnalyticsPanel({
         </Tooltip>
       </div>
 
-      {!receiving && (
+      {!receiving && statsNote}
+
+      {!receiving && !statsPending && !statsFailed && (
         <details>
           <summary style={{ cursor: 'pointer', color: colors.text }}>Source data and installation</summary>
         <>

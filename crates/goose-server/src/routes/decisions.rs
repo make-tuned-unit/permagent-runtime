@@ -12,16 +12,19 @@
 //! row, since paired devices act as the user. Henry answers Tier-1 in-process
 //! as 'henry-policy'; timers use 'system'. Tier-2 with any other actor → 403.
 
+use crate::middleware::approval::{face_id_required, owner_approved, OwnerPresence};
 use crate::middleware::auth::AuthPrincipal;
+use crate::routes::errors::ErrorResponse;
 use crate::state::AppState;
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
 use permagent::decisions::{self, AnswerError, DecisionAnswer};
-use permagent::decisions_effects::AnsweredEffect;
+use permagent::decisions_effects::{reject_ends_goal, AnsweredEffect};
 use permagent::goal_state::GoalAction;
 use permagent::goal_transition::{self, GuardError, TransitionEffects};
 use permagent::permission::permission_confirmation::PrincipalType;
@@ -63,6 +66,7 @@ struct InboxItemView {
 /// Whether an owner Approve of `decision` would start an independent review:
 /// the same test the answer route applies. A failed lookup reads as `false`
 /// (the plain wording); the answer route decides for real either way.
+#[cfg(test)]
 async fn approve_starts_review(pool: &Pool<Sqlite>, decision: &decisions::Decision) -> bool {
     if decision.kind != "approve_review" || decision.status != "open" {
         return false;
@@ -100,6 +104,10 @@ pub struct AnswerRequest {
     note: Option<String>,
     choice_id: Option<String>,
     input_text: Option<String>,
+    /// The owner agreed that this `reject` cancels the goal, or declines the
+    /// security fix, for good. Without it such a reject is refused; on any
+    /// other answer it changes nothing.
+    end_goal: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -118,16 +126,26 @@ pub(crate) struct AnswerResponse {
     /// in this response is still OPEN, and the status is 202.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) review: Option<permagent::native_owner_review::OwnerReviewView>,
-    /// `true` when an Approve was refused with a reason and the decision is
+    /// `true` when the answer was refused with a reason and the decision is
     /// still OPEN (status 422). 409 stays for "already resolved / conflict".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) refused: Option<bool>,
-    /// Why the Approve was refused (with `refused`).
+    /// Why the answer was refused (with `refused`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
 }
 
-/// An Approve refused with a reason; the decision is still open (422).
+/// Why a plain `reject` that would cancel a goal is refused. Phone apps from
+/// build 4146 on show it as it is; older ones only say "No confirmation. Check
+/// Decisions on your Mac before trying again."
+const ENDS_GOAL_REFUSAL: &str = "This goal is stuck, not finished. Saying no would cancel it for \
+     good, so nothing was changed. Cancel it on your Mac, or update the phone app.";
+
+/// The same for the review of a security fix, which a `reject` declines.
+const DECLINES_FIX_REFUSAL: &str = "Saying no would decline this security fix for good, so \
+     nothing was changed. Decline it on your Mac, or update the phone app.";
+
+/// An answer refused with a reason; the decision is still open (422).
 fn refused_answer(decision: decisions::Decision, reason: String) -> AnswerResponse {
     AnswerResponse {
         decision,
@@ -180,19 +198,14 @@ fn scheduler_answer_error(error: permagent::scheduler::SchedulerError) -> (Statu
 
 async fn list_decisions_handler(
     State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
     Query(query): Query<InboxQuery>,
-) -> Result<Json<InboxResponse>, (StatusCode, String)> {
+) -> Result<impl axum::response::IntoResponse, (StatusCode, String)> {
     let pool = pool_of(&state).await?;
-    // Curation (L3): refresh `rank` for open rows before listing — the query
-    // below orders by `rank DESC NULLS LAST`. Failure-tolerant: a rerank
-    // error never blocks the inbox.
-    if let Err(e) = permagent::decision_inbox::curation::rerank_open_decisions(&pool).await {
-        tracing::warn!("Decision rerank failed (non-fatal): {}", e);
-    }
     // D29 TTL sweep: a spoken verdict older than 30 minutes stops being
     // offerable. The read path already refuses to surface one, so this is the
     // hygiene half — it keeps a stale "yes" from sitting in the row at all.
-    // Failure-tolerant, exactly like the rerank above.
+    // Failure-tolerant; it reads first and writes only when something expired.
     match decisions::expire_stale_staged_answers(&pool).await {
         Ok(n) if n > 0 => tracing::info!("expired {n} stale staged verdict(s)"),
         Ok(_) => {}
@@ -201,10 +214,49 @@ async fn list_decisions_handler(
     let mut items = decisions::list_open_decisions(&pool)
         .await
         .map_err(internal)?;
+    // Curation (L3): the listing orders by the persisted `rank`. The pass
+    // computes scores in memory and writes (one transaction) only when that
+    // order is stale or a row is unranked, so a plain GET performs no write.
+    // Failure-tolerant: a rerank error never blocks the inbox.
+    match permagent::decision_inbox::curation::rerank_listed_decisions(&pool, &items).await {
+        Ok(0) => {}
+        Ok(_) => {
+            items = decisions::list_open_decisions(&pool)
+                .await
+                .map_err(internal)?;
+        }
+        Err(e) => tracing::warn!("Decision rerank failed (non-fatal): {}", e),
+    }
+    // Hydrate only this owner's live preview. The persisted row is safe
+    // for shared history, automation and the agent's own inbox tools.
+    let total = items.len();
+    let mut visible = Vec::with_capacity(total);
+    for mut item in items {
+        match crate::routes::voice::owner_preview(&state, &principal, &mut item.decision).await {
+            Ok(true) => item.presentation = decisions::present_decision(&item.decision),
+            Ok(false) => {}
+            Err(StatusCode::CONFLICT) => {
+                let _ = decisions::supersede_decision(
+                    &pool,
+                    &item.decision.id,
+                    "Phone preview expired.",
+                )
+                .await;
+                continue;
+            }
+            Err(_) => continue,
+        }
+        visible.push(item);
+    }
+    let mut items = visible;
+    let mut summary = decisions::inbox_summary(&pool).await.map_err(internal)?;
+    if items.len() != total {
+        summary.total_pending = items.len() as i64;
+        summary.oldest_pending_at = items.iter().map(|i| i.decision.created_at.clone()).min();
+    }
     if !query.wants_all() {
         items.truncate(DEFAULT_INBOX_LIMIT);
     }
-    let summary = decisions::inbox_summary(&pool).await.map_err(internal)?;
     let attention_goals = decisions::list_attention_goals(&pool)
         .await
         .map_err(internal)?;
@@ -224,21 +276,37 @@ async fn list_decisions_handler(
             ),
         }
     }
+    let review_goal_ids: Vec<String> = items
+        .iter()
+        .filter(|item| item.decision.kind == "approve_review")
+        .filter_map(|item| item.decision.goal_id.clone())
+        .collect();
+    let native_goals = permagent::native_owner_review::native_goal_ids(&pool, &review_goal_ids)
+        .await
+        .unwrap_or_default();
     let mut views = Vec::with_capacity(items.len());
     for item in items {
-        let approve_starts_review = approve_starts_review(&pool, &item.decision).await;
+        let approve_starts_review = item.decision.kind == "approve_review"
+            && item
+                .decision
+                .goal_id
+                .as_deref()
+                .is_some_and(|goal_id| native_goals.contains(goal_id));
         views.push(InboxItemView {
             item,
             approve_starts_review,
         });
     }
     let items = views;
-    Ok(Json(InboxResponse {
-        items,
-        summary,
-        attention_goals,
-        owner_reviews,
-    }))
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(InboxResponse {
+            items,
+            summary,
+            attention_goals,
+            owner_reviews,
+        }),
+    ))
 }
 
 /// The latest independent review job of a decision, as clients show it.
@@ -334,34 +402,168 @@ async fn start_owner_review(
 async fn answer_decision_handler(
     State(state): State<Arc<AppState>>,
     Extension(principal): Extension<AuthPrincipal>,
+    presence: Option<Extension<OwnerPresence>>,
     Path(decision_id): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<AnswerRequest>,
-) -> Result<(StatusCode, Json<AnswerResponse>), (StatusCode, String)> {
-    let answer = DecisionAnswer {
-        answer: req.answer,
-        note: req.note,
-        choice_id: req.choice_id,
-        input_text: req.input_text,
-    };
+) -> Result<Response, (StatusCode, String)> {
+    let pool = pool_of(&state).await?;
+    // The pending decision, when this reject would cancel its goal for good.
+    let mut ends_goal = None;
+    if req.answer == "reject" {
+        if let Some(pending) = decisions::get_decision(&pool, &decision_id)
+            .await
+            .map_err(internal)?
+        {
+            if pending.status == "open"
+                && reject_ends_goal(&pool, &pending).await.map_err(internal)?
+            {
+                ends_goal = Some(pending);
+            }
+        }
+    }
+    let agreed = req.end_goal == Some(true);
+    let cancels = agreed && ends_goal.is_some();
+    // Saying no never needs Face ID; cancelling a goal or declining a security
+    // fix does. Checked before what follows, which can change the pending
+    // decision.
+    // A rejected review goes back to the working agent with what came with
+    // it, so a note, a choice or typed text is an instruction.
+    let only_refuses = req.answer == "reject"
+        && !cancels
+        && [&req.note, &req.choice_id, &req.input_text]
+            .iter()
+            .all(|text| text.as_deref().is_none_or(|t| t.trim().is_empty()));
+    if !only_refuses && !owner_approved(Some(&principal), presence.as_ref()) {
+        return Ok(face_id_required());
+    }
+    if let Some(pending) = ends_goal.filter(|_| !agreed) {
+        let reason = if pending.kind == "approve_review" {
+            DECLINES_FIX_REFUSAL
+        } else {
+            ENDS_GOAL_REFUSAL
+        };
+        let refused = refused_answer(pending, reason.to_string());
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(refused)).into_response());
+    }
+    // The identifier marks a client that presented the full scope, never
+    // authorization. Bind the active proposal before committing an answer.
+    let mut owner_action = false;
+    if let Some(mut pending) = decisions::get_decision(&pool, &decision_id)
+        .await
+        .map_err(internal)?
+    {
+        match crate::routes::voice::owner_preview(&state, &principal, &mut pending).await {
+            Ok(true)
+                if req.answer == "approve"
+                    && headers
+                        .get("x-permagent-reviewed-decision")
+                        .and_then(|v| v.to_str().ok())
+                        != Some(decision_id.as_str()) =>
+            {
+                // Face ID would not satisfy this, so it is not `face_id_required`.
+                return Ok(ErrorResponse::coded(
+                    StatusCode::PRECONDITION_REQUIRED,
+                    "review_required",
+                    "Review the full request on your Mac or in an updated phone app.",
+                )
+                .into_response());
+            }
+            Err(StatusCode::CONFLICT) => {
+                let _ =
+                    decisions::supersede_decision(&pool, &decision_id, "Phone preview expired.")
+                        .await;
+                return Err((
+                    StatusCode::CONFLICT,
+                    "Request expired. Ask for a new preview.".into(),
+                ));
+            }
+            Err(status) => {
+                return Err((
+                    status,
+                    "Review this request on the originating phone or Mac.".into(),
+                ))
+            }
+            Ok(admitted) => owner_action = admitted,
+        }
+    }
+    // Once a reviewed phone action is admitted, the hub owns the answer and
+    // the effect together. A lost HTTP response cannot abandon a committed tap.
+    let answer_and_resolve = async move {
+        // Stored with the answer, the consent to cancel comes only from the
+        // check above. Sent as a `choiceId` it is dropped.
+        let choice_id = if cancels {
+            Some(decisions::END_GOAL_CONSENT.to_string())
+        } else {
+            req.choice_id
+                .filter(|id| req.answer != "reject" || id != decisions::END_GOAL_CONSENT)
+        };
+        let answer = DecisionAnswer {
+            answer: req.answer,
+            note: req.note,
+            choice_id,
+            input_text: req.input_text,
+        };
 
-    // Paired devices act as the user, preserving the existing tier gate. Record
-    // the admitting credential separately so the append-only audit can name a
-    // revoked/compromised device after the fact.
-    let audit_principal = match &principal {
-        AuthPrincipal::Master => "master",
-        AuthPrincipal::Device(id) => id,
+        // Paired devices act as the user, preserving the existing tier gate. Record
+        // the admitting credential separately so the append-only audit can name a
+        // revoked/compromised device after the fact.
+        let audit_principal = match &principal {
+            AuthPrincipal::Master => "master",
+            AuthPrincipal::Device(id) => id,
+        };
+        let mut outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
+        // Only an authenticated app tap may release a staged mobile action.
+        // The ordinary decision spine has just committed the person's answer.
+        // Never interpret a proposal from the model as an executable payload.
+        let d = &outcome.decision;
+        if d.kind == "risk_gate"
+            && d.status == "answered"
+            && d.acted_by.as_deref() == Some(decisions::ACTOR_JESSE)
+            && outcome.effect_error.is_none()
+            && outcome.refused != Some(true)
+        {
+            let result = match d.payload["action_class"].as_str() {
+                Some("voice_project_audit" | "voice_project_work") => {
+                    Some(crate::routes::voice::resolve_audit(&state, d, &principal).await)
+                }
+                Some("voice_guard_fixes") => {
+                    Some(crate::routes::voice::resolve_fixes(&state, d).await)
+                }
+                _ => None,
+            };
+            match result {
+                Some(Ok(receipt)) => outcome.effect = Some(receipt),
+                Some(Err(message)) => {
+                    let pool = pool_of(&state).await?;
+                    record_effect_failure(&pool, d, &message).await;
+                    outcome.effect_error = Some(message);
+                }
+                None => {}
+            }
+        }
+        // Option A: a started (or already running) independent review is
+        // accepted work, not an answer; the decision is still open.
+        let status = if outcome.refused == Some(true) {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else if outcome.review.is_some() {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::OK
+        };
+        Ok((status, Json(outcome)))
     };
-    let outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
-    // Option A: a started (or already running) independent review is
-    // accepted work, not an answer; the decision is still open.
-    let status = if outcome.refused == Some(true) {
-        StatusCode::UNPROCESSABLE_ENTITY
-    } else if outcome.review.is_some() {
-        StatusCode::ACCEPTED
+    let outcome: Result<_, (StatusCode, String)> = if owner_action {
+        tokio::spawn(answer_and_resolve).await.map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The approved work was interrupted. Check its status before retrying.".to_string(),
+            )
+        })?
     } else {
-        StatusCode::OK
+        answer_and_resolve.await
     };
-    Ok((status, Json(outcome)))
+    outcome.map(IntoResponse::into_response)
 }
 
 /// Throw away a staged (spoken, uncommitted) verdict — D29's discard.
@@ -2423,6 +2625,48 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(intel_count, 0);
+    }
+
+    /// A live tool approval sits first in the ranked inbox even among a dozen
+    /// other open items, so the default top-10 page can never hide the card a
+    /// person is waiting on.
+    #[tokio::test]
+    async fn a_live_tool_approval_ranks_first_in_a_crowded_inbox() {
+        let pool = permagent::sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        for i in 0..14 {
+            decisions::create_decision(
+                &pool,
+                decisions::NewDecision {
+                    kind: "malformed".to_string(),
+                    headline: Some(format!("older item {i}")),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let approval = decisions::create_decision(
+            &pool,
+            tool_approval_new("session-live", "call-live", "open -a Notes"),
+        )
+        .await
+        .unwrap();
+        let items = decisions::list_open_decisions(&pool).await.unwrap();
+        permagent::decision_inbox::curation::rerank_listed_decisions(&pool, &items)
+            .await
+            .unwrap();
+        let ranked = decisions::list_open_decisions(&pool).await.unwrap();
+        assert!(ranked.len() > DEFAULT_INBOX_LIMIT);
+        assert_eq!(ranked[0].decision.id, approval.id);
+        let first_page: Vec<_> = ranked.iter().take(DEFAULT_INBOX_LIMIT).collect();
+        assert!(first_page.iter().any(|i| i.decision.id == approval.id));
     }
 
     fn tool_approval_new(

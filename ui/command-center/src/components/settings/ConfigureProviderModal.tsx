@@ -11,6 +11,7 @@ import { DetailModal } from '../common/DetailModal';
 import { IconButton } from '../common/IconButton';
 import { Select, TextField } from '../common/Field';
 import { ModelFreshness } from './ModelFreshness';
+import { describeCheck, describeFailure, describeRejection, friendlyCheckError, TONE_COLOR, type CheckTone } from './providerCheck';
 import {
   REFERENCE_HINTS,
   SOURCE_KINDS,
@@ -69,7 +70,9 @@ export function ConfigureProviderModal({
   const [error, setError] = useState<string | null>(null);
   const [setAsDefault, setSetAsDefault] = useState(!provider.isDefault);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ tone: CheckTone; text: string } | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [rejected, setRejected] = useState(false);
 
   const usesManager = sourceKind !== 'keychain';
   // What the daemon currently has, in the same shape buildSpec produces, so
@@ -79,10 +82,24 @@ export function ConfigureProviderModal({
   const storedSpec =
     storedKind === 'keychain' || storedKind === 'file' ? null : (sourceEntry?.reference ?? null);
   const storedStatus = keyStatusMessage(sourceEntry);
+  const built = buildSpec(sourceKind, reference);
+  const newKey = usesManager ? '' : apiKey.trim();
+  const newSpec = 'spec' in built && built.spec !== storedSpec ? built.spec ?? '' : '';
+  const hasNew = !!(newKey || newSpec);
   const blockedReason = usesManager
     ? backendBlockedReason(secretSources?.backends, sourceKind)
     : null;
 
+  // "Save anyway" is only for exactly what was rejected.
+  useEffect(() => { setRejected(false); }, [apiKey, reference, sourceKind, selectedModel, setAsDefault]);
+
+  // A save that is still running must not go on behind a closed window.
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => { closed.current = true; };
+  }, []);
+  const close = () => { closed.current = true; onClose(); };
 
   // The parent may still be fetching sources when this mounts. Adopt them when
   // they land — but never over the top of an edit in progress, or the picker
@@ -120,54 +137,62 @@ export function ConfigureProviderModal({
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // Persist a freshly-entered key: store the secret, then reload so the daemon
-  // picks it up without a restart. Reload failure is non-fatal (the key is in the
-  // keychain; the next restart applies it). Throws only if the upsert fails.
-  const persistKey = async () => {
-    if (!(secretKey && apiKey.trim())) return;
-    await api.upsertConfig(secretKey.name, apiKey.trim(), true);
-    try {
-      await api.reloadConfig();
-    } catch {
-      // Key saved to keychain — reload failed, but not fatal.
-    }
-  };
-
-  // Persist a changed SOURCE. Separate from persistKey because the two are
-  // mutually exclusive by design: a key read from 1Password has no value to
-  // type, and the daemon refuses to store one for it (writing a secret nobody
-  // reads is the write-side twin of a silent fallback).
-  const persistSource = async () => {
+  // Persist a changed SOURCE, then a typed key. A key read from 1Password has
+  // no value to type, and the daemon refuses to store one for it (writing a
+  // secret nobody reads is the write-side twin of a silent fallback). So the
+  // source goes first, and comes back when anything fails: also when only the
+  // answer was lost, because then it may have changed.
+  const persist = async () => {
     if (!secretKey) return;
-    const built = buildSpec(sourceKind, reference);
     if ('error' in built) throw new Error(built.error);
-    if (built.spec === storedSpec) return;
-    await api.setSecretSource(secretKey.name, built.spec);
-    onSourcesChanged?.();
+    const moved = built.spec !== storedSpec;
+    // `file` is not a choice here, but a key may be set to it by hand.
+    const before = storedKind === 'file' && sourceEntry ? 'file' : storedSpec;
     try {
-      // The live provider is still holding whatever it read from the OLD
-      // source. Without this the modal would say "1Password" while chat kept
-      // using the keychain value — present-looking and wrong.
-      await api.reloadConfig();
-    } catch {
-      // Source saved; the next restart applies it.
+      if (moved) await api.setSecretSource(secretKey.name, built.spec);
+      if (newKey) await api.upsertConfig(secretKey.name, newKey, true);
+    } catch (e) {
+      const asBefore = !moved
+        || await api.setSecretSource(secretKey.name, before).then(() => true, () => false);
+      throw new Error(describeFailure(e, asBefore
+        ? 'Nothing was changed.'
+        : before
+          ? `${before} could not be put back. Enter it again.`
+          : 'Check where this key is read from.'));
+    } finally {
+      if (moved) onSourcesChanged?.();
     }
   };
 
-  const handleSave = async () => {
-    const keyChanged = !!(secretKey && apiKey.trim());
+  const save = async (anyway: boolean) => {
     // An external source IS the credential, so a typed key is neither needed
     // nor accepted here.
-    if (!usesManager && !keyChanged && secretKey && !provider.isConfigured) {
+    if (!usesManager && !newKey && !saved && secretKey && !provider.isConfigured) {
       setError('API key is required');
       return false;
     }
 
     setSaving(true);
     setError(null);
+    setTestResult(null);
+    let verdict: ReturnType<typeof describeCheck> | null = null;
+    // Test, then store, then make default: what is rejected changes nothing.
+    if (hasNew && !anyway) {
+      setRejected(false);
+      try {
+        verdict = describeCheck(await api.checkProvider(provider.name, newKey, newSpec), { saved: true });
+      } catch (e) {
+        setError(describeRejection(e, provider.isConfigured));
+        setRejected(true);
+        setSaving(false);
+        return false;
+      }
+    }
+    if (closed.current) return false;
     try {
-      await persistSource();
-      if (!usesManager) await persistKey();
+      await persist();
+      if (closed.current) return false;
+      setApiKey('');
       // `setDefaultProvider` reports failure by resolving `false` rather than
       // throwing, so it needs its own check — the key saved, but the model the
       // user picked is not the one the daemon will use.
@@ -177,7 +202,7 @@ export function ConfigureProviderModal({
         return false;
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to save');
+      setError(friendlyCheckError(e));
       setSaving(false);
       // `false` is the Button contract's "it failed": every failure here is
       // swallowed into `error`, so without it a rejected save would still tick.
@@ -185,30 +210,27 @@ export function ConfigureProviderModal({
     }
 
     setSaving(false);
-    onClose();
+    if (verdict?.tone === 'warn') {
+      // Stored, but not confirmed: stay open so that it can be read.
+      setTestResult(verdict);
+      setSaved(true);
+      setReloadModels(n => n + 1);
+    } else if (!closed.current) {
+      close();
+    }
     return true;
   };
 
-  // Validate without saving a typed key. Keychain wins over env, so a typed
-  // replacement for an already-stored key must persist first (Save & test).
-  const typedKey = apiKey.trim();
-  const mustPersistToTest = !!(typedKey && provider.isConfigured && !usesManager);
+  // Checks what is stored. Something new is checked by saving it.
   const handleTest = async () => {
     setTesting(true);
     setError(null);
     setTestResult(null);
     try {
-      if (mustPersistToTest) {
-        await persistSource();
-        await persistKey();
-        await api.checkProvider(provider.name);
-      } else {
-        await api.checkProvider(provider.name, typedKey || undefined);
-      }
-      setTestResult({ ok: true, message: 'Provider is configured and ready.' });
+      setTestResult(describeCheck(await api.checkProvider(provider.name), { keyless: !secretKey }));
       return true;
     } catch (e) {
-      setTestResult({ ok: false, message: e instanceof Error ? e.message : 'Connection test failed.' });
+      setTestResult({ tone: 'error', text: friendlyCheckError(e) });
       return false;
     } finally {
       setTesting(false);
@@ -220,7 +242,6 @@ export function ConfigureProviderModal({
   // a working one until the next time chat needs the key.
   const handleTestSource = async () => {
     if (!secretKey) return false;
-    const built = buildSpec(sourceKind, reference);
     if ('error' in built) {
       setSourceTest({ ok: false, message: built.error });
       return false;
@@ -252,8 +273,7 @@ export function ConfigureProviderModal({
     setError(null);
     try {
       await api.removeConfig(secretKey.name, true);
-      await api.reloadConfig().catch(() => {});
-      onClose();
+      if (!closed.current) close();
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to remove key');
@@ -263,6 +283,8 @@ export function ConfigureProviderModal({
     }
   };
 
+  const resultColor = colors[TONE_COLOR[testResult?.tone ?? 'ok']];
+
   // C5: on the DetailModal shell — the sheet corner and shadow, the veil
   // scrim, enter AND exit animation, the Tab trap, Escape kept from the
   // Settings view behind it, focus returned to the opener. It hand-rolled all
@@ -271,13 +293,13 @@ export function ConfigureProviderModal({
   return (
     <DetailModal
       title={`Configure ${provider.displayName}`}
-      onClose={onClose}
+      onClose={close}
       width="min(448px, 92vw)"
       stopEscapePropagation
-      footerStyle={{ justifyContent: 'space-between' }}
+      footerStyle={{ justifyContent: 'space-between', flexWrap: 'wrap' }}
       footer={<>
-          <div className="flex items-center gap-3">
-          <Button size="regular"
+          <div className="flex flex-wrap items-center gap-3">
+          {!hasNew && <Button size="regular"
             colors={colors}
             variant="ghostOn"
             onClick={handleTest}
@@ -288,8 +310,24 @@ export function ConfigureProviderModal({
               '--pa-btn-bg-hover': colors.cyanSoft,
             } as CSSProperties}
           >
-            {testing ? 'Testing…' : mustPersistToTest ? 'Save & test' : 'Test connection'}
-          </Button>
+            {testing ? 'Testing…' : 'Test connection'}
+          </Button>}
+          {rejected && (
+            <Button size="regular"
+              colors={colors}
+              variant="bare"
+              className="hover:underline"
+              onClick={() => save(true)}
+              disabled={saving || testing || removing}
+              style={{
+                '--pa-btn-fg': colors.textMuted,
+                '--pa-btn-bg-hover': 'transparent',
+                '--pa-btn-pad': '0',
+              } as CSSProperties}
+            >
+              Save anyway
+            </Button>
+          )}
           {/* Hidden while a manager owns the key: there is no stored value to
               remove, and offering the button would imply the reference lives
               in the keychain. */}
@@ -313,7 +351,7 @@ export function ConfigureProviderModal({
         <div className="flex gap-2">
           <Button size="regular"
             colors={colors}
-            onClick={onClose}
+            onClick={close}
             style={{
               '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,
@@ -322,19 +360,20 @@ export function ConfigureProviderModal({
               '--pa-btn-bg-hover': colors.fillHover,
             } as CSSProperties}
           >
-            Cancel
+            {saved ? 'Done' : 'Cancel'}
           </Button>
           <Button size="regular"
             colors={colors}
             variant="primary"
-            onClick={handleSave}
+            onClick={() => save(false)}
             disabled={saving || testing}
             style={{
               '--pa-btn-bg-hover': alpha(colors.cyan, 0.8),
               fontFamily: font.display,
             } as CSSProperties}
           >
-            {saving ? 'Saving...' : 'Save'}
+            {hasNew && !rejected ? (saving ? 'Testing…' : 'Test & save')
+              : saving ? 'Saving...' : hasNew ? 'Test & save' : 'Save'}
           </Button>
         </div>
       </>}
@@ -349,6 +388,7 @@ export function ConfigureProviderModal({
                 id={`${titleId}-source`}
                 wrapperStyle={{ display: 'flex', width: '100%' }}
                 value={sourceKind}
+                disabled={saving}
                 onChange={e => {
                   sourceTouched.current = true;
                   setSourceKind(e.target.value as SourceKind);
@@ -388,6 +428,7 @@ export function ConfigureProviderModal({
                     aria-label="Secret reference"
                     type="text"
                     value={reference}
+                    readOnly={saving}
                     onChange={e => { sourceTouched.current = true; setReference(e.target.value); setSourceTest(null); }}
                     placeholder={REFERENCE_HINTS[sourceKind].placeholder}
                     style={{ width: '100%' }}
@@ -441,6 +482,8 @@ export function ConfigureProviderModal({
                 ref={firstFieldRef as React.RefObject<HTMLInputElement>}
                 type={showKey ? 'text' : 'password'}
                 value={apiKey}
+                // What is tested is what gets stored. Not `disabled`: it would lose the focus.
+                readOnly={saving}
                 onChange={e => setApiKey(e.target.value)}
                 placeholder={provider.isConfigured ? '(key stored, enter new to replace)' : 'Enter API key'}
                 style={{ width: '100%' }}
@@ -471,7 +514,7 @@ export function ConfigureProviderModal({
               ref={secretKey ? undefined : (firstFieldRef as React.RefObject<HTMLSelectElement>)}
               value={selectedModel}
               onChange={e => setSelectedModel(e.target.value)}
-              disabled={!setAsDefault || (modelsLoading && models.length === 0)}
+              disabled={saving || !setAsDefault || (modelsLoading && models.length === 0)}
             >
               {models.map(m => (
                 <option key={m} value={m}>{unpricedModels.has(m) ? `${m} (no price yet)` : m}</option>
@@ -523,6 +566,7 @@ export function ConfigureProviderModal({
             <input
               type="checkbox"
               checked={setAsDefault}
+              disabled={saving}
               onChange={e => setSetAsDefault(e.target.checked)}
               className="accent-accent"
             />
@@ -541,13 +585,9 @@ export function ConfigureProviderModal({
           {testResult && (
             <div
               className="text-xs rounded px-3 py-2"
-              style={
-                testResult.ok
-                  ? { color: colors.success, backgroundColor: alpha(colors.success, 0.102), border: `1px solid ${alpha(colors.success, 0.2)}` }
-                  : { color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }
-              }
+              style={{ color: resultColor, backgroundColor: alpha(resultColor, 0.102), border: `1px solid ${alpha(resultColor, 0.2)}` }}
             >
-              {testResult.message}
+              {testResult.text}
             </div>
           )}
         </div>

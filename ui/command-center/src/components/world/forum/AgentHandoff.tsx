@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../common/Button';
 import { TextArea } from '../../common/Field';
 import { useTheme } from '../../../styles/useTheme';
@@ -44,19 +44,38 @@ function HandoffReceipt({ receipt }: { receipt: Receipt }) {
   </details>;
 }
 
-export function AgentHandoff({ room, share }: { room: MeshRoomController; share: (preview: Preview) => boolean }) {
+export function AgentHandoff({ room, share, resultId }: {
+  room: MeshRoomController;
+  share: (preview: Preview) => boolean;
+  resultId: string | null;
+}) {
   const { colors } = useTheme();
   const [step, setStep] = useState<Step | null>(null);
   const [status, setStatus] = useState('');
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const consumed = useRef(new WeakSet<Preview>());
+  const checking = useRef<Preview | null>(null);
   const reset = (message: string) => { setStep(null); setStatus(message); };
   const choose = () => {
     const recipient = currentRecipient(room);
     if (!recipient) return reset(changed);
     setStatus('');
-    setStep({ kind: 'choose', recipient, replies: recentReplies(room) });
+    const replies = recentReplies(room).filter(reply => reply.source !== 'Shared model' || reply.id === resultId);
+    setStep({ kind: 'choose', recipient, replies });
   };
+
+  // A chooser or preview can hold a second copy of an answer. Retire only
+  // that copy on a compute change, keeping ordinary chat drafts intact.
+  useLayoutEffect(() => {
+    if (step?.kind === 'choose') {
+      const replies = step.replies.filter(reply => reply.source !== 'Shared model' || reply.id === resultId);
+      if (replies.length !== step.replies.length) setStep({ ...step, replies });
+    } else if (step?.reply.source === 'Shared model' && step.reply.id !== resultId) {
+      setStep(null);
+      setStatus(changed);
+    }
+    return () => { checking.current = null; };
+  }, [resultId, step]);
 
   const reviewedKey = step?.recipient.key;
   const receiptKey = receipt?.recipient.key;
@@ -71,9 +90,16 @@ export function AgentHandoff({ room, share }: { room: MeshRoomController; share:
     return room.subscribe(check);
   }, [room, reviewedKey, receiptKey]);
 
-  const send = () => {
+  const send = async () => {
     if (step?.kind !== 'review' || consumed.current.has(step)) return;
     consumed.current.add(step);
+    if (step.reply.source === 'Shared model') {
+      checking.current = step;
+      const current = resultId === step.reply.id && await room.recheckSplitResult(step.reply.id).catch(() => false);
+      if (checking.current !== step) return;
+      checking.current = null;
+      if (!current) return reset(changed);
+    }
     if (!share(step)) return reset('Could not send. Check the reply and verified connection, then review again.');
     // Retain only the public destination and digest metadata. A late hash
     // must never replace a newer receipt or revive one after disconnection.

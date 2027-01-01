@@ -13,7 +13,7 @@
  * still be waiting for a worker.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getApiBaseUrl, loadDaemonToken } from './api';
 import { useGoalEvents } from './useGoalEvents';
 
@@ -51,7 +51,7 @@ function sameGoals(a: ActiveGoal[], b: ActiveGoal[]): boolean {
   if (a.length !== b.length) return false;
   return a.every((g, i) => {
     const o = b[i];
-    return g.id === o.id && g.state === o.state && g.title === o.title
+    return g.id === o.id && g.project_id === o.project_id && g.state === o.state && g.title === o.title
       && g.assigned_to === o.assigned_to && g.updated_at === o.updated_at
       && g.routing_note === o.routing_note && g.hold_note === o.hold_note
       && g.auto_approve === o.auto_approve;
@@ -62,20 +62,26 @@ export function useLiveGoals() {
   const [goals, setGoals] = useState<ActiveGoal[]>([]);
   const [loaded, setLoaded] = useState(false);
 
+  const [stale, setStale] = useState(false);
+  const sequence = useRef(0);
   const fetchGoals = useCallback(async () => {
+    const request = ++sequence.current;
     try {
       const token = await loadDaemonToken();
       const res = await fetch(`${getApiBaseUrl()}/api/goals/active`, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
-      if (!res.ok) return;
+      if (!res.ok) throw new Error('Goals unavailable');
       const data: ActiveGoalsResponse = await res.json();
-      const next = data.goals ?? [];
+      if (request !== sequence.current) return;
+      if (!Array.isArray(data.goals)) throw new Error('Missing goals');
+      const next = data.goals;
+      setStale(false);
       setGoals(prev => (sameGoals(prev, next) ? prev : next));
     } catch {
-      /* ignore — stale data stays, matching useDashboard */
+      if (request === sequence.current) setStale(true);
     } finally {
-      setLoaded(true);
+      if (request === sequence.current) setLoaded(true);
     }
   }, []);
 
@@ -87,5 +93,5 @@ export function useLiveGoals() {
 
   useGoalEvents(fetchGoals);
 
-  return { goals, activeCount: goals.length, loaded, refresh: fetchGoals };
+  return { goals, activeCount: goals.length, loaded, stale, refresh: fetchGoals };
 }

@@ -9,7 +9,7 @@ use permagent::verification_approval::{self as approval, ChecksSource, DenyCateg
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Per-stream output cap (last 16KiB kept).
 pub const MAX_TAIL_BYTES: usize = 16 * 1024;
@@ -19,6 +19,22 @@ const MAX_GREP_MATCHES: usize = 20;
 const MAX_GREP_LINE_BYTES: usize = 500;
 /// HTTP assert request timeout.
 const HTTP_TIMEOUT_SECS: u64 = 30;
+/// Raw bytes kept per stream while a check runs. A UTF-8 character is at most
+/// four bytes, so three spare ones push a character cut at the front outside
+/// the last [`MAX_TAIL_BYTES`]: the reported tail is the same text it would be
+/// if the whole output had been kept.
+const RAW_TAIL_BYTES: usize = MAX_TAIL_BYTES + 3;
+/// How long the pipes may stay open after a check has exited. The bytes it had
+/// already written are read at once and the streams then end, so this only runs
+/// out when a process it left behind still holds a pipe. Short, because the
+/// result is already decided; not zero, so that process can finish a last line.
+/// The pipes are closed afterwards, and later writes to them fail.
+///
+/// Compatibility: if a process the shell left behind prints a check's `expect`
+/// text later than this after the shell exits, the check now fails. It used to
+/// pass, because the runner read until the pipes closed. The fix belongs in the
+/// command: `wait` for that process before the shell exits.
+const OUTPUT_DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 fn default_timeout_secs() -> u64 {
     120
@@ -578,14 +594,153 @@ struct ShellExecutionError {
     stderr: Vec<u8>,
 }
 
+/// The process group led by `pid`, if there can be one to signal. The floor is
+/// there because `kill` reads 0 as "the caller's own group" and -1 as "every
+/// process of this user"; a spawned child never has such a pid.
+#[cfg(unix)]
+fn group_to_signal(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|group| *group > 1)
+}
+
+/// SIGKILL every process in the group led by `pid`. Unix only; elsewhere
+/// `kill_on_drop` still ends the direct child.
+#[cfg(unix)]
+fn kill_check_group(pid: u32) {
+    if let Some(group) = group_to_signal(pid) {
+        // SAFETY: no pointers involved. A negative pid addresses the group, and
+        // a group that is already gone is a harmless ESRCH.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_check_group(_pid: u32) {}
+
+/// Kills the process group led by the pid inside when dropped, unless disarmed
+/// by setting it to `None`. `kill_on_drop` reaches only the shell, not what the
+/// shell started.
+struct KillGroupOnDrop(Option<u32>);
+
+impl Drop for KillGroupOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            kill_check_group(pid);
+        }
+    }
+}
+
+/// Read `pipe` to its end, keeping only the last [`RAW_TAIL_BYTES`] in `tail`.
+/// What was read so far stays in `tail` if this is dropped half-way.
+async fn read_tail<R: AsyncRead + Unpin>(pipe: &mut R, tail: &mut Vec<u8>) -> std::io::Result<()> {
+    // Heap, not an array: this buffer would otherwise sit in every caller's
+    // future.
+    let mut chunk = vec![0_u8; 16 * 1024];
+    loop {
+        let read = pipe.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        tail.extend_from_slice(&chunk[..read]);
+        let excess = tail.len().saturating_sub(RAW_TAIL_BYTES);
+        tail.drain(..excess);
+    }
+}
+
+/// What one output stream has given so far. Kept outside the reads, so cutting
+/// them off loses neither the bytes nor how a finished stream ended.
+#[derive(Debug, Default)]
+struct StreamCapture {
+    tail: Vec<u8>,
+    /// How the stream ended. `None` while something still holds it open.
+    outcome: Option<std::io::Result<()>>,
+}
+
+impl StreamCapture {
+    async fn read_from<R: AsyncRead + Unpin>(&mut self, pipe: &mut R) {
+        self.outcome = Some(read_tail(pipe, &mut self.tail).await);
+    }
+
+    fn error(&self) -> Option<&std::io::Error> {
+        self.outcome.as_ref()?.as_ref().err()
+    }
+}
+
+/// A check whose shell exited and whose output could be read.
+#[derive(Debug)]
+struct FinishedShell {
+    output: std::process::Output,
+    /// Set when capture stopped with a stream still open.
+    note: Option<String>,
+}
+
+/// `message`, followed by `note` if there is one.
+fn with_note(message: String, note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("{message}; {note}"),
+        None => message,
+    }
+}
+
+/// Settle a check whose shell has exited, from what each stream gave until the
+/// grace ended. A read error on either stream is an error even if the other one
+/// is still held open.
+fn finished_shell(
+    status: std::process::ExitStatus,
+    stdout: StreamCapture,
+    stderr: StreamCapture,
+) -> Result<FinishedShell, ShellExecutionError> {
+    let held_open = stdout.outcome.is_none() || stderr.outcome.is_none();
+    // Names the exit code: the verifier is shown this message instead of the
+    // code when a row has one.
+    let note = held_open.then(|| {
+        let code = status
+            .code()
+            .map(|code| format!(" with code {code}"))
+            .unwrap_or_default();
+        format!(
+            "the command had exited{code}, but something it started was still holding its \
+             output, so capture stopped {} ms after the exit",
+            OUTPUT_DRAIN_GRACE.as_millis()
+        )
+    });
+    if let Some(e) = stdout.error().or(stderr.error()) {
+        return Err(ShellExecutionError {
+            // Built first on purpose: `e` borrows from the captures moved below.
+            message: with_note(
+                format!("failed to capture command output: {}", e),
+                note.as_deref(),
+            ),
+            stdout: stdout.tail,
+            stderr: stderr.tail,
+        });
+    }
+    Ok(FinishedShell {
+        output: std::process::Output {
+            status,
+            stdout: stdout.tail,
+            stderr: stderr.tail,
+        },
+        note,
+    })
+}
+
 /// Run a check while retaining bytes already emitted if the timeout fires.
 /// `Command::output()` hides those bytes when its future is dropped, which
 /// made a timed-out check's durable evidence needlessly message-only.
+///
+/// The check leads its own process group. That group is killed on a timeout,
+/// and when this future is dropped before the wait for the shell has returned.
+/// Once the shell has exited, its status decides the result and whatever it left
+/// running is left running: a check may start the server that a later
+/// `http_assert` asks. A failed wait signals no group either, because the pid
+/// may no longer be ours.
 async fn execute_check_shell(
     cmd: &str,
     dir: &Path,
     timeout_secs: u64,
-) -> Result<std::process::Output, ShellExecutionError> {
+) -> Result<FinishedShell, ShellExecutionError> {
     let timeout = timeout_secs.clamp(1, 600);
 
     #[cfg(windows)]
@@ -593,7 +748,8 @@ async fn execute_check_shell(
     #[cfg(not(windows))]
     let (shell, flag) = ("/bin/sh", "-c");
 
-    let mut child = tokio::process::Command::new(shell)
+    let mut command = tokio::process::Command::new(shell);
+    command
         .arg(flag)
         .arg(cmd)
         .current_dir(dir)
@@ -601,13 +757,18 @@ async fn execute_check_shell(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| ShellExecutionError {
-            message: format!("failed to spawn command: {}", e),
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        })?;
+        .kill_on_drop(true);
+    permagent::subprocess::configure_subprocess(&mut command);
+    let mut child = command.spawn().map_err(|e| ShellExecutionError {
+        message: format!("failed to spawn command: {}", e),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    })?;
+    // Armed until the wait for the shell has returned. Declared after `child`,
+    // so it drops first: after a timeout or a dropped future the group is
+    // signalled while the shell is still unreaped and its pid cannot belong to
+    // anyone else.
+    let mut group = KillGroupOnDrop(child.id());
 
     let mut stdout_pipe = child.stdout.take().ok_or_else(|| ShellExecutionError {
         message: "failed to capture command stdout".to_string(),
@@ -619,37 +780,52 @@ async fn execute_check_shell(
         stdout: Vec::new(),
         stderr: Vec::new(),
     })?;
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let wait_and_capture = async {
-        let (status, out_result, err_result) = tokio::join!(
-            child.wait(),
-            stdout_pipe.read_to_end(&mut stdout),
-            stderr_pipe.read_to_end(&mut stderr),
-        );
-        (status, out_result, err_result)
+    let mut stdout = StreamCapture::default();
+    let mut stderr = StreamCapture::default();
+    // What the wait returned, and whether the reads had already ended by then.
+    // An `Err` is the timeout.
+    let exited = {
+        let mut reads = std::pin::pin!(async {
+            tokio::join!(
+                stdout.read_from(&mut stdout_pipe),
+                stderr.read_from(&mut stderr_pipe),
+            )
+        });
+        // `timeout`, not a `sleep` branch in the `select!`: output without end
+        // uses up the task's poll budget, and only `timeout` still looks at the
+        // clock then.
+        let exited = tokio::time::timeout(Duration::from_secs(timeout), async {
+            tokio::select! {
+                biased;
+                status = child.wait() => (status, false),
+                _ = &mut reads => (child.wait().await, true),
+            }
+        })
+        .await;
+        // Any answer from the wait ends our claim to the pid, before the grace
+        // below. After an exit the shell is reaped, and what it left behind
+        // stays; after an error something else may have reaped it.
+        if exited.is_ok() {
+            group.0 = None;
+        }
+        if let Ok((Ok(_), false)) = &exited {
+            // How each stream ended is in its capture, also if this is cut off.
+            let _ = tokio::time::timeout(OUTPUT_DRAIN_GRACE, &mut reads).await;
+        }
+        exited
     };
 
-    match tokio::time::timeout(Duration::from_secs(timeout), wait_and_capture).await {
+    match exited {
+        Ok((Ok(status), _)) => finished_shell(status, stdout, stderr),
+        Ok((Err(e), _)) => Err(ShellExecutionError {
+            message: format!("failed to wait for command: {}", e),
+            stdout: stdout.tail,
+            stderr: stderr.tail,
+        }),
         Err(_) => Err(ShellExecutionError {
             message: format!("command timed out after {}s", timeout),
-            stdout,
-            stderr,
-        }),
-        Ok((Err(e), _, _)) => Err(ShellExecutionError {
-            message: format!("failed to wait for command: {}", e),
-            stdout,
-            stderr,
-        }),
-        Ok((Ok(status), Ok(_), Ok(_))) => Ok(std::process::Output {
-            status,
-            stdout,
-            stderr,
-        }),
-        Ok((Ok(_), Err(e), _)) | Ok((Ok(_), _, Err(e))) => Err(ShellExecutionError {
-            message: format!("failed to capture command output: {}", e),
-            stdout,
-            stderr,
+            stdout: stdout.tail,
+            stderr: stderr.tail,
         }),
     }
 }
@@ -692,8 +868,8 @@ async fn run_command_check(
             .map_err(|e| format!("working_dir not resolvable: {}", e))?,
     };
 
-    let output = match execute_check_shell(cmd, &dir, timeout_secs).await {
-        Ok(output) => output,
+    let FinishedShell { output, note } = match execute_check_shell(cmd, &dir, timeout_secs).await {
+        Ok(finished) => finished,
         Err(error) if !error.stdout.is_empty() || !error.stderr.is_empty() => {
             let (stdout_tail, out_trunc) = tail_bytes(&error.stdout, MAX_TAIL_BYTES);
             let (stderr_tail, err_trunc) = tail_bytes(&error.stderr, MAX_TAIL_BYTES);
@@ -796,7 +972,9 @@ async fn run_command_check(
                         e
                     )),
                     _ => None,
-                }),
+                })
+                .map(|message| with_note(message, note.as_deref()))
+                .or(note),
             ..Default::default()
         },
         out_trunc || err_trunc,
@@ -1415,10 +1593,10 @@ mod tests {
     async fn command_timeout_is_error_not_pass() {
         let dir = tempfile::tempdir().unwrap();
         let checks = vec![CompletionCheck::CommandExitZero {
-            cmd: "printf partial-before-timeout; sleep 30".to_string(),
+            cmd: "printf partial-before-timeout; sleep 15".to_string(),
             cwd: None,
             expect: None,
-            timeout_secs: 1,
+            timeout_secs: 3,
         }];
         let results = run_checks(
             &checks,
@@ -1436,6 +1614,280 @@ mod tests {
         assert_eq!(
             results[0].evidence.stdout_tail.as_deref(),
             Some("partial-before-timeout")
+        );
+    }
+
+    /// Run one user-authored shell check in `dir`.
+    #[cfg(unix)]
+    async fn run_shell_check(cmd: &str, timeout_secs: u64, dir: &Path) -> CheckResult {
+        let check = CompletionCheck::CommandExitZero {
+            cmd: cmd.to_string(),
+            cwd: None,
+            expect: None,
+            timeout_secs,
+        };
+        run_checks(
+            std::slice::from_ref(&check),
+            dir,
+            &mut CheckGate::user_authored(dir),
+        )
+        .await
+        .remove(0)
+    }
+
+    /// The end of the sentence a check reports when capture stopped at the grace.
+    #[cfg(unix)]
+    const CAPTURE_STOPPED: &str = "so capture stopped 200 ms after the exit";
+
+    /// The pid a test command wrote with `echo $! > child.pid`, once the whole
+    /// line is there. Never 0, 1 or negative, which name more than one process.
+    ///
+    /// Tests only look such a pid up. They never kill it: the number could have
+    /// been reused, so every process they start ends by itself instead.
+    #[cfg(unix)]
+    fn recorded_pid(dir: &Path) -> Option<libc::pid_t> {
+        let line = std::fs::read_to_string(dir.join("child.pid")).ok()?;
+        let pid: libc::pid_t = line.strip_suffix('\n')?.trim().parse().ok()?;
+        (pid > 1).then_some(pid)
+    }
+
+    #[cfg(unix)]
+    fn is_running(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 delivers nothing, it only asks whether the pid exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[cfg(unix)]
+    async fn is_gone_within_two_seconds(pid: libc::pid_t) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if !is_running(pid) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_real_child_pid_names_a_group_to_signal() {
+        for pid in [0, 1, i32::MAX as u32 + 1, u32::MAX] {
+            assert_eq!(group_to_signal(pid), None, "pid {pid}");
+        }
+        assert_eq!(group_to_signal(2), Some(2));
+        assert_eq!(group_to_signal(i32::MAX as u32), Some(i32::MAX));
+    }
+
+    /// The timeout used to kill only `sh`; what `sh` had started ran on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_check_leaves_no_descendant_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let result = run_shell_check("sleep 15 & echo $! > child.pid; wait", 3, dir.path()).await;
+        let pid = recorded_pid(dir.path()).expect("the shell records its child before the timeout");
+
+        assert_eq!(result.status, CheckStatus::Error);
+        let message = result.evidence.message.as_deref().unwrap_or_default();
+        assert!(message.contains("timed out"), "message was {message:?}");
+        assert!(
+            is_gone_within_two_seconds(pid).await,
+            "the check's child {pid} survived the timeout"
+        );
+        // It was killed: its own 15 s were not over yet.
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
+    }
+
+    /// The exit status decides, not the pipes: the background `sleep` holds
+    /// stdout open for 8 s, past the check's own 3 s timeout.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_that_exits_passes_even_if_a_background_process_holds_its_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let result = run_shell_check("sleep 8 & echo done", 3, dir.path()).await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(result.status, CheckStatus::Pass, "{:?}", result.evidence);
+        assert_eq!(result.evidence.stdout_tail.as_deref(), Some("done\n"));
+        let message = result.evidence.message.as_deref().unwrap_or_default();
+        assert!(message.contains("exited with code 0"), "was {message:?}");
+        assert!(message.contains(CAPTURE_STOPPED), "was {message:?}");
+        // Under the 8 s of the `sleep`, so nothing waited for it, and well above
+        // the 3 s timeout, so a loaded machine still fits.
+        assert!(elapsed < Duration::from_secs(7), "took {elapsed:?}");
+    }
+
+    /// Each stream is captured on its own: here stdout has ended, and only
+    /// stderr is held open by the process left behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_stream_is_reported_while_the_other_is_held_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = run_shell_check("sleep 5 > /dev/null & echo done", 10, dir.path()).await;
+
+        assert_eq!(result.status, CheckStatus::Pass, "{:?}", result.evidence);
+        assert_eq!(result.evidence.stdout_tail.as_deref(), Some("done\n"));
+        assert_eq!(result.evidence.stderr_tail.as_deref(), Some(""));
+        let message = result.evidence.message.as_deref().unwrap_or_default();
+        assert!(message.contains(CAPTURE_STOPPED), "was {message:?}");
+    }
+
+    /// A stream whose reads fail at once.
+    #[cfg(unix)]
+    struct BrokenStream;
+
+    #[cfg(unix)]
+    impl AsyncRead for BrokenStream {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::Error::other("the read broke")))
+        }
+    }
+
+    /// A read error must not be lost because the other stream is still open
+    /// when the grace ends, nor may it cost that stream's bytes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_error_is_reported_while_the_other_stream_is_held_open() {
+        use std::os::unix::process::ExitStatusExt;
+        use tokio::io::AsyncWriteExt;
+
+        let mut broken = BrokenStream;
+        // The writer stays alive to the end of the test, so `held` never ends.
+        let (mut writer, mut held) = tokio::io::duplex(64);
+        writer.write_all(b"so far").await.unwrap();
+        let mut stdout = StreamCapture::default();
+        let mut stderr = StreamCapture::default();
+        let reads = async {
+            tokio::join!(stdout.read_from(&mut broken), stderr.read_from(&mut held));
+        };
+        let cut_off = tokio::time::timeout(Duration::from_millis(50), reads).await;
+        assert!(cut_off.is_err(), "one stream is still held open");
+
+        let exit_zero = std::process::ExitStatus::from_raw(0);
+        let error = finished_shell(exit_zero, stdout, stderr).unwrap_err();
+        assert!(error.message.contains("the read broke"), "{error:?}");
+        assert!(error.message.contains(CAPTURE_STOPPED), "{error:?}");
+        assert_eq!(error.stderr, b"so far");
+    }
+
+    /// The compatibility boundary of `OUTPUT_DRAIN_GRACE`: text printed after
+    /// the shell has exited is not waited for. The command has to do that.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_expected_text_printed_after_the_shell_exits_needs_a_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let expecting_ready = |cmd: &str| CompletionCheck::CommandExitZero {
+            cmd: cmd.to_string(),
+            cwd: None,
+            expect: Some("READY".to_string()),
+            timeout_secs: 5,
+        };
+        let checks = [
+            expecting_ready("(sleep 5; echo READY) & exit 0"),
+            expecting_ready("(sleep 1; echo READY) & wait; exit 0"),
+        ];
+        let results = run_checks(
+            &checks,
+            dir.path(),
+            &mut CheckGate::user_authored(dir.path()),
+        )
+        .await;
+
+        assert_eq!(results[0].status, CheckStatus::Fail);
+        assert_eq!(results[0].evidence.exit_code, Some(0));
+        assert_eq!(results[0].evidence.expect_matched, Some(false));
+        let message = results[0].evidence.message.as_deref().unwrap_or_default();
+        assert!(message.contains("exit 0 alone"), "was {message:?}");
+        assert!(message.contains(CAPTURE_STOPPED), "was {message:?}");
+
+        assert_eq!(results[1].status, CheckStatus::Pass);
+        assert_eq!(results[1].evidence.message, None);
+    }
+
+    /// A check may start the server that a later `http_assert` asks, so what a
+    /// finished check left running is not touched.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_left_behind_by_a_finished_check_keeps_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = run_shell_check(
+            "sleep 10 > /dev/null 2>&1 & echo $! > child.pid",
+            10,
+            dir.path(),
+        )
+        .await;
+        let pid = recorded_pid(dir.path()).expect("the shell records its child before it exits");
+
+        assert_eq!(result.status, CheckStatus::Pass, "{:?}", result.evidence);
+        // It holds no pipe, so capture ended by itself and there is no note.
+        assert_eq!(result.evidence.message, None);
+        assert!(is_running(pid), "the check's child {pid} was stopped");
+        // A second look: a killed process can still answer for a moment.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(is_running(pid), "the check's child {pid} was stopped");
+    }
+
+    /// The daemon shutting down, or the task being aborted, drops the check
+    /// mid-run. That must reach the whole group, not only `sh`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_a_running_check_kills_its_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let started = std::time::Instant::now();
+        let running = tokio::spawn(async move {
+            run_shell_check("sleep 15 & echo $! > child.pid; wait", 60, &root).await
+        });
+        let pid = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(pid) = recorded_pid(dir.path()) {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the shell records its child");
+
+        running.abort();
+        let ended = running.await;
+        assert!(
+            ended.is_err_and(|e| e.is_cancelled()),
+            "the check was still running when it was dropped"
+        );
+        assert!(
+            is_gone_within_two_seconds(pid).await,
+            "the check's child {pid} survived the drop"
+        );
+        // It was killed: its own 15 s were not over yet.
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
+    }
+
+    /// Output without end must neither hide the deadline (the reads always have
+    /// more to do) nor pile up in memory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_without_end_still_times_out_and_keeps_only_a_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = run_shell_check("yes", 3, dir.path()).await;
+
+        assert_eq!(result.status, CheckStatus::Error);
+        let message = result.evidence.message.as_deref().unwrap_or_default();
+        assert!(message.contains("timed out"), "message was {message:?}");
+        assert!(result.truncated);
+        assert_eq!(
+            result.evidence.stdout_tail.map(|tail| tail.len()),
+            Some(MAX_TAIL_BYTES)
         );
     }
 
@@ -1590,6 +2042,53 @@ mod tests {
         assert_eq!(results[0].status, CheckStatus::Pass);
         assert!(results[0].truncated);
         assert!(results[0].evidence.stdout_tail.as_ref().unwrap().len() <= MAX_TAIL_BYTES);
+    }
+
+    /// Numbered lines, so the test sees WHICH bytes were kept: the last ones,
+    /// exactly as many as the cap.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_output_keeps_only_its_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = run_shell_check("seq 1 20000", 30, dir.path()).await;
+        let whole: String = (1..=20_000).map(|n| format!("{n}\n")).collect();
+        let expected = whole.get(whole.len() - MAX_TAIL_BYTES..);
+
+        assert_eq!(result.status, CheckStatus::Pass);
+        assert!(result.truncated);
+        assert_eq!(result.evidence.stdout_tail.as_deref(), expected);
+        assert_eq!(expected.map(str::len), Some(MAX_TAIL_BYTES));
+    }
+
+    /// Dropping the front of the output while reading must not change the
+    /// reported text, wherever the cut falls: inside a character, or in bytes
+    /// that are not UTF-8 at all and grow when they are decoded.
+    #[tokio::test]
+    async fn the_kept_bytes_report_the_same_text_as_the_whole_output() {
+        let units: [&[u8]; 6] = [
+            b"x",
+            "\u{e9}".as_bytes(),
+            "\u{4e2d}".as_bytes(),
+            "\u{1f980}".as_bytes(),
+            b"\xf0\x9f\x98",
+            b"\x80\xff",
+        ];
+        for unit in units {
+            for len in [5]
+                .into_iter()
+                .chain(MAX_TAIL_BYTES - 1..MAX_TAIL_BYTES + 12)
+            {
+                let whole: Vec<u8> = unit.iter().copied().cycle().take(len).collect();
+                let mut kept = Vec::new();
+                read_tail(&mut whole.as_slice(), &mut kept).await.unwrap();
+
+                assert!(kept.len() <= RAW_TAIL_BYTES);
+                assert!(
+                    tail_bytes(&kept, MAX_TAIL_BYTES) == tail_bytes(&whole, MAX_TAIL_BYTES),
+                    "{len} bytes of {unit:x?} are reported differently"
+                );
+            }
+        }
     }
 
     #[test]

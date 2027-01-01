@@ -3,7 +3,13 @@ use permagent::conversation::message::Message;
 use permagent_daemon::state::AppState;
 use reqwest::RequestBuilder;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::Duration;
+
+use permagent_daemon as daemon;
+
+#[path = "phone.rs"]
+pub mod phone;
 
 pub async fn private_response(response: RequestBuilder) -> Result<Value> {
     let response = response.send().await?.error_for_status()?;
@@ -17,19 +23,33 @@ pub async fn private_response(response: RequestBuilder) -> Result<Value> {
     Ok(response.json().await?)
 }
 
+/// A turn from a phone with Face ID: it may queue a download, and says which
+/// chat it saw.
 pub async fn send_turn(
     request: RequestBuilder,
-    state: &AppState,
+    device: &str,
+    state: &Arc<AppState>,
     session: &str,
     text: &str,
     history: RequestBuilder,
 ) -> Result<String> {
     let id = uuid::Uuid::now_v7().to_string();
-    let ack = request
-        .json(&json!({"request_id":id,"user_message":Message::user().with_text(text)}))
+    let seen = history
+        .try_clone()
+        .context("a history request that can be sent twice")?
         .send()
         .await?
         .error_for_status()?;
+    let chat_state = seen.headers()["x-permagent-chat-state"].to_str()?;
+    let body = serde_json::to_vec(&json!({"request_id":id,
+        "user_message":Message::user().with_text(text), "chat_state":chat_state}))?;
+    let app = daemon::routes::configure(state.clone());
+    let path = format!("/sessions/{session}/private-media/reply");
+    let mut request = request.header("content-type", "application/json");
+    for (name, value) in phone::sign(&app, device, "POST", &path, &body).await {
+        request = request.header(name, value);
+    }
+    let ack = request.body(body).send().await?.error_for_status()?;
     ensure!(
         ack.json::<Value>().await?["request_id"] == id,
         "unexpected turn acknowledgement"

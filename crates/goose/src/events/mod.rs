@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot};
@@ -154,41 +155,78 @@ fn cancel_app_navigation_ack(event_id: &str) {
     }
 }
 
-/// Is anything listening to the event stream right now?
+/// Is the Mac's own app open right now?
 ///
-/// `emit` silently drops when there are no receivers, which is correct for
+/// `emit` silently drops when nobody listens, which is correct for
 /// fire-and-forget notifications but a LIE for the request/response bridges
-/// that ride this bus (open a website, read the page, drive a terminal): with
-/// the desktop app closed — a phone-only session, the daemon being launchd-
-/// managed and independent — those requests vanish and the agent still reports
-/// success. Callers that need a UI must check this first and say so plainly.
-pub fn has_listeners() -> bool {
-    UI_CLIENTS.load(std::sync::atomic::Ordering::Relaxed) > 0
+/// that ride this bus (open a website, read the page, change the tab): with
+/// the app closed (a phone-only session, the daemon being launchd-managed and
+/// independent) those requests vanish and the agent waits for nothing.
+/// Callers that need the app must ask this first and say so plainly.
+pub fn mac_app_attached() -> bool {
+    MAC_APP_SOCKETS.load(Ordering::Relaxed) > 0
 }
 
-/// Connected UI clients on the `/events` WebSocket.
-///
-/// NOT `tx.receiver_count()`: the daemon itself holds permanent subscribers
-/// (the notification router, the state-sync loops), so that count is always
-/// non-zero and answered "yes, a UI is attached" even with every window shut.
-/// Only a real websocket client counts.
-static UI_CLIENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A request that only a browser panel of the Mac's app can answer. Each kind
+/// has a socket of its own, so each is asked about on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserPanel {
+    /// Snapshots and actions.
+    Act,
+    /// The text of the page.
+    Content,
+}
 
-/// RAII guard: the `/events` handler holds one for the life of a connection,
-/// so a dropped socket — closed, crashed, or network-lost — decrements without
-/// the handler having to remember an unregister on every exit path.
-pub struct UiClientGuard;
-
-impl UiClientGuard {
-    pub fn register() -> Self {
-        UI_CLIENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self
+impl BrowserPanel {
+    fn sockets(self) -> &'static AtomicUsize {
+        match self {
+            Self::Act => &ACT_PANEL_SOCKETS,
+            Self::Content => &CONTENT_PANEL_SOCKETS,
+        }
     }
 }
 
-impl Drop for UiClientGuard {
+/// How many browser panels of the Mac's app are there to answer `panel`
+/// requests. The app can be open with none: the panel exists only while it is
+/// on a workspace that was visited and is not hidden there.
+pub fn browser_panels(panel: BrowserPanel) -> usize {
+    panel.sockets().load(Ordering::Relaxed)
+}
+
+/// Sockets of the Mac's own app on `/events`, the panels' included.
+///
+/// NOT `tx.receiver_count()`: the daemon itself holds permanent subscribers
+/// (the notification router, the state-sync loops). And not every websocket
+/// client: a paired phone and `permagent activity tail` listen too, and
+/// neither can show a page.
+static MAC_APP_SOCKETS: AtomicUsize = AtomicUsize::new(0);
+static ACT_PANEL_SOCKETS: AtomicUsize = AtomicUsize::new(0);
+static CONTENT_PANEL_SOCKETS: AtomicUsize = AtomicUsize::new(0);
+
+/// RAII guard for one socket that the `/events` route has established to be the
+/// Mac's own app. The route holds it for the life of the connection, so a
+/// dropped socket (closed, crashed, network-lost) is uncounted without the
+/// handler having to remember an unregister on every exit path.
+pub struct MacAppGuard {
+    panel: Option<BrowserPanel>,
+}
+
+impl MacAppGuard {
+    pub fn register(panel: Option<BrowserPanel>) -> Self {
+        MAC_APP_SOCKETS.fetch_add(1, Ordering::Relaxed);
+        if let Some(panel) = panel {
+            panel.sockets().fetch_add(1, Ordering::Relaxed);
+        }
+        Self { panel }
+    }
+}
+
+impl Drop for MacAppGuard {
     fn drop(&mut self) {
-        UI_CLIENTS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(panel) = self.panel {
+            panel.sockets().fetch_sub(1, Ordering::Relaxed);
+        }
+        MAC_APP_SOCKETS.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1749,5 +1787,35 @@ mod tests {
             agent_runtime_state("test-negative"),
             Some(AgentRuntimeState::Available)
         );
+    }
+
+    #[test]
+    fn mac_app_and_browser_panel_counts_track_guard_lifetimes() {
+        assert!(!mac_app_attached());
+        assert_eq!(browser_panels(BrowserPanel::Act), 0);
+        assert_eq!(browser_panels(BrowserPanel::Content), 0);
+
+        let app = MacAppGuard::register(None);
+        assert!(mac_app_attached());
+        assert_eq!(browser_panels(BrowserPanel::Act), 0);
+        assert_eq!(browser_panels(BrowserPanel::Content), 0);
+
+        let act = MacAppGuard::register(Some(BrowserPanel::Act));
+        let content = MacAppGuard::register(Some(BrowserPanel::Content));
+        assert!(mac_app_attached());
+        assert_eq!(browser_panels(BrowserPanel::Act), 1);
+        assert_eq!(browser_panels(BrowserPanel::Content), 1);
+
+        drop(act);
+        assert!(mac_app_attached());
+        assert_eq!(browser_panels(BrowserPanel::Act), 0);
+        assert_eq!(browser_panels(BrowserPanel::Content), 1);
+
+        drop(content);
+        assert!(mac_app_attached());
+        assert_eq!(browser_panels(BrowserPanel::Content), 0);
+
+        drop(app);
+        assert!(!mac_app_attached());
     }
 }

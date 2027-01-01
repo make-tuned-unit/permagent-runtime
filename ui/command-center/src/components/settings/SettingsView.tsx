@@ -1,5 +1,5 @@
 import './settingsLayout.css';
-import { useState, useEffect, useCallback, useRef, useLayoutEffect, useSyncExternalStore, type CSSProperties } from 'react';
+import { useState, useEffect, useCallback, useRef, useLayoutEffect, type CSSProperties } from 'react';
 import {
   FiCommand, FiCpu, FiDatabase, FiEdit3, FiKey, FiLock, FiServer,
   FiShield, FiSliders, FiSmartphone, FiSun, FiUser, FiUsers,
@@ -38,7 +38,7 @@ import { StateBlock } from '../common/StateBlock';
 import { H1 } from '../common/H1';
 import { Tooltip } from '../common/Tooltip';
 import { Toggle } from '../common/Toggle';
-import { getFloatMode, setFloatMode, subscribeFloatMode, type FloatMode } from '../../lib/floatHenry';
+import { setFloatOpen, useFloatOpen } from '../../lib/floatHenry';
 import { CallOfferSettings } from './CallOfferSettings';
 import { makeQrMatrix } from '../../lib/qrMatrix';
 import { resolvePairingBase } from './pairingBase';
@@ -211,6 +211,7 @@ export function paneForSection(section: string): string {
 type PanelProps = { goto: (key: string) => void; section: string };
 
 function PersonaPanel() {
+  const wakeWord = useCommandCenter(s => s.voiceEngine?.wakeWord);
   const { colors } = useThemeHook();
   const { data, loading, saving, error, save, reload } = usePersona();
   const { values, change, dirty, saved } = useDraftFields({
@@ -264,6 +265,11 @@ function PersonaPanel() {
         <Row label="Voice" hint="The spoken voice used for voice replies and the greeting. Tap ▶ to audition.">
           <VoicePicker value={voiceId} onChange={changeVoice} />
         </Row>
+        {wakeWord && (
+          <Row label="Require a wake word" hint="Off lets any nearby speech start a conversation while hands-free is on. Changes apply immediately.">
+            <Toggle on={wakeWord.enabled} onChange={wakeWord.setEnabled} />
+          </Row>
+        )}
         <Details summary="Pronunciation"><PronunciationSection /></Details>
       </Section>
       <Section title="Tone">
@@ -1574,19 +1580,10 @@ function ServicesPanel() {
 
 function FloatHenryPreference() {
   const agentName = useCommandCenter(s => s.agentName);
-  const mode = useSyncExternalStore(subscribeFloatMode, getFloatMode, getFloatMode);
+  const open = useFloatOpen();
   return (
-    <Row label={`Show ${agentName}`} hint="Keep the avatar visible across tabs and apps, including while the microphone is off.">
-      <Select
-        aria-label={`${agentName} desktop visibility`}
-        value={mode}
-        onChange={event => setFloatMode(event.target.value as FloatMode)}
-        wrapperStyle={SELECT_LAYOUT}
-      >
-        <option value="off">Off</option>
-        <option value="voice-only">When voice is active</option>
-        <option value="pinned">Keep {agentName} visible</option>
-      </Select>
+    <Row label={`Show ${agentName} on your desktop`} hint="Keeps the avatar floating above your other apps until you close it. It steps aside while World is on screen.">
+      <Toggle on={open} onChange={setFloatOpen} label={`Show ${agentName} on your desktop`} />
     </Row>
   );
 }
@@ -1608,7 +1605,7 @@ function AppearancePanel() {
   return (
     <div>
       <H1 sub="How Permagent looks while it runs alongside you.">Appearance</H1>
-      <Section title="Desktop avatar" sub="Choose when the avatar appears in a floating window.">
+      <Section title="Desktop avatar" sub="Show the avatar in a floating window above your other apps.">
         <FloatHenryPreference />
       </Section>
       <Section title="Theme" sub="System matches macOS neutral colors — silver by day, neutral graphite when your other apps go dark.">
@@ -2065,7 +2062,7 @@ export function DevicesPanel() {
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [devicesFailed, setDevicesFailed] = useState(false);
   const [pairName, setPairName] = useState('');
-  const [claim, setClaim] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [claim, setClaim] = useState<{ code: string; secret?: string; expiresAt: string } | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -2114,7 +2111,10 @@ export function DevicesPanel() {
   // not at the phone itself. null = no tailnet address known yet.
   const remoteBase = resolvePairingBase({ serveUrl: access?.serve_url, typedHost, fallbackBase: hubFallbackBase });
   const usingFallbackBase = !remoteBase;
-  const pairingUrl = claim && remoteBase ? `${remoteBase}/ui/#claim=${claim.code}` : null;
+  // `k` lets a phone prove its Face ID key: it reads it here and never sends it.
+  const pairingUrl = claim && remoteBase
+    ? `${remoteBase}/ui/#claim=${claim.code}${claim.secret ? `&k=${claim.secret}` : ''}`
+    : null;
   const isHub = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   const [detail, setDetail] = useState(0); // progressive disclosure depth
   const [hubUp, setHubUp] = useState<boolean | null>(null);
@@ -2390,7 +2390,7 @@ export function DevicesPanel() {
                 const name = pairName.trim();
                 if (!name) { setPairError('Give the device a name first.'); return false; }
                 return api.pairDevice(name)
-                  .then(r => { setClaim({ code: r.claim_code, expiresAt: r.expires_at }); setPairError(null); return true; })
+                  .then(r => { setClaim({ code: r.claim_code, secret: r.enrolment_secret, expiresAt: r.expires_at }); setPairError(null); return true; })
                   .catch(e => { setClaim(null); setPairError(e instanceof Error ? e.message : 'Pairing failed'); return false; });
               }}
             >Create pairing link</Button>

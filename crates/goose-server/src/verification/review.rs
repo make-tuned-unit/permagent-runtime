@@ -28,11 +28,12 @@ use serde_json::Value;
 use std::path::Path;
 
 use permagent::cost_router::{
-    build_review_prompt, build_review_prompt_with_call_sites, build_rubric_prompt, gate_decision,
-    gate_decision_with_call_sites, parse_review, render_call_site_section, review_required,
-    reviewer_spend_gate, select_reviewer, CallSiteEnumeration, GateDecision, ReviewFinding,
-    ReviewLens, ReviewOutcome, ReviewVerdict, ReviewerPick, ReviewerSelection, SpendDecision,
-    REVIEW_ESCALATE_AT, REVIEW_RUBRIC_SYSTEM_PROMPT, REVIEW_SYSTEM_PROMPT,
+    build_review_prompt, build_review_prompt_with_call_sites, build_rubric_prompt, classify_path,
+    gate_decision, gate_decision_with_call_sites, parse_review, render_call_site_section,
+    review_required, reviewer_spend_gate, select_reviewer, CallSiteEnumeration, FileClass,
+    GateDecision, ReviewFinding, ReviewLens, ReviewOutcome, ReviewVerdict, ReviewerPick,
+    ReviewerSelection, SpendDecision, REVIEW_ESCALATE_AT, REVIEW_RUBRIC_SYSTEM_PROMPT,
+    REVIEW_SYSTEM_PROMPT,
 };
 
 /// Where the review lands on the goal card: inside the verdict record the
@@ -47,7 +48,9 @@ pub const REVIEW_GATE_KEY: &str = "independent_review";
 /// Hard cap on the diff text handed to the reviewer. A review that has to read
 /// half a megabyte is neither cheap nor careful; past this the diff is truncated
 /// and the reviewer is TOLD it was, so it can return UNCERTAIN rather than
-/// approve what it never saw.
+/// approve what it never saw. Documents are cut before tests and tests before
+/// product source ([`diff_for_review`]), and an approval that did not cover all
+/// of the source says so ([`IndependentReview::source_files_not_shown`]).
 pub const MAX_DIFF_CHARS: usize = 60_000;
 
 /// Hard cap on the artifact text handed to the rubric reviewer.
@@ -199,6 +202,12 @@ pub struct IndependentReview {
     /// How many CONSECUTIVE rounds have produced this same fingerprint.
     #[serde(default)]
     pub consecutive_identical: u32,
+    /// Product source files the reviewer was not shown, or not in full. Above
+    /// zero, a `Passed` covers a part of the change: it does not count where no
+    /// person looks after it (the automatic approval, the security fix).
+    /// `permagent::security_autopatch::source_files_not_shown` reads it by name.
+    #[serde(default)]
+    pub source_files_not_shown: usize,
     /// One plain sentence for the summary layer of the evidence digest.
     pub summary: String,
     pub reviewed_at: String,
@@ -221,9 +230,29 @@ impl IndependentReview {
             rubber_stamp: false,
             fingerprint: String::new(),
             consecutive_identical: 0,
+            source_files_not_shown: 0,
             summary,
             reviewed_at: chrono::Utc::now().to_rfc3339(),
         }
+    }
+
+    /// A text reviewer cannot approve a file absent from Git's patch.
+    /// Do not send the contents of untracked files to fill that gap.
+    pub(super) fn missing_patch(count: usize) -> Self {
+        let files = if count == 1 {
+            "1 source file is".to_string()
+        } else {
+            format!("{count} source files are")
+        };
+        let reason = format!("Independent review needs your attention. {files} untracked or binary and missing from the text diff.");
+        let mut review = Self::base(
+            ReviewMode::Code,
+            ReviewDecision::Unavailable,
+            reason.clone(),
+        );
+        review.reason = Some(reason);
+        review.source_files_not_shown = count;
+        review
     }
 
     /// Read the previous round's review off the goal's metadata, so the
@@ -413,9 +442,10 @@ pub struct ReviewInputs {
     pub description: String,
     pub acceptance_criteria: Vec<String>,
     pub goal_type: Option<String>,
-    /// Paths the goal changed — the review trigger's input.
+    /// Every path the goal changed — the review trigger's input, so never a
+    /// shortened list. Empty when nobody could say.
     pub changed_paths: Vec<String>,
-    /// Insertions + deletions.
+    /// Insertions + deletions of tracked files; an untracked file adds nothing.
     pub changed_lines: usize,
     /// The diff text (code mode) or the artifact text (rubric mode).
     pub body: String,
@@ -501,6 +531,61 @@ pub fn truncate_for_review(text: &str, max: usize) -> String {
     )
 }
 
+/// The diff as the reviewer reads it, cut at `max`, and how many product source
+/// files are missing from it or cut short. Product source comes first, then
+/// tests, then the rest, each group in its old order, so that a cut takes source
+/// last.
+fn diff_for_review(diff: &str, max: usize) -> (String, usize) {
+    let mut files: Vec<(FileClass, String)> = Vec::new();
+    for line in diff.split_inclusive('\n') {
+        // Every line of a patch body begins with ' ', '+', '-', '@' or '\'.
+        if line.starts_with("diff --git ") || files.is_empty() {
+            files.push((class_of_diff_header(line), String::new()));
+        }
+        if let Some((_, text)) = files.last_mut() {
+            text.push_str(line);
+        }
+    }
+    files.sort_by_key(|(class, _)| match class {
+        FileClass::ProductSource => 0,
+        FileClass::Test => 1,
+        FileClass::Doc | FileClass::Format => 2,
+    });
+
+    let mut sorted = String::with_capacity(diff.len());
+    let mut not_shown = 0;
+    for (class, text) in &files {
+        sorted.push_str(text);
+        if *class == FileClass::ProductSource && sorted.len() > max {
+            not_shown += 1;
+        }
+    }
+    (truncate_for_review(&sorted, max), not_shown)
+}
+
+/// Keep a source file in the review even if it moved into a documentation
+/// or test directory. A space and "b/" inside a name can look like a path
+/// separator in Git's display format. Prioritize the file if ambiguous.
+fn class_of_diff_header(line: &str) -> FileClass {
+    let Some(names) = line.trim_end().strip_prefix("diff --git ") else {
+        return FileClass::ProductSource;
+    };
+    let mut splits = names.matches(" b/").chain(names.matches(" \"b/"));
+    let Some((old, new)) = splits
+        .next()
+        .and_then(|separator| names.split_once(separator))
+    else {
+        return FileClass::ProductSource;
+    };
+    let Some(previous) = old.trim_matches('"').strip_prefix("a/") else {
+        return FileClass::ProductSource;
+    };
+    if splits.next().is_some() || classify_path(previous) == FileClass::ProductSource {
+        return FileClass::ProductSource;
+    }
+    classify_path(new.trim_end_matches('"'))
+}
+
 /// Run the gate for one goal.
 ///
 /// `selection` and `spend` are passed in rather than resolved here so the whole
@@ -581,13 +666,10 @@ pub async fn run_review(
     }
 
     // ── Ask.
-    let body = truncate_for_review(
-        &inputs.body,
-        match mode {
-            ReviewMode::Code => MAX_DIFF_CHARS,
-            ReviewMode::Rubric => MAX_ARTIFACT_CHARS,
-        },
-    );
+    let (body, source_files_not_shown) = match mode {
+        ReviewMode::Code => diff_for_review(&inputs.body, MAX_DIFF_CHARS),
+        ReviewMode::Rubric => (truncate_for_review(&inputs.body, MAX_ARTIFACT_CHARS), 0),
+    };
     let prior_findings: Vec<ReviewFinding> = inputs
         .prior
         .as_ref()
@@ -728,6 +810,17 @@ pub async fn run_review(
             r.reason = Some(reason);
         }
     }
+    if source_files_not_shown > 0 {
+        r.source_files_not_shown = source_files_not_shown;
+        let files = match source_files_not_shown {
+            1 => "1 source file".to_string(),
+            n => format!("{n} source files"),
+        };
+        r.summary = format!(
+            "{}. It could not read all of it: {files} did not fit into the review.",
+            r.summary.trim_end_matches('.')
+        );
+    }
     r
 }
 
@@ -744,6 +837,10 @@ pub async fn diff_text(working_dir: Option<&Path>, diff_range_args: &[String]) -
         "diff".to_string(),
         "--no-color".to_string(),
         format!("--unified={}", 3),
+        // `class_of_diff_header` reads the name behind "b/", which the user's own
+        // Git settings can turn off.
+        "--src-prefix=a/".to_string(),
+        "--dst-prefix=b/".to_string(),
     ];
     args.extend(diff_range_args.iter().cloned());
     let out = tokio::process::Command::new("git")
@@ -1224,6 +1321,145 @@ mod tests {
         assert!(out.contains("TRUNCATED"));
         assert!(out.contains("UNCERTAIN"));
         assert_eq!(truncate_for_review("short", MAX_DIFF_CHARS), "short");
+    }
+
+    // ── A change that is too large to read in one go ────────────────────────
+
+    /// Approves, and keeps the prompt it was asked.
+    #[derive(Default)]
+    struct Approves(std::sync::Mutex<String>);
+
+    #[async_trait::async_trait]
+    impl ReviewerClient for Approves {
+        async fn ask(&self, _: &str, _: &str, _: &str, prompt: &str) -> Result<String, String> {
+            *self.0.lock().unwrap() = prompt.to_string();
+            Ok("VERDICT: APPROVE\nCHECKED: the diff".into())
+        }
+    }
+
+    /// One new file as `git diff` prints it, about `bytes` long, ending in a line
+    /// only this file has.
+    fn file_patch(name: &str, bytes: usize) -> String {
+        let filler = "+// filler line\n".repeat(bytes / 16);
+        format!(
+            "diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n\
+             @@ -0,0 +1 @@\n{filler}+// end of {name}\n"
+        )
+    }
+
+    async fn review_of(diff: String) -> (IndependentReview, String) {
+        let mut inputs = code_inputs();
+        inputs.body = diff;
+        let client = Approves::default();
+        let r = run_review(&inputs, &pick(true), Some(&SpendDecision::Allow), &client).await;
+        (r, client.0.into_inner().unwrap())
+    }
+
+    #[test]
+    fn the_diff_is_sorted_source_then_tests_then_the_rest() {
+        let names = [
+            "docs/a.md",
+            "src/b_test.rs",
+            "src/z.rs",
+            "Cargo.lock",
+            "src/a.rs",
+        ];
+        let diff: String = names.iter().map(|name| file_patch(name, 32)).collect();
+        // Moving into source raises priority. Git quotes special characters.
+        let renamed = "diff --git a/docs/c.md b/src/c.rs\nsimilarity index 100%\n";
+        let quoted = "diff --git \"a/docs/\\303\\244.md\" \"b/docs/\\303\\244.md\"\nindex 1..2\n";
+        let (sorted, not_shown) = diff_for_review(&format!("{quoted}{diff}{renamed}"), 60_000);
+        assert_eq!(not_shown, 0);
+        let order: Vec<&str> = sorted
+            .lines()
+            .filter(|line| line.starts_with("diff --git "))
+            .filter_map(|line| line.split(' ').next_back())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "b/src/z.rs",
+                "b/src/a.rs",
+                "b/src/c.rs",
+                "b/src/b_test.rs",
+                "\"b/docs/\\303\\244.md\"",
+                "b/docs/a.md",
+                "b/Cargo.lock",
+            ]
+        );
+    }
+
+    #[test]
+    fn source_moved_to_docs_and_ambiguous_names_still_count_when_cut() {
+        for header in [
+            "diff --git a/src/old.rs b/docs/old.md",
+            "diff --git \"a/src/x b/story.md\" \"b/docs/new.md\"",
+            "diff --git a/src/x b/notes.md b/src/x b/notes.md",
+        ] {
+            let (_, omitted) = diff_for_review(header, 1);
+            assert_eq!(omitted, 1, "{header}");
+        }
+    }
+
+    #[tokio::test]
+    async fn documents_are_cut_before_source() {
+        let (r, prompt) = review_of(format!(
+            "{}{}",
+            file_patch("docs/guide.md", 40_000),
+            file_patch("src/engine.rs", 40_000)
+        ))
+        .await;
+        assert_eq!(r.decision, ReviewDecision::Passed);
+        assert!(prompt.contains("end of src/engine.rs"));
+        assert!(!prompt.contains("end of docs/guide.md"));
+        assert!(prompt.contains("TRUNCATED"), "the reviewer is still told");
+        assert_eq!(r.source_files_not_shown, 0);
+        assert!(!r.summary.contains("could not read all of it"));
+    }
+
+    #[tokio::test]
+    async fn source_that_does_not_fit_is_counted_and_said() {
+        // The first file fits, the second is cut, the third is not shown at all.
+        let (r, prompt) = review_of(
+            ["src/a.rs", "src/b.rs", "src/c.rs"]
+                .map(|name| file_patch(name, 40_000))
+                .concat(),
+        )
+        .await;
+        assert!(prompt.contains("end of src/a.rs"));
+        assert!(!prompt.contains("end of src/b.rs"));
+        assert_eq!(r.decision, ReviewDecision::Passed, "the review still runs");
+        assert_eq!(r.source_files_not_shown, 2);
+        assert!(
+            r.summary.ends_with(
+                "reviewed this work and approved it. It could not read all of it: \
+                 2 source files did not fit into the review."
+            ),
+            "{}",
+            r.summary
+        );
+        // The security fix reads the count by its name in the stored record.
+        let stored = serde_json::to_value(&r).unwrap();
+        assert_eq!(
+            permagent::security_autopatch::source_files_not_shown(&stored),
+            2
+        );
+    }
+
+    #[test]
+    fn a_record_without_the_count_still_reads() {
+        let r = IndependentReview::base(ReviewMode::Code, ReviewDecision::Passed, "ok".into());
+        let mut old = serde_json::to_value(&r).unwrap();
+        old.as_object_mut()
+            .unwrap()
+            .remove("source_files_not_shown")
+            .expect("the field is written");
+        assert_eq!(
+            permagent::security_autopatch::source_files_not_shown(&old),
+            0
+        );
+        let back: IndependentReview = serde_json::from_value(old).unwrap();
+        assert_eq!(back.source_files_not_shown, 0);
     }
 
     #[test]

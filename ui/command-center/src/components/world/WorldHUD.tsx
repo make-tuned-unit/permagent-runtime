@@ -3,7 +3,7 @@ import type { CameraMode } from './types';
 import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
-import { FloatPinButton } from '../voice/FloatPinButton';
+import { FloatHenryToggle } from '../voice/FloatHenryToggle';
 import { CanvasLegend } from '../common/CanvasLegend';
 import { worldGestures, worldVocabulary } from './worldLegend';
 import {
@@ -99,7 +99,7 @@ export function WorldHUD({
           )}
         </div>
 
-        <FloatPinButton style={{ pointerEvents: 'auto' }} />
+        <FloatHenryToggle style={{ pointerEvents: 'auto' }} />
 
         {showFps && (
           <div style={badgeStyle}>

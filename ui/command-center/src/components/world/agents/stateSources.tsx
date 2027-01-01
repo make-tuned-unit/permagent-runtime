@@ -6,7 +6,8 @@
 //                          in the daemon runtime registry — the poll reports it so
 //                          it survives instead of being clobbered back to working),
 //                          fetch/parse failure → error (daemon unreachable IS a real signal)
-//                          no credential → error, and NO request: see the poll.
+//                          no credential → error, and NO request: see
+//                          shared/henryStatusPoll.ts.
 //   Librarian  'daemon'  /events WebSocket (read-only). Wire types are
 //                          snake_case (PermagentEventType has
 //                          #[serde(rename_all = "snake_case")] and the envelope
@@ -24,7 +25,9 @@
 import { useEffect } from 'react';
 import { api, loadDaemonToken } from '../../../lib/api';
 import { useCommandCenter } from '../../../lib/store';
+import { useWorkspaceVisible } from '../../../lib/workspaceVisibility';
 import { setAgentSource } from '../shared/agentStatus';
+import { noteHenryPush, subscribeHenryStatus } from '../shared/henryStatusPoll';
 import { subscribeWorldEvents } from '../shared/worldEvents';
 import { noteDescribe } from './librarianMining';
 import { extractHenryWork, setHenryWork } from './henryWork';
@@ -34,7 +37,6 @@ import type { AgentHudState } from '../shared/palette';
 import { ROSTER } from './roster';
 import { worldAgentIdForAgent } from '../../../lib/worldAgentIds';
 
-const HENRY_POLL_MS = 2000;
 const SIM_TOGGLE_MIN_MS = 20000;
 const SIM_TOGGLE_MAX_MS = 40000;
 
@@ -53,56 +55,23 @@ function mapHenryState(currentState: string): AgentHudState {
 
 /** Non-visual: feeds setAgentSource from the real daemon signals + local sim. */
 export function AgentStateSources() {
-  // ── Henry — daemon status poll ─────────────────────────────────────
+  // ── Henry — daemon status poll, only while the World is on screen ──
+  const onScreen = useWorkspaceVisible();
   useEffect(() => {
-    let cancelled = false, polling = false;
-    const poll = async () => {
-      if (polling || cancelled) return;
-      polling = true;
-      try {
-        // No credential, no request. A World with no token cannot be answered —
-        // the daemon 401s every call — so asking every 2s is pure noise. That is
-        // what happened on 2026-09-19: an unpaired `forum.html` tab in Chrome,
-        // proxied through Vite, sent /api/henry/status 30 times a minute for
-        // hours (804 x 401 in 11 minutes across the World's pollers) and
-        // drowned the daemon's access log. The reading is the same one a 401
-        // produced — Henry cannot be seen, so 'error' — but it costs no
-        // network. `loadDaemonToken` is local (localStorage in a browser, IPC
-        // in the app) and re-checks on every tick, so pairing this browser, or
-        // the app's token read recovering, resumes the real poll on its own.
-        if (!(await loadDaemonToken())) {
-          if (!cancelled) {
-            setAgentSource('henry', useCommandCenter.getState().agentName, 'error', 'daemon');
-            setHenryWork({ tool: null, tasksInFlight: 0 });
-          }
-          return;
-        }
-        const s = await api.getHenryStatus();
-        if (cancelled) return;
-        // Fall back to the STORE's agent name, never a literal — "Henry" is
-        // this hub's default persona, not the product, and every user names
-        // their own agent (`/api/agent/identity`). A literal here renames
-        // someone else's agent the moment the identity field is absent.
-        const name = s.identity?.name || useCommandCenter.getState().agentName;
-        setAgentSource('henry', name, mapHenryState(s.current_state), 'daemon');
-        // Same poll, second truth: the REAL in-flight tool name (#84) feeds
-        // the HenryToolSigil. One endpoint, no extra network.
-        setHenryWork(extractHenryWork(s));
-      } catch {
-        if (!cancelled) {
-          setAgentSource('henry', useCommandCenter.getState().agentName, 'error', 'daemon');
-          // Unreachable daemon must not leave a stale tool claim floating.
-          setHenryWork({ tool: null, tasksInFlight: 0 });
-        }
-      } finally { polling = false; }
-    };
-    poll();
-    const t = setInterval(poll, HENRY_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(t);
-    };
-  }, []);
+    if (!onScreen) return;
+    return subscribeHenryStatus((s) => {
+      // Fall back to the STORE's agent name, never a literal — "Henry" is
+      // this hub's default persona, not the product, and every user names
+      // their own agent (`/api/agent/identity`). A literal here renames
+      // someone else's agent the moment the identity field is absent.
+      const name = s?.identity?.name || useCommandCenter.getState().agentName;
+      setAgentSource('henry', name, s ? mapHenryState(s.current_state) : 'error', 'daemon');
+      // Same poll, second truth: the REAL in-flight tool name (#84) feeds the
+      // HenryToolSigil. A daemon that cannot be seen must not leave a stale
+      // tool claim floating.
+      setHenryWork(s ? extractHenryWork(s) : { tool: null, tasksInFlight: 0 });
+    });
+  }, [onScreen]);
 
   // ── Live wire — shared /events socket (shared/worldEvents) ─────────
   // One subscription now carries every event-driven world truth: the
@@ -133,6 +102,7 @@ export function AgentStateSources() {
         if (agentId && agentState) {
           const name = typeof payload.name === 'string' ? payload.name : agentId;
           const worldId = worldAgentIdForAgent(agentId) ?? agentId;
+          if (worldId === 'henry' && !replayed) noteHenryPush();
           setAgentSource(worldId, name, agentState, 'daemon');
         }
         return;

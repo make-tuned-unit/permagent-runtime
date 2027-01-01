@@ -7,7 +7,7 @@
 //! - `POST /api/devices/pair` mints a claim code (no token in that response);
 //! - the public `POST /pair/claim` exchanges it exactly once for a fresh
 //!   device token — the only response that ever carries the token value;
-//! - the device token then authenticates protected routes (and last-seen
+//! - the device token then authenticates the routes on its list (and last-seen
 //!   appears), while the legacy master token keeps working unchanged;
 //! - rename + revoke work over HTTP, and a revoked device token is 401
 //!   immediately;
@@ -204,16 +204,20 @@ async fn device_pairing_lifecycle_over_http() {
     }
 
     // ── The device token authenticates protected routes ──
+    // (`/api/hub/identity` above.) The device list is the Mac's: a paired phone
+    // is refused it (the 2026-12-22 device route list).
     let resp = app
         .clone()
         .oneshot(req("GET", "/api/devices", Some(&device_token), None))
         .await
         .unwrap();
-    assert_eq!(
-        resp.status(),
-        StatusCode::OK,
-        "device token must clear auth"
-    );
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let resp = app
+        .clone()
+        .oneshot(req("GET", "/api/devices", Some(&master), None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
     let list = body_json(resp).await;
     let listed = &list.as_array().expect("array")[0];
     assert_eq!(listed["id"], device_id.as_str());

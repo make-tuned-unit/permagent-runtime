@@ -112,9 +112,16 @@ impl Classification {
     }
 }
 
+/// The owner's own files: old downloads and large files in their folders.
+/// Nothing can rebuild them, so no rule may ever call one safe or regenerable.
+pub fn is_owner_file(finding_type: &str) -> bool {
+    matches!(finding_type, "stale_file" | "large_file")
+}
+
 /// Classify one finding.
 ///
-/// Precedence is deliberate and runs most-dangerous-first:
+/// An owner's own file is always for review, whatever its path looks like.
+/// For the rest precedence is deliberate and runs most-dangerous-first:
 ///
 /// 1. **In use** — beats everything. A cache being regenerable does not make
 ///    it safe to yank out from under a running build.
@@ -132,6 +139,10 @@ pub fn classify(
     cfg: &InUseConfig,
     probe: &dyn ProcessProbe,
 ) -> Classification {
+    if is_owner_file(finding_type) {
+        return Classification::new(CAT_REVIEW, None);
+    }
+
     // 1. In use. Only build/cache directories are probed: a stale download or
     //    a large user file is a single file nobody is compiling into, and the
     //    probe would just be cost.
@@ -610,6 +621,21 @@ mod tests {
         let c = classify_path("large_file", "/Users/j/Downloads/movie.mov", 500_000_000);
         assert_eq!(c.category, CAT_REVIEW);
         assert_eq!(c.recommendation, "Review before removing");
+    }
+
+    /// Not even where the path looks like a cache that can be rebuilt.
+    #[test]
+    fn the_owners_own_files_always_need_review() {
+        for kind in ["stale_file", "large_file"] {
+            for path in [
+                "/Users/j/Downloads/film.mov",
+                "/Users/j/Downloads/.npm/film.mov",
+                "/Users/j/Downloads/target/film.mov",
+            ] {
+                let c = classify_path(kind, path, 500_000_000);
+                assert_eq!(c.category, CAT_REVIEW, "{kind} {path}");
+            }
+        }
     }
 
     #[test]

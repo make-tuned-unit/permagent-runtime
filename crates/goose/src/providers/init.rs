@@ -401,6 +401,12 @@ mod tests {
         let _guard = env_lock::lock_env([("PERMAGENT_PATH_ROOT", None::<&str>)]);
         let temp_dir = tempfile::tempdir().expect("tempdir should be created");
         std::env::set_var("PERMAGENT_PATH_ROOT", temp_dir.path());
+        // Initialise the process registry BEFORE the custom provider files
+        // exist, as a running app has. Otherwise, when this test is the first
+        // to touch the registry (alone, or first in its thread order), the
+        // lazy init loads the new files itself and the first refresh finds
+        // nothing changed, so no invalidation is (correctly) issued.
+        let _ = providers().await;
 
         let custom_dir = Paths::config_dir().join("custom_providers");
         fs::create_dir_all(&custom_dir).expect("custom providers dir should be created");
@@ -435,13 +441,21 @@ mod tests {
         fs::write(custom_dir.join("custom_zero.json"), custom_zero)
             .expect("custom_zero.json should be written");
 
+        // Count this thread's own invalidations: the global generation also
+        // moves whenever any parallel test writes a Config.
         let before_add_generation = crate::cost_router::inventory::decision_generation();
+        let before_add_marks = crate::cost_router::inventory::stale_marks_on_this_thread_for_test();
         refresh_custom_providers()
             .await
             .expect("custom providers should refresh");
         assert!(
             crate::cost_router::inventory::decision_generation() > before_add_generation,
             "adding configured custom models must invalidate the shared decision snapshot"
+        );
+        assert_eq!(
+            crate::cost_router::inventory::stale_marks_on_this_thread_for_test(),
+            before_add_marks + 1,
+            "adding configured custom models invalidates exactly once"
         );
 
         let provider = create_with_named_model("custom_inf", "kimi-k2.5", Vec::new())
@@ -454,24 +468,31 @@ mod tests {
             .expect("custom_zero provider should be creatable");
         assert_eq!(zero_provider.get_model_config().context_limit, None);
 
-        let stable_generation = crate::cost_router::inventory::decision_generation();
+        let stable_marks = crate::cost_router::inventory::stale_marks_on_this_thread_for_test();
         refresh_custom_providers()
             .await
             .expect("an unchanged custom provider roster should refresh");
         assert_eq!(
-            crate::cost_router::inventory::decision_generation(),
-            stable_generation,
+            crate::cost_router::inventory::stale_marks_on_this_thread_for_test(),
+            stable_marks,
             "a semantic no-op registry refresh must not stale the shared inventory"
         );
 
         fs::remove_file(custom_dir.join("custom_inf.json")).unwrap();
         let before_remove_generation = crate::cost_router::inventory::decision_generation();
+        let before_remove_marks =
+            crate::cost_router::inventory::stale_marks_on_this_thread_for_test();
         refresh_custom_providers()
             .await
             .expect("removed custom provider should refresh");
         assert!(
             crate::cost_router::inventory::decision_generation() > before_remove_generation,
             "removing a configured custom model must invalidate the shared decision snapshot"
+        );
+        assert_eq!(
+            crate::cost_router::inventory::stale_marks_on_this_thread_for_test(),
+            before_remove_marks + 1,
+            "removing a configured custom model invalidates exactly once"
         );
 
         fs::remove_dir_all(&custom_dir).unwrap();

@@ -44,6 +44,11 @@ pub fn is_untrusted_origin_tool(tool_name: &str) -> bool {
             | "desktop_click"
             | "desktop_type"
             | "desktop_apps"
+            | "desktop_open_app"
+            // Analytics and Grow reads carry names and text the owner's
+            // visitors and sources chose.
+            | "observe_app"
+            | "analytics_explain_change"
             | "computer_control"
             | "listen_to_audience"
             | "web_scrape"
@@ -66,6 +71,9 @@ pub fn is_untrusted_origin_tool(tool_name: &str) -> bool {
         "__desktop_click",
         "__desktop_type",
         "__desktop_apps",
+        "__desktop_open_app",
+        "__observe_app",
+        "__analytics_explain_change",
         "__computer_control",
         "__listen_to_audience",
         "__web_scrape",
@@ -217,6 +225,11 @@ mod tests {
         for name in [
             "desktop_tree",
             "desktop__desktop_tree",
+            "desktop_open_app",
+            "x__desktop_open_app",
+            "observe_app",
+            "analytics_explain_change",
+            "app_perception__analytics_explain_change",
             "computer_control",
             "computercontroller__computer_control",
         ] {

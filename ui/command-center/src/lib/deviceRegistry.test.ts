@@ -110,7 +110,7 @@ describe('claim-code capture (companion first load, #628)', () => {
           : jsonResponse({ accepted: true }),
       ),
     );
-    window.location.hash = '#claim=code-xyz&view=world';
+    window.location.hash = '#claim=code-xyz&k=phone-secret&view=world';
     const { loadDaemonToken } = await importApiFresh();
     await loadDaemonToken();
     expect(window.location.hash).toBe('#view=world');

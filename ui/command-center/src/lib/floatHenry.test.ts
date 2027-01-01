@@ -1,50 +1,60 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createFloatLoop, createFloatWindowController, createFloatPositionTracker, FLOAT_FPS, FLOAT_LABEL, FLOAT_WINDOW, floatAnimating, floatFrameDue, floatRing, floatVoiceView, shouldFloat, observesWorldForVoiceSession, getFloatMode, setFloatMode, subscribeFloatMode, placeFloatWindow,
+  createFloatLoop, createFloatWindowController, createFloatPositionTracker, FLOAT_FPS, FLOAT_LABEL, FLOAT_WINDOW, floatAnimating, floatFrameDue, floatRing, floatVoiceView, FLOAT_OPEN_KEY, floatWanted, getFloatOpen, setFloatOpen, subscribeFloatOpen, placeFloatWindow,
 } from './floatHenry';
 
-const base = { enabled: true, voiceLive: true, phase: 'world_seated' as const, windowHidden: false };
+function stubStorage(initial: Record<string, string> = {}) {
+  const values = new Map<string, string>(Object.entries(initial));
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, String(value)),
+  });
+  vi.stubGlobal('window', new EventTarget());
+  return values;
+}
 
-describe('when the widget shows and hides', () => {
-  it('keeps the explicitly pinned Henry visible while voice is idle outside World', () => {
-    expect(shouldFloat({ ...base, mode: 'pinned', voiceLive: false, worldVisible: false })).toBe(true);
-    expect(shouldFloat({ ...base, mode: 'pinned', voiceLive: false, worldVisible: true })).toBe(false);
+describe('the owner-controlled open state', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('starts closed for a fresh install and for every old non-pinned mode', () => {
+    stubStorage();
+    expect(getFloatOpen()).toBe(false);
+    for (const mode of ['off', 'voice-only']) {
+      stubStorage({ 'permagent.floatHenry.mode': mode });
+      expect(getFloatOpen()).toBe(false);
+    }
+    stubStorage({ 'permagent.floatHenry': 'false' });
+    expect(getFloatOpen()).toBe(false);
   });
-  it('stays hidden while Henry is seated in a visible World', () => {
-    expect(shouldFloat(base)).toBe(false);
+  it('migrates the old pinned mode to open, once, and then ignores the old keys', () => {
+    const values = stubStorage({ 'permagent.floatHenry.mode': 'pinned', 'permagent.floatHenry': 'true' });
+    expect(getFloatOpen()).toBe(true);
+    expect(values.get(FLOAT_OPEN_KEY)).toBe('true');
+    setFloatOpen(false);
+    values.set('permagent.floatHenry.mode', 'pinned');
+    expect(getFloatOpen()).toBe(false);
   });
-  it('shows when the owner has left World with voice live', () => {
-    expect(shouldFloat({ ...base, phase: 'away' })).toBe(true);
+  it('persists the choice and notifies subscribers in the same window', () => {
+    stubStorage();
+    const seen: boolean[] = [];
+    const off = subscribeFloatOpen(() => seen.push(getFloatOpen()));
+    setFloatOpen(true);
+    setFloatOpen(false);
+    off();
+    setFloatOpen(true);
+    expect(seen).toEqual([true, false]);
+    expect(getFloatOpen()).toBe(true);
   });
-  it('shows when the main window is hidden or minimised, even in World', () => {
-    expect(shouldFloat({ ...base, windowHidden: true })).toBe(true);
+  it('shows only when open and World is not on screen', () => {
+    expect(floatWanted(true, false)).toBe(true);
+    expect(floatWanted(true, true)).toBe(false);
+    expect(floatWanted(false, false)).toBe(false);
+    expect(floatWanted(false, true)).toBe(false);
   });
-  it('closes when voice ends, on return to World, or when disabled', () => {
-    expect(shouldFloat({ ...base, phase: 'away', voiceLive: false })).toBe(false);
-    expect(shouldFloat({ ...base, phase: 'returning', windowHidden: true })).toBe(false);
-    expect(shouldFloat({ ...base, phase: 'away', enabled: false })).toBe(false);
-  });
-  it('tracks actual World visibility for live dock voice even without a seated conversation', () => {
-    // Chat-started dock voice becomes World-associated after visiting World.
-    expect(observesWorldForVoiceSession(true, false)).toBe(false);
-    expect(observesWorldForVoiceSession(true, true)).toBe(true);
-    expect(observesWorldForVoiceSession(false, true)).toBe(false);
-    expect(shouldFloat({ ...base, worldSession: true, worldVisible: false })).toBe(true);
-    expect(shouldFloat({ ...base, worldSession: true, worldVisible: true })).toBe(false);
-    expect(shouldFloat({ ...base, worldSession: true, worldVisible: true, windowHidden: true })).toBe(true);
-    expect(shouldFloat({ ...base, worldSession: true, worldVisible: false, voiceLive: false })).toBe(false);
-  });
-  it('closes over overlays and same-workspace tool switches, without catching unrelated voice', () => {
-    // ForumView's active signal is false for Settings/Skills overlays, hidden
-    // workspace tabs and collapsed/non-visible World panels.
-    expect(shouldFloat({ ...base, worldSession: true, worldVisible: false })).toBe(true);
-    expect(shouldFloat({ ...base, worldSession: true, worldVisible: true })).toBe(false);
-    // An unrelated voice session never observed the World and does not float
-    // merely because the user changes tools in the same window.
-    expect(shouldFloat({ ...base, worldSession: false, worldVisible: false })).toBe(false);
-  });
+});
+
+describe('the window controller', () => {
   it('reconciles open/close races and unmount with stubbed native window operations', async () => {
     let finishOpen!: () => void;
     const opened = new Promise<void>(resolve => { finishOpen = resolve; });
@@ -66,6 +76,45 @@ describe('when the widget shows and hides', () => {
     await unmounted.setWanted(true);
     await unmounted.dispose();
     expect(events).toEqual(['open', 'active:true', 'active:false', 'close']);
+  });
+  it('ends in the owner\'s last choice after rapid toggles, never opening twice at once', async () => {
+    let live = 0;
+    let maxLive = 0;
+    let opens = 0;
+    const events: string[] = [];
+    const controller = createFloatWindowController({
+      open: async () => { opens++; live++; maxLive = Math.max(maxLive, live); await Promise.resolve(); },
+      close: async () => { live = Math.max(0, live - 1); },
+      active: v => events.push(`active:${v}`),
+    });
+    const runs: Promise<void>[] = [];
+    for (const want of [true, false, true, false, true, true, false, true]) runs.push(controller.setWanted(want));
+    await Promise.all(runs);
+    expect(maxLive).toBeLessThanOrEqual(1);
+    expect(events[events.length - 1]).toBe('active:true');
+    await controller.setWanted(false);
+    expect(events[events.length - 1]).toBe('active:false');
+    expect(live).toBe(0);
+    expect(opens).toBeGreaterThan(0);
+  });
+  it('reports a failed open once and stays closed; a later open can succeed', async () => {
+    let fail = true;
+    const failed = vi.fn();
+    const events: string[] = [];
+    const controller = createFloatWindowController({
+      open: async () => { if (fail) throw new Error('no window'); },
+      close: async () => undefined,
+      active: v => events.push(`active:${v}`),
+      openFailed: failed,
+    });
+    await controller.setWanted(true);
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['active:false']);
+    fail = false;
+    await controller.setWanted(false);
+    await controller.setWanted(true);
+    expect(events[events.length - 1]).toBe('active:true');
+    expect(failed).toHaveBeenCalledTimes(1);
   });
   it('survives StrictMode setup/cleanup/setup and recovers after close rejection', async () => {
     const events: string[] = [];
@@ -156,6 +205,15 @@ describe('window options and capabilities', () => {
     expect(cap.permissions).toContain('core:window:allow-scale-factor');
     expect(cap.permissions).toContain('core:window:allow-outer-position');
     expect(cap.permissions.some(p => /fs|shell|webview|create|http/.test(p))).toBe(false);
+  });
+  it('the main window may hide the widget; the widget may not hide itself', () => {
+    const def = JSON.parse(readFileSync(
+      resolve(__dirname, '../../../desktop/src-tauri/capabilities/default.json'), 'utf8')) as { permissions: string[] };
+    expect(def.permissions).toContain('core:window:allow-hide');
+    expect(def.permissions).toContain('core:window:allow-show');
+    const cap = JSON.parse(readFileSync(
+      resolve(__dirname, '../../../desktop/src-tauri/capabilities/float.json'), 'utf8')) as { permissions: string[] };
+    expect(cap.permissions.some(p => /hide|close|show/.test(p))).toBe(false);
   });
   it('the main capability does not grant the widget label', () => {
     const def = JSON.parse(readFileSync(
@@ -292,8 +350,8 @@ describe('the widget shows the same Henry as World', () => {
   it('uses the hero kit builder and URL that World uses, and no legacy Henry', () => {
     const widget = read('../FloatWidgetApp.tsx');
     const world = read('../components/world/forum/HeroGardenKit.tsx');
-    // World: agentKitUrl() + buildHeroRobot(scene, id)
-    expect(world).toMatch(/useGLTF\(agentKitUrl\(\)/);
+    // World: the same agentKitUrl (with its retry number) + buildHeroRobot(scene, id)
+    expect(world).toMatch(/useGLTF\(agentKitUrl\(attempt\)/);
     expect(world).toMatch(/buildHeroRobot\(scene,id\)/);
     // Widget: the very same exports.
     expect(widget).toMatch(/useGLTF\(agentKitUrl\(\)/);
@@ -316,36 +374,6 @@ describe('the widget shows the same Henry as World', () => {
     expect(read('../components/common/Glass.tsx')).toMatch(/glassSurface\(glass\[variant\], reduceTransparency\)/);
     expect(widget).toMatch(/float-out[\s\S]*scale\(\.98\)/);
     expect(widget).toMatch(/prefers-reduced-motion: reduce[\s\S]*addEventListener/);
-  });
-  it('uses the async window controller and exit event before native close', () => {
-    const host = read('../components/voice/FloatHenryHost.tsx');
-    const widget = read('../FloatWidgetApp.tsx');
-    expect(host).toMatch(/createFloatWindowController/);
-    expect(host).toMatch(/emit\('henry-float-exit'\)/);
-    expect(host).toMatch(/setTimeout\(resolve, 190\)/);
-    expect(widget).toMatch(/listen\('henry-float-exit'/);
-    expect(widget).toMatch(/setExiting\(true\)/);
-    expect(widget).toMatch(/data-exiting=true/);
-  });
-});
-
-describe('live float preference synchronization', () => {
-  it('updates an open Appearance choice when the widget unpins Henry', () => {
-    const values = new Map<string, string>();
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => values.set(key, String(value)),
-    });
-    vi.stubGlobal('window', new EventTarget());
-    setFloatMode('pinned');
-    let settingsSelection = getFloatMode();
-    const unsubscribe = subscribeFloatMode(() => { settingsSelection = getFloatMode(); });
-    // Widget's unpin command is consumed by FloatHenryHost, which changes the
-    // shared preference while Settings remains mounted.
-    setFloatMode('voice-only');
-    expect(settingsSelection).toBe('voice-only');
-    unsubscribe();
-    vi.unstubAllGlobals();
   });
 });
 

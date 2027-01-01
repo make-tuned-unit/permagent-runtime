@@ -163,6 +163,14 @@ fn default_env_filter() -> EnvFilter {
         .add_directive("permagent.nested_tool_receipt=info".parse().unwrap())
         // Price-catalog refresh status, refreshes and staleness.
         .add_directive("pricing_refresh=info".parse().unwrap())
+        // The on-demand analytics pull that runs when the owner asks about
+        // traffic and the stored data is stale.
+        .add_directive("analytics_explain=info".parse().unwrap())
+        // Stage timings of a slow first-party stats computation: the only
+        // record of which stage was slow.
+        .add_directive("first_party_stats=info".parse().unwrap())
+        // How many projects Grow warmed after start, and how long it took.
+        .add_directive("grow_prewarm=info".parse().unwrap())
         .add_directive(LevelFilter::WARN.into())
 }
 

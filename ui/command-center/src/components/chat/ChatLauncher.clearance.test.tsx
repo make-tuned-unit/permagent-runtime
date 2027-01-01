@@ -117,6 +117,13 @@ async function render() {
   await act(async () => { root.render(<ChatLauncher />); });
 }
 
+// Let the mutation observer queue its measurement, then wait for that
+// frame. A wall-clock delay can expire before the frame on a busy host.
+async function afterMeasurement() {
+  await Promise.resolve();
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+}
+
 describe('chat launcher scroll clearance', () => {
   it('marks every vertical scroll region under the pill, and nothing else', async () => {
     await render();
@@ -156,7 +163,7 @@ describe('chat launcher scroll clearance', () => {
       (x: number, y: number) => [late, ...prev.call(document, x, y)];
     await act(async () => {
       document.body.appendChild(late);
-      await new Promise(r => setTimeout(r, 50)); // MutationObserver + frame
+      await afterMeasurement(); // MutationObserver + frame
     });
     expect(late.hasAttribute(ATTR)).toBe(true);
     late.remove();
@@ -204,7 +211,7 @@ describe('chat launcher scroll clearance', () => {
     column.appendChild(inner);
     // Let the MutationObserver pass for that append settle BEFORE the inner
     // scroller reaches the pill, so only the scroll event can mark it.
-    await act(async () => { await new Promise(r => setTimeout(r, 50)); });
+    await act(async () => { await afterMeasurement(); });
     expect(inner.hasAttribute(ATTR)).toBe(false);
 
     const prev = document.elementsFromPoint;
@@ -212,14 +219,14 @@ describe('chat launcher scroll clearance', () => {
       (x: number, y: number) => [inner, ...prev.call(document, x, y)];
     await act(async () => {
       column.dispatchEvent(new Event('scroll')); // scroll does not bubble
-      await new Promise(r => setTimeout(r, 50));
+      await afterMeasurement();
     });
     expect(inner.hasAttribute(ATTR), 'scrolled under the pill').toBe(true);
 
     (document as unknown as { elementsFromPoint: typeof prev }).elementsFromPoint = prev;
     await act(async () => {
       column.dispatchEvent(new Event('scroll'));
-      await new Promise(r => setTimeout(r, 50));
+      await afterMeasurement();
     });
     expect(inner.hasAttribute(ATTR), 'scrolled away from the pill').toBe(false);
   });
@@ -236,7 +243,7 @@ describe('chat launcher scroll clearance', () => {
       (x: number, y: number) => [late, ...prev.call(document, x, y)];
     await act(async () => {
       document.dispatchEvent(new Event('scroll'));
-      await new Promise(r => setTimeout(r, 50));
+      await afterMeasurement();
     });
     expect(late.hasAttribute(ATTR)).toBe(false);
   });

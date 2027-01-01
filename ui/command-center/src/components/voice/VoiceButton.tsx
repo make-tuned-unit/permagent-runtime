@@ -24,18 +24,9 @@ import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { VoiceVisualizer } from './VoiceVisualizer';
 import { handsFreeStatusLabel, voiceStateLabel } from './voiceStatus';
-import { radius, space, alpha, textSize } from '../../styles/tokens';
+import { control, radius, space, alpha, textSize } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
-
-/** The mic and its sibling chip are toolbar-dense controls, not prominent
- *  ones, so they stay rounded rectangles rather than capsules (D5).
- *
- *  The composer's only home for this button, so it takes the composer's
- *  control size: attach, mic, field and send now share one height and one
- *  radius (QA 2026-09-20 — "the send message button ... needs design work";
- *  three sizes in one row was half of why). */
-const CONTROL = 36;
 
 /**
  * The composer mic is voice push-to-talk with the agent, NOT dictation into the
@@ -222,13 +213,13 @@ export function VoiceButton() {
             '--pa-btn-bg-active': face.bg,
             '--pa-btn-pad': '0',
             '--pa-btn-radius': `${radius.md}px`,
-            width: CONTROL,
-            height: CONTROL,
+            width: control.extraLarge.height,
+            height: control.extraLarge.height,
             flexShrink: 0,
           } as CSSProperties}
         >
           <FiMic
-            size={12}
+            size={16}
             color={isActive ? stateColor : 'currentColor'}
             style={{ display: 'block' }}
           />
@@ -264,8 +255,10 @@ export function VoiceButton() {
             {state === 'playing' && engine ? (
               <VoiceVisualizer getAnalyser={getAnalyser} active />
             ) : (
-              <span style={{ fontSize: textSize.micro, color: colors.accentText, whiteSpace: 'nowrap' }}>
-                {handsFreeStatusLabel(state, gatedWakePhrase)}
+              <span style={{ fontSize: textSize.micro, color: colors.accentText, whiteSpace: engine?.wakeWord.notice ? 'normal' : 'nowrap' }}>
+                {state === 'ready' && engine?.wakeWord.notice
+                  ? engine.wakeWord.notice
+                  : handsFreeStatusLabel(state, gatedWakePhrase)}
               </span>
             )}
           </Button>

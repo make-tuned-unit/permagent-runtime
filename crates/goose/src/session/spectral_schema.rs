@@ -96,6 +96,17 @@ use tracing::{info, warn};
 /// on fresh installs — `verify_schema_version` only *warns* on the mismatch.
 pub const SPECTRAL_SCHEMA_VERSION: i32 = 14;
 
+/// The version the last numbered step in `SessionStorage::pool` stamps. A
+/// database below it is about to be migrated, or half-way through, and a copy
+/// that holds a lower version is never a routine backup (see
+/// `backup::request_snapshot`). Two rules for every new step:
+///
+///   * raise this constant in the same change that adds a step;
+///     `pre_migration_snapshot_tests` fails otherwise;
+///   * the top step writes its stamp as its LAST write. Stamped any earlier, a
+///     half-done step would pass for a finished database.
+pub const SPECTRAL_LADDER_VERSION: i32 = 64;
+
 /// Initialize the Spectral database schema from scratch.
 /// Creates all tables, indexes, FTS virtual tables, triggers, and views.
 /// Inserts the default user row for Phase 1 single-user operation.
@@ -4535,6 +4546,54 @@ pub async fn apply_decision_inbox_schema(pool: &Pool<Sqlite>) -> Result<()> {
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_decisions_goal ON decisions(goal_id)")
         .execute(&mut *tx)
         .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_decisions_staged
+         ON decisions(id) WHERE staged_answer_json IS NOT NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_decisions_resolved
+         ON decisions(status, resolved_at DESC) WHERE status != 'open'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cards_goal_updated
+         ON cards(updated_at DESC) WHERE card_type = 'goal' AND archived_at IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_cards_active_goals
+         ON cards(column_id, updated_at DESC) WHERE card_type = 'goal' AND archived_at IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let session_cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('sessions')")
+            .fetch_all(&mut *tx)
+            .await?;
+    if session_cols.iter().any(|c| c == "accumulated_cost_usd")
+        && session_cols.iter().any(|c| c == "accumulated_total_tokens")
+    {
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_spend
+             ON sessions(accumulated_cost_usd DESC, id)
+             WHERE accumulated_cost_usd > 0 OR accumulated_total_tokens > 0",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    if session_cols.iter().any(|c| c == "session_type") && session_cols.iter().any(|c| c == "name")
+    {
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_hidden_name
+             ON sessions(name) WHERE session_type = 'hidden'",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
 
     // ── DECISION AUDIT (append-only, hash chain) ──
     sqlx::query(
@@ -4957,6 +5016,31 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_analytics_events_project_bot_time
          ON analytics_events(project_id, is_bot, created_at)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// "Has this site ever attached a `user_id` to an event?" is asked on every
+/// stats read. Without this index it scans every non-bot event of the project
+/// and parses its JSON (about 11 s over 1.3M rows, when the answer is no). The
+/// partial index holds only rows that carry an id, so it is empty for a site
+/// that sends none, and the stats query names it with INDEXED BY because the
+/// planner, without ANALYZE statistics, otherwise keeps the scan. The
+/// expression text must match the query's exactly.
+///
+/// Building it on a table of millions of rows takes seconds (about 12 s of
+/// wall time on a busy machine for 1.8M rows), so it is NOT part of
+/// [`apply_analytics_events_schema`] and a failure is not fatal: the daemon
+/// builds it in the background once it is serving, and until it exists the
+/// stats query falls back to the plain scan.
+pub async fn ensure_analytics_identity_index(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_analytics_events_identity
+         ON analytics_events(project_id, name, json_extract(properties, '$.user_id'))
+         WHERE kind = 'event' AND is_bot = 0
+           AND json_extract(properties, '$.user_id') IS NOT NULL",
     )
     .execute(pool)
     .await?;

@@ -348,6 +348,10 @@ impl ProviderDef for DatabricksProvider {
 
 #[async_trait]
 impl Provider for DatabricksProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -517,14 +521,7 @@ impl Provider for DatabricksProvider {
                 ProviderError::RequestFailed(format!("Failed to fetch Databricks models: {}", e))
             })?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let detail = response.text().await.unwrap_or_default();
-            return Err(ProviderError::RequestFailed(format!(
-                "Failed to fetch Databricks models: {} {}",
-                status, detail
-            )));
-        }
+        let response = handle_status_openai_compat(response).await?;
 
         let json: Value = response.json().await.map_err(|e| {
             ProviderError::RequestFailed(format!("Failed to parse Databricks API response: {}", e))

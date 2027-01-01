@@ -365,7 +365,15 @@ impl ChunkPoster for DaemonPoster {
                 Err(_) => PostOutcome::Rejected(status),
             },
             429 => PostOutcome::Busy,
-            503 => PostOutcome::NotSetUp,
+            503 => {
+                if tauri::async_runtime::block_on(response.json::<crate::daemon::Startup>())
+                    .is_ok_and(|s| s.recognized())
+                {
+                    PostOutcome::Busy
+                } else {
+                    PostOutcome::NotSetUp
+                }
+            }
             401 | 403 => PostOutcome::Unauthorized,
             other => PostOutcome::Rejected(other),
         }

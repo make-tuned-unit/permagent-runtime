@@ -1805,10 +1805,11 @@ mod tests {
     #[test]
     fn crlf_and_ansi_osc_noise_are_stripped() {
         let mut s = NdjsonScanner::new();
-        // The Build-tab zsh emits OSC 133/OSC 7 precmd hooks (terminal.rs
-        // injects exactly these), plus SGR color and a CRLF ending.
+        // The Build-tab zsh prints OSC 133/OSC 7 marks around a command (the
+        // hooks in the app's shell_marks.rs), plus SGR color and a CRLF ending.
+        // The last mark holds the launch line and touches the first output.
         let chunk = format!(
-            "\u{1b}]133;D;0\u{7}\u{1b}]7;file://host/Users/jesse\u{7}\u{1b}[31m{GATE_LINE}\u{1b}[0m\r\n"
+            "\u{1b}]133;D;0f1e2d3c;0\u{7}\u{1b}]7;file://host/Users/jesse\u{7}\u{1b}]133;C;0f1e2d3c;/wt\u{1f}cat '/tmp/x.ndjson' - | 'claude' -p\u{7}\u{1b}[31m{GATE_LINE}\u{1b}[0m\r\n"
         );
         let evs = s.feed(&chunk);
         assert_eq!(evs.len(), 1);

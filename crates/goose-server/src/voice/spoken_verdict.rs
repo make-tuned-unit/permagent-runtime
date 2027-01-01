@@ -66,6 +66,10 @@ pub async fn stage_spoken_verdict(
     let decision = permagent::decisions::get_decision(pool, decision_id)
         .await?
         .ok_or_else(|| format!("decision '{decision_id}' no longer exists"))?;
+    // Of the kinds voice stages, only the review of a security fix can end its
+    // goal. The Mac asks once more on the tap, which carries the agreement.
+    let declines_fix = verdict == "reject"
+        && permagent::decisions_effects::reject_ends_goal(pool, &decision).await?;
     permagent::decisions::stage_answer(pool, decision_id, verdict, None, "voice")
         .await
         .map_err(|e| e.to_string())?;
@@ -73,6 +77,11 @@ pub async fn stage_spoken_verdict(
     // bare headline would read back identically for both, so the reply names
     // the goal the verdict was staged on.
     let subject = permagent::decisions::decision_subject(pool, &decision).await;
+    if declines_fix {
+        return Ok(format!(
+            "Staged: decline this fix for good, for {subject}. Confirm on screen to commit it."
+        ));
+    }
     Ok(staged_reply(verdict, &subject))
 }
 
@@ -229,5 +238,78 @@ mod tests {
             spoken.contains("Rotate the staging key"),
             "the reply must say which goal: {spoken}"
         );
+    }
+
+    /// A no to a security fix declines it for good, so it is not read back as
+    /// a plain reject. Every other reply keeps its words.
+    #[tokio::test]
+    async fn a_spoken_no_to_a_security_fix_is_read_back_as_declining_it() {
+        use permagent::security_autopatch as autopatch;
+        let pool = test_pool().await;
+        let project = permagent::projects::PERSONAL_PROJECT_ID;
+        permagent::cards::seed_goal_columns(&pool, project)
+            .await
+            .unwrap();
+        let review = permagent::cards::get_goal_column(&pool, project, "review")
+            .await
+            .unwrap()
+            .unwrap();
+        for (tag, verdict, reply) in [
+            (
+                autopatch::GOAL_TAG,
+                "reject",
+                "Staged: decline this fix for good, for Ship security fix? (goal: Escape the \
+                 title). Confirm on screen to commit it.",
+            ),
+            (
+                autopatch::GOAL_TAG,
+                "approve",
+                "Staged Approve for Ship security fix? (goal: Escape the title). Confirm on \
+                 screen to commit it.",
+            ),
+            (
+                "ordinary",
+                "reject",
+                "Staged Reject for Ship security fix? (goal: Escape the title). Confirm on \
+                 screen to commit it.",
+            ),
+        ] {
+            let goal = permagent::cards::create_card(
+                &pool,
+                permagent::cards::CreateCard {
+                    project_id: project.to_string(),
+                    title: "Escape the title".to_string(),
+                    description: None,
+                    card_type: Some("goal".to_string()),
+                    column_id: Some(review.id.clone()),
+                    created_by: None,
+                    metadata_json: Some(serde_json::json!({"tags": [tag]})),
+                },
+            )
+            .await
+            .unwrap();
+            let d = permagent::decisions::create_decision(
+                &pool,
+                permagent::decisions::NewDecision {
+                    kind: "approve_review".to_string(),
+                    goal_id: Some(goal.id.clone()),
+                    project_id: Some(project.to_string()),
+                    headline: Some(autopatch::SHIP_HEADLINE.to_string()),
+                    detail: Some("What was checked".to_string()),
+                    payload: serde_json::json!({}),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let spoken = stage_spoken_verdict(&pool, &d.id, verdict).await.unwrap();
+            assert_eq!(spoken, reply, "{tag} {verdict}");
+            let after = permagent::decisions::get_decision(&pool, &d.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(after.status, "open", "voice answered nothing");
+            assert!(after.answer_choice_id.is_none(), "and agreed to nothing");
+        }
     }
 }

@@ -25,7 +25,11 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
 }
 
 fn get(uri: &str) -> Request<Body> {
-    Request::builder().uri(uri).body(Body::empty()).unwrap()
+    let mut request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(permagent_daemon::middleware::auth::AuthPrincipal::Master);
+    request
 }
 
 fn post_json(uri: &str, body: serde_json::Value) -> Request<Body> {

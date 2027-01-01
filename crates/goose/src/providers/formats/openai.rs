@@ -14,8 +14,7 @@ use async_stream::try_stream;
 use chrono;
 use futures::Stream;
 use rmcp::model::{
-    object, AnnotateAble, CallToolRequestParams, Content, ErrorCode, ErrorData, RawContent, Role,
-    Tool,
+    AnnotateAble, CallToolRequestParams, Content, ErrorCode, ErrorData, RawContent, Role, Tool,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -663,6 +662,58 @@ pub fn format_tools(tools: &[Tool]) -> anyhow::Result<Vec<Value>> {
     Ok(result)
 }
 
+/// What the model reads back when a call's arguments cannot be used. The tool
+/// does not run.
+fn tool_arguments_error(id: &str, problem: &str, arguments: &str) -> ErrorData {
+    ErrorData {
+        code: ErrorCode::INVALID_PARAMS,
+        message: Cow::from(format!(
+            "Could not interpret tool use parameters for id {id}: {problem}. Raw arguments: '{arguments}'"
+        )),
+        data: None,
+    }
+}
+
+/// The error for a call the provider stopped in the middle.
+pub(crate) fn cut_off_call_error(id: &str, arguments: &str) -> ErrorData {
+    tool_arguments_error(id, "the answer was cut off inside this call", arguments)
+}
+
+/// A tool call from the argument text a provider sent. No text means `{}`: ask
+/// [`cut_off_call_error`] first when the call may not be complete.
+pub(crate) fn parse_tool_call(
+    id: &str,
+    name: String,
+    arguments: &str,
+) -> Result<CallToolRequestParams, ErrorData> {
+    let arguments = if arguments.is_empty() {
+        Value::Null
+    } else {
+        safely_parse_json(arguments)
+            .map_err(|e| tool_arguments_error(id, &e.to_string(), arguments))?
+    };
+    tool_call_from_json(id, name, arguments)
+}
+
+/// A tool call from arguments that are JSON already. `null` and `[]` say "no
+/// arguments"; anything else that is no object goes back to the model.
+pub(crate) fn tool_call_from_json(
+    id: &str,
+    name: String,
+    arguments: Value,
+) -> Result<CallToolRequestParams, ErrorData> {
+    let arguments = match arguments {
+        Value::Object(arguments) => arguments,
+        Value::Null => serde_json::Map::new(),
+        Value::Array(items) if items.is_empty() => serde_json::Map::new(),
+        other => {
+            let problem = "the arguments are not a JSON object";
+            return Err(tool_arguments_error(id, problem, &other.to_string()));
+        }
+    };
+    Ok(CallToolRequestParams::new(name).with_arguments(arguments))
+}
+
 /// Convert OpenAI's API response to internal Message format
 pub fn response_to_message(response: &Value) -> anyhow::Result<Message> {
     let Some(original) = response
@@ -704,7 +755,11 @@ pub fn response_to_message(response: &Value) -> anyhow::Result<Message> {
 
     if let Some(tool_calls) = original.get("tool_calls") {
         if let Some(tool_calls_array) = tool_calls.as_array() {
-            for tool_call in tool_calls_array {
+            let hit_output_limit = response
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str)
+                == Some("length");
+            for (position, tool_call) in tool_calls_array.iter().enumerate() {
                 let id = tool_call["id"].as_str().unwrap_or_default().to_string();
                 let function_name = tool_call["function"]["name"]
                     .as_str()
@@ -717,12 +772,10 @@ pub fn response_to_message(response: &Value) -> anyhow::Result<Message> {
                     .unwrap_or_default()
                     .to_string();
 
-                // If arguments_str is empty, default to an empty JSON object string.
-                let arguments_str = if arguments_str.is_empty() {
-                    "{}".to_string()
-                } else {
-                    arguments_str
-                };
+                // The limit can only cut the last call.
+                let cut_off = hit_output_limit
+                    && arguments_str.is_empty()
+                    && position + 1 == tool_calls_array.len();
 
                 let standard_fields = ["id", "function", "type", "index"];
                 let metadata: Option<serde_json::Map<String, Value>> = tool_call
@@ -750,31 +803,16 @@ pub fn response_to_message(response: &Value) -> anyhow::Result<Message> {
                         metadata.as_ref(),
                     ));
                 } else {
-                    match safely_parse_json(&arguments_str) {
-                        Ok(params) => {
-                            content.push(MessageContent::tool_request_with_metadata(
-                                id,
-                                Ok(CallToolRequestParams::new(function_name)
-                                    .with_arguments(object(params))),
-                                metadata.as_ref(),
-                            ));
-                        }
-                        Err(e) => {
-                            let error = ErrorData {
-                                code: ErrorCode::INVALID_PARAMS,
-                                message: Cow::from(format!(
-                                    "Could not interpret tool use parameters for id {}: {}. Raw arguments: '{}'",
-                                    id, e, arguments_str
-                                )),
-                                data: None,
-                            };
-                            content.push(MessageContent::tool_request_with_metadata(
-                                id,
-                                Err(error),
-                                metadata.as_ref(),
-                            ));
-                        }
-                    }
+                    let call = if cut_off {
+                        Err(cut_off_call_error(&id, &arguments_str))
+                    } else {
+                        parse_tool_call(&id, function_name, &arguments_str)
+                    };
+                    content.push(MessageContent::tool_request_with_metadata(
+                        id,
+                        call,
+                        metadata.as_ref(),
+                    ));
                 }
             }
         }
@@ -1003,6 +1041,14 @@ fn parse_streaming_chunk(line: &str) -> Result<StreamingChunk, ProviderError> {
     })
 }
 
+/// The end mark in this chunk, if it has one. Only the first choice is read, so
+/// only it can end the answer. Some servers send an empty `finish_reason` on
+/// every chunk; that is no end mark.
+fn finish_reason(chunk: &StreamingChunk) -> Option<&str> {
+    let reason = chunk.choices.first()?.finish_reason.as_deref();
+    reason.filter(|reason| !reason.is_empty())
+}
+
 pub fn response_to_streaming_message<S>(
     mut stream: S,
 ) -> impl Stream<Item = anyhow::Result<(Option<Message>, Option<ProviderUsage>)>> + 'static
@@ -1019,6 +1065,8 @@ where
         let mut model_observation_conflicted = false;
         let mut final_usage: Option<ProviderUsage> = None;
         let mut incomplete_reason: Option<String> = None;
+        // The end mark came: a `finish_reason` or `[DONE]`.
+        let mut finished = false;
 
         'outer: while let Some(response) = stream.next().await {
             let response_str = match response {
@@ -1038,6 +1086,7 @@ where
             let line = strip_data_prefix(&response_str);
 
             if line.is_some_and(|l| l == "[DONE]") {
+                finished = true;
                 break 'outer;
             }
 
@@ -1061,9 +1110,10 @@ where
                     Err(anyhow::Error::from(error))?
                 }
             };
-            if chunk.choices.iter().any(|choice| choice.finish_reason.as_deref() == Some("length")) {
+            if finish_reason(&chunk) == Some("length") {
                 incomplete_reason = Some("length".to_string());
             }
+            finished |= finish_reason(&chunk).is_some();
             observe_stream_model(
                 chunk.model.as_deref(),
                 &mut observed_model,
@@ -1101,7 +1151,12 @@ where
                     }
                 }
 
-                let is_complete = chunk.choices[0].finish_reason == Some("tool_calls".to_string());
+                // Text that comes with the calls goes out with them.
+                let (text, _) = extract_content_and_signature(chunk.choices[0].delta.content.as_ref());
+                let mut text = text.unwrap_or_default();
+
+                let is_complete = finish_reason(&chunk).is_some();
+                let mut stream_done = false;
 
                 if !is_complete {
                     let mut done = false;
@@ -1123,7 +1178,10 @@ where
                             };
                             if let Some(line) = strip_data_prefix(&response_str) {
                                 if line == "[DONE]" {
-                                    break 'outer;
+                                    // Also the end mark of the calls read so far.
+                                    finished = true;
+                                    stream_done = true;
+                                    break;
                                 }
 
                                 let tool_chunk: StreamingChunk = match parse_streaming_chunk(line) {
@@ -1140,7 +1198,7 @@ where
                                         Err(anyhow::Error::from(error))?
                                     }
                                 };
-                                if tool_chunk.choices.iter().any(|choice| choice.finish_reason.as_deref() == Some("length")) {
+                                if finish_reason(&tool_chunk) == Some("length") {
                                     incomplete_reason = Some("length".to_string());
                                 }
                                 observe_stream_model(
@@ -1163,6 +1221,9 @@ where
                                     if let Some(rc) = tool_chunk.choices[0].delta.reasoning_text() {
                                         accumulated_reasoning_content.push_str(rc);
                                     }
+                                    if let (Some(more), _) = extract_content_and_signature(tool_chunk.choices[0].delta.content.as_ref()) {
+                                        text.push_str(&more);
+                                    }
                                     if let Some(delta_tool_calls) = &tool_chunk.choices[0].delta.tool_calls {
                                         for delta_call in delta_tool_calls {
                                             if let Some(index) = delta_call.index {
@@ -1181,15 +1242,18 @@ where
                                             }
                                         }
                                     }
-                                    if tool_chunk.choices[0].finish_reason.is_some() {
-                                        done = true;
-                                    }
-                                } else {
+                                }
+                                // A chunk without choices (usage only) does not end the calls.
+                                if finish_reason(&tool_chunk).is_some() {
+                                    finished = true;
                                     done = true;
                                 }
                             }
                         } else {
-                            break;
+                            // The stream ended inside the calls. They are not
+                            // whole, so none of them may run.
+                            finished = false;
+                            break 'outer;
                         }
                     }
                 }
@@ -1207,16 +1271,19 @@ where
                     contents.push(MessageContent::thinking(&accumulated_reasoning_content, ""));
                     accumulated_reasoning_content.clear();
                 }
+                if !text.is_empty() {
+                    contents.push(MessageContent::text(text));
+                }
                 let mut sorted_indices: Vec<_> = tool_call_data.keys().cloned().collect();
                 sorted_indices.sort();
+                let last_index = sorted_indices.last().copied();
 
                 for index in sorted_indices {
                     if let Some((id, function_name, arguments, extra_fields)) = tool_call_data.get(&index) {
-                        let parsed = if arguments.is_empty() {
-                            Ok(json!({}))
-                        } else {
-                            safely_parse_json(arguments)
-                        };
+                        // The limit can only cut the last call.
+                        let cut_off = incomplete_reason.is_some()
+                            && arguments.is_empty()
+                            && Some(index) == last_index;
 
                         let metadata = if let Some(sig) = &last_signature {
                             let mut combined = extra_fields.clone().unwrap_or_default();
@@ -1229,27 +1296,16 @@ where
                             extra_fields.as_ref().filter(|m| !m.is_empty()).cloned()
                         };
 
-                        let content = match parsed {
-                            Ok(params) => {
-                                MessageContent::tool_request_with_metadata(
-                                    id.clone(),
-                                    Ok(CallToolRequestParams::new(function_name.clone()).with_arguments(object(params))),
-                                    metadata.as_ref(),
-                                )
-                            },
-                            Err(e) => {
-                                let error = ErrorData {
-                                    code: ErrorCode::INVALID_PARAMS,
-                                    message: Cow::from(format!(
-                                        "Could not interpret tool use parameters for id {}: {}",
-                                        id, e
-                                    )),
-                                    data: None,
-                                };
-                                MessageContent::tool_request_with_metadata(id.clone(), Err(error), metadata.as_ref())
-                            }
+                        let call = if cut_off {
+                            Err(cut_off_call_error(id, arguments))
+                        } else {
+                            parse_tool_call(id, function_name.clone(), arguments)
                         };
-                        contents.push(content);
+                        contents.push(MessageContent::tool_request_with_metadata(
+                            id.clone(),
+                            call,
+                            metadata.as_ref(),
+                        ));
                     }
                 }
 
@@ -1264,7 +1320,11 @@ where
                     msg = msg.with_id(id);
                 }
 
-                yield (Some(msg), None)
+                yield (Some(msg), None);
+
+                if stream_done {
+                    break 'outer;
+                }
             } else if chunk.choices[0].delta.content.is_some() || chunk.choices[0].delta.reasoning_text().is_some() {
                 let mut content = Vec::new();
 
@@ -1299,6 +1359,18 @@ where
                     yield (Some(msg), None)
                 }
             }
+        }
+
+        if !finished {
+            if let Some(mut usage) = final_usage.take() {
+                reconcile_stream_usage_model(
+                    &mut usage,
+                    &observed_model,
+                    model_observation_conflicted,
+                );
+                yield (None, Some(usage));
+            }
+            Err(anyhow::Error::from(ProviderError::stream_ended_early()))?;
         }
 
         if final_usage.is_none() && incomplete_reason.is_some() {

@@ -17,7 +17,8 @@
  */
 
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import { MarkdownLink, MarkdownPicture, pictureUrl } from '../chat/MarkdownPicture';
 import { FiDownload } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { font, space, textSize } from '../../styles/tokens';
@@ -58,6 +59,23 @@ export function DocumentViewer({ projectId, doc, onClose }: {
 }) {
   const { colors } = useTheme();
   const openInBrowser = useBrowserNavigate();
+  const markdown = useMemo<Components>(() => ({
+    img: MarkdownPicture,
+    a({ href, children }) {
+      return (
+        <MarkdownLink href={href} rel="noopener noreferrer"
+          onClick={event => {
+            // A document must never navigate the app window.
+            event.preventDefault();
+            if (href && /^https?:\/\//i.test(href)) openInBrowser(href);
+          }}
+          style={{ color: colors.accentText, cursor: 'pointer' }}
+        >
+          {children}
+        </MarkdownLink>
+      );
+    },
+  }), [openInBrowser, colors.accentText]);
   const kind = useMemo(() => pickRenderer(doc.mime_type, doc.filename), [doc]);
 
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
@@ -134,7 +152,7 @@ export function DocumentViewer({ projectId, doc, onClose }: {
     >
       {error
         ? <Notice colors={colors}>Couldn’t load this document: {error}</Notice>
-        : renderContent(kind, { objectUrl, text, doc, colors, openInBrowser, onDownload: download })}
+        : renderContent(kind, { objectUrl, text, doc, colors, markdown, onDownload: download })}
     </DetailModal>
   );
 }
@@ -148,11 +166,7 @@ function renderContent(
     text: string | null;
     doc: ProjectDocument;
     colors: ReturnType<typeof useTheme>['colors'];
-    /** Where web links in a document go. A link MUST NOT navigate this window:
-     *  a markdown file can come from the in-app browser (untrusted), and an app
-     *  window sitting on a remote page is the case the native navigation hook
-     *  (ipc_origin::app_window_may_navigate) exists to prevent. */
-    openInBrowser: (url: string) => boolean;
+    markdown: Components;
     /** Resolves true/false — the fallback's Download button reads it to decide
      *  whether it may confirm. */
     onDownload: () => Promise<boolean>;
@@ -177,25 +191,8 @@ function renderContent(
       return text !== null
         ? <div className="markdown-body" style={{ padding: '18px 22px', fontSize: textSize.small, lineHeight: 1.6, color: colors.text }}>
             <ReactMarkdown
-              components={{
-                a({ href, children }) {
-                  const isWeb = !!href && /^https?:\/\//i.test(href);
-                  return (
-                    <a
-                      href={href}
-                      rel="noopener noreferrer"
-                      onClick={(e) => {
-                        // Never let the default action navigate the app window.
-                        e.preventDefault();
-                        if (isWeb) ctx.openInBrowser(href!);
-                      }}
-                      style={{ color: colors.accentText, cursor: 'pointer' }}
-                    >
-                      {children}
-                    </a>
-                  );
-                },
-              }}
+              urlTransform={pictureUrl}
+              components={ctx.markdown}
             >{text}</ReactMarkdown>
           </div>
         : <Loading colors={colors} />;

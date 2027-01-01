@@ -29,7 +29,7 @@
  * pending phase and nothing to revert.
  */
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -105,6 +105,7 @@ export function Toggle({ on, onChange, disabled = false, disabledReason, label, 
 
   const shown = desired ?? on;
   const message = error ?? failure;
+  const messageId = useId();
 
   const switchEl = (
     <button
@@ -112,6 +113,8 @@ export function Toggle({ on, onChange, disabled = false, disabledReason, label, 
       role="switch"
       aria-checked={shown}
       aria-label={label ?? rowLabel}
+      aria-describedby={message ? messageId : undefined}
+      aria-invalid={message ? true : undefined}
       aria-busy={busy || undefined}
       data-pending={busy ? 'true' : undefined}
       disabled={disabled}
@@ -182,7 +185,8 @@ export function Toggle({ on, onChange, disabled = false, disabledReason, label, 
         </Tooltip>
       ) : switchEl}
       {message && (
-        <span style={{ fontSize: textSize.caption, color: colors.danger, lineHeight: 1.4, maxWidth: 420 }}>
+        // Announced when it appears, and tied to the switch it is about.
+        <span id={messageId} role="alert" style={{ fontSize: textSize.caption, color: colors.danger, lineHeight: 1.4, maxWidth: 420 }}>
           {message}
         </span>
       )}

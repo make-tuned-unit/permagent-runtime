@@ -47,6 +47,37 @@ pub fn master(samples: &mut [f32], sample_rate: u32, speech: &str) {
     clip(samples);
 }
 
+/// Bound near-silent padding on streamed clips before computing playback
+/// timings. Keep a short lead for quiet consonants and a longer breath at
+/// a sentence end. Never shorten an explicit pause or a gap inside a clip.
+pub(crate) fn trim_reply_padding(samples: &mut Vec<f32>, sample_rate: u32, speech: &str) {
+    let speech = speech.trim();
+    if sample_rate == 0
+        || speech.starts_with('…')
+        || speech.ends_with('…')
+        || speech.starts_with("...")
+        || speech.ends_with("...")
+    {
+        return;
+    }
+    // After mastering, only trim samples below -80 dBFS. Never search
+    // past a non-finite value or shorten an all-quiet clip.
+    let audible = |s: &f32| !s.is_finite() || s.abs() >= 0.0001;
+    let Some(start) = samples.iter().position(audible) else {
+        return;
+    };
+    let end = samples.iter().rposition(audible).unwrap_or(start) + 1;
+    let rate = sample_rate as usize;
+    let lead = rate / 40; // 25 ms
+    let tail = if speech.ends_with([',', ';', ':', '—']) {
+        rate / 8 // 125 ms within a sentence
+    } else {
+        rate / 4 // 250 ms between sentences
+    };
+    samples.truncate(end.saturating_add(tail));
+    samples.drain(..start.saturating_sub(lead));
+}
+
 fn contour(speech: &str) -> Contour {
     match speech.trim().chars().next_back() {
         Some('?') => Contour::Question,
@@ -126,6 +157,31 @@ mod tests {
     use super::*;
 
     const SR: u32 = 24_000;
+
+    #[test]
+    fn streamed_clips_keep_quiet_consonants_internal_gaps_and_a_breath() {
+        let mut original = vec![0.0; 24_000];
+        original[4_800] = 0.0002;
+        original[6_000] = 0.6;
+        original[10_000] = -0.4;
+        original[11_999] = 0.0002;
+        for (text, tail) in [("All done.", 6_000), ("The tests passed,", 3_000)] {
+            let mut actual = original.clone();
+            trim_reply_padding(&mut actual, SR, text);
+            assert_eq!(actual.as_slice(), &original[4_200..12_000 + tail]);
+            let once = actual.clone();
+            trim_reply_padding(&mut actual, SR, text);
+            assert_eq!(actual, once);
+        }
+        for text in ["Thinking...", "Wait…", "... ... All done."] {
+            let mut actual = original.clone();
+            trim_reply_padding(&mut actual, SR, text);
+            assert_eq!(actual, original);
+        }
+        let mut quiet = vec![0.0; 24_000];
+        trim_reply_padding(&mut quiet, SR, "Quiet.");
+        assert_eq!(quiet.len(), 24_000);
+    }
 
     fn tone(secs: f32, amp: f32) -> Vec<f32> {
         let n = (secs * SR as f32) as usize;

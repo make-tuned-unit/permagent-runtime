@@ -33,6 +33,9 @@ code-mode = ["permagent/code-mode"]
 local-inference = ["permagent/local-inference"]
 aws-providers = ["permagent/aws-providers"]
 cuda = ["permagent/cuda", "local-inference"]
+# Opt-in CoreML execution provider for Kokoro (see `KokoroProvider`). Off by
+# default: CPU is the shipped, measured provider.
+kokoro-coreml = ["ort/coreml"]
 telemetry = ["permagent/telemetry"]
 otel = ["permagent/otel"]
 spectral-recognition = ["permagent/spectral-recognition"]
@@ -89,6 +92,9 @@ tokio-tungstenite = { version = "0.29.0" }
 url = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
+# Phone approval proofs: the Mac checks a P-256 signature and an enrolment HMAC.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+hmac = "0.13"
 jsonwebtoken = { version = "11.0.0", default-features = false, features = ["use_pem"] }
 hex = "0.4.3"
 ed25519-dalek = "2.2"
@@ -164,7 +170,7 @@ ctor = "1.0"
 # build. Same package as the [dependencies] entry, so Cargo.lock is unchanged.
 permagent = { path = "../goose", default-features = false, features = ["test-side-effect-gate"] }
 tower = "0.5.2"
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
 env-lock = { workspace = true }
 serial_test = { workspace = true }
 wiremock = { workspace = true }

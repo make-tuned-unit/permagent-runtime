@@ -3954,23 +3954,26 @@ CATEGORIES: team meeting, project planning, engineering"#;
     use crate::session::SessionManager;
     use std::sync::Arc;
 
-    fn test_context() -> PlatformExtensionContext {
+    /// `data` must outlive the client: the store opens its database on first use.
+    fn test_context(data: &tempfile::TempDir) -> PlatformExtensionContext {
         PlatformExtensionContext {
             extension_manager: None,
-            session_manager: Arc::new(SessionManager::new(std::env::temp_dir())),
+            session_manager: Arc::new(SessionManager::new(data.path().to_path_buf())),
             session: None,
         }
     }
 
     #[tokio::test]
     async fn test_librarian_creates_successfully() {
-        let client = LibrarianClient::new(test_context());
+        let data = tempfile::tempdir().unwrap();
+        let client = LibrarianClient::new(test_context(&data));
         assert!(client.is_ok());
     }
 
     #[tokio::test]
     async fn test_list_tools_returns_four_tools() {
-        let client = LibrarianClient::new(test_context()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let client = LibrarianClient::new(test_context(&data)).unwrap();
         let result = client
             .list_tools("test", None, CancellationToken::new())
             .await
@@ -3995,7 +3998,8 @@ CATEGORIES: team meeting, project planning, engineering"#;
 
     #[tokio::test]
     async fn test_describe_memory_without_brain_returns_error() {
-        let client = LibrarianClient::new(test_context()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let client = LibrarianClient::new(test_context(&data)).unwrap();
         let args: JsonObject =
             serde_json::from_str(r#"{"memory_id": "test-123", "force": false}"#).unwrap();
         let result = client
@@ -4012,7 +4016,8 @@ CATEGORIES: team meeting, project planning, engineering"#;
 
     #[tokio::test]
     async fn test_list_undescribed_without_brain_returns_error() {
-        let client = LibrarianClient::new(test_context()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let client = LibrarianClient::new(test_context(&data)).unwrap();
         let result = client
             .call_tool(
                 &ToolCallContext::new("test".to_string(), None, None),

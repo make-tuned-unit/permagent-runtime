@@ -200,6 +200,12 @@ pub struct RunConfig {
     pub disk_poll_secs: u64,
     /// Lane D: free-GiB probe override for tests; `None` shells out to `df`.
     pub disk_probe: Option<fn(&Path) -> Option<f64>>,
+    /// Folder of declarative custom-provider JSON files to copy into each
+    /// run's isolated `data/custom_providers/` directory. `None` (the
+    /// `Default`) copies nothing so unit tests never read the operator's real
+    /// `$HOME/.permagent/custom_providers/`; production CLI commands pass
+    /// [`operator_custom_providers_dir`].
+    pub custom_providers_dir: Option<PathBuf>,
 }
 
 /// Removes a run's scratch directory when dropped — on success AND on every
@@ -275,7 +281,7 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     fs::create_dir_all(&workdir).with_context(|| format!("creating {}", workdir.display()))?;
     fs::create_dir_all(&data_root)?;
     fs::create_dir_all(&logs)?;
-    seed_custom_providers(&data_root)?;
+    seed_custom_providers(&data_root, cfg.custom_providers_dir.as_deref())?;
 
     let seed_commit = prepare_task_workspace(task, &workdir)?;
 
@@ -1101,8 +1107,16 @@ pub fn classify_quick_infra_failure(
     ))
 }
 
-/// Copy the operator's declarative custom providers into this run's isolated
-/// data root.
+/// Return the operator's declarative custom-providers folder
+/// (`$HOME/.permagent/custom_providers`), without reading it.
+pub fn operator_custom_providers_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(".permagent").join("custom_providers"))
+}
+
+/// Copy declarative custom providers from `src` into this run's isolated data
+/// root.
 ///
 /// Every run gets a fresh `PERMAGENT_PATH_ROOT` so sessions and the cost ledger
 /// stay isolated and the measured spend is only this run's. The cost of that is
@@ -1113,19 +1127,19 @@ pub fn classify_quick_infra_failure(
 /// (they are provider declarations, not sessions or secrets) while making those
 /// providers reachable.
 ///
-/// Missing or unreadable is not an error: most tiers are built-in providers that
-/// need none of this.
-pub fn seed_custom_providers(data_root: &Path) -> Result<()> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+/// `None`, missing, or non-directory is a no-op: most tiers are built-in
+/// providers that need none of this, and unit tests default `RunConfig`'s
+/// `custom_providers_dir` to `None` so they never read `$HOME/.permagent`.
+pub fn seed_custom_providers(data_root: &Path, src: Option<&Path>) -> Result<()> {
+    let Some(src) = src else {
         return Ok(());
     };
-    let src = home.join(".permagent").join("custom_providers");
     if !src.is_dir() {
         return Ok(());
     }
     let dest = data_root.join("custom_providers");
     fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
-    for entry in fs::read_dir(&src).with_context(|| format!("reading {}", src.display()))? {
+    for entry in fs::read_dir(src).with_context(|| format!("reading {}", src.display()))? {
         let entry = entry?;
         if entry.file_type()?.is_file() {
             let name = entry.file_name();
@@ -1180,10 +1194,10 @@ pub fn copy_dir_contents(src: &Path, dst: &Path) -> Result<()> {
 /// Idempotent: if `workspace_dir` already contains a `.git` (a `--keep`
 /// rerun, or a task whose own seed ships a repo), it is left untouched and
 /// its current `HEAD` is returned rather than creating a second commit.
-/// `GIT_CONFIG_NOSYSTEM=1` and a purely local `user.name`/`user.email` keep
-/// this from reading or depending on the operator's own git config; `HOME` is
-/// left untouched, so `~/.gitconfig` still applies for anything it doesn't
-/// override (nothing here needs it to).
+/// `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, and a purely local
+/// `user.name`/`user.email` keep seed commits isolated from both system-wide
+/// and operator `~/.gitconfig` settings (such as `commit.gpgsign` or a global
+/// `core.hooksPath`).
 pub fn seed_git_repo(workspace_dir: &Path, task_id: &str) -> Result<String> {
     if workspace_dir.join(".git").exists() {
         return git_rev_parse_head(workspace_dir);
@@ -1216,14 +1230,15 @@ pub fn seed_git_repo(workspace_dir: &Path, task_id: &str) -> Result<String> {
 }
 
 /// Run a git subcommand in `workspace_dir`, isolated from the operator's
-/// system-wide git config, failing with the captured stderr on a non-zero
-/// exit.
+/// system-wide and global git config, failing with the captured stderr on a
+/// non-zero exit.
 fn run_git(workspace_dir: &Path, args: &[&str]) -> Result<()> {
     let output = Command::new("git")
         .arg("-C")
         .arg(workspace_dir)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -1246,6 +1261,7 @@ fn git_rev_parse_head(workspace_dir: &Path) -> Result<String> {
         .arg(workspace_dir)
         .args(["rev-parse", "HEAD"])
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .output()
@@ -4256,33 +4272,91 @@ mod tests {
 
     // ── Lane R17b (G20 review MED-2): SIGTERM-before-SIGKILL escalation ───
     //
-    // Both tests use the `sleep N & wait` shell idiom rather than a bare
+    // The trapping test uses the `sleep N & wait` shell idiom rather than a bare
     // foreground `sleep N`. Verified by hand against this machine's `/bin/sh`
-    // before writing these: a bare foreground `sleep 30` defers a TERM trap
+    // before writing it: a bare foreground `sleep 30` defers a TERM trap
     // until the `sleep` itself finishes (~29.5s observed) — POSIX shells only
     // check for pending traps between commands / at syscall-interrupt points
     // that `wait` provides but a foreground child's own blocking wait4() does
     // not. Backgrounding `sleep` and blocking the shell in its OWN `wait`
     // builtin makes the trap fire within milliseconds of the signal, which is
-    // what these tests need to tell "SIGTERM path" apart from "grace timeout
+    // what the test needs to tell "SIGTERM path" apart from "grace timeout
     // path" reliably rather than by accident of a fast machine.
 
-    /// A child that traps SIGTERM and exits cleanly must be reaped during the
-    /// grace window — `wait_with_timeout` must return promptly, nowhere near
-    /// waiting out the full `SIGTERM_GRACE`, let alone the child's own
-    /// (deliberately much longer) sleep.
+    /// Start `script` under `sh` the way production starts a harness child:
+    /// leading its own process group, so the timeout's kill also reaches the
+    /// `sleep` it backgrounds. The script writes that `sleep`'s pid to `$1`
+    /// (`pid_file`) once its trap is set; this waits until a valid `u32` pid
+    /// has been written and then checks once with [`pid_is_alive_once`] that
+    /// the background process IS alive before the timeout runs — proving the
+    /// same `kill -0` probe works on a live process so a broken `kill` that
+    /// always fails cannot pass the post-timeout check by accident.
+    #[cfg(unix)]
+    fn spawn_grouped_sh(script: &str, pid_file: &Path) -> (Child, u32) {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script, "sh"]).arg(pid_file);
+        lead_own_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let mut pid = None;
+        for _ in 0..200 {
+            if let Ok(text) = fs::read_to_string(pid_file) {
+                if let Ok(parsed) = text.trim().parse::<u32>() {
+                    pid = Some(parsed);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let Some(pid) = pid else {
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{}", child.id())])
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "grouped shell never wrote a numeric pid to {}",
+                pid_file.display()
+            );
+        };
+        if !pid_is_alive_once(pid) {
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{}", child.id())])
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("background sleep {pid} was not reported alive by `kill -0` before timeout ran");
+        }
+        (child, pid)
+    }
+
+    /// The recorded background `sleep` pid must have ended.
+    #[cfg(unix)]
+    fn assert_recorded_sleep_is_gone(pid: u32) {
+        assert!(!pid_alive(pid), "background sleep {pid} outlived its shell");
+    }
+
+    /// A child that traps SIGTERM and exits with a distinct status must be
+    /// reaped during the grace window — `wait_with_timeout` must return
+    /// promptly with the trap's exit code (not 0 from a naturally ending
+    /// sleep), and its backgrounded `sleep` must be gone too.
+    #[cfg(unix)]
     #[test]
     fn wait_with_timeout_reaps_a_child_that_traps_sigterm_within_the_grace() {
-        let mut child = Command::new("sh")
-            .args(["-c", "trap 'exit 0' TERM; sleep 30 & wait"])
-            .spawn()
-            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("sleep.pid");
+        let (mut child, pid) = spawn_grouped_sh(
+            r#"trap 'exit 7' TERM; sleep 30 & echo $! > "$1"; wait"#,
+            &pid_file,
+        );
         let start = Instant::now();
         let (exit, timed_out) =
             wait_with_timeout(&mut child, Duration::from_millis(300), SIGTERM_GRACE).unwrap();
         let elapsed = start.elapsed();
 
-        assert_eq!(exit, Some(0));
+        // First, so that a slow machine failing the timing check below cannot
+        // hide a `sleep` that was left behind.
+        assert_recorded_sleep_is_gone(pid);
+        assert_eq!(exit, Some(7));
         assert!(timed_out);
         assert!(
             elapsed < SIGTERM_GRACE,
@@ -4302,11 +4376,14 @@ mod tests {
     /// flaky `Some(0)` instead of the intended `None`. The child's sleep
     /// (10s) still comfortably outlasts the short grace, so the kill path
     /// this test exists to exercise is still the one that fires.
+    ///
+    /// `exec` turns the shell into that `sleep`, which goes on ignoring
+    /// SIGTERM, so there is no background process to leave behind.
     #[test]
     fn wait_with_timeout_sigkills_a_child_that_ignores_sigterm_after_the_grace() {
         let grace = Duration::from_secs(2);
         let mut child = Command::new("sh")
-            .args(["-c", "trap '' TERM; sleep 10 & wait"])
+            .args(["-c", "trap '' TERM; exec sleep 10"])
             .spawn()
             .unwrap();
         let start = Instant::now();
@@ -4331,19 +4408,26 @@ mod tests {
         );
     }
 
+    /// Single `kill -0` probe. Only `kill` itself saying so means the process
+    /// is gone; a `kill` that cannot be started fails the test.
+    #[cfg(unix)]
+    fn pid_is_alive_once(pid: u32) -> bool {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("starting `kill`, without which a live process would look gone")
+            .success()
+    }
+
     /// Poll `kill -0` for up to 5s: true while `pid` is still a live process.
     /// A killed grandchild may linger as a zombie for a moment until init
     /// reaps it, hence the poll.
     #[cfg(unix)]
-    fn pid_alive(pid: &str) -> bool {
+    fn pid_alive(pid: u32) -> bool {
         for _ in 0..50 {
-            let alive = Command::new("kill")
-                .args(["-0", pid])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if !alive {
+            if !pid_is_alive_once(pid) {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -4360,29 +4444,46 @@ mod tests {
     fn wait_with_timeout_kills_the_backgrounded_grandchild() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("grandchild.pid");
-        let mut cmd = Command::new("sh");
-        cmd.args([
-            "-c",
-            &format!("sleep 300 & echo $! > {}; wait", pid_file.display()),
-        ]);
-        lead_own_process_group(&mut cmd);
-        let mut child = cmd.spawn().unwrap();
-        // Let the shell record the grandchild's pid before the clock runs out.
-        for _ in 0..50 {
-            if pid_file.exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let (mut child, pid) = spawn_grouped_sh(r#"sleep 30 & echo $! > "$1"; wait"#, &pid_file);
         let (_, timed_out) = wait_with_timeout(
             &mut child,
             Duration::from_millis(300),
             Duration::from_secs(2),
         )
         .unwrap();
+        assert_recorded_sleep_is_gone(pid);
         assert!(timed_out);
-        let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
-        assert!(!pid_alive(&pid), "grandchild {pid} survived the group kill");
+    }
+
+    #[test]
+    fn seed_custom_providers_copies_files_and_skips_subfolders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src_providers");
+        let nested = src.join("subdir");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(src.join("local.json"), r#"{"name":"local"}"#).unwrap();
+        fs::write(nested.join("ignored.json"), r#"{"name":"nested"}"#).unwrap();
+
+        let data_root = tmp.path().join("data");
+        fs::create_dir_all(&data_root).unwrap();
+        seed_custom_providers(&data_root, Some(&src)).unwrap();
+
+        let dest = data_root.join("custom_providers");
+        assert_eq!(
+            fs::read_to_string(dest.join("local.json")).unwrap(),
+            r#"{"name":"local"}"#
+        );
+        assert!(!dest.join("subdir").exists());
+        assert!(!dest.join("ignored.json").exists());
+    }
+
+    #[test]
+    fn seed_custom_providers_with_none_creates_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_root = tmp.path().join("data");
+        fs::create_dir_all(&data_root).unwrap();
+        seed_custom_providers(&data_root, None).unwrap();
+        assert!(!data_root.join("custom_providers").exists());
     }
 
     #[test]

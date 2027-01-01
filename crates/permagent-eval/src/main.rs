@@ -3110,6 +3110,7 @@ fn cmd_run(args: RunArgs) -> Result<()> {
         min_free_local_gib: args.min_free_local_gib,
         disk_wait_secs: args.disk_wait_secs,
         disk_poll_secs: 60,
+        custom_providers_dir: permagent_eval::runner::operator_custom_providers_dir(),
         ..Default::default()
     };
     let harness = SubprocessHarnessRunner;
@@ -3620,6 +3621,7 @@ fn ab_run_config(args: &AbArgs, spend_governor_env: &[(String, String)]) -> RunC
         disk_wait_secs: 1800,
         disk_poll_secs: 60,
         spend_governor_env: spend_governor_env.to_vec(),
+        custom_providers_dir: permagent_eval::runner::operator_custom_providers_dir(),
         ..Default::default()
     }
 }
@@ -6251,5 +6253,26 @@ nodes:
             blocker.join("b").join("r.json"),
         ];
         assert!(write_with_fallbacks(&none, b"{}").is_err());
+    }
+
+    #[test]
+    fn ab_run_config_points_custom_providers_dir_at_operator_folder() {
+        let cli = Cli::try_parse_from([
+            "permagent-eval",
+            "ab",
+            "--tier",
+            "local",
+            "--knob",
+            "after-turn-hold",
+        ])
+        .unwrap();
+        let Command::Ab(args) = cli.command else {
+            panic!("expected Ab");
+        };
+        let cfg = ab_run_config(&args, &[]);
+        assert_eq!(
+            cfg.custom_providers_dir,
+            permagent_eval::runner::operator_custom_providers_dir()
+        );
     }
 }

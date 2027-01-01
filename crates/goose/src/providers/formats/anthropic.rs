@@ -6,9 +6,10 @@ use crate::mcp_utils::extract_text_from_resource;
 use crate::model::ModelConfig;
 use crate::providers::base::Usage;
 use crate::providers::errors::ProviderError;
+use crate::providers::formats::openai::{cut_off_call_error, parse_tool_call};
 use crate::providers::utils::{convert_image, sanitize_tool_use_id, ImageFormat};
 use anyhow::{anyhow, Result};
-use rmcp::model::{object, CallToolRequestParams, ErrorCode, ErrorData, JsonObject, Role, Tool};
+use rmcp::model::{object, CallToolRequestParams, JsonObject, Role, Tool};
 use rmcp::object as json_object;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -39,7 +40,7 @@ macro_rules! string_enum {
     }
 }
 
-string_enum!(ThinkingType { Adaptive => "adaptive", Enabled => "enabled", Disabled => "disabled" });
+string_enum!(ThinkingType { Adaptive => "adaptive", Enabled => "enabled", Disabled => "disabled", BetweenTools => "between_tools" });
 string_enum!(ThinkingEffort { Low => "low", Medium => "medium", High => "high", Max => "max" });
 
 // Haiku 5.5 is a fixed model ID; vendor prefixes are supported without
@@ -54,6 +55,149 @@ pub fn is_haiku_5_5(model_name: &str) -> bool {
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
     let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
     matches!(bare, "claude-haiku-5-5" | "claude-haiku-5.5")
+}
+
+/// A model id reduced to its bare name: lower case, no routing path, no
+/// `us.`/`eu.`/`apac.`/`global.` or `anthropic.` prefix, no `-v1:0` or `@version`
+/// suffix and no `-YYYYMMDD` date.
+fn bare_claude_name(model_name: &str) -> String {
+    let lower = model_name.to_ascii_lowercase();
+    let mut name = lower.rsplit('/').next().unwrap_or(&lower).to_string();
+    for prefix in ["us.", "eu.", "apac.", "global."] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            name = rest.to_string();
+            break;
+        }
+    }
+    if let Some(rest) = name.strip_prefix("anthropic.") {
+        name = rest.to_string();
+    }
+    if let Some((head, _)) = name.split_once('@') {
+        name = head.to_string();
+    }
+    if let Some(head) = name.strip_suffix("-v1:0") {
+        name = head.to_string();
+    }
+    if let Some((head, tail)) = name.rsplit_once('-') {
+        if tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_digit()) {
+            name = head.to_string();
+        }
+    }
+    name
+}
+
+/// Models that return a 400 for a configured temperature, top_p or top_k:
+/// Fable 5.x, Mythos 5.x, Opus 5 and 5.5, Opus 4.7 and 4.8, Sonnet 5 and 5.5,
+/// Haiku 5.5. Opus 4.6, Sonnet 4.6, Haiku 4.5 and older accept them.
+pub fn rejects_sampling_params(model_name: &str) -> bool {
+    let name = bare_claude_name(model_name);
+    let is = |family: &str| {
+        name == family
+            || name
+                .strip_prefix(family)
+                .is_some_and(|rest| rest.starts_with(['-', '.']))
+    };
+    [
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-opus-4-7",
+        "claude-opus-4.7",
+        "claude-opus-4-8",
+        "claude-opus-4.8",
+    ]
+    .iter()
+    .any(|family| is(family))
+}
+
+fn note_sampling_dropped(model_name: &str) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!(
+            model = model_name,
+            "this model rejects sampling parameters; the configured temperature is not sent"
+        );
+    }
+}
+
+/// Config key for the voice turn's effort (`low`, `medium` or `high`).
+pub const VOICE_EFFORT_KEY: &str = "voice_effort";
+
+/// The effort for a voice turn: `medium` unless the owner set `low` or `high`.
+/// `max` and anything unrecognized fall back, because thinking-off
+/// (`between_tools`) is refused above `high`.
+pub fn voice_effort_from(value: Option<&str>) -> &'static str {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("low") => "low",
+        Some("high") => "high",
+        _ => "medium",
+    }
+}
+
+/// The config a REQUEST uses for a spoken turn. A spoken turn cannot wait for
+/// hidden reasoning, and Sonnet 5.5 thinks adaptively whenever `thinking` is
+/// omitted (and rejects `{"type":"disabled"}`), so on a voice turn it gets
+/// thinking-off (`between_tools`) at the configured effort. This is applied per
+/// request and never stored: the session's saved model config stays what the
+/// chat route set, so a typed turn in the same chat is unchanged. Any other
+/// model, and any typed turn, gets the config back untouched.
+pub fn voice_latency_config(config: &ModelConfig, voice_turn: bool) -> ModelConfig {
+    if !voice_turn || !is_sonnet_5_5(&config.model_name) {
+        return config.clone();
+    }
+    let effort = voice_effort_from(
+        crate::config::Config::global()
+            .get_param::<String>(VOICE_EFFORT_KEY)
+            .ok()
+            .as_deref(),
+    );
+    voice_latency_config_with_effort(config, effort)
+}
+
+/// [`voice_latency_config`] with the effort already resolved.
+pub fn voice_latency_config_with_effort(config: &ModelConfig, effort: &str) -> ModelConfig {
+    let mut out = config.clone();
+    if is_sonnet_5_5(&out.model_name) {
+        let params = out.request_params.get_or_insert_with(Default::default);
+        params.insert("thinking_type".to_string(), json!("between_tools"));
+        params.insert("effort".to_string(), json!(effort));
+    }
+    out
+}
+
+/// The same config with the thinking-off switch taken back out, for a route
+/// that rejected `between_tools` (a gateway that does not know it).
+pub fn without_voice_latency(config: &ModelConfig) -> ModelConfig {
+    let mut out = config.clone();
+    if let Some(params) = out.request_params.as_mut() {
+        if params.get("thinking_type") == Some(&json!("between_tools")) {
+            params.remove("thinking_type");
+            params.remove("effort");
+        }
+    }
+    out
+}
+
+/// True when a failed request's error text names the thinking-off field
+/// itself (`between_tools`, `thinking.type`), so the turn can be retried once
+/// without it. Other 400s, including a bad thinking block in the history, do
+/// not match.
+pub fn is_between_tools_rejection(error_text: &str) -> bool {
+    let lower = error_text.to_ascii_lowercase();
+    lower.contains("between_tools") || lower.contains("thinking.type")
+}
+
+/// Exact Claude Sonnet 5.5 identity, with the vendor prefixes the other
+/// identity checks accept. Sonnet 5.5 thinks (adaptively) when the request omits
+/// `thinking`, rejects `{"type":"disabled"}` with a 400, and turns thinking off
+/// only through `{"type":"between_tools"}`.
+pub fn is_sonnet_5_5(model_name: &str) -> bool {
+    let lower = model_name.to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
+    matches!(bare, "claude-sonnet-5-5" | "claude-sonnet-5.5")
 }
 
 pub fn supports_adaptive_thinking(model_name: &str) -> bool {
@@ -86,6 +230,14 @@ pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
                 model_config.model_name
             );
             return ThinkingType::Adaptive;
+        }
+        if tt == ThinkingType::BetweenTools {
+            // Only Sonnet 5.5 knows this mode; anywhere else it is a 400.
+            return if is_sonnet_5_5(&model_config.model_name) {
+                ThinkingType::BetweenTools
+            } else {
+                ThinkingType::Disabled
+            };
         }
         if tt == ThinkingType::Adaptive && !is_adaptive_model {
             tracing::warn!(
@@ -147,6 +299,7 @@ const EVENT_MESSAGE_STOP: &str = "message_stop";
 const EVENT_CONTENT_BLOCK_START: &str = "content_block_start";
 const EVENT_CONTENT_BLOCK_DELTA: &str = "content_block_delta";
 const EVENT_CONTENT_BLOCK_STOP: &str = "content_block_stop";
+const EVENT_ERROR: &str = "error";
 
 /// Convert internal Message format to Anthropic's API message specification
 pub fn format_messages(messages: &[Message]) -> Vec<Value> {
@@ -672,6 +825,28 @@ pub fn response_to_message(response: &Value) -> Result<Message> {
     Ok(message)
 }
 
+/// The 1-hour share of the cache writes, from `usage.cache_creation`
+/// (`ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens`). `None` when the
+/// response carries no TTL breakdown, or one that does not add up to
+/// `cache_creation_input_tokens` (then the split cannot be trusted).
+fn cache_write_1h_tokens(usage: &Value, cache_creation_tokens: u64) -> Option<i32> {
+    let creation = usage.get("cache_creation")?;
+    let one_hour = creation
+        .get("ephemeral_1h_input_tokens")
+        .and_then(|v| v.as_u64());
+    let five_min = creation
+        .get("ephemeral_5m_input_tokens")
+        .and_then(|v| v.as_u64());
+    let (one_hour, five_min) = match (one_hour, five_min) {
+        (Some(h), Some(m)) => (h, m),
+        (Some(h), None) => (h, cache_creation_tokens.checked_sub(h)?),
+        (None, Some(m)) => (cache_creation_tokens.checked_sub(m)?, m),
+        (None, None) => return None,
+    };
+    (one_hour.checked_add(five_min)? == cache_creation_tokens)
+        .then(|| one_hour.min(i32::MAX as u64) as i32)
+}
+
 /// Extract usage information from Anthropic's API response
 pub fn get_usage(data: &Value) -> Result<Usage> {
     // Extract usage data if available
@@ -719,7 +894,8 @@ pub fn get_usage(data: &Value) -> Result<Usage> {
         .with_cache_tokens(
             Some(cache_read_tokens.min(i32::MAX as u64) as i32),
             Some(cache_creation_tokens.min(i32::MAX as u64) as i32),
-        ))
+        )
+        .with_cache_write_1h(cache_write_1h_tokens(usage, cache_creation_tokens)))
     } else if data.as_object().is_some() {
         // Check if the data itself is the usage object (for message_delta events that might have usage at top level)
         let input_tokens = data
@@ -768,7 +944,8 @@ pub fn get_usage(data: &Value) -> Result<Usage> {
             .with_cache_tokens(
                 Some(cache_read_tokens.min(i32::MAX as u64) as i32),
                 Some(cache_creation_tokens.min(i32::MAX as u64) as i32),
-            ))
+            )
+            .with_cache_write_1h(cache_write_1h_tokens(data, cache_creation_tokens)))
         } else {
             tracing::debug!("🔍 Anthropic no token data found in object");
             Ok(Usage::new(None, None, None))
@@ -897,6 +1074,22 @@ fn apply_thinking_config(payload: &mut Value, model_config: &ModelConfig, max_to
                     "type": "enabled",
                     "budget_tokens": budget_tokens
                 }),
+            );
+        }
+        ThinkingType::BetweenTools => {
+            // Sonnet 5.5's thinking-off switch (a voice turn cannot wait for
+            // hidden reasoning). It takes no other field and is accepted only at
+            // effort `high` or below, so the effort is clamped to `medium` when
+            // the config asks for more. `max_tokens` is untouched: nothing here
+            // needs room for a thinking budget.
+            obj.insert("thinking".to_string(), json!({"type": "between_tools"}));
+            let effort = match thinking_effort(model_config) {
+                ThinkingEffort::Max => ThinkingEffort::Medium,
+                other => other,
+            };
+            obj.insert(
+                "output_config".to_string(),
+                json!({"effort": effort.to_string()}),
             );
         }
         ThinkingType::Disabled => {
@@ -1054,11 +1247,15 @@ pub fn create_request_split(
             .insert("tools".to_string(), json!(tool_specs));
     }
 
-    // Haiku 5.5 rejects non-default sampling values. top_p/top_k are not
-    // forwarded by this formatter; omit temperature for this model as well.
+    // The 5.x generation rejects non-default sampling values with a 400.
+    // top_p/top_k are not forwarded by this formatter; temperature is dropped
+    // for these models (and said so once) instead of failing the request.
+    if model_config.temperature.is_some() && rejects_sampling_params(&model_config.model_name) {
+        note_sampling_dropped(&model_config.model_name);
+    }
     if let Some(temp) = model_config
         .temperature
-        .filter(|_| !is_haiku_55(&model_config.model_name))
+        .filter(|_| !rejects_sampling_params(&model_config.model_name))
     {
         payload
             .as_object_mut()
@@ -1072,6 +1269,38 @@ pub fn create_request_split(
     // ≤4-breakpoint cap holds for both TTLs.
     apply_cache_ttl(&mut payload, ttl);
 
+    Ok(payload)
+}
+
+/// The request body for a cache pre-warm: the real request's body (same tools,
+/// system, history, thinking and effort, so the prefix is byte-identical) with
+/// `max_tokens: 0`, which runs prefill, writes the cache at the breakpoints and
+/// returns at once with no output. `stream` stays off: `max_tokens: 0` is a 400
+/// with `stream: true`. When the history ends on an assistant message (it does
+/// after every reply) a one-word user turn closes it, because a request cannot
+/// end on an assistant turn; that placeholder is the only part of the body a
+/// real request does not share.
+pub fn create_prewarm_request(
+    model_config: &ModelConfig,
+    system: &SystemPromptParts,
+    messages: &[Message],
+    tools: &[Tool],
+    ttl: CacheTtl,
+) -> Result<Value> {
+    let mut closed;
+    let messages = if messages.last().map(|m| m.role == Role::Assistant) == Some(true) {
+        closed = messages.to_vec();
+        closed.push(Message::user().with_text("warmup"));
+        &closed[..]
+    } else {
+        messages
+    };
+    let mut payload = create_request_split(model_config, system, messages, tools, &[], ttl)?;
+    let obj = payload
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("request body is not an object"))?;
+    obj.insert("max_tokens".to_string(), json!(0));
+    obj.remove("stream");
     Ok(payload)
 }
 
@@ -1141,9 +1370,25 @@ where
         let mut served_model_conflicted = false;
         let mut message_id: Option<String> = None;
         let mut thinking: Option<ThinkingState> = None;
+        // The end mark came: a `stop_reason`, `message_stop` or `[DONE]`.
+        let mut finished = false;
+        let mut failure: Option<anyhow::Error> = None;
+        // The agent runs a tool call as soon as it gets one. So the first call
+        // and all that follows wait here until the answer is finished.
+        let mut held: Vec<Message> = Vec::new();
+        // The last block, when it is a call that came without arguments.
+        let mut empty_call: Option<String> = None;
+        let mut content_begun = false;
 
         while let Some(line_result) = stream.next().await {
-            let line = line_result?;
+            let line = match line_result {
+                Ok(line) => line,
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            };
+            let mut ready: Vec<Message> = Vec::new();
 
             // Skip empty lines and non-data lines
             // Note: SSE spec allows both "data: value" and "data:value" (space is optional)
@@ -1155,6 +1400,7 @@ where
 
             // Handle end of stream
             if data_part.trim() == "[DONE]" {
+                finished = true;
                 break;
             }
 
@@ -1197,6 +1443,8 @@ where
                     continue;
                 }
                 EVENT_CONTENT_BLOCK_START => {
+                    content_begun = true;
+                    empty_call = None;
                     if let Some(content_block) = event.data.get("content_block") {
                         match content_block.get(TYPE_FIELD).and_then(|v| v.as_str()) {
                             Some(TOOL_USE_TYPE) => {
@@ -1218,7 +1466,7 @@ where
                                     let mut message = Message::assistant()
                                         .with_redacted_thinking(data);
                                     message.id = message_id.clone();
-                                    yield (Some(message), None);
+                                    ready.push(message);
                                 } else {
                                     tracing::warn!("redacted_thinking block missing '{}' field", DATA_FIELD);
                                 }
@@ -1226,7 +1474,6 @@ where
                             _ => {}
                         }
                     }
-                    continue;
                 }
                 EVENT_CONTENT_BLOCK_DELTA => {
                     if let Some(delta) = event.data.get("delta") {
@@ -1234,7 +1481,7 @@ where
                             Ok(ContentDelta::TextDelta { text }) => {
                                 let mut message = Message::assistant().with_text(&text);
                                 message.id = message_id.clone();
-                                yield (Some(message), None);
+                                ready.push(message);
                             }
                             Ok(ContentDelta::InputJsonDelta { partial_json }) => {
                                 if let Some(tool_id) = &current_tool_id {
@@ -1258,7 +1505,6 @@ where
                             }
                         }
                     }
-                    continue;
                 }
                 EVENT_CONTENT_BLOCK_STOP => {
                     if let Some(state) = thinking.take() {
@@ -1266,52 +1512,29 @@ where
                             let mut message = Message::assistant()
                                 .with_thinking(state.text, state.signature);
                             message.id = message_id.clone();
-                            yield (Some(message), None);
+                            ready.push(message);
                         }
                     }
                     if let Some(tool_id) = current_tool_id.take() {
-                        // Tool call finished, yield complete tool call
                         if let Some((name, args)) = accumulated_tool_calls.remove(&tool_id) {
-                            let parsed_args = if args.is_empty() {
-                                json!({})
-                            } else {
-                                match serde_json::from_str::<Value>(&args) {
-                                    Ok(parsed) => parsed,
-                                    Err(_) => {
-                                        // If parsing fails, create an error tool request
-                                        let error = ErrorData::new(
-                                            ErrorCode::INVALID_PARAMS,
-                                            format!("Could not parse tool arguments: {}", args),
-                                            None,
-                                        );
-                                        let mut message = Message::new(
-                                            Role::Assistant,
-                                            chrono::Utc::now().timestamp(),
-                                            vec![MessageContent::tool_request(tool_id, Err(error))],
-                                        );
-                                        message.id = message_id.clone();
-                                        yield (Some(message), None);
-                                        continue;
-                                    }
-                                }
-                            };
-
-                            let tool_call = CallToolRequestParams::new(name).with_arguments(object(parsed_args));
-
-                            let mut message = Message::new(
-                                rmcp::model::Role::Assistant,
-                                chrono::Utc::now().timestamp(),
-                                vec![MessageContent::tool_request(tool_id, Ok(tool_call))],
-                            );
+                            if args.is_empty() {
+                                empty_call = Some(tool_id.clone());
+                            }
+                            let call = parse_tool_call(&tool_id, name, &args);
+                            let mut message = Message::assistant()
+                                .with_tool_request(tool_id, call);
                             message.id = message_id.clone();
-                            yield (Some(message), None);
+                            ready.push(message);
                         }
                     }
-                    continue;
                 }
                 EVENT_MESSAGE_DELTA => {
-                    if event.data.pointer("/delta/stop_reason").and_then(Value::as_str) == Some("max_tokens") {
-                        incomplete_reason = Some("max_tokens".to_string());
+                    let reason = event.data.pointer("/delta/stop_reason").and_then(Value::as_str);
+                    if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
+                        finished = true;
+                        if reason == "max_tokens" {
+                            incomplete_reason = Some("max_tokens".to_string());
+                        }
                     }
                     let event_model = event.data.get("model").and_then(|v| v.as_str());
                     observe_anthropic_served_model(
@@ -1350,7 +1573,13 @@ where
                                 merged_output,
                                 merged_total,
                             )
-                            .with_cache_tokens(merged_cache_read, merged_cache_write);
+                            .with_cache_tokens(merged_cache_read, merged_cache_write)
+                            .with_cache_write_1h(
+                                existing_usage
+                                    .usage
+                                    .cache_write_1h_input_tokens
+                                    .or(delta_usage.cache_write_1h_input_tokens),
+                            );
                             final_usage = Some(crate::providers::base::ProviderUsage::new(existing_usage.model.clone(), merged_usage)
                                 .with_served_model_observed(if served_model_conflicted {
                                     None
@@ -1370,9 +1599,9 @@ where
                                 }));
                         }
                     }
-                    continue;
                 }
                 EVENT_MESSAGE_STOP => {
+                    finished = true;
                     let event_model = event.data.get("model").and_then(|v| v.as_str());
                     observe_anthropic_served_model(
                         event_model,
@@ -1409,6 +1638,10 @@ where
                                         .or(usage.cache_read_input_tokens),
                                     existing.usage.cache_write_input_tokens
                                         .or(usage.cache_write_input_tokens),
+                                )
+                                .with_cache_write_1h(
+                                    existing.usage.cache_write_1h_input_tokens
+                                        .or(usage.cache_write_1h_input_tokens),
                                 );
                                 let model = if model == "unknown" { existing.model } else { model };
                                 let served = if served_model_conflicted {
@@ -1429,11 +1662,42 @@ where
                     }
                     break;
                 }
+                EVENT_ERROR => {
+                    let error = event.data.get("error").unwrap_or(&event.data);
+                    failure = Some(anyhow::Error::new(ProviderError::from_stream_error_event(
+                        "Anthropic stream error",
+                        error,
+                    )));
+                    break;
+                }
                 _ => {
                     // Unknown event type, log and continue
                     tracing::debug!("Unknown streaming event type: {}", event.event_type);
-                    continue;
                 }
+            }
+
+            for message in ready {
+                if held.is_empty() && !message.is_tool_call() {
+                    yield (Some(message), None);
+                } else {
+                    held.push(message);
+                    // A sign of life for the caller's stall clock.
+                    yield (None, None);
+                }
+            }
+        }
+
+        if failure.is_none() && !finished {
+            failure = Some(anyhow::Error::new(ProviderError::stream_ended_early()));
+        }
+        if failure.is_none() {
+            // The limit can only cut the last call.
+            if let (Some(_), Some(id), Some(last)) = (&incomplete_reason, empty_call, held.last_mut()) {
+                let error = cut_off_call_error(&id, "");
+                last.content = vec![MessageContent::tool_request(id, Err(error))];
+            }
+            for message in held {
+                yield (Some(message), None);
             }
         }
 
@@ -1453,6 +1717,14 @@ where
                 observed_served_model
             };
             yield (None, Some(usage));
+        }
+        if let Some(error) = failure {
+            if content_begun {
+                // An error as the very first frame means "refused before it
+                // began" to the caller, who then gives the paid hold back.
+                yield (None, None);
+            }
+            Err(error)?;
         }
     }
 }
@@ -1667,6 +1939,107 @@ mod tests {
     }
 
     #[test]
+    fn usage_carries_the_cache_write_ttl_split_only_when_it_adds_up() {
+        let with = |creation: serde_json::Value| {
+            json!({"usage": {
+                "input_tokens": 7, "output_tokens": 3,
+                "cache_creation_input_tokens": 10000,
+                "cache_read_input_tokens": 0,
+                "cache_creation": creation,
+            }})
+        };
+        let usage = get_usage(&with(
+            json!({"ephemeral_5m_input_tokens": 6000, "ephemeral_1h_input_tokens": 4000}),
+        ))
+        .unwrap();
+        assert_eq!(usage.cache_write_input_tokens, Some(10000));
+        assert_eq!(usage.cache_write_1h_input_tokens, Some(4000));
+        // No breakdown object, or one that does not sum to the total: unknown.
+        let none = get_usage(&json!({"usage": {
+            "input_tokens": 7, "output_tokens": 3, "cache_creation_input_tokens": 10000
+        }}))
+        .unwrap();
+        assert_eq!(none.cache_write_1h_input_tokens, None);
+        let bad = get_usage(&with(
+            json!({"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2}),
+        ))
+        .unwrap();
+        assert_eq!(bad.cache_write_1h_input_tokens, None);
+    }
+
+    #[tokio::test]
+    async fn streaming_keeps_the_cache_write_ttl_split_from_message_start() {
+        let events = concat!(
+            r#"data: {"type":"message_start","message":{"id":"msg_ttl","role":"assistant","content":[],"model":"claude-haiku-5-5","usage":{"input_tokens":7,"output_tokens":0,"cache_creation_input_tokens":10000,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":2500,"ephemeral_1h_input_tokens":7500}}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+        let parts = collect_stream(events).await;
+        let usage = parts.usage.expect("stream should yield final usage").usage;
+        assert_eq!(usage.cache_write_input_tokens, Some(10000));
+        assert_eq!(usage.cache_write_1h_input_tokens, Some(7500));
+    }
+
+    /// A stream whose usage arrives only in `message_delta` yields a zero-token
+    /// prompt, and a `message_start` with cache writes but no `cache_creation`
+    /// object has no TTL split. Neither may settle as exact.
+    #[tokio::test]
+    async fn partial_streamed_usage_is_not_settled_exactly() {
+        use crate::providers::canonical::published_prices::published_exact_settlement;
+        let only_delta = concat!(
+            r#"data: {"type":"message_start","message":{"id":"m","role":"assistant","content":[],"model":"claude-haiku-5-5"}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+        let usage = collect_stream(only_delta).await.usage.unwrap().usage;
+        assert!(published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).is_none());
+
+        let no_split = concat!(
+            r#"data: {"type":"message_start","message":{"id":"m","role":"assistant","content":[],"model":"claude-haiku-5-5","usage":{"input_tokens":7,"output_tokens":0,"cache_creation_input_tokens":10000,"cache_read_input_tokens":0}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}"#,
+            "\n",
+            r#"data: {"type":"message_stop"}"#,
+        );
+        let usage = collect_stream(no_split).await.usage.unwrap().usage;
+        assert_eq!(usage.cache_write_input_tokens, Some(10000));
+        assert!(published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).is_none());
+    }
+
+    /// The raw API's `input_tokens` excludes cache reads and writes; the tier
+    /// must see their sum. 10 fresh tokens + 100,000 cache-read tokens is a
+    /// 100,010-token prompt, so Haiku 5.5 bills the long tier.
+    #[test]
+    fn haiku_tier_sees_cache_reads_in_the_prompt_size() {
+        use crate::providers::canonical::published_prices::published_exact_settlement;
+        let usage = get_usage(&json!({"usage": {
+            "input_tokens": 10, "output_tokens": 1000,
+            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 100_000
+        }}))
+        .unwrap();
+        assert_eq!(usage.input_tokens, Some(100_010));
+        let cost = published_exact_settlement("anthropic", "claude-haiku-5-5", &usage).unwrap();
+        assert!((cost.input_cost - 10.0 / 1e6 * 0.50).abs() < 1e-12);
+        assert!((cost.cache_read_cost - 100_000.0 / 1e6 * 0.05).abs() < 1e-12);
+        assert!((cost.output_cost - 1000.0 / 1e6 * 2.50).abs() < 1e-12);
+        // Same shape through writes, and just under the line stays short.
+        let writes = get_usage(&json!({"usage": {
+            "input_tokens": 10, "output_tokens": 0,
+            "cache_creation_input_tokens": 99_990,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 99_990, "ephemeral_1h_input_tokens": 0}
+        }}))
+        .unwrap();
+        assert_eq!(writes.input_tokens, Some(100_000));
+        let short = published_exact_settlement("anthropic", "claude-haiku-5-5", &writes).unwrap();
+        assert!((short.cache_write_cost - 99_990.0 / 1e6 * 0.125).abs() < 1e-12);
+    }
+
+    #[test]
     fn test_cache_pricing_calculation() -> Result<()> {
         // Test realistic cache scenario: small fresh input, large cached content
         let response = json!({
@@ -1702,6 +2075,86 @@ mod tests {
         assert_eq!(usage.cache_read_input_tokens, Some(5000));
         assert_eq!(usage.cache_write_input_tokens, Some(10000));
 
+        Ok(())
+    }
+
+    #[test]
+    fn prewarm_request_is_the_real_request_with_zero_output_and_no_stream() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let mut params = std::collections::HashMap::new();
+        params.insert("thinking_type".to_string(), json!("between_tools"));
+        let mut config = cfg("claude-sonnet-5-5");
+        config.request_params = Some(params);
+        let system = SystemPromptParts::all_stable("system".to_string());
+        let history = [
+            Message::user().with_text("first"),
+            Message::assistant().with_text("reply"),
+        ];
+        let real = create_request_split(
+            &config,
+            &system,
+            &[
+                history[0].clone(),
+                history[1].clone(),
+                Message::user().with_text("next"),
+            ],
+            &[],
+            &[],
+            CacheTtl::FiveMinute,
+        )?;
+        let warm = create_prewarm_request(&config, &system, &history, &[], CacheTtl::FiveMinute)?;
+        assert_eq!(warm["max_tokens"], 0);
+        assert!(warm.get("stream").is_none());
+        // Same cached prefix: system, thinking, effort and the shared history.
+        assert_eq!(warm["system"], real["system"]);
+        assert_eq!(warm["thinking"], real["thinking"]);
+        assert_eq!(warm["output_config"], real["output_config"]);
+        assert_eq!(warm["messages"][0], real["messages"][0]);
+        assert_eq!(warm["messages"][1], real["messages"][1]);
+        // A history that ends on an assistant turn is closed with a user turn.
+        assert_eq!(warm["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(warm["messages"][2]["role"], "user");
+        Ok(())
+    }
+
+    #[test]
+    fn sonnet_55_voice_turn_turns_thinking_off_with_between_tools() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let messages = [Message::user().with_text("Hello")];
+        let mut params = std::collections::HashMap::new();
+        params.insert("thinking_type".to_string(), json!("between_tools"));
+        params.insert("effort".to_string(), json!("medium"));
+        let mut config = cfg("claude-sonnet-5-5");
+        config.request_params = Some(params.clone());
+        let payload = create_request(&config, "system", &messages, &[])?;
+        // The one field Sonnet 5.5 accepts to switch thinking off: `disabled` is a 400.
+        assert_eq!(payload["thinking"], json!({"type":"between_tools"}));
+        assert_eq!(payload["output_config"], json!({"effort":"medium"}));
+
+        // `between_tools` is refused above `high`, so `max` is clamped.
+        params.insert("effort".to_string(), json!("max"));
+        config.request_params = Some(params.clone());
+        let clamped = create_request(&config, "system", &messages, &[])?;
+        assert_eq!(clamped["output_config"], json!({"effort":"medium"}));
+
+        // Any other model would 400 on it, so it falls back to omission.
+        config.model_name = "claude-opus-5-5".to_string();
+        let other = create_request(&config, "system", &messages, &[])?;
+        assert!(other.get("thinking").is_none());
+
+        // Chat (no request param) is unchanged: Sonnet 5.5 sends no `thinking`.
+        let chat = create_request(&cfg("claude-sonnet-5-5"), "system", &messages, &[])?;
+        assert!(chat.get("thinking").is_none());
+        assert!(is_sonnet_5_5("anthropic.claude-sonnet-5-5"));
+        assert!(!is_sonnet_5_5("claude-sonnet-5"));
         Ok(())
     }
 
@@ -3342,6 +3795,158 @@ mod tests {
         {
             let _g = env_lock::lock_env([("CLAUDE_CACHE_TTL", Some("nonsense"))]);
             assert_eq!(cache_ttl(&config), CacheTtl::FiveMinute);
+        }
+    }
+
+    #[test]
+    fn a_prewarm_with_tools_shares_the_real_request_prefix_and_breakpoints() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let config = voice_latency_config_with_effort(&cfg("claude-sonnet-5-5"), "medium");
+        let system = SystemPromptParts::all_stable("system".to_string());
+        let tools = [
+            Tool::new("alpha_read", "Read a file", object!({ "type": "object" })),
+            Tool::new("beta_list", "List files", object!({ "type": "object" })),
+        ];
+        let history = [
+            Message::user().with_text("first"),
+            Message::assistant().with_text("reply"),
+            Message::user().with_text("second"),
+            Message::assistant().with_text("another"),
+        ];
+        let mut real_messages = history.to_vec();
+        real_messages.push(Message::user().with_text("next"));
+        let real = create_request_split(
+            &config,
+            &system,
+            &real_messages,
+            &tools,
+            &[],
+            CacheTtl::FiveMinute,
+        )?;
+        let warm =
+            create_prewarm_request(&config, &system, &history, &tools, CacheTtl::FiveMinute)?;
+        // Byte-identical prefix: tools (with their breakpoint), system,
+        // thinking and effort.
+        assert_eq!(warm["tools"], real["tools"]);
+        assert_eq!(warm["system"], real["system"]);
+        assert_eq!(warm["thinking"], real["thinking"]);
+        assert_eq!(warm["output_config"], real["output_config"]);
+        assert_eq!(warm["model"], real["model"]);
+        // The shared history keeps the same breakpoints on the shared part.
+        for i in 0..2 {
+            assert_eq!(warm["messages"][i], real["messages"][i], "message {i}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_thinking_off_switch_is_applied_per_request_and_can_be_taken_back_out() {
+        let sonnet = cfg("claude-sonnet-5-5");
+        // A typed turn gets the saved config back untouched.
+        assert!(voice_latency_config(&sonnet, false)
+            .request_params
+            .is_none());
+        let voice = voice_latency_config_with_effort(&sonnet, "low");
+        assert_eq!(
+            voice.request_params.as_ref().unwrap()["thinking_type"],
+            json!("between_tools")
+        );
+        assert_eq!(
+            voice.request_params.as_ref().unwrap()["effort"],
+            json!("low")
+        );
+        // A gateway that rejects it: the retry config no longer carries it.
+        let plain = without_voice_latency(&voice);
+        assert!(plain
+            .request_params
+            .as_ref()
+            .is_none_or(|p| !p.contains_key("thinking_type") && !p.contains_key("effort")));
+        // Other models are never given it.
+        let opus = voice_latency_config_with_effort(&cfg("claude-opus-4-5"), "medium");
+        assert!(opus.request_params.is_none());
+    }
+
+    #[test]
+    fn a_gateway_refusal_of_between_tools_is_recognized() {
+        assert!(is_between_tools_rejection(
+            "Bad request (400): thinking.type: Input should be 'enabled' or 'disabled'"
+        ));
+        assert!(is_between_tools_rejection(
+            "status: 400 invalid_request_error between_tools is not supported"
+        ));
+        // A 400 about something else is not this.
+        assert!(!is_between_tools_rejection(
+            "400 invalid_request_error: messages.3.content.0: thinking block signature invalid"
+        ));
+        assert!(!is_between_tools_rejection("rate limited (429)"));
+        assert!(!is_between_tools_rejection("500 internal error"));
+    }
+
+    #[test]
+    fn models_that_reject_sampling_never_get_a_temperature() -> Result<()> {
+        for model in [
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-opus-5-5",
+            "claude-fable-5-1",
+        ] {
+            assert!(rejects_sampling_params(model), "{model}");
+            let mut config = cfg(model);
+            config.temperature = Some(0.4);
+            let payload =
+                create_request(&config, "system", &[Message::user().with_text("hi")], &[])?;
+            for field in ["temperature", "top_p", "top_k"] {
+                assert!(payload.get(field).is_none(), "{model} {field}");
+            }
+        }
+        assert!(!rejects_sampling_params("claude-sonnet-4-5"));
+        let mut older = cfg("claude-sonnet-4-5");
+        older.temperature = Some(0.4);
+        let payload = create_request(&older, "system", &[Message::user().with_text("hi")], &[])?;
+        assert!(payload.get("temperature").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn sampling_rejection_follows_the_model_in_every_id_form() {
+        let rejecting = [
+            "claude-fable-5-1",
+            "claude-mythos-5",
+            "claude-opus-5",
+            "claude-opus-5-5",
+            "claude-opus-4-7",
+            "claude-opus-4.8",
+            "claude-sonnet-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            // Prefixes, dates and suffixes are normalized away.
+            "anthropic.claude-sonnet-5-5",
+            "us.anthropic.claude-opus-5-5-v1:0",
+            "global.anthropic.claude-haiku-5-5",
+            "eu.anthropic.claude-fable-5-1-v1:0",
+            "claude-opus-5-5-20261201",
+            "claude-sonnet-5@20261201",
+            "vertex/claude-opus-4-8",
+        ];
+        for model in rejecting {
+            assert!(rejects_sampling_params(model), "{model}");
+        }
+        let accepting = [
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-haiku-4-5",
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-4-5",
+            "claude-3-5-sonnet-20241022",
+            "us.anthropic.claude-sonnet-4-6-v1:0",
+            "gpt-5",
+        ];
+        for model in accepting {
+            assert!(!rejects_sampling_params(model), "{model}");
         }
     }
 }

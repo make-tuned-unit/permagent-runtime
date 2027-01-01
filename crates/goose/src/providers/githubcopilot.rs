@@ -397,6 +397,10 @@ impl ProviderDef for GithubCopilotProvider {
 
 #[async_trait]
 impl Provider for GithubCopilotProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -503,6 +507,7 @@ impl Provider for GithubCopilotProvider {
         );
 
         let response = self.client.get(url).headers(headers).send().await?;
+        let response = handle_status_openai_compat(response).await?;
 
         let json: serde_json::Value = response.json().await?;
 

@@ -1107,6 +1107,25 @@ pub async fn discovered_snapshot(provider: &str) -> Option<DiscoveredSnapshot> {
     all_discovered_snapshots().await.remove(provider)
 }
 
+/// Forget the stored model lists of one provider. They were listed for an
+/// account, and that account may be another one now.
+pub async fn forget_models_in(pool: &Pool<Sqlite>, provider: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "DELETE FROM provider_inventory_models WHERE inventory_key IN \
+         (SELECT inventory_key FROM provider_inventory_entries WHERE provider_id = ?)",
+    )
+    .bind(provider)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM provider_inventory_entries WHERE provider_id = ?")
+        .bind(provider)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Every provider's latest stored discovery, from the session database.
 pub async fn all_discovered_snapshots() -> BTreeMap<String, DiscoveredSnapshot> {
     let manager = crate::session::session_manager::SessionManager::instance();
@@ -1219,6 +1238,25 @@ mod tests {
         let pool = temp_pool().await;
         assert!(all_discovered_snapshots_in(&pool).await.is_empty());
         assert!(discovered_snapshot_in(&pool, "nobody").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn forgetting_models_takes_every_list_of_that_provider_only() {
+        let pool = temp_pool().await;
+        for (key, provider) in [("a1", "alpha"), ("a2", "alpha"), ("b1", "beta")] {
+            insert_entry(&pool, key, provider, "2026-01-01T00:00:00+00:00").await;
+            insert_model(&pool, key, 0, "some-model").await;
+        }
+
+        forget_models_in(&pool, "alpha").await.unwrap();
+
+        let left = all_discovered_snapshots_in(&pool).await;
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["beta"]);
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider_inventory_models")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[tokio::test]

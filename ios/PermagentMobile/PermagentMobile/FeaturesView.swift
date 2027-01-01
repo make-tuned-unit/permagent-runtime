@@ -53,6 +53,7 @@ struct FeaturesView: View {
     )
     @State private var errors: [String: String] = [:]
     @State private var gmailToken: Bool?
+    @State private var approvalProblem: ApprovalError?
     /// Per-row shake counters, bumped only when saving that switch failed.
     @State private var shakes: [String: Int] = [:]
 
@@ -107,6 +108,7 @@ struct FeaturesView: View {
             }
             .padding()
             .motion(Motion.expand, value: errors)
+            .approvalPrompt($approvalProblem)
             .motion(Motion.enter, value: gmailToken)
             .motion(Motion.enter, value: flags)
         }
@@ -149,6 +151,9 @@ struct FeaturesView: View {
         Task {
             do {
                 try await APIClient.shared.upsertConfig(key, value: value)
+            } catch let problem as ApprovalError {
+                flags[key] = prev
+                if problem != .cancelled { approvalProblem = problem }
             } catch {
                 flags[key] = prev
                 shakes[key, default: 0] += 1

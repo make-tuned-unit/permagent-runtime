@@ -5,18 +5,19 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { VoicePresence } from './VoicePresence';
 import { useCommandCenter } from '../../lib/store';
 
+
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
 const controls = { setHandsFree: vi.fn(async () => {}), deactivate: vi.fn(), interrupt: vi.fn() };
 const setEngine = (state: string) => useCommandCenter.setState({ voiceEngine: { state, handsFree: true, error: null, ...controls } as never });
 const presence = (e: Parameters<ReturnType<typeof useCommandCenter.getState>['dispatchVoicePresence']>[0]) =>
   act(() => { useCommandCenter.getState().dispatchVoicePresence(e); });
-const goAway = () => { presence({ type: 'depart', direction: 'right', fadeOnly: false, now: 1 }); presence({ type: 'departed' }); };
+const goAway = () => { act(() => { useCommandCenter.setState({ worldConversationActive: false }); }); presence({ type: 'depart', direction: 'right', fadeOnly: false, now: 1 }); presence({ type: 'departed' }); };
 
 beforeEach(() => {
   Object.values(controls).forEach(fn => fn.mockClear());
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  act(() => root.render(<VoicePresence />));
+  act(() => { useCommandCenter.setState({ worldConversationActive: true }); root.render(<VoicePresence />); }); // seated at the World table
 });
 afterEach(() => {
   act(() => root.unmount()); host.remove();

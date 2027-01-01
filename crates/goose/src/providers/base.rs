@@ -592,6 +592,16 @@ pub struct ProviderUsage {
     pub incomplete_reason: Option<String>,
 }
 
+/// Was the answer cut off by its output limit? Each format has its own name for
+/// that reason, and [`ProviderUsage::incomplete_reason`] keeps the provider's.
+pub fn is_output_limit(incomplete_reason: Option<&str>) -> bool {
+    matches!(
+        incomplete_reason,
+        // Responses, Anthropic, OpenAI chat, Google.
+        Some("max_output_tokens" | "max_tokens" | "length" | "MAX_TOKENS")
+    )
+}
+
 impl ProviderUsage {
     pub fn new(model: String, usage: Usage) -> Self {
         Self {
@@ -671,6 +681,12 @@ pub struct Usage {
     pub total_tokens: Option<i32>,
     pub cache_read_input_tokens: Option<i32>,
     pub cache_write_input_tokens: Option<i32>,
+    /// The part of `cache_write_input_tokens` written with the 1-hour TTL
+    /// (Anthropic `usage.cache_creation.ephemeral_1h_input_tokens`). `None`
+    /// means the provider did not break the writes down by TTL; `Some(0)` means
+    /// it did and none were 1-hour. The 5-minute part is the difference.
+    #[serde(default)]
+    pub cache_write_1h_input_tokens: Option<i32>,
 }
 
 fn sum_optionals<T>(a: Option<T>, b: Option<T>) -> Option<T>
@@ -700,6 +716,13 @@ impl Add for Usage {
                 self.cache_write_input_tokens,
                 other.cache_write_input_tokens,
             ),
+        )
+        .with_cache_write_1h(
+            match (self.cache_write_1h_known(), other.cache_write_1h_known()) {
+                // A sum is broken down only when every addend with writes is.
+                (Some(a), Some(b)) => Some(a + b),
+                _ => None,
+            },
         )
     }
 }
@@ -733,6 +756,26 @@ impl Usage {
             total_tokens: calculated_total,
             cache_read_input_tokens: None,
             cache_write_input_tokens: None,
+            cache_write_1h_input_tokens: None,
+        }
+    }
+
+    /// Record the 1-hour share of the cache writes (see the field docs).
+    pub fn with_cache_write_1h(mut self, cache_write_1h_input_tokens: Option<i32>) -> Self {
+        self.cache_write_1h_input_tokens = cache_write_1h_input_tokens;
+        self
+    }
+
+    /// The 1-hour cache-write tokens, when that split is knowable: either the
+    /// provider reported it, or there were no cache writes to split.
+    fn cache_write_1h_known(&self) -> Option<i32> {
+        match (
+            self.cache_write_1h_input_tokens,
+            self.cache_write_input_tokens,
+        ) {
+            (Some(h), _) => Some(h),
+            (None, None | Some(0)) => Some(0),
+            (None, Some(_)) => None,
         }
     }
 
@@ -1018,6 +1061,35 @@ pub trait Provider: Send + Sync {
             .await
     }
 
+    /// Whether [`Self::prewarm_prefix`] does anything on this provider. Decided
+    /// from the endpoint alone, so a caller can ask before it sets anything up.
+    fn prewarm_supported(&self) -> bool {
+        false
+    }
+
+    /// The model config a request for `session_id` would actually send, with
+    /// any per-request adjustment applied (a voice turn's thinking-off switch).
+    /// Used for reporting; the default is the config unchanged.
+    fn request_model_config(&self, model_config: &ModelConfig, _session_id: &str) -> ModelConfig {
+        model_config.clone()
+    }
+
+    /// Write the prompt cache for this exact request prefix without generating
+    /// anything (zero output tokens), so the next real request reads it instead
+    /// of paying the cold prefill. `Ok(None)`: this provider has no such
+    /// operation (the default). Only the providers whose API supports a
+    /// zero-token prefill override it.
+    async fn prewarm_prefix(
+        &self,
+        _model_config: &ModelConfig,
+        _session_id: &str,
+        _system: &SystemPromptParts,
+        _messages: &[Message],
+        _tools: &[Tool],
+    ) -> Result<Option<Usage>, ProviderError> {
+        Ok(None)
+    }
+
     /// Complete with a specific model config.
     #[tracing::instrument(
         skip(self, model_config, session_id, system, messages, tools),
@@ -1143,8 +1215,24 @@ pub trait Provider: Send + Sync {
         RetryConfig::default()
     }
 
+    /// Whether the key this provider was built with has been changed or
+    /// removed since. Answered by the wrapper every built provider gets; see
+    /// [`credentials`](super::credentials).
+    fn credentials_stale(&self) -> bool {
+        false
+    }
+
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         Ok(vec![])
+    }
+
+    /// The models the provider listed for these credentials, or `None` when
+    /// [`fetch_supported_models`](Self::fetch_supported_models) answers without
+    /// them (a built-in list, or one that anybody can read): such a list says
+    /// nothing about the key. A provider with such a list overrides this, and
+    /// a type that wraps a provider forwards it.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        self.fetch_supported_models().await.map(Some)
     }
 
     fn skip_canonical_filtering(&self) -> bool {
@@ -1194,6 +1282,14 @@ pub trait Provider: Send + Sync {
     }
 
     fn supports_embeddings(&self) -> bool {
+        false
+    }
+
+    /// Whether every tool call this provider's model makes comes back to
+    /// `Agent::dispatch_tool_call`. A provider that runs tools inside its own
+    /// process cannot be limited for a device turn, so only those that say so
+    /// here may serve one (`security::owner_gate`).
+    fn tool_calls_gated(&self) -> bool {
         false
     }
 

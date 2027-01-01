@@ -20,7 +20,7 @@ final class AgentIdentity: ObservableObject {
     /// Full display name, for titles and headers.
     @Published private(set) var displayName: String = AgentIdentity.fallback
 
-    /// Used until the hub answers, and if it never does. Deliberately generic:
+    /// Used until this hub has answered once (`RememberedAgent`). Deliberately generic:
     /// a wrong NAME is worse than no name, because it asserts an identity the
     /// user did not choose. "your agent" is true for everybody.
     static let fallback = "your agent"
@@ -40,17 +40,31 @@ final class AgentIdentity: ObservableObject {
         let display_name: String?
     }
 
+    /// Token of the pairing the names on screen belong to: new with every
+    /// pairing, also with the same Mac.
+    private var shownFor: String?
+
     /// Refresh from the hub. Safe to call on every launch and after re-pairing;
     /// failure quietly leaves the previous value rather than reverting to the
     /// fallback, so a flaky network does not rename the agent mid-session.
+    /// Under a new pairing the previous value may be another Mac's, so there it
+    /// starts from what this Mac said before, or from the fallback.
     func refresh() async {
-        guard let r = try? await APIClient.shared.get("/api/agent/identity", as: Response.self) else {
-            return
+        guard let paired = await APIClient.shared.currentConfig() else { return }
+        if shownFor != paired.token {
+            shownFor = paired.token
+            let kept = RememberedAgent.load(for: paired)
+            name = kept?.name ?? Self.fallback
+            displayName = kept?.displayName ?? Self.fallback
         }
+        // The phone may be paired with another Mac by the time this answers.
+        guard let r = try? await APIClient.shared.get("/api/agent/identity", as: Response.self),
+              let now = await APIClient.shared.currentConfig(), now.token == paired.token else { return }
         let first = r.first_name?.trimmingCharacters(in: .whitespaces) ?? ""
         let display = r.display_name?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !first.isEmpty || !display.isEmpty else { return }
         if !first.isEmpty { name = first }
-        if !display.isEmpty { displayName = display }
-        else if !first.isEmpty { displayName = first }
+        displayName = display.isEmpty ? first : display
+        RememberedAgent.save(name: name, displayName: displayName, from: now)
     }
 }

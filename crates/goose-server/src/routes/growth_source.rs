@@ -919,7 +919,7 @@ async fn read_opened_source(file: std::fs::File) -> Option<(Vec<u8>, String)> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn open_file_beneath(root: &Path, relative: &Path) -> Option<std::fs::File> {
+pub(crate) fn open_file_beneath(root: &Path, relative: &Path) -> Option<std::fs::File> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;

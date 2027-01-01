@@ -27,6 +27,7 @@ use async_trait::async_trait;
 use rmcp::model::Tool;
 
 use super::base::{MessageStream, PermissionRouting, Provider};
+use super::credentials::CredentialStamp;
 use super::errors::ProviderError;
 use super::retry::RetryConfig;
 use crate::config::GooseMode;
@@ -41,18 +42,28 @@ pub struct SovereignGuardProvider {
     inner: Arc<dyn Provider>,
     /// The inner provider's data locality, resolved once at wrap time.
     locality: DataLocality,
+    stamp: Option<CredentialStamp>,
     #[cfg(test)]
     audit_result: Option<Result<(), String>>,
 }
 
 impl SovereignGuardProvider {
     /// Wrap a freshly-minted provider so every use passes through the boundary.
-    /// Called at the single factory choke point.
     pub fn wrap(inner: Arc<dyn Provider>) -> Arc<dyn Provider> {
+        Self::wrap_stamped(inner, None)
+    }
+
+    /// [`Self::wrap`] for a provider that can tell when its key was changed.
+    /// Called at the single factory choke point.
+    pub fn wrap_stamped(
+        inner: Arc<dyn Provider>,
+        stamp: Option<CredentialStamp>,
+    ) -> Arc<dyn Provider> {
         let locality = inner.data_locality();
         Arc::new(Self {
             inner,
             locality,
+            stamp,
             #[cfg(test)]
             audit_result: None,
         })
@@ -67,6 +78,7 @@ impl SovereignGuardProvider {
         Arc::new(Self {
             inner,
             locality,
+            stamp: None,
             audit_result: Some(audit_result),
         })
     }
@@ -131,6 +143,10 @@ impl SovereignGuardProvider {
 
 #[async_trait]
 impl Provider for SovereignGuardProvider {
+    fn tool_calls_gated(&self) -> bool {
+        self.inner.tool_calls_gated()
+    }
+
     // Both streaming paths await the inner adapter directly in the caller's
     // task; neither spawns transport outside the native gate's scope.
     // Preserve the audited adapter's opt-in, including its fail-closed false.
@@ -265,8 +281,16 @@ impl Provider for SovereignGuardProvider {
         self.inner.retry_config()
     }
 
+    fn credentials_stale(&self) -> bool {
+        self.stamp.as_ref().is_some_and(CredentialStamp::is_stale) || self.inner.credentials_stale()
+    }
+
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         self.inner.fetch_supported_models().await
+    }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        self.inner.fetch_account_models().await
     }
 
     fn skip_canonical_filtering(&self) -> bool {

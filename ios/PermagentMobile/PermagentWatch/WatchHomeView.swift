@@ -12,35 +12,28 @@ struct WatchHomeView: View {
         NavigationStack {
             ZStack {
                 ChatSurface.bg.ignoresSafeArea()
-                VStack(spacing: 8) {
-                    if let notice = relay.notice, !relay.paired, !voice.available {
-                        Text(notice)
-                            .font(.brandCaption)
-                            .foregroundStyle(Brand.warning)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 8)
-                            .transition(.enterScaleFade)
-                    }
+                GeometryReader { viewport in
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            if let notice = relay.notice, !relay.paired, !voice.available {
+                                Text(notice)
+                                    .font(.caption)
+                                    .foregroundStyle(Brand.warning)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 8)
+                                    .transition(.enterScaleFade)
+                            }
 
-                    watchButton(
-                        title: "Chat",
-                        subtitle: relay.agentName,
-                        systemImage: "bubble.left.and.bubble.right.fill",
-                        accent: ChatSurface.spark
-                    ) {
-                        dest = .chat
-                    }
-                    watchButton(
-                        title: "Dictate",
-                        subtitle: "Voice note",
-                        systemImage: "mic.fill",
-                        accent: ChatSurface.ember
-                    ) {
-                        dest = .note
+                            watchButton(.chat, title: "Chat", subtitle: relay.agentName,
+                                        systemImage: "waveform", accent: ChatSurface.spark)
+                            watchButton(.note, title: "Dictate", subtitle: "Voice note",
+                                        systemImage: "mic.fill", accent: ChatSurface.ember)
+                        }
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: viewport.size.height)
+                        .motion(Motion.enter, value: relay.notice)
                     }
                 }
-                .padding(.horizontal, 4)
-                .motion(Motion.enter, value: relay.notice)
             }
             .navigationDestination(item: $dest) { d in
                 switch d {
@@ -62,54 +55,44 @@ struct WatchHomeView: View {
     }
 
     private func watchButton(
+        _ destination: Dest,
         title: String,
         subtitle: String,
         systemImage: String,
-        accent: Color,
-        action: @escaping () -> Void
+        accent: Color
     ) -> some View {
         // Chat also works without the phone once direct voice is provisioned.
-        var usable = relay.paired || (title == "Chat" && voice.available)
+        var usable = relay.paired || (destination == .chat && voice.available)
         #if DEBUG
         // Rehearsal on a simulator with no paired hub: the injected-audio hook enables the buttons.
         if WatchRecorder.injectedSource != nil { usable = true }
         #endif
-        return Button(action: action) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(accent.opacity(0.16))
-                    Image(systemName: systemImage)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(accent)
-                }
-                .frame(width: 42, height: 42)
-
-                VStack(alignment: .leading, spacing: 1) {
+        return Button { dest = destination } label: {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.headline)
+                    .foregroundStyle(usable ? accent : ChatSurface.muted)
+                    .frame(minWidth: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.brandHeadline)
+                        .font(.headline)
                         .foregroundStyle(ChatSurface.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Text(subtitle)
-                        .font(.system(size: 11, weight: .regular))
+                    Text(usable ? subtitle : "Needs iPhone")
+                        .font(.caption)
                         .foregroundStyle(ChatSurface.muted)
-                        .lineLimit(1)
                 }
-
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 66)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 60)
             .background(ChatSurface.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(accent.opacity(0.22), lineWidth: 1)
-            }
         }
         .buttonStyle(WatchActionButtonStyle())
         .disabled(!usable)
-        .opacity(usable ? 1 : Motion.disabledOpacity)
     }
 }
 
@@ -131,6 +114,7 @@ struct WatchChatView: View {
     @State private var denied = false
     @State private var listenError: String?
     @State private var active = false
+    @State private var renderedChatText = AttributedString()
 
     var body: some View {
         ZStack {
@@ -142,49 +126,66 @@ struct WatchChatView: View {
                         speaking: false,
                         thinking: relay.chatThinking || (relay.chatBusy && !recorder.isRecording),
                         listening: recorder.isRecording,
-                        enabled: recorder.isRecording,
-                        size: relay.chatText.isEmpty ? 64 : 36
-                    ) { if recorder.isRecording { recorder.stop() } }
+                        enabled: recorder.isRecording || recorder.interrupted || listenError != nil,
+                        size: relay.chatText.isEmpty ? 64 : 44
+                    ) {
+                        if recorder.isRecording { recorder.stop() }
+                        else { beginListening() }
+                    }
 
                     Text(statusLine)
-                        .font(.brandCaption)
+                        .font(.caption)
                         .foregroundStyle(ChatSurface.muted)
                         .multilineTextAlignment(.center)
 
+                    if recorder.isRecording && relay.chatUserText.isEmpty && relay.chatText.isEmpty {
+                        Text("Pause or tap the orb to send.")
+                            .font(.caption)
+                            .foregroundStyle(ChatSurface.muted)
+                            .multilineTextAlignment(.center)
+                    }
                     if !relay.chatUserText.isEmpty {
                         Text("You: \(relay.chatUserText)")
-                            .font(.brandCaption)
+                            .font(.caption)
                             .foregroundStyle(ChatSurface.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .transition(.enterScaleFade)
                     }
                     if !relay.chatText.isEmpty {
-                        Text(markdownAttributed(relay.chatText))
-                            .font(.brandCaption)
+                        Text(renderedChatText)
+                            .font(.body)
                             .foregroundStyle(ChatSurface.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .transition(.enterScaleFade)
+                    }
+                    if let error = relay.chatError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(Brand.warning)
+                            .multilineTextAlignment(.center)
+                            .transition(.enterScaleFade)
                     } else if denied {
                         Text("Microphone access is off in Settings.")
-                            .font(.brandCaption)
+                            .font(.caption)
                             .foregroundStyle(Brand.danger)
                             .multilineTextAlignment(.center)
                             .transition(.enterScaleFade)
                     } else if let listenError {
                         Text(listenError)
-                            .font(.brandCaption)
+                            .font(.caption)
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
                             .transition(.enterScaleFade)
-                    } else if let notice = relay.notice {
+                    } else if relay.chatText.isEmpty, let notice = relay.notice {
                         Text(notice)
-                            .font(.brandCaption)
+                            .font(.caption)
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
                             .transition(.enterScaleFade)
                     }
                 }
                 .padding(.horizontal, 6)
+                .motion(Motion.enter, value: relay.chatError)
                 .motion(Motion.enter, value: relay.chatText.isEmpty)
                 .motion(Motion.enter, value: relay.chatUserText.isEmpty)
                 .motion(Motion.enter, value: denied)
@@ -195,15 +196,19 @@ struct WatchChatView: View {
         .navigationTitle(relay.agentName)
         .onAppear {
             active = true
+            renderedChatText = relay.chatText.isEmpty ? AttributedString() : markdownAttributed(relay.chatText)
             armRecorder()
             beginListening()
+        }
+        .onChange(of: relay.chatText) { _, next in
+            renderedChatText = next.isEmpty ? AttributedString() : markdownAttributed(next)
         }
         .onDisappear {
             active = false
             recorder.cancel()
         }
         .onChange(of: relay.chatBusy) { _, busy in
-            if !busy && active { beginListening() }
+            if !busy && active && !recorder.interrupted { beginListening() }
         }
     }
 
@@ -216,7 +221,9 @@ struct WatchChatView: View {
     private var statusLine: String {
         if recorder.isRecording { return "Listening…" }
         if relay.chatThinking || relay.chatBusy { return "Thinking…" }
-        return "Tap the orb to send"
+        if denied { return "Microphone unavailable" }
+        if recorder.interrupted || listenError != nil { return "Paused. Tap to try again." }
+        return "Preparing microphone…"
     }
 
     private func armRecorder() {
@@ -231,10 +238,13 @@ struct WatchChatView: View {
     }
 
     private func beginListening() {
-        guard !recorder.isRecording, !relay.chatBusy else { return }
+        guard active, !recorder.isRecording, !relay.chatBusy else { return }
         Task {
-            guard await recorder.requestPermission() else { denied = true; return }
-            guard !recorder.isRecording, !relay.chatBusy else { return }
+            guard await recorder.requestPermission() else {
+                if active { denied = true }
+                return
+            }
+            guard active, !recorder.isRecording, !relay.chatBusy else { return }
             denied = false
             listenError = nil
             do {
@@ -394,10 +404,13 @@ struct WatchNoteView: View {
 
     private func beginListening() {
         // A recovered note waits for its project choice before the next listen.
-        guard !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
+        guard active, !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
         Task {
-            guard await recorder.requestPermission() else { denied = true; return }
-            guard !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
+            guard await recorder.requestPermission() else {
+                if active { denied = true }
+                return
+            }
+            guard active, !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
             denied = false
             listenError = nil
             do {
@@ -451,6 +464,7 @@ private struct WatchOrbButton: View {
         }
         .buttonStyle(.pressableUndimmed)
         .disabled(!enabled)
-        .accessibilityLabel(enabled ? "Stop listening" : "Orb")
+        .accessibilityLabel(listening ? "Send now" : "Resume voice")
+        .accessibilityHidden(!enabled)
     }
 }

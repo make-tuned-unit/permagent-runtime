@@ -63,6 +63,22 @@ const DRAWINGS: Record<string, { count: number; why: string }> = {
     count: 1,
     why: 'the per-project 14-day activity sparkline — a data graphic',
   },
+  'components/dashboard/HomeHorizon.tsx': {
+    count: 1,
+    why: 'a family of projected contours showing a quiet or active agent',
+  },
+  'components/dashboard/HomeUsage.tsx': {
+    count: 1,
+    why: 'project allocation chart showing shares of measured spend or tokens',
+  },
+  'components/dashboard/UsageHistory.tsx': {
+    count: 1,
+    why: 'an hourly plot of measured spend, tokens or recorded CLI starts',
+  },
+  'components/world/forum/SplitStageMap.tsx': {
+    count: 1,
+    why: 'a live connection diagram between two consenting inference stages',
+  },
   'components/dashboard/Echo.tsx': {
     count: 1,
     why: 'the 132x46 red string of memory — an animated signature mark with a '

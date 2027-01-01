@@ -1,10 +1,12 @@
 mod agent_health_sweep;
 mod agent_state_tick;
 mod analytics;
+mod analytics_agent_bridge;
 mod analytics_drain;
 mod analytics_sessions;
 mod app_catalog;
 mod automation;
+mod grow_prewarm;
 pub(crate) use permagent::backup;
 mod brain_ops;
 mod chat_model;
@@ -148,6 +150,9 @@ enum Commands {
 // a headless reviewer round needs more than tokio's default 2 MiB worker stack
 // (see that module's documentation).
 fn main() -> anyhow::Result<()> {
+    // iCloud download policy for the daemon only: children may download, the
+    // daemon's own threads never do. Must run before the runtime is built.
+    permagent::icloud::init_daemon_policy();
     permagent::runtime::build_runtime()?.block_on(async_main())
 }
 

@@ -11,7 +11,7 @@
 //!   proposable set. Secrets report PRESENCE ONLY; a secret value never leaves
 //!   `Config` through this tool.
 //! * [`CONFIGURE_SET`] — a DIRECT write, allowlisted to the low-risk class
-//!   ([`WRITABLE_KEYS`]): the six worker feature gates, `dev_roots`, the two
+//!   ([`WRITABLE_KEYS`]): the five worker feature gates, `dev_roots`, the two
 //!   Watcher lists, and the Librarian schedule. Everything else is refused.
 //! * [`CONFIGURE_PROPOSE`] — for the sensitive classes ([`PROPOSAL_CLASSES`]):
 //!   autonomy, sovereignty, budget ceilings, provider/model. Files a Decision
@@ -156,9 +156,13 @@ pub struct WritableKey {
 /// The DIRECT-write allowlist. Nothing outside this list is writable by
 /// [`CONFIGURE_SET`], and the refusal for anything outside it is explicit.
 ///
-/// The six feature gates use the canonical key constants each subsystem reads
+/// The five feature gates use the canonical key constants each subsystem reads
 /// from, not string literals, so they are byte-identical to the `worker_gate`
 /// table by construction — `feature_gate_keys_match_worker_gate` proves it.
+///
+/// `worker_gate` has a sixth, the Concierge's. It is left out because that
+/// worker is not in this release: a write would be reported as saved and would
+/// switch nothing on.
 pub const WRITABLE_KEYS: &[WritableKey] = &[
     WritableKey {
         key: crate::initiative::driver::INITIATIVE_ENABLED_KEY,
@@ -171,12 +175,6 @@ pub const WRITABLE_KEYS: &[WritableKey] = &[
         shape: Shape::Bool,
         surface: "Settings → Agents",
         what: "whether the Playbook worker runs",
-    },
-    WritableKey {
-        key: crate::concierge::CONCIERGE_ENABLED_KEY,
-        shape: Shape::Bool,
-        surface: "Settings → Agents",
-        what: "whether the Concierge worker runs",
     },
     WritableKey {
         key: crate::agents::self_knowledge::STEWARD_SCAN_ENABLED_KEY,
@@ -396,28 +394,35 @@ pub fn classify(key: &str) -> KeyClass {
 
 /// The surface a human would change `key` on, for a key we do not manage.
 ///
+/// This is a GUESS from the words in the name, so an answer that quotes it for
+/// a key in no list must call it one: use `likely_place`.
+///
 /// A refusal that just says "unknown key" leaves the user stuck, and a silent
 /// no-op that answers "Updated" is worse — that exact defect (report success,
 /// change nothing) is why this function exists rather than a bare `Err(())`.
 pub fn nearest_surface(key: &str) -> &'static str {
+    // The answers about a credential state its place as a fact, so it gets no
+    // guess: "GITHUB_PERSONAL_ACCESS_TOKEN" has nothing to do with the persona.
+    if is_secret_key(key) {
+        return "Settings";
+    }
     let k = key.to_ascii_lowercase();
     if k.contains("sovereign") {
         "Settings → Privacy & data"
     } else if k.contains("budget") || k.contains("spend") || k.contains("cost") {
         "History → Spend"
+    } else if k.contains("watcher") || k.contains("news") || k.contains("librarian") {
+        // Before "model": the Librarian's model is chosen on its own page.
+        "Settings → Agents"
+    } else if k.contains("model") || k.contains("provider") {
+        // Before "goose_mode", which is also the start of "goose_model".
+        "Settings → Models"
     } else if k.contains("goose_mode") {
         "Settings → Autonomy & guardrails"
-    } else if k.contains("model") || k.contains("provider") {
-        "Settings → Models"
     } else if k.contains("voice") || k.contains("tts") || k.contains("speech") {
         "Settings → Persona"
-    } else if k.contains("watcher")
-        || k.contains("news")
-        || k.contains("librarian")
-        || k.contains("brain")
-        || k.contains("memory")
-    {
-        "Settings → Agents"
+    } else if k.contains("brain") || k.contains("memory") {
+        "Settings → Memory"
     } else if k.contains("extension") || k.contains("mcp") {
         "Settings → Tools"
     } else if k.contains("persona") || k.contains("identity") || k.contains("name") {
@@ -427,6 +432,50 @@ pub fn nearest_surface(key: &str) -> &'static str {
     } else {
         "Settings"
     }
+}
+
+/// The class and the real name of a proposable key that was written in another
+/// case ("goose_mode"). Such a key is one retry away from a card, so the refusal
+/// must not send the user to a pane instead.
+fn proposable_spelling(key: &str) -> Option<(&'static str, &'static str)> {
+    PROPOSAL_CLASSES.iter().find_map(|class| {
+        let real = class
+            .keys
+            .iter()
+            .find(|k| k.key.eq_ignore_ascii_case(key))?;
+        Some((class.id, real.key))
+    })
+}
+
+/// What all three tools say about the place of a key in no list.
+fn likely_place(key: &str) -> String {
+    format!(
+        "The most likely place, judged by its name only, is {}; the user should look there first.",
+        nearest_surface(key)
+    )
+}
+
+/// Why `key` can do nothing, when its feature is not in this release; `None`
+/// for every other key.
+///
+/// All three tools ask this first. [`nearest_surface`] would send the user to a
+/// pane for such a key, and no switch they could find brings the feature back.
+///
+/// Spaces around the key and its case do not count: `configure_read` and
+/// `configure_set` pass it on as the model wrote it, and `CONCIERGE_ENABLED` and
+/// the older `PERMAGENT_CONCIERGE_ENABLED` name the same switch in the
+/// environment.
+fn retired_feature(key: &str) -> Option<&'static str> {
+    let key = key.trim();
+    if key.eq_ignore_ascii_case(crate::concierge::CONCIERGE_ENABLED_KEY)
+        || key.eq_ignore_ascii_case(crate::concierge::CONCIERGE_ENABLED_ENV)
+    {
+        return Some(
+            "The background Concierge worker is not part of this release. Switches for it that \
+             an older screen still shows have no effect.",
+        );
+    }
+    None
 }
 
 fn compact(value: &Value) -> String {
@@ -485,6 +534,13 @@ pub fn configure_read_impl(keys: Option<&[String]>) -> String {
          report presence only — you can never read a secret value.\n\n",
     );
     for key in &requested {
+        if let Some(why) = retired_feature(key) {
+            out.push_str(&format!(
+                "- {key} — NOT a setting I manage. {why} Say so rather than guessing at its \
+                 value.\n"
+            ));
+            continue;
+        }
         match classify(key) {
             KeyClass::Direct(w) => {
                 let value = current_value(key)
@@ -514,9 +570,9 @@ pub fn configure_read_impl(keys: Option<&[String]>) -> String {
             }
             KeyClass::Unknown => {
                 out.push_str(&format!(
-                    "- {key} — NOT a setting I manage. It is set in {}; say so rather than \
-                     guessing at its value.\n",
-                    nearest_surface(key)
+                    "- {key} — NOT a setting I manage. {} Say so rather than guessing at its \
+                     value.\n",
+                    likely_place(key)
                 ));
             }
         }
@@ -533,6 +589,12 @@ pub fn configure_read_impl(keys: Option<&[String]>) -> String {
 /// `POST /config/upsert` calls — so `config_changed` fires from the writer and
 /// an open Settings pane refreshes. Nothing is emitted here.
 pub async fn configure_set_impl(key: &str, value: &Value, reason: &str) -> Result<String, String> {
+    if let Some(why) = retired_feature(key) {
+        return Err(format!(
+            "NOT CHANGED — \"{key}\" is not a setting I can write. {why} Tell the user that; do \
+             NOT report this as updated."
+        ));
+    }
     if key.trim().is_empty() {
         return Err("NOT CHANGED — key must not be empty.".to_string());
     }
@@ -571,9 +633,9 @@ pub async fn configure_set_impl(key: &str, value: &Value, reason: &str) -> Resul
         }
         KeyClass::Unknown => {
             return Err(format!(
-                "NOT CHANGED — \"{key}\" is not a setting I can write. It is set in {}. Tell the \
-                 user that is where it lives; do NOT report this as updated.",
-                nearest_surface(key)
+                "NOT CHANGED — \"{key}\" is not a setting I can write. {} Tell the user that; do \
+                 NOT report this as updated.",
+                likely_place(key)
             ));
         }
     };
@@ -784,8 +846,9 @@ impl ConfigureClient {
                  presence only, never the value). configure_set changes the low-risk settings \
                  yourself. configure_propose puts a sensitive one — autonomy, sovereignty, \
                  budget, provider/model — in front of the user as a Decision Inbox card, and \
-                 NOTHING changes until they approve. If a key is in neither list, say which \
-                 Settings pane it lives on instead of pretending to have changed it.",
+                 NOTHING changes until they approve. If a key is in neither list, tell the user \
+                 what the tool answers (its Settings pane, or that this release has no such \
+                 feature) instead of pretending to have changed it.",
             );
         Ok(Self { info, context })
     }
@@ -840,9 +903,9 @@ impl ConfigureClient {
                     "Read the current value of the settings you can change or propose. Pass keys \
                      to read specific ones, or omit it for all of them. Secrets report PRESENCE \
                      ONLY — you can never read a secret value, and must not claim to. A key that \
-                     is neither writable nor proposable is reported with the Settings pane it \
-                     lives on. Read-only. Writable keys: {writable}. Proposal-only classes: \
-                     {classes}."
+                     is neither writable nor proposable is reported with what to tell the user: \
+                     its Settings pane, or that this release has no such feature. Read-only. \
+                     Writable keys: {writable}. Proposal-only classes: {classes}."
                 ),
                 Self::schema(
                     &[],
@@ -871,9 +934,10 @@ impl ConfigureClient {
                      and the change survives a restart. You may set ONLY these keys: {writable}. \
                      Anything else is refused: sensitive settings ({classes}) need \
                      configure_propose and the user's approval, credentials you can never write, \
-                     and an unknown key is refused with the Settings pane it actually lives on. \
-                     A refusal always says NOT CHANGED — never report one as if it worked. \
-                     reason must say why you are making the change, in the user's terms."
+                     and an unknown key is refused with what to tell the user: its Settings pane, \
+                     or that this release has no such feature. A refusal always says NOT CHANGED \
+                     — never report one as if it worked. reason must say why you are making the \
+                     change, in the user's terms."
                 ),
                 Self::schema(
                     &["key", "value", "reason"],
@@ -970,13 +1034,6 @@ impl ConfigureClient {
             .unwrap_or_default()
             .trim()
             .to_string();
-        if rationale.is_empty() {
-            return Err(
-                "NOTHING PROPOSED — rationale must not be empty; it is what the user reads on \
-                 the card."
-                    .to_string(),
-            );
-        }
         let change = args
             .get("change")
             .and_then(|v| v.as_object())
@@ -987,6 +1044,19 @@ impl ConfigureClient {
             .ok_or("change.key is required")?
             .trim()
             .to_string();
+        if let Some(why) = retired_feature(&key) {
+            return Err(format!(
+                "NOTHING PROPOSED — \"{key}\" is not a setting I can propose. {why} Tell the \
+                 user that; do NOT report a change."
+            ));
+        }
+        if rationale.is_empty() {
+            return Err(
+                "NOTHING PROPOSED — rationale must not be empty; it is what the user reads on \
+                 the card."
+                    .to_string(),
+            );
+        }
         let value = change
             .get("value")
             .cloned()
@@ -999,8 +1069,22 @@ impl ConfigureClient {
                 nearest_surface(&key)
             ));
         }
-        validate_proposed_change(&key_class, &key, &value)
-            .map_err(|why| format!("NOTHING PROPOSED — {why}"))?;
+        validate_proposed_change(&key_class, &key, &value).map_err(|why| {
+            let mut refusal = format!("NOTHING PROPOSED — {why}");
+            if matches!(classify(&key), KeyClass::Unknown) {
+                refusal.push_str(&match proposable_spelling(&key) {
+                    Some((class, real)) => {
+                        format!(" The key is spelled \"{real}\", in the \"{class}\" class.")
+                    }
+                    None => format!(
+                        " No class covers \"{key}\". {} Tell the user that; do NOT report a \
+                         change.",
+                        likely_place(&key)
+                    ),
+                });
+            }
+            refusal
+        })?;
 
         let pool = self
             .context
@@ -1112,7 +1196,9 @@ impl McpClientTrait for ConfigureClient {
 mod tests {
     use super::*;
     use crate::agents::reply_parts::{is_tool_visible_to_app, is_tool_visible_to_model};
-    use crate::agents::self_knowledge::{worker_gate, WORKER_DESCRIPTORS};
+    use crate::agents::self_knowledge::{
+        worker_gate, worker_gate_keys, FeatureFlags, WORKER_DESCRIPTORS,
+    };
 
     fn tool(name: &str) -> Tool {
         ConfigureClient::get_tools()
@@ -1209,16 +1295,101 @@ mod tests {
         );
     }
 
-    /// The six feature keys in the allowlist must be BYTE-IDENTICAL to the
+    /// Set only in the child that [`worker_switches_when_all_are_on`] starts.
+    const SWITCHES_CHILD: &str = "PERMAGENT_CONFIGURE_SWITCHES_CHILD";
+    /// Starts each line that child reports.
+    const SWITCH_LINE: &str = "PERMAGENT_CONFIGURE_SWITCH=";
+
+    #[test]
+    #[ignore = "subprocess helper: run only by worker_switches_when_all_are_on with --ignored"]
+    fn worker_switches_child() {
+        if std::env::var_os(SWITCHES_CHILD).is_none() {
+            return;
+        }
+        let flags = FeatureFlags::from_live_config();
+        for gate in WORKER_DESCRIPTORS.iter().filter_map(|d| worker_gate(d.id)) {
+            // Leading newline: libtest --nocapture prints `test <name> ... ` on
+            // the same line first, so each report must start its own line.
+            println!("\n{SWITCH_LINE}{}={}", gate.key, gate.is_on(flags));
+        }
+    }
+
+    /// Every worker switch, and whether its worker reads as on once ALL the
+    /// switches are on.
+    ///
+    /// The answer comes from `FeatureFlags::from_live_config`, the loader behind
+    /// the brief and the Agents page, so there is no list of retired workers to
+    /// keep: a retired worker's flag is hard-coded off there, and its switch
+    /// reads `false` whatever the config says.
+    ///
+    /// Measured in a re-invoked child of this test binary (the pattern in
+    /// `providers/codex.rs`). The switches are set in its environment only, which
+    /// `Config::get_param` reads before any file, so no test running beside
+    /// this one sees a worker come on.
+    ///
+    /// Its limit: a worker whose flag still reads the config but whose loop the
+    /// daemon no longer starts looks alive here. The loops are started in the
+    /// daemon crate, which this one cannot see.
+    fn worker_switches_when_all_are_on() -> Vec<(String, bool)> {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agents::platform_extensions::configure_app::tests::worker_switches_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .envs(worker_gate_keys().map(|key| (key.to_uppercase(), "true")))
+            // Inherited, it could answer for the Playbook before its switch is
+            // read. The other live switches have no such override.
+            .env_remove(crate::playbook::PLAYBOOK_ENABLED_ENV)
+            .env(SWITCHES_CHILD, "1")
+            .env("PERMAGENT_PATH_ROOT", root.path())
+            .env("PERMAGENT_DISABLE_KEYRING", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "child failed: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let switches: Vec<(String, bool)> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix(SWITCH_LINE)?.split_once('='))
+            .map(|(key, on)| (key.to_string(), on == "true"))
+            .collect();
+        assert_eq!(
+            switches.len(),
+            worker_gate_keys().count(),
+            "the child did not report every worker switch: {stdout}"
+        );
+        switches
+    }
+
+    /// The five feature keys in the allowlist must be BYTE-IDENTICAL to the
     /// `worker_gate` keys — the same strings Settings → Agents and the
     /// self-knowledge brief switch on. A near-miss ("strix_enable") would write
     /// a key nothing reads and report success, which is the silent-no-op defect
     /// wearing a different hat.
+    ///
+    /// REGRESSION. Only the gates that can switch their worker on count. The
+    /// table still lists a retired worker, and its key is dead in just the same
+    /// way: the Concierge was retired while its switch stayed writable, so
+    /// `configure_set` answered "Saved:" for a worker this release cannot run.
     #[test]
     fn feature_gate_keys_match_worker_gate() {
-        let mut gates: Vec<&str> = WORKER_DESCRIPTORS
+        let switches = worker_switches_when_all_are_on();
+        assert!(
+            switches.contains(&(crate::concierge::CONCIERGE_ENABLED_KEY.to_string(), false)),
+            "the Concierge's switch turns its worker on again; decide whether the agent may write \
+             it, then update this test: {switches:?}"
+        );
+        let mut gates: Vec<&str> = switches
             .iter()
-            .filter_map(|d| worker_gate(d.id).map(|g| g.key))
+            .filter(|(_, on)| *on)
+            .map(|(key, _)| key.as_str())
             .collect();
         gates.sort_unstable();
 
@@ -1231,7 +1402,8 @@ mod tests {
 
         assert_eq!(
             mine, gates,
-            "the boolean half of the direct-write allowlist must be exactly the worker gate set"
+            "the boolean half of the direct-write allowlist must be exactly the worker gates \
+             that switch a worker on; any other key would be reported as saved and do nothing"
         );
     }
 
@@ -1260,7 +1432,6 @@ mod tests {
         assert_eq!(
             keys,
             vec![
-                "concierge_enabled",
                 "council_enabled",
                 "dev_roots",
                 "initiative_enabled",
@@ -1390,8 +1561,8 @@ mod tests {
 
     /// The known past defect this closes: a no-op that answers "Updated".
     ///
-    /// A key we do not manage must be refused BY NAME, with the pane it really
-    /// lives on, and nothing may be written under it.
+    /// A key we do not manage must be refused BY NAME, with the pane it most
+    /// likely lives on, and nothing may be written under it.
     #[tokio::test]
     async fn an_unknown_key_is_refused_by_naming_the_surface_and_writes_nothing() {
         const KEY: &str = "some_setting_we_do_not_manage_enabled";
@@ -1418,6 +1589,206 @@ mod tests {
             Config::global().get_param::<Value>(KEY).is_err(),
             "the refused key was written anyway"
         );
+    }
+
+    /// A client on a new, empty store in `dir`.
+    fn client_in(dir: &tempfile::TempDir) -> ConfigureClient {
+        ConfigureClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: std::sync::Arc::new(crate::session::SessionManager::new(
+                dir.path().to_path_buf(),
+            )),
+            session: None,
+        })
+        .unwrap()
+    }
+
+    /// The answer to a proposal that must be refused. A refusal does not prove
+    /// that no card was filed (a malformed proposal gets both), so this looks.
+    async fn refused_proposal(key: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let client = client_in(&dir);
+        let proposal = serde_json::json!({
+            "key_class": "autonomy",
+            "change": { "key": key, "value": true },
+            "rationale": "the user asked for it",
+        });
+        let refusal = client
+            .handle_propose(proposal.as_object().cloned())
+            .await
+            .expect_err("a key in no class must not be proposed");
+        let pool = client.context.session_manager.pool_clone().await.unwrap();
+        let cards = crate::decisions::list_open_decisions(&pool).await.unwrap();
+        assert!(cards.is_empty(), "the refusal filed a card: {cards:?}");
+        refusal
+    }
+
+    /// The pane for an unknown key is guessed from its name. All three tools must
+    /// say so, in the same words: a wrong pane stated as a fact sends the user
+    /// looking for a switch that is not there.
+    #[tokio::test]
+    async fn an_unknown_key_gets_the_same_guess_from_all_three_tools() {
+        const KEY: &str = "some_setting_we_do_not_manage_enabled";
+        const GUESS: &str = "The most likely place, judged by its name only, is \
+                             Settings → Agents; the user should look there first.";
+        let read = configure_read_impl(Some(&[KEY.to_string()]));
+        let set = configure_set_impl(KEY, &serde_json::json!(true), "user asked")
+            .await
+            .expect_err("an unmanaged key must be refused, not silently accepted");
+        let propose = refused_proposal(KEY).await;
+
+        assert!(read.contains("NOT a setting I manage"), "got: {read}");
+        assert!(
+            set.ends_with("do NOT report this as updated."),
+            "got: {set}"
+        );
+        assert!(propose.starts_with("NOTHING PROPOSED"), "got: {propose}");
+        assert!(
+            propose.ends_with("do NOT report a change."),
+            "got: {propose}"
+        );
+        // Listing only the keys of the class it was given would invite the model
+        // to try the next class, so the proposal names the pane as well.
+        assert!(
+            propose.contains("That class covers: GOOSE_MODE"),
+            "a misspelled key needs the real ones to choose from: {propose}"
+        );
+        for answer in [&read, &set, &propose] {
+            for needed in [KEY, GUESS] {
+                assert!(answer.contains(needed), "no {needed:?} in: {answer}");
+            }
+            for fact in ["is set in", "it lives"] {
+                assert!(
+                    !answer.contains(fact),
+                    "a guess is stated as a fact ({fact:?}): {answer}"
+                );
+            }
+        }
+    }
+
+    /// A proposable key in the wrong case is refused with its real name and
+    /// class, also when the class was wrong, and not with "no class covers it".
+    #[tokio::test]
+    async fn a_proposable_key_in_the_wrong_case_gets_its_real_name() {
+        // `refused_proposal` asks for the "autonomy" class.
+        let other = PROPOSAL_CLASSES
+            .iter()
+            .find(|class| class.id != "autonomy")
+            .expect("there is more than one class");
+        let other_key = other.keys[0].key;
+        let swapped: String = other_key
+            .chars()
+            .map(|c| {
+                if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else {
+                    c.to_ascii_uppercase()
+                }
+            })
+            .collect();
+        for (written, real, class) in [
+            ("goose_mode", "GOOSE_MODE", "autonomy"),
+            (swapped.as_str(), other_key, other.id),
+        ] {
+            let refusal = refused_proposal(written).await;
+            assert!(refusal.starts_with("NOTHING PROPOSED"), "got: {refusal}");
+            let hint = format!("The key is spelled \"{real}\", in the \"{class}\" class.");
+            assert!(refusal.ends_with(&hint), "no {hint:?} in: {refusal}");
+            assert!(!refusal.contains("No class covers"), "got: {refusal}");
+        }
+    }
+
+    /// The guess must name a pane that really holds such settings
+    /// (`SettingsView.tsx` and the panels it opens).
+    #[test]
+    fn the_guessed_pane_holds_settings_of_that_kind() {
+        for (key, pane) in [
+            ("BRAIN_FEED_DISABLED_SOURCES", "Settings → Memory"),
+            ("memory_retention", "Settings → Memory"),
+            ("librarian_model", "Settings → Agents"),
+            ("goose_model", "Settings → Models"),
+            ("goose_mode", "Settings → Autonomy & guardrails"),
+            // A credential's place is stated as a fact, so it may not be a guess.
+            ("GITHUB_PERSONAL_ACCESS_TOKEN", "Settings"),
+        ] {
+            assert_eq!(nearest_surface(key), pane, "{key}");
+        }
+    }
+
+    /// The exception, in all three tools: a key that gets no pane, not even a
+    /// guessed one. The Concierge's worker is not in this release, and an older
+    /// screen that still shows its switch cannot start it.
+    #[tokio::test]
+    async fn the_concierge_switch_gets_the_same_answer_from_all_three_tools() {
+        const KEY: &str = crate::concierge::CONCIERGE_ENABLED_KEY;
+        const ANSWER: &str = "The background Concierge worker is not part of this release. \
+                              Switches for it that an older screen still shows have no effect.";
+        let before = Config::global().get_param::<Value>(KEY).ok();
+        let read = configure_read_impl(Some(&[KEY.to_string()]));
+        let set = configure_set_impl(KEY, &serde_json::json!(true), "watch my inbox for me")
+            .await
+            .expect_err("no worker reads this switch, so the agent must not report it saved");
+        let propose = refused_proposal(KEY).await;
+
+        assert!(read.contains("NOT a setting I manage"), "got: {read}");
+        assert!(set.starts_with("NOT CHANGED"), "got: {set}");
+        assert!(set.contains("is not a setting I can write"), "got: {set}");
+        assert!(
+            set.ends_with("do NOT report this as updated."),
+            "got: {set}"
+        );
+        assert!(propose.starts_with("NOTHING PROPOSED"), "got: {propose}");
+        assert!(
+            propose.ends_with("do NOT report a change."),
+            "got: {propose}"
+        );
+        for answer in [&read, &set, &propose] {
+            for needed in [KEY, ANSWER] {
+                assert!(answer.contains(needed), "no {needed:?} in: {answer}");
+            }
+            assert!(!answer.contains("Settings"), "no pane can help: {answer}");
+            for lie in [
+                "Saved:",
+                "Proposed:",
+                "has been updated",
+                "I've updated",
+                "Updated ",
+            ] {
+                assert!(
+                    !answer.contains(lie),
+                    "a refusal must never read as a success ({lie:?}): {answer}"
+                );
+            }
+        }
+        assert_eq!(
+            Config::global().get_param::<Value>(KEY).ok(),
+            before,
+            "the refused key was written anyway"
+        );
+    }
+
+    /// The same switch, spelled as a model may write it: with spaces around it,
+    /// as the environment variable, and as the older variable.
+    #[tokio::test]
+    async fn other_spellings_of_the_concierge_switch_get_that_answer_too() {
+        for key in [
+            " concierge_enabled ",
+            "CONCIERGE_ENABLED",
+            "PERMAGENT_CONCIERGE_ENABLED",
+        ] {
+            let read = configure_read_impl(Some(&[key.to_string()]));
+            let set = configure_set_impl(key, &serde_json::json!(true), "watch my inbox for me")
+                .await
+                .expect_err("no worker reads this switch, so the agent must not report it saved");
+            let propose = refused_proposal(key).await;
+            for answer in [&read, &set, &propose] {
+                assert!(
+                    answer.contains("The background Concierge worker is not part of this release."),
+                    "{key:?} got: {answer}"
+                );
+                assert!(!answer.contains("Settings"), "no pane can help: {answer}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1468,8 +1839,8 @@ mod tests {
         Config::global().delete_secret(SECRET).ok();
     }
 
-    /// An unmanaged key asked about by name is answered with its real home, not
-    /// with a guess at its value.
+    /// An unmanaged key asked about by name is answered with its most likely
+    /// pane, not with a guess at its value.
     #[test]
     fn read_answers_an_unmanaged_key_with_the_pane_it_lives_on() {
         let out = configure_read_impl(Some(&["sovereign_something_else".to_string()]));
@@ -1589,6 +1960,43 @@ mod tests {
                     "the description overclaims with {overclaim:?}: {text}"
                 );
             }
+        }
+    }
+
+    /// What the model reads before it calls a tool may not name the Concierge,
+    /// and may not promise that every other key has a pane: the key of a retired
+    /// feature has none. The registry text is written by hand and does not
+    /// follow [`WRITABLE_KEYS`]; the other tests only check that it names every
+    /// key that IS writable, so a leftover would pass them.
+    #[tokio::test]
+    async fn the_advertised_texts_fit_a_release_without_the_concierge() {
+        let registry = crate::agents::platform_extensions::PLATFORM_EXTENSIONS
+            .get(EXTENSION_NAME)
+            .expect("configure is registered");
+        let dir = tempfile::tempdir().unwrap();
+        let client = client_in(&dir);
+        let instructions = client.get_info().unwrap().instructions.clone().unwrap();
+        let description = |name| tool(name).description.unwrap_or_default().into_owned();
+
+        // The four texts that say what happens to a key in neither list.
+        let other_keys = [
+            registry.description.to_string(),
+            instructions,
+            description(CONFIGURE_READ),
+            description(CONFIGURE_SET),
+        ];
+        let propose = description(CONFIGURE_PROPOSE);
+        for text in &other_keys {
+            assert!(
+                text.contains("this release has no such feature"),
+                "the model is told that every other key has a pane: {text}"
+            );
+        }
+        for text in other_keys.iter().chain([&propose]) {
+            assert!(
+                !text.to_lowercase().contains("concierge"),
+                "the agent is told about a worker this release does not have: {text}"
+            );
         }
     }
 }

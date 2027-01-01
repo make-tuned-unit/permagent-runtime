@@ -54,6 +54,8 @@ export interface ViewHeaderProps {
   title: ReactNode;
   /** Use a label when the page body supplies its own primary heading. */
   titleAs?: 'h1' | 'div';
+  /** Reserve less width for a short title when actions share this row. */
+  compactTitle?: boolean;
   /** Supporting line: a count, a status, a hint. Omit when there is nothing
    *  honest to say — an empty line is worse than none. */
   subtitle?: ReactNode;
@@ -83,7 +85,7 @@ export interface ViewHeaderProps {
   hardEdge?: boolean;
 }
 
-export function ViewHeader({ title, titleAs: Title = 'h1', subtitle, leading, afterTitle, actions, tabs, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
+export function ViewHeader({ title, titleAs: Title = 'h1', compactTitle, subtitle, leading, afterTitle, actions, tabs, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
   const { colors, theme } = useTheme();
   const surface = surfaceProp ?? (hardEdge ? colors.bg : undefined);
   // "There is no liquid glass anywhere": the one bar every view wears was
@@ -159,7 +161,7 @@ export function ViewHeader({ title, titleAs: Title = 'h1', subtitle, leading, af
       <div
         data-testid="view-title-block"
         style={{
-          minWidth: 0, flex: afterTitle ? '0 1 auto' : '1 1 220px',
+          minWidth: 0, flex: afterTitle ? '0 1 auto' : compactTitle ? '1 1 128px' : '1 1 220px',
           // The subtitle line is RESERVED even when absent (as height, not as
           // an empty element): the title sits at the same y on every view and
           // the header is one height whether or not there is a subtitle.

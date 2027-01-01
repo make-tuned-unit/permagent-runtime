@@ -134,6 +134,10 @@ impl CodexProvider {
         _tools: &[Tool],
         goose_mode: GooseMode,
     ) -> Result<Vec<String>, ProviderError> {
+        // The owner's off switch reaches here too: a provider built before the tool
+        // was turned off must not start its process.
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         // Single pass: text → prompt (stdin), images → temp files (-i flags)
         let image_dir = Paths::state_dir().join("codex/images");
         std::fs::create_dir_all(&image_dir).ok();
@@ -738,6 +742,10 @@ impl Provider for CodexProvider {
         messages: &[Message],
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
+        // Calls that bypass the agent's check (compaction, naming) stop here.
+        if crate::security::owner_gate::is_unproved() {
+            return Err(crate::security::owner_gate::cannot_limit());
+        }
         if super::cli_common::is_session_description_request(system) {
             let (message, provider_usage) = super::cli_common::generate_simple_session_description(
                 &model_config.model_name,
@@ -798,6 +806,10 @@ impl Provider for CodexProvider {
 
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         Ok(CODEX_KNOWN_MODELS.iter().map(|s| s.to_string()).collect())
+    }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
     }
 }
 
@@ -1478,5 +1490,61 @@ mod inventory_presence_tests {
             !ran.exists(),
             "the presence check must not execute the command"
         );
+    }
+
+    /// The owner's off switch reaches the provider's own process start: a
+    /// provider built before the tool was turned off is refused, and the message
+    /// is the usual one.
+    #[tokio::test]
+    async fn a_turned_off_codex_is_not_started() {
+        let provider = CodexProvider {
+            command: PathBuf::from("codex"),
+            model: ModelConfig::new("gpt-5.2-codex").unwrap(),
+            name: "codex".to_string(),
+            reasoning_effort: "high".to_string(),
+            skip_git_check: false,
+            mcp_config_overrides: Vec::new(),
+            mode_by_session: tokio::sync::RwLock::new(HashMap::new()),
+        };
+        let refused = crate::config::worker_probe::with_disabled_workers_async(&["codex"], async {
+            provider
+                .execute_command("", &[], &[], GooseMode::Auto)
+                .await
+        })
+        .await;
+        match refused {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod limited_turn_tests {
+    use super::*;
+
+    /// A limited turn must not reach a CLI that runs its own tools.
+    #[tokio::test]
+    async fn a_limited_turn_never_starts_this_cli() {
+        let provider = CodexProvider {
+            command: "/usr/bin/false".into(),
+            model: ModelConfig::new("gpt-5.2-codex").unwrap(),
+            name: "codex".to_string(),
+            reasoning_effort: "high".to_string(),
+            skip_git_check: false,
+            mcp_config_overrides: Vec::new(),
+            mode_by_session: Default::default(),
+        };
+        let model = provider.model.clone();
+        let messages = [crate::conversation::message::Message::user().with_text("hi")];
+        let gate = crate::security::owner_gate::TurnGate::new("s", "d", Vec::new());
+        let result = crate::security::owner_gate::scope(
+            Some(gate),
+            Provider::stream(&provider, &model, "s", "", &messages, &[]),
+        )
+        .await;
+        assert!(result
+            .err()
+            .is_some_and(|e| e.to_string().contains("runs its own tools")));
     }
 }

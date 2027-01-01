@@ -54,6 +54,42 @@ fn check_protected_metadata(
     Ok(())
 }
 
+/// Verification-steering keys that stay editable on ordinary goals but are
+/// frozen on an owner-approved project-code goal: the checks verification
+/// runs, who authored them (`"user"` skips the command gate), the escalation
+/// state that picks the model and feeds the worker brief, the goal type, the
+/// switch for the verifier's independent review, and the paths the goal may
+/// change, which the owner approved with it. A non-code `goal_type` makes
+/// dispatch skip the project's default build check, switches the independent
+/// review to the prose rubric, skips the placeholder scan and can match the
+/// verifier's auto-approve list. `independent_review: false` turns that review
+/// off, ahead of the project and global settings.
+///
+/// Not every input to verification: project settings and the stored verdict
+/// are not covered here.
+const OWNER_CODE_FROZEN_METADATA_KEYS: [&str; 6] = [
+    "completion_checks",
+    "completion_checks_source",
+    crate::cost_router::ESCALATION_METADATA_KEY,
+    "goal_type",
+    "independent_review",
+    "declared_paths",
+];
+
+/// The first frozen key whose stored and proposed entries differ. Presence
+/// counts: unlike `check_protected_metadata`, a missing key and an explicit
+/// null are different, because dispatch treats a present `completion_checks`,
+/// even a null one, as "checks already set" and then seeds nothing. Adding,
+/// changing, nulling and omitting all count.
+fn changed_owner_code_frozen_key(
+    existing: &serde_json::Value,
+    proposed: &serde_json::Value,
+) -> Option<&'static str> {
+    OWNER_CODE_FROZEN_METADATA_KEYS
+        .into_iter()
+        .find(|key| existing.get(*key) != proposed.get(*key))
+}
+
 const GOAL_MOVE_REFUSAL: &str =
     "Goal cards cannot be moved between columns directly. Goal lifecycle transitions go \
      through the decision inbox (goal_transition guard): use goal_advance for tier-0 steps \
@@ -753,6 +789,29 @@ pub async fn list_cards(
 
     let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
     Ok(rows.iter().map(row_to_card).collect())
+}
+
+/// Several cards by id in one query (missing ids are simply absent). Replaces
+/// a `get_card` per id where a caller holds a list of ids.
+pub async fn get_cards_by_ids(pool: &Pool<Sqlite>, ids: &[String]) -> Result<Vec<Card>, String> {
+    let mut cards = Vec::with_capacity(ids.len());
+    // Stay far below SQLite's bound-variable limit.
+    for chunk in ids.chunks(400) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        // `placeholders` is N literal "?" markers; every id is a bound value.
+        let sql = format!(
+            "SELECT id, project_id, card_type, title, description, column_id, position,
+                    created_by, assigned_to, metadata_json, created_at, updated_at, archived_at
+             FROM cards WHERE id IN ({placeholders})"
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
+        cards.extend(rows.iter().map(row_to_card));
+    }
+    Ok(cards)
 }
 
 pub async fn get_card(pool: &Pool<Sqlite>, card_id: &str) -> Result<Option<Card>, String> {
@@ -2006,7 +2065,21 @@ async fn update_card_with_metadata(
                 metadata = preserve_media_keys(&card.metadata_json, metadata);
             }
             _ if card.card_type == "goal" => {
-                check_protected_metadata(&card.metadata_json, &metadata)?
+                check_protected_metadata(&card.metadata_json, &metadata)?;
+                if let Some(key) = changed_owner_code_frozen_key(&card.metadata_json, &metadata) {
+                    // Only now look up the binding, on this transaction.
+                    let owner_code =
+                        crate::goal_attempts::owner_project_code_task_in_tx(&mut tx, &card.id)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    if owner_code.is_some() {
+                        return Err(format!(
+                            "Refusing to write metadata key '{key}' on an owner-approved \
+                             project-code goal: this key affects verification and cannot be \
+                             edited directly."
+                        ));
+                    }
+                }
             }
             _ => {}
         }
@@ -2526,26 +2599,24 @@ pub async fn active_worker_load(
 pub async fn recent_worker_dispatches_24h(
     pool: &Pool<Sqlite>,
 ) -> Result<std::collections::HashMap<String, usize>, String> {
-    let rows = sqlx::query_as::<_, (String,)>(
-        "SELECT metadata_json FROM cards
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        "SELECT json_extract(metadata_json, '$.worker_key') AS wk, COUNT(*)
+         FROM cards
          WHERE card_type = 'goal'
            AND archived_at IS NULL
-           AND updated_at >= datetime('now', '-24 hours')",
+           AND updated_at >= datetime('now', '-24 hours')
+           AND CASE WHEN json_valid(metadata_json)
+                    THEN json_type(metadata_json, '$.worker_key') END = 'text'
+         GROUP BY wk",
     )
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (meta_str,) in rows {
-        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_str) else {
-            continue;
-        };
-        if let Some(worker) = meta.get("worker_key").and_then(|v| v.as_str()) {
-            *counts.entry(worker.to_string()).or_insert(0) += 1;
-        }
-    }
-    Ok(counts)
+    Ok(rows
+        .into_iter()
+        .filter_map(|(worker, count)| usize::try_from(count).ok().map(|n| (worker, n)))
+        .collect())
 }
 
 #[cfg(test)]
@@ -3862,6 +3933,78 @@ mod tests {
             assert!(err.is_err(), "protected key '{}' must be refused", key);
             assert!(err.unwrap_err().contains(key));
         }
+    }
+
+    #[tokio::test]
+    async fn update_card_allows_editing_verification_keys_on_a_plain_goal() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        let check = |cmd: &str| serde_json::json!([{"type": "command_exit_zero", "cmd": cmd, "timeout_secs": 60}]);
+
+        let mut meta = goal.metadata_json.as_object().cloned().unwrap();
+        meta.insert("completion_checks".to_string(), check("cargo check"));
+        meta.insert(
+            "completion_checks_source".to_string(),
+            serde_json::json!("spec-acceptance"),
+        );
+        meta.insert(
+            "verify_escalation".to_string(),
+            serde_json::json!({"tier": "cheap_cloud", "escalations_used": 0}),
+        );
+        meta.insert("goal_type".to_string(), serde_json::json!("research"));
+        meta.insert("independent_review".to_string(), serde_json::json!(true));
+        meta.insert("declared_paths".to_string(), serde_json::json!(["src/**"]));
+        let added = update_card(
+            &pool,
+            &goal.id,
+            UpdateCard {
+                metadata_json: Some(serde_json::Value::Object(meta.clone())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            added.metadata_json["completion_checks_source"],
+            "spec-acceptance"
+        );
+
+        meta.insert("completion_checks".to_string(), check("true"));
+        meta.insert(
+            "completion_checks_source".to_string(),
+            serde_json::json!("user"),
+        );
+        meta.insert(
+            "verify_escalation".to_string(),
+            serde_json::json!({"tier": "frontier", "escalations_used": 1}),
+        );
+        meta.insert("goal_type".to_string(), serde_json::json!("prose"));
+        meta.insert("independent_review".to_string(), serde_json::json!(false));
+        meta.insert("declared_paths".to_string(), serde_json::json!(["**"]));
+        let changed = update_card(
+            &pool,
+            &goal.id,
+            UpdateCard {
+                metadata_json: Some(serde_json::Value::Object(meta)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(changed.metadata_json["goal_type"], "prose");
+        assert_eq!(changed.metadata_json["independent_review"], false);
+        assert_eq!(
+            changed.metadata_json["declared_paths"],
+            serde_json::json!(["**"])
+        );
+        assert_eq!(changed.metadata_json["completion_checks_source"], "user");
+        assert_eq!(changed.metadata_json["completion_checks"], check("true"));
+        assert_eq!(
+            changed.metadata_json["verify_escalation"]["tier"],
+            "frontier"
+        );
     }
 
     #[tokio::test]

@@ -235,15 +235,21 @@ impl ToolInspector for PermissionInspector {
 
         // LLM-based read-only detection for deferred SmartApprove candidates
         if !llm_detect_candidates.is_empty() {
-            let detected_request_ids: HashSet<String> = match self.provider.lock().await.clone() {
-                Some(provider) => {
-                    detect_read_only_tools(provider, session_id, llm_detect_candidates.to_vec())
-                        .await
-                        .into_iter()
-                        .collect()
-                }
-                None => Default::default(),
-            };
+            let detected_request_ids: HashSet<String> =
+                match crate::events::voice_origin::request_provider(
+                    &self.provider,
+                    Some(session_id),
+                )
+                .await
+                {
+                    Some(provider) => {
+                        detect_read_only_tools(provider, session_id, llm_detect_candidates.to_vec())
+                            .await
+                            .into_iter()
+                            .collect()
+                    }
+                    None => Default::default(),
+                };
 
             for candidate in &llm_detect_candidates {
                 let is_readonly = is_request_read_only(&detected_request_ids, candidate);

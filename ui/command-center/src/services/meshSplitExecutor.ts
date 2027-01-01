@@ -27,6 +27,13 @@ export const MESH_SPLIT_LIMITS = Object.freeze({
   jobTtlMs: 2 * 60_000,
 } as const);
 
+/** Optional lower caps use the same field and transport. Legacy peers require 64. */
+export const MESH_OUTPUT_LIMITS = Object.freeze([16, 32, MESH_SPLIT_LIMITS.maxOutputTokens] as const);
+
+export function isSplitOutputLimit(limit: unknown): limit is typeof MESH_OUTPUT_LIMITS[number] {
+  return MESH_OUTPUT_LIMITS.some(value => value === limit);
+}
+
 export type MeshSplitRole = 'rank0' | 'rank1';
 
 export interface MeshSplitModelPin {
@@ -128,18 +135,27 @@ export interface MeshSplitExecutor {
   cancel(jobId: string): Promise<void> | void;
 }
 
+/** The local runner reports the pin alone. If an offer also supplies
+ * architecture fields, each must match the same fixed model. */
+export function isPinnedMeshSplitModel(value: unknown): value is MeshSplitModelPin {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const pin = value as Record<string, unknown>;
+  return pin.modelId === MESH_SPLIT_MODEL.modelId && pin.revision === MESH_SPLIT_MODEL.revision
+    && pin.manifestSha256 === MESH_SPLIT_MODEL.manifestSha256
+    && Object.keys(pin).every(key => Object.prototype.hasOwnProperty.call(MESH_SPLIT_MODEL, key)
+      && pin[key] === MESH_SPLIT_MODEL[key as keyof typeof MESH_SPLIT_MODEL]);
+}
+
 export function isPinnedMeshSplitExecutor(
   description: MeshSplitExecutorDescription | null,
   requiredRole: MeshSplitRole,
 ): description is MeshSplitExecutorDescription {
-  if (!description || description.role !== requiredRole) return false;
-  const pin = description.model;
-  if (pin.modelId !== MESH_SPLIT_MODEL.modelId || pin.revision !== MESH_SPLIT_MODEL.revision
-    || pin.manifestSha256 !== MESH_SPLIT_MODEL.manifestSha256) return false;
+  if (!description || (requiredRole !== 'rank0' && requiredRole !== 'rank1') || description.role !== requiredRole
+      || !isPinnedMeshSplitModel(description.model) || !description.capacity) return false;
   const capacity = description.capacity;
-  return Number.isInteger(capacity.maxPromptTokens) && capacity.maxPromptTokens >= MESH_SPLIT_LIMITS.maxPromptTokens
-    && Number.isInteger(capacity.maxOutputTokens) && capacity.maxOutputTokens >= MESH_SPLIT_LIMITS.maxOutputTokens
-    && Number.isInteger(capacity.maxChunkPositions) && capacity.maxChunkPositions >= MESH_SPLIT_LIMITS.maxChunkPositions
-    && Number.isInteger(capacity.maxActivationBytes) && capacity.maxActivationBytes >= MESH_SPLIT_LIMITS.maxActivationBytes
-    && Number.isInteger(capacity.maxInFlightJobs) && capacity.maxInFlightJobs >= 1;
+  return Number.isSafeInteger(capacity.maxPromptTokens) && capacity.maxPromptTokens >= MESH_SPLIT_LIMITS.maxPromptTokens
+    && Number.isSafeInteger(capacity.maxOutputTokens) && capacity.maxOutputTokens >= MESH_SPLIT_LIMITS.maxOutputTokens
+    && Number.isSafeInteger(capacity.maxChunkPositions) && capacity.maxChunkPositions >= MESH_SPLIT_LIMITS.maxChunkPositions
+    && Number.isSafeInteger(capacity.maxActivationBytes) && capacity.maxActivationBytes >= MESH_SPLIT_LIMITS.maxActivationBytes
+    && Number.isSafeInteger(capacity.maxInFlightJobs) && capacity.maxInFlightJobs >= 1;
 }

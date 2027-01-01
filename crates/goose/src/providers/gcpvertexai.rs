@@ -562,6 +562,10 @@ impl ProviderDef for GcpVertexAIProvider {
 
 #[async_trait]
 impl Provider for GcpVertexAIProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -617,7 +621,7 @@ impl Provider for GcpVertexAIProvider {
 
             while let Some(message) = message_stream.next().await {
                 let (message, usage) = message
-                    .map_err(ProviderError::stream_decode)?;
+                    .map_err(ProviderError::from_stream_failure)?;
                 log.write(&message, usage.as_ref().map(|u| &u.usage))?;
                 yield (message, usage);
             }
@@ -628,6 +632,12 @@ impl Provider for GcpVertexAIProvider {
         let models: Vec<String> = KNOWN_MODELS.iter().map(|s| s.to_string()).collect();
         let filtered = self.filter_by_org_policy(models).await;
         Ok(filtered)
+    }
+
+    /// Built in: the policy only shortens the list, and a sign-in that failed
+    /// leaves it whole.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
     }
 }
 

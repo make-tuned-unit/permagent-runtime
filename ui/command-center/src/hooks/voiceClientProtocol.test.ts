@@ -18,6 +18,14 @@ describe('surface', () => {
 });
 
 describe('clipped transients (V-18)', () => {
+  it('accepts a short voiced word but keeps the noise, clipping and barge-in guards', () => {
+    const short = { trigger: 'vad' as const, voicedMs: 256, peak: 0.2, speechMs: 120 };
+    expect(isClippedTransient(short)).toBe(false);
+    expect(isClippedTransient({ ...short, speechMs: 100 })).toBe(true);
+    expect(isClippedTransient({ ...short, peak: 0.99 })).toBe(true);
+    expect(isClippedTransient({ ...short, trigger: 'barge' })).toBe(true);
+  });
+
   it('discards short hands-free captures, keeps taps, wake turns and real speech', () => {
     expect(isClippedTransient({ trigger: 'vad', voicedMs: 256, peak: 1 })).toBe(true);
     expect(isClippedTransient({ trigger: 'vad', voicedMs: 380, peak: 0.3 })).toBe(true);

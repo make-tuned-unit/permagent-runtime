@@ -163,12 +163,12 @@ describe('ForumView agent select→focus wiring', () => {
     expect(commandHabitatAgent).not.toHaveBeenCalled();
   });
 
-  it('uses ForumAgents onSelectAgent when the hero manifest is unavailable', async () => {
+  it('never falls back to the old characters when the hero manifest is unavailable, and still selects through the dock', async () => {
     await renderWithManifest(false);
-    expect(findByType(canvasChildren, ForumAgents)).toBeTruthy();
+    expect(findByType(canvasChildren, ForumAgents)).toBeNull();
     expect(findByType(canvasChildren, HeroGardenAgents)).toBeNull();
-    const onSelect = agentSelectFromCanvas();
-    await act(async () => { onSelect!('picker'); });
+    const select = host.querySelector('#habitat-agent') as HTMLSelectElement;
+    await act(async () => { select.value = 'picker'; select.dispatchEvent(new Event('change', { bubbles: true })); });
     expect(navigationFocus()).toEqual({ id: 'picker', revision: 1 });
     expect(commandHabitatAgent).not.toHaveBeenCalled();
   });

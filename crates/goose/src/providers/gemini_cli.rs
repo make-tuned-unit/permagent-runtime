@@ -131,6 +131,9 @@ impl GeminiCliProvider {
         ),
         ProviderError,
     > {
+        // The owner's off switch reaches here too.
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         let prompt = self.build_prompt(system, messages);
 
         tracing::debug!(command = ?self.command, "Executing Gemini CLI command");
@@ -230,6 +233,10 @@ impl Provider for GeminiCliProvider {
             .collect())
     }
 
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
+    }
+
     async fn stream(
         &self,
         model_config: &ModelConfig,
@@ -238,6 +245,10 @@ impl Provider for GeminiCliProvider {
         messages: &[Message],
         _tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
+        // Calls that bypass the agent's check (compaction, naming) stop here.
+        if crate::security::owner_gate::is_unproved() {
+            return Err(crate::security::owner_gate::cannot_limit());
+        }
         if super::cli_common::is_session_description_request(system) {
             let (message, provider_usage) = super::cli_common::generate_simple_session_description(
                 &model_config.model_name,
@@ -389,6 +400,19 @@ mod tests {
         let prompt = provider.build_prompt("You are helpful.", &messages);
         assert_eq!(prompt, "Follow up question");
     }
+
+    #[test]
+    fn a_turned_off_gemini_is_not_started() {
+        let provider = make_provider();
+        let refused = crate::config::worker_probe::with_disabled_workers(&["gemini"], || {
+            provider.spawn_command("", &[], "gemini-2.5-pro")
+        });
+        match refused {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            Err(other) => panic!("expected a refusal, got {other:?}"),
+            Ok(_) => panic!("a turned-off tool must not start"),
+        }
+    }
 }
 
 /// `inventory_configured` through the real `Config::global()` path, in a
@@ -470,5 +494,32 @@ mod inventory_presence_tests {
             !ran.exists(),
             "the presence check must not execute the command"
         );
+    }
+}
+
+#[cfg(test)]
+mod limited_turn_tests {
+    use super::*;
+
+    /// A limited turn must not reach a CLI that runs its own tools.
+    #[tokio::test]
+    async fn a_limited_turn_never_starts_this_cli() {
+        let provider = GeminiCliProvider {
+            command: "/usr/bin/false".into(),
+            model: ModelConfig::new("gemini-2.5-pro").unwrap(),
+            name: "gemini-cli".to_string(),
+            cli_session_id: Default::default(),
+        };
+        let model = provider.model.clone();
+        let messages = [crate::conversation::message::Message::user().with_text("hi")];
+        let gate = crate::security::owner_gate::TurnGate::new("s", "d", Vec::new());
+        let result = crate::security::owner_gate::scope(
+            Some(gate),
+            Provider::stream(&provider, &model, "s", "", &messages, &[]),
+        )
+        .await;
+        assert!(result
+            .err()
+            .is_some_and(|e| e.to_string().contains("runs its own tools")));
     }
 }

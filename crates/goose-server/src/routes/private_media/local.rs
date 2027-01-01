@@ -455,14 +455,7 @@ pub(super) async fn run(
         }
     };
     let schemas = adapter.schemas().await?;
-    let affirmative = matches!(
-        text.trim()
-            .trim_end_matches(['.', '!'])
-            .to_lowercase()
-            .as_str(),
-        "yes" | "yes please" | "yes, please" | "confirm" | "do it"
-    );
-    let proposal = if affirmative {
+    let proposal = if affirmative(text) {
         store::previous_proposal(pool, session, request).await?
     } else {
         None
@@ -584,6 +577,22 @@ pub(super) async fn run(
         return Ok(Answer::Held(answer));
     }
     Ok(answer.into())
+}
+
+fn affirmative(text: &str) -> bool {
+    matches!(
+        text.trim()
+            .trim_end_matches(['.', '!'])
+            .to_lowercase()
+            .as_str(),
+        "yes" | "yes please" | "yes, please" | "confirm" | "do it"
+    )
+}
+
+/// Every way [`run`] reaches `media_request`: a listed release picked by
+/// number, a yes to a proposal, or words that ask for the job outright.
+pub(super) fn may_queue(text: &str) -> bool {
+    releases::selection(text).is_some() || affirmative(text) || explicitly_requests_job(text)
 }
 
 #[cfg(test)]

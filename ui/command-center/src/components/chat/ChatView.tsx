@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useVoiceSurface } from '../../lib/voiceSurfaces';
 import { useLiveSessionSync } from '../../lib/liveSessionSync';
 import { useCommandCenter } from '../../lib/store';
 import { api } from '../../lib/api';
@@ -19,6 +20,10 @@ import { SolidPlane } from '../common/SolidPlane';
 import { space, textSize } from '../../styles/tokens';
 
 export function ChatView() {
+  // The composer's mic and the conversation orb live here, so this is a voice
+  // surface while it has a real box on screen (dock, workspace panel).
+  const viewRef = useRef<HTMLDivElement>(null);
+  useVoiceSurface(viewRef);
   const attachmentStatus = useCommandCenter(s => s.attachmentStatus);
   const loadSessionMessages = useCommandCenter(s => s.loadSessionMessages);
   const ensureSession = useCommandCenter(s => s.ensureSession);
@@ -104,7 +109,7 @@ export function ChatView() {
   return (
     <DropZone zoneId="chat-dock-drop" priority={20} onDrop={(files) => chatInputRef.current?.addFiles(files)}>
       <OnGlassContext.Provider value>
-      <div className="pa-chat-view relative flex h-full min-h-0 flex-col">
+      <div ref={viewRef} className="pa-chat-view relative flex h-full min-h-0 flex-col">
       <div
         className="pa-chat-pickers flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
       >

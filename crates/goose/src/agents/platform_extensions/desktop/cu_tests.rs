@@ -29,6 +29,7 @@ fn raw(v: &Value) -> RawElement {
                 h: n(3),
             }
         }),
+        document: s("document"),
         actions: v
             .get("actions")
             .and_then(Value::as_array)
