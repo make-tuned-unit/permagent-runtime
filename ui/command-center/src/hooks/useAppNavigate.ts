@@ -19,7 +19,9 @@ import { frameReplayed } from '../components/world/shared/worldEvents';
 // identity/session _changed) to the store refreshes that keep a second open
 // client's surfaces current. Does its own replay gating + per-kind debounce.
 import { applyLivenessFrame } from '../lib/livenessSync';
-import { BrowserNavigationDispatcher, type BrowserNavigationPayload } from '../lib/browserNavigationRequest';
+import {
+  browserHasNavigation, BrowserNavigationDispatcher, mayShowMobileRequest, type BrowserNavigationPayload,
+} from '../lib/browserNavigationRequest';
 import { acknowledgeNavigation, isNavigationPending } from './useBrowserContentBridge';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -332,7 +334,11 @@ export function routeGlobalFrame(
       dispatchClipboard(payload as { text?: string; reason?: string });
       break;
     case 'browser_navigate_requested':
-      handlers.browserNavigate?.(payload as BrowserNavigationPayload);
+      // An ordinary browser client cannot perform the measured native load.
+      // It must not reject the request ahead of the Mac that can.
+      if (isTauri || (payload as BrowserNavigationPayload).remote_audit !== true) {
+        handlers.browserNavigate?.(payload as BrowserNavigationPayload);
+      }
       break;
   }
 }
@@ -367,6 +373,10 @@ export function useAppNavigate() {
     browserNavigationDispatcherRef.current = new BrowserNavigationDispatcher({
       now: () => Date.now(),
       isPending: isNavigationPending,
+      canShowRemoteAudit: () => {
+        const state = useCommandCenter.getState();
+        return mayShowMobileRequest(state, document) && !browserHasNavigation(state);
+      },
       open: (url, requestId, deadlineUnixMs) =>
         useCommandCenter.getState().openInBrowser(url, requestId, deadlineUnixMs),
       reject: async (requestId, reason) => {

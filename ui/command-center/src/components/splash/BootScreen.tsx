@@ -24,7 +24,13 @@ export const BOOT_ATTEMPT_MS = 2_000;
 const MAX_ATTEMPTS = 10;
 const RETRY_DELAY_MS = 1000;
 
-type Status = 'connecting' | 'retrying' | 'failed' | 'unpaired';
+const steps = {
+  opening: 'Starting Permagent…',
+  copying_database: 'Making a safety copy of your data…',
+  updating_database: 'Updating your data…',
+};
+type Step = keyof typeof steps;
+type Status = 'starting' | 'connecting' | 'retrying' | 'failed' | 'unpaired';
 
 declare global {
   interface Window {
@@ -67,10 +73,12 @@ function remainingSeconds(deadline: number): number {
 export function BootScreen({ onReady, onMalformed }: Props) {
   const { colors, reduceMotion } = useTheme();
   // Shell startup and page loading spend the same budget as connection attempts.
-  // This is initialized once; only the Retry button may replace the deadline.
+  // Retry starts a new connection loop. Progress extends the current one.
   const [deadline, setDeadline] = useState(() => bootBaseMs() + BOOT_DEADLINE_MS);
   const [status, setStatus] = useState<Status>(() => Date.now() >= deadline ? 'failed' : 'connecting');
   const failureDetail = useDaemonFailure();
+  const [step, setStep] = useState<Step>('opening');
+  const [slow, setSlow] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [mounted, setMounted] = useState(false);
 
@@ -99,14 +107,19 @@ export function BootScreen({ onReady, onMalformed }: Props) {
       current?.abort();
     };
     const fail = () => { stop(); setRemaining(0); setStatus('failed'); };
-    // Independent of fetch/auth/body parsing: even an implementation that ignores
-    // AbortSignal cannot hold the recovery screen hostage. Only an explicit Retry
-    // starts a new deadline, never a request retry or changed parent callback.
-    const budget = deadline - Date.now();
-    if (budget <= 0) { fail(); return stop; }
-    deadlineTimer = setTimeout(fail, budget);
+    let until = deadline;
+    let progress: Step | undefined;
+    let since = 0;
+    // A stalled request must not keep the screen waiting forever. Only a
+    // recognized response from the starting service renews the time limit.
+    const arm = () => {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = setTimeout(fail, Math.max(0, until - Date.now()));
+    };
+    if (until <= Date.now()) { fail(); return stop; }
+    arm();
     countdown = setInterval(() => {
-      setRemaining(remainingSeconds(deadline));
+      if (!progress) setRemaining(remainingSeconds(until));
     }, 250);
     setStatus('connecting');
     setAttempt(0);
@@ -114,10 +127,10 @@ export function BootScreen({ onReady, onMalformed }: Props) {
 
     const connect = async (n: number) => {
       if (finished) return;
-      const left = deadline - Date.now();
+      const left = until - Date.now();
       if (left <= 0) { fail(); return; }
       setAttempt(n);
-      setStatus(n === 1 ? 'connecting' : 'retrying');
+      if (!progress) setStatus(n === 1 ? 'connecting' : 'retrying');
       current = new AbortController();
       const controller = current;
       try {
@@ -129,7 +142,7 @@ export function BootScreen({ onReady, onMalformed }: Props) {
           }),
         ]);
         if (finished) return;
-        if (Date.now() >= deadline) { fail(); return; }
+        if (Date.now() >= until) { fail(); return; }
         const route = classifyStartupConfig(config);
         stop();
         if (route === 'malformed') callbacks.current.onMalformed();
@@ -137,18 +150,43 @@ export function BootScreen({ onReady, onMalformed }: Props) {
       } catch (e) {
         clearTimeout(attemptTimer);
         if (finished) return;
-        if ((e as { status?: number })?.status === 401 && getDaemonTokenError()) {
+        if ((e as { status?: number } | null)?.status === 401 && getDaemonTokenError()) {
           stop(); setStatus('unpaired'); return;
         }
-        if (n >= MAX_ATTEMPTS || Date.now() >= deadline) { fail(); return; }
-        retryTimer = setTimeout(() => void connect(n + 1), Math.min(RETRY_DELAY_MS, deadline - Date.now()));
+        const error = e as { status?: number; body?: { status?: unknown; step?: unknown } } | null;
+        const next = error?.body?.step;
+        if (error?.status === 503 && error.body?.status === 'starting'
+          && (next === 'opening' || next === 'copying_database' || next === 'updating_database')) {
+          const now = Date.now();
+          if (progress !== next) since = now;
+          progress = next;
+          until = now + BOOT_DEADLINE_MS;
+          arm();
+          setStep(next);
+          setSlow(now - since >= 300_000);
+          setStatus('starting');
+          retryTimer = setTimeout(() => void connect(1), 500);
+          return;
+        }
+        if (Date.now() >= until) { fail(); return; }
+        if (n >= MAX_ATTEMPTS) return; // The deadline timer owns the final half-second.
+        progress = undefined;
+        setStatus('retrying');
+        retryTimer = setTimeout(() => void connect(n + 1), Math.min(RETRY_DELAY_MS, until - Date.now()));
       }
     };
     void connect(1);
     return stop;
   }, [deadline]);
 
-  const copy = status === 'unpaired'
+  const copy = status === 'starting'
+    ? {
+        title: steps[step],
+        sub: slow
+          ? 'This is taking longer than usual. Please keep Permagent open. You can check the logs in ~/.permagent/logs/.'
+          : step === 'opening' ? 'Please keep Permagent open.' : 'This can take a minute. Please keep Permagent open.',
+      }
+    : status === 'unpaired'
     ? {
         title: /pairing link/i.test(getDaemonTokenError() ?? '')
           ? 'This pairing link is invalid or has expired'

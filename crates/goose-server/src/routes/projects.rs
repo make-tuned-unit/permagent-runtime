@@ -34,6 +34,7 @@
 //! which login identity is used, never a password/secret — no such field is
 //! accepted or stored.
 
+use crate::middleware::auth::{is_mac_app, AuthPrincipal};
 use crate::state::AppState;
 use axum::{
     body::Body,
@@ -41,7 +42,7 @@ use axum::{
     http::{header, StatusCode},
     response::IntoResponse,
     routing::{delete, get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use permagent::agents::platform_extensions::analyze;
 use permagent::events;
@@ -69,13 +70,17 @@ pub struct ProjectResponse {
     status: String,
     root_path: Option<String>,
     site_url: Option<String>,
-    repo_url: Option<String>,
+    /// Left out for a paired device: a remote URL can hold a token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo_url: Option<Option<String>>,
     notes: String,
     /// General project metadata bag (schema v26). Known keys: `build_command`
     /// / `build_timeout_secs` — the project-level default completion check —
     /// and `publish_sequence` — ordered post-push steps required before a
     /// change is live (#457).
-    metadata_json: serde_json::Value,
+    /// Left out for a paired device: it carries build and publish commands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata_json: Option<serde_json::Value>,
     tags: Vec<String>,
     created_at: String,
     updated_at: String,
@@ -92,9 +97,9 @@ impl From<projects::Project> for ProjectResponse {
             status: p.status,
             root_path: p.root_path,
             site_url: p.site_url,
-            repo_url: p.repo_url,
+            repo_url: Some(p.repo_url),
             notes: p.notes,
-            metadata_json: p.metadata_json,
+            metadata_json: Some(p.metadata_json),
             tags: p.tags,
             created_at: p.created_at,
             updated_at: p.updated_at,
@@ -348,8 +353,19 @@ async fn delete_project_intel_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// What `principal` may read of a project. No principal is not the Mac.
+fn shown(project: projects::Project, principal: Option<&AuthPrincipal>) -> ProjectResponse {
+    let mut response = ProjectResponse::from(project);
+    if !is_mac_app(principal) {
+        response.repo_url = None;
+        response.metadata_json = None;
+    }
+    response
+}
+
 async fn list_projects_handler(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     Query(query): Query<ListProjectsQuery>,
 ) -> Result<Json<Vec<ProjectResponse>>, StatusCode> {
     let pool = state
@@ -360,11 +376,15 @@ async fn list_projects_handler(
     let items = projects::list_projects(&pool, query.status.as_deref())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(items.into_iter().map(ProjectResponse::from).collect()))
+    let principal = principal.as_ref().map(|p| &p.0);
+    Ok(Json(
+        items.into_iter().map(|p| shown(p, principal)).collect(),
+    ))
 }
 
 async fn get_project_handler(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     Path(id): Path<String>,
 ) -> Result<Json<ProjectResponse>, StatusCode> {
     let pool = state
@@ -376,7 +396,7 @@ async fn get_project_handler(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(ProjectResponse::from(project)))
+    Ok(Json(shown(project, principal.as_ref().map(|p| &p.0))))
 }
 
 async fn create_project_handler(
@@ -442,6 +462,9 @@ async fn update_project_handler(
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+    // The cached first-party stats carry the site host and the project's
+    // analytics configuration.
+    crate::routes::first_party_analytics::invalidate_stats_cache(&updated.id);
     // #629: `projects::update_project` emits `project_changed(updated)`.
     Ok(Json(ProjectResponse::from(updated)))
 }
@@ -483,6 +506,9 @@ async fn delete_project_handler(
             }
             (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()
         })?;
+    // Its cached analytics figures go with it.
+    crate::routes::first_party_analytics::invalidate_stats_cache(&project.id);
+    crate::routes::growth_actions::forget_project_figures(&project.id);
     // `projects::delete_project` emits `project_changed(deleted)`.
     Ok(Json(DeleteResponse { deleted }))
 }
@@ -1232,7 +1258,72 @@ async fn delete_project_document_handler(
 // ── Project notes: freeform notes indexed into the Brain ─────────────────────
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordedNoteRequest {
+    title: Option<String>,
+    body: String,
+}
+
+/// The dedicated endpoint lets a phone keep an unconfirmed recording local
+/// when paired with a hub that predates idempotent quick notes. Never fall
+/// back to a non-idempotent note POST or resolve an old ID as a project slug.
+async fn create_recorded_note_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, recording_id)): Path<(String, String)>,
+    Json(req): Json<RecordedNoteRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, &'static str)> {
+    use permagent::meeting_triage::{save_recorded_note, MeetingSaveError};
+    let recording = uuid::Uuid::parse_str(&recording_id)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid recording ID"))?;
+    let unavailable = (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Couldn’t confirm the saved recording.",
+    );
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|_| unavailable)?;
+    let project = projects::get_project(&pool, &id)
+        .await
+        .map_err(|_| unavailable)?
+        .ok_or((StatusCode::NOT_FOUND, "Project not found"))?;
+    let (note, created) = save_recorded_note(
+        &pool,
+        &project.id,
+        recording,
+        req.title.as_deref(),
+        &req.body,
+    )
+    .await
+    .map_err(|e| match e {
+        MeetingSaveError::EmptyBody => (StatusCode::BAD_REQUEST, "Empty recording"),
+        MeetingSaveError::BodyConflict { .. } | MeetingSaveError::CaptureConflict => (
+            StatusCode::CONFLICT,
+            "Check this recording on the Mac before filing.",
+        ),
+        MeetingSaveError::Deleted => (StatusCode::GONE, "Recording was deleted."),
+        MeetingSaveError::Database(_) => unavailable,
+    })?;
+    if created {
+        if let Some(brain) = state.brain.as_ref() {
+            permagent::brain_feed::spawn_drain(brain.clone(), pool.clone());
+        }
+        project_notes::write_note_export(&pool, &project.slug, &project.name, &note, None, None)
+            .await;
+        events::emit(events::project_changed(&project.id, "notes"));
+    }
+    // The phone only needs a receipt. No transcript is echoed back.
+    Ok(Json(serde_json::json!({
+        "id": note.id, "project_id": project.id, "capture_id": recording.to_string()
+    })))
+}
+
+#[derive(Deserialize)]
 struct CreateNoteRequest {
+    /// Keep a delayed mobile recording bound to its immutable project ID.
+    #[serde(default, rename = "expectedProjectId")]
+    expected_project_id: Option<String>,
     title: Option<String>,
     body: String,
     /// Optional note kind. `"meeting"` marks a meeting transcript — after the
@@ -1380,6 +1471,18 @@ async fn create_project_note_handler(
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
 
     let is_meeting = req.kind.as_deref() == Some("meeting");
+    if is_meeting
+        && req
+            .expected_project_id
+            .as_ref()
+            .is_some_and(|expected| expected != &project.id || expected != &id)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "The recording’s project has changed.".to_string(),
+        )
+            .into());
+    }
     let (note, triage) = if is_meeting {
         let (recording_id, idempotent_recording) =
             permagent::meeting_triage::resolve_recording_id(req.recording_id.as_deref());
@@ -1403,7 +1506,8 @@ async fn create_project_note_handler(
                 permagent::meeting_triage::MeetingSaveError::EmptyBody => {
                     (StatusCode::BAD_REQUEST, e.message()).into()
                 }
-                permagent::meeting_triage::MeetingSaveError::BodyConflict { .. } => {
+                permagent::meeting_triage::MeetingSaveError::BodyConflict { .. }
+                | permagent::meeting_triage::MeetingSaveError::CaptureConflict => {
                     (StatusCode::CONFLICT, e.message()).into()
                 }
                 permagent::meeting_triage::MeetingSaveError::Deleted => {
@@ -2752,6 +2856,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
             delete(delete_project_note_handler).put(update_project_note_handler),
         )
         .route(
+            "/api/projects/{id}/recordings/{recording_id}/note",
+            post(create_recorded_note_handler),
+        )
+        .route(
             "/api/projects/{id}/recordings/{recording_id}/triage",
             get(get_meeting_triage_handler),
         )
@@ -3581,5 +3689,89 @@ mod tests {
             permagent::meeting_triage::item_key(0, "ship the thing"),
             permagent::meeting_triage::item_key(0, "ship the other thing")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn recorded_note_route_validates_uuid_and_returns_capture_id_receipt() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let project = projects::create_project(
+            &pool,
+            projects::CreateProject {
+                name: format!("Recorded note route {}", uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let app = routes(state);
+
+        // Invalid UUID returns 400 Bad Request.
+        let invalid = Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/api/projects/{}/recordings/not-a-uuid/note",
+                project.id
+            ))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({ "title": "Watch note", "body": "hello" }).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(invalid).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Valid UUID creates the note once and returns `{ id, project_id, capture_id }` with no body echo.
+        let recording = uuid::Uuid::new_v4();
+        let post = |body: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/projects/{}/recordings/{}/note",
+                    project.id, recording
+                ))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "title": "Watch note", "body": body }).to_string(),
+                ))
+                .unwrap()
+        };
+        let first = app
+            .clone()
+            .oneshot(post("first capture body"))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let first_bytes = axum::body::to_bytes(first.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let first_json: serde_json::Value = serde_json::from_slice(&first_bytes).unwrap();
+        assert_eq!(first_json["project_id"], project.id);
+        assert_eq!(first_json["capture_id"], recording.to_string());
+        assert!(first_json.get("body").is_none());
+        let note_id = first_json["id"].as_str().unwrap().to_string();
+        assert!(!note_id.is_empty());
+
+        // Exact retry is idempotent and returns the same note id.
+        let retry = app
+            .clone()
+            .oneshot(post("first capture body"))
+            .await
+            .unwrap();
+        assert_eq!(retry.status(), StatusCode::OK);
+        let retry_bytes = axum::body::to_bytes(retry.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let retry_json: serde_json::Value = serde_json::from_slice(&retry_bytes).unwrap();
+        assert_eq!(retry_json["id"], note_id);
+        assert_eq!(retry_json["capture_id"], recording.to_string());
+
+        // Different body for the same recording UUID returns 409 Conflict.
+        let conflict = app.oneshot(post("different capture body")).await.unwrap();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
     }
 }

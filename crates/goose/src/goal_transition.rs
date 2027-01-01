@@ -276,6 +276,10 @@ pub struct TransitionEffects {
     pub dispatch_budget: Option<HeadlessDispatchBudget>,
     pub attempt_claim: Option<crate::goal_attempts::ClaimInput>,
     pub expected_attempt: Option<crate::goal_candidates::ExpectedAttempt>,
+    /// The caller lands the goal's work after this transition and reaps its
+    /// worktree itself once that has settled: landing still reads the
+    /// directory, so the transition must not reap it.
+    pub landing_follows: bool,
 }
 
 pub const HEADLESS_DISPATCH_BUDGET_KEY: &str = "headless_dispatch_budget";
@@ -628,12 +632,23 @@ fn check_proof(
     }
 }
 
+/// Whether the transition to `new_state` reaps the goal's worktree itself
+/// (#504). Not when a landing follows, which still reads it. And not for a
+/// cancel: the goal's worker may still be writing there, so whoever cancels
+/// reaps it after the worker ended (`orchestrator::CancelledWorktree`).
+fn transition_reaps_worktree(new_state: GoalState, landing_follows: bool) -> bool {
+    new_state == GoalState::Complete && !landing_follows
+}
+
 /// The sole legal mutator of goal lifecycle state.
 ///
 /// Single transaction: re-read → validate_transition → risk_policy tier
 /// lookup → tier gate (proof) → write (metadata + column) → audit append.
 /// The proof is consumed by value: one answered decision authorizes at most
 /// one transition.
+///
+/// A caller that cancels a goal reaps its worktree itself, see
+/// [`transition_reaps_worktree`].
 ///
 /// Thin wrapper over [`advance_goal_checked_with_auto_land`] with headless
 /// auto-land off — every pre-existing caller (and there are many, across
@@ -741,7 +756,7 @@ pub async fn advance_goal_checked_with_auto_land(
     // #504: capture the dispatched worker's run id (== goal worktree dir name)
     // before `meta` is consumed, so a terminal transition can reap the worktree
     // post-commit. Only meaningful for terminal states; `None` otherwise.
-    let terminal_run_id = if matches!(new_state, GoalState::Complete | GoalState::Cancelled) {
+    let terminal_run_id = if transition_reaps_worktree(new_state, effects.landing_follows) {
         goal.metadata
             .get("worker_session_id")
             .and_then(|v| v.as_str())
@@ -763,6 +778,9 @@ pub async fn advance_goal_checked_with_auto_land(
 
     // Build new metadata.
     let mut meta = goal.metadata;
+    if matches!(action, GoalAction::Dispatch | GoalAction::Reject) {
+        meta.remove("native_completion_verification");
+    }
     apply_patch(&mut meta, &effects.metadata_patch);
     drop_owner_review_note(&mut meta, new_state);
     if action == GoalAction::Dispatch {
@@ -830,22 +848,20 @@ pub async fn advance_goal_checked_with_auto_land(
         &journal_actor,
     ));
 
-    // #504: a goal that just reached a terminal state no longer needs its
-    // dispatch worktree — reap it. Cancelled allows reaping unpushed work (the
-    // user discarded it); Complete keeps unpushed/unprovable worktrees so
-    // unreviewed commits are never destroyed. Best-effort on a detached task:
-    // the reap must never block or fail the transition (a lingering dir is the
-    // acceptable status quo; a broken transition is not).
+    // #504: a goal that is Complete no longer needs its dispatch worktree —
+    // reap it, unless it holds work no branch has. Best-effort on a detached
+    // task: the reap must never block or fail the transition (a lingering dir
+    // is the acceptable status quo; a broken transition is not).
     if let Some(run_id) = terminal_run_id {
         let pool = pool.clone();
         let project_id = goal.project_id.clone();
-        let allow_unpushed = matches!(new_state, GoalState::Cancelled);
         tokio::spawn(async move {
-            crate::agents::platform_extensions::goal_engine::reap_terminal_goal_worktree(
+            use crate::agents::platform_extensions::goal_engine;
+            goal_engine::reap_terminal_goal_worktree(
                 &pool,
                 &project_id,
                 &run_id,
-                allow_unpushed,
+                Some(goal_engine::COMPLETE_REAP_CHECKPOINT_REASON),
             )
             .await;
         });
@@ -956,6 +972,9 @@ pub(crate) async fn advance_goal_checked_in_tx_with_auto_land(
             .map_err(|e| GuardError::Db(e.to_string()))?;
     }
     let mut meta = goal.metadata;
+    if matches!(action, GoalAction::Dispatch | GoalAction::Reject) {
+        meta.remove("native_completion_verification");
+    }
     apply_patch(&mut meta, &effects.metadata_patch);
     drop_owner_review_note(&mut meta, new_state);
     if action == GoalAction::Dispatch {
@@ -1935,6 +1954,7 @@ pub async fn return_to_ready(
         "last_error".to_string(),
         serde_json::Value::String(reason.to_string()),
     );
+    meta.remove("native_completion_verification");
     apply_patch(&mut meta, &extra_patch);
     drop_owner_review_note(&mut meta, GoalState::Ready);
     let meta_str = serde_json::to_string(&serde_json::Value::Object(meta))
@@ -3373,7 +3393,7 @@ pub async fn promote_eligible_dependents_or_warn(
 // ── Post-creation roadmap editing (#251) ────────────────────────────────────
 
 /// Input for [`insert_roadmap_goal`].
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct NewRoadmapGoal {
     pub title: String,
     pub description: Option<String>,
@@ -3628,6 +3648,73 @@ pub async fn insert_roadmap_goal(
     insert_roadmap_goal_with_origin(pool, project_id, input, actor, None).await
 }
 
+/// Immutable project-code authorization pinned at goal creation for an
+/// explicit owner-approved code goal (never backfilled onto existing cards and
+/// never repurposing growth authority).
+pub struct OwnerProjectCodeContract<'a> {
+    pub validated_root: &'a std::path::Path,
+    pub base_revision: &'a str,
+    pub approval_channel: &'a str,
+    pub approval_decision_id: Option<&'a str>,
+}
+
+/// Insert a new owner-approved project-code goal with an immutable native
+/// execution binding (`authority='native'`, `source='owner_approved_project_code'`)
+/// pinned to the project's canonical Git root, base revision, task and criteria.
+/// Research-only or repo-less goals must continue using [`insert_roadmap_goal`].
+pub async fn insert_owner_project_code_goal(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    input: NewRoadmapGoal,
+    actor: &str,
+    contract: OwnerProjectCodeContract<'_>,
+) -> Result<crate::cards::Card, GuardError> {
+    if actor != decisions::ACTOR_JESSE {
+        return Err(GuardError::Denied(
+            "Only explicit owner authorization can mint a native project-code contract".into(),
+        ));
+    }
+    if contract.base_revision != contract.base_revision.trim() {
+        return Err(GuardError::Invalid(
+            "Project-code contract revision must not carry surrounding whitespace".into(),
+        ));
+    }
+    let rev = contract.base_revision;
+    if !matches!(rev.len(), 40 | 64) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(GuardError::Invalid(
+            "Project-code contract requires a valid 40- or 64-character Git revision".into(),
+        ));
+    }
+    if input.description.as_deref().unwrap_or("").trim().is_empty() {
+        return Err(GuardError::Invalid(
+            "Project-code contract requires a non-empty task description".into(),
+        ));
+    }
+    // A description over the contract byte cap would be stored as an
+    // unverified binding, silently losing the native contract. Refuse it.
+    if input.description.as_deref().unwrap_or("").len()
+        > crate::session::session_manager::MAX_BUDGET_TASK_CONTRACT_BYTES
+    {
+        return Err(GuardError::Invalid(
+            "Project-code task description is too long to pin as a native contract".into(),
+        ));
+    }
+    if contract.approval_channel == "voice_project_work" && contract.approval_decision_id.is_none()
+    {
+        return Err(GuardError::Denied(
+            "A phone-approved project-code goal requires its owner approval decision".into(),
+        ));
+    }
+    insert_roadmap_goal_with_origin(
+        pool,
+        project_id,
+        input,
+        actor,
+        Some(GoalCreationOrigin::OwnerProjectCode(contract)),
+    )
+    .await
+}
+
 /// Issued only by the owner's validated passive advisory import. Neither a
 /// security tag on an ordinary card nor recovery of an old goal calls this
 /// creation boundary.
@@ -3656,9 +3743,14 @@ pub async fn insert_passive_advisory_goal(
         project_id,
         input,
         decisions::ACTOR_SYSTEM,
-        Some(origin),
+        Some(GoalCreationOrigin::PassiveAdvisory(origin)),
     )
     .await
+}
+
+enum GoalCreationOrigin<'a> {
+    PassiveAdvisory(PassiveAdvisoryOrigin<'a>),
+    OwnerProjectCode(OwnerProjectCodeContract<'a>),
 }
 
 struct PassiveAdvisoryOrigin<'a> {
@@ -3672,7 +3764,7 @@ async fn insert_roadmap_goal_with_origin(
     project_id: &str,
     input: NewRoadmapGoal,
     actor: &str,
-    origin: Option<PassiveAdvisoryOrigin<'_>>,
+    origin: Option<GoalCreationOrigin<'_>>,
 ) -> Result<crate::cards::Card, GuardError> {
     let title = input.title.trim().to_string();
     if title.is_empty() {
@@ -3708,7 +3800,7 @@ async fn insert_roadmap_goal_with_origin(
     // The cards schema uses "henry" for service authors. The system audit
     // and original contract identify the passive source without attributing
     // a report-authored task to the human who selected the report.
-    let passive = origin.is_some();
+    let passive = matches!(origin, Some(GoalCreationOrigin::PassiveAdvisory(_)));
     if passive {
         meta.insert(
             "created_by_agent".into(),
@@ -3716,6 +3808,62 @@ async fn insert_roadmap_goal_with_origin(
         );
     }
     let card_author = if passive { "henry" } else { "user" };
+    if matches!(origin, Some(GoalCreationOrigin::OwnerProjectCode(_))) {
+        meta.insert(
+            "declared_paths".into(),
+            serde_json::json!(crate::goal_attempts::OWNER_CODE_DECLARED_PATHS),
+        );
+    }
+    // Pre-check Git ancestry for owner project-code contracts outside the write lock
+    // so slow repos do not stall unrelated SQLite writers; root identity is
+    // re-verified inside `BEGIN IMMEDIATE`.
+    if let Some(GoalCreationOrigin::OwnerProjectCode(ref contract)) = origin {
+        let root_str = contract.validated_root.to_string_lossy().into_owned();
+        // The root itself must be the Git worktree root: a subfolder of a
+        // larger repository would otherwise pin the enclosing repository.
+        let is_repo_root = match std::fs::canonicalize(contract.validated_root) {
+            Ok(canonical) if canonical.is_dir() => {
+                match crate::goal_landing::git(&root_str, &["rev-parse", "--show-toplevel"]).await {
+                    Some((true, top)) => {
+                        std::fs::canonicalize(top.trim()).is_ok_and(|top| top == canonical)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if !is_repo_root {
+            return Err(GuardError::Denied(
+                "Project root is not the root of its Git repository".into(),
+            ));
+        }
+        let rev_ok =
+            match crate::goal_landing::git(&root_str, &["rev-parse", "--verify", "HEAD"]).await {
+                Some((true, current_head)) => {
+                    let current_head = current_head.trim();
+                    current_head == contract.base_revision
+                        || matches!(
+                            crate::goal_landing::git(
+                                &root_str,
+                                &[
+                                    "merge-base",
+                                    "--is-ancestor",
+                                    contract.base_revision,
+                                    current_head
+                                ],
+                            )
+                            .await,
+                            Some((true, _))
+                        )
+                }
+                _ => false,
+            };
+        if !rev_ok {
+            return Err(GuardError::Denied(
+                "Project Git revision changed or is unreachable before goal creation".into(),
+            ));
+        }
+    }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
     let description = input.description.as_deref().unwrap_or("");
     let card_id = crate::cards::create_goal_card_in_tx(
@@ -3729,48 +3877,117 @@ async fn insert_roadmap_goal_with_origin(
     )
     .await
     .map_err(GuardError::Db)?;
-    if let Some(origin) = origin {
-        use crate::security_autopatch as sa;
-        let (root, policy): (Option<String>, String) = sqlx::query_as(
-            "SELECT root_path,COALESCE(NULLIF(metadata_json,''),'{}') FROM projects WHERE id=?",
-        )
-        .bind(project_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let current_root = root.as_deref().and_then(|r| std::fs::canonicalize(r).ok());
-        let meta: serde_json::Value =
-            serde_json::from_str(&policy).map_err(|e| GuardError::Db(e.to_string()))?;
-        let current_settings = sa::Settings::from_project_meta(&meta);
-        let ledger = sa::ledger_entry(&meta, &sa::short_id(origin.finding));
-        if current_root.as_deref() != Some(origin.validated_root)
-            || current_settings != *origin.settings
-            || sa::decide_trigger(&current_settings, origin.finding, ledger.as_ref()).is_err()
-        {
-            return Err(GuardError::Denied(
-                "Project root or passive advisory authorization changed before goal creation"
-                    .into(),
-            ));
+    match origin {
+        Some(GoalCreationOrigin::PassiveAdvisory(origin)) => {
+            use crate::security_autopatch as sa;
+            let (root, policy): (Option<String>, String) = sqlx::query_as(
+                "SELECT root_path,COALESCE(NULLIF(metadata_json,''),'{}') FROM projects WHERE id=?",
+            )
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            let current_root = root.as_deref().and_then(|r| std::fs::canonicalize(r).ok());
+            let meta: serde_json::Value =
+                serde_json::from_str(&policy).map_err(|e| GuardError::Db(e.to_string()))?;
+            let current_settings = sa::Settings::from_project_meta(&meta);
+            let ledger = sa::ledger_entry(&meta, &sa::short_id(origin.finding));
+            if current_root.as_deref() != Some(origin.validated_root)
+                || current_settings != *origin.settings
+                || sa::decide_trigger(&current_settings, origin.finding, ledger.as_ref()).is_err()
+            {
+                return Err(GuardError::Denied(
+                    "Project root or passive advisory authorization changed before goal creation"
+                        .into(),
+                ));
+            }
+            let contract = serde_json::json!({
+                "task_id": card_id,
+                "source": "owner_selected_passive_advisory",
+                "finding_id": origin.finding.id,
+                "manifest": origin.finding.location,
+                "title": title,
+                "severity": origin.finding.severity,
+                "max_files": current_settings.max_files,
+                "max_lines": current_settings.max_lines,
+                "text": description,
+                "acceptance_criteria": input.acceptance_criteria,
+            });
+            crate::goal_attempts::insert_original_binding_tx(
+                &mut tx,
+                &card_id,
+                project_id,
+                Some(&card_id),
+                None,
+                Some(&contract),
+                None,
+            )
+            .await
+            .map_err(|e| GuardError::Db(e.to_string()))?;
         }
-        let contract = serde_json::json!({
-            "task_id": card_id,
-            "source": "owner_selected_passive_advisory",
-            "finding_id": origin.finding.id,
-            "manifest": origin.finding.location,
-            "text": description,
-            "acceptance_criteria": input.acceptance_criteria,
-        });
-        crate::goal_attempts::insert_original_binding_tx(
-            &mut tx,
-            &card_id,
-            project_id,
-            Some(&card_id),
-            None,
-            Some(&contract),
-            None,
-        )
-        .await
-        .map_err(|e| GuardError::Db(e.to_string()))?;
+        Some(GoalCreationOrigin::OwnerProjectCode(contract)) => {
+            let (status, root): (String, Option<String>) =
+                sqlx::query_as("SELECT status, root_path FROM projects WHERE id=?")
+                    .bind(project_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+            let current_root = root.as_deref().and_then(|r| std::fs::canonicalize(r).ok());
+            if status != "active" || current_root.as_deref() != Some(contract.validated_root) {
+                return Err(GuardError::Denied(
+                    "Project status or root changed before native project-code goal creation"
+                        .into(),
+                ));
+            }
+            if let Some(decision_id) = contract.approval_decision_id {
+                let approved: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM decisions
+                     WHERE id = ? AND kind = 'risk_gate' AND tier = 2
+                       AND status = 'answered' AND answer = 'approve'
+                       AND acted_by = 'jesse' AND project_id = ?
+                       AND (? != 'voice_project_work'
+                            OR json_extract(payload_json, '$.action_class') = 'voice_project_work')",
+                )
+                .bind(decision_id)
+                .bind(project_id)
+                .bind(contract.approval_channel)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                if approved != 1 {
+                    return Err(GuardError::Denied(
+                        "Missing committed Tier-2 owner approval for native project-code goal"
+                            .into(),
+                    ));
+                }
+            }
+            let contract_json = serde_json::json!({
+                "task_id": card_id,
+                "source": "owner_approved_project_code",
+                "project_id": project_id,
+                "canonical_root": contract.validated_root.to_string_lossy().as_ref(),
+                "base_revision": contract.base_revision,
+                "title": title,
+                "text": description,
+                "acceptance_criteria": input.acceptance_criteria,
+                "declared_paths": crate::goal_attempts::OWNER_CODE_DECLARED_PATHS,
+                "approval_channel": contract.approval_channel,
+                "approval_decision_id": contract.approval_decision_id,
+            });
+            crate::goal_attempts::insert_original_binding_tx_with_head(
+                &mut tx,
+                &card_id,
+                project_id,
+                Some(&card_id),
+                None,
+                Some(&contract_json),
+                None,
+                Some(contract.base_revision),
+            )
+            .await
+            .map_err(|e| GuardError::Db(e.to_string()))?;
+        }
+        None => {}
     }
 
     // Audit the insert (tier-0 system record), attributed to whoever asked.
@@ -4192,6 +4409,16 @@ mod tests {
         .await
         .unwrap();
         proof
+    }
+
+    /// The transition leaves the worktree to whoever still needs it: a landing
+    /// reads it, and a cancelled goal's worker may still write there.
+    #[test]
+    fn a_transition_reaps_the_worktree_only_of_a_goal_that_is_done() {
+        assert!(transition_reaps_worktree(GoalState::Complete, false));
+        assert!(!transition_reaps_worktree(GoalState::Complete, true));
+        assert!(!transition_reaps_worktree(GoalState::Cancelled, false));
+        assert!(!transition_reaps_worktree(GoalState::Review, false));
     }
 
     // ── Tier gating ──
@@ -5200,23 +5427,26 @@ mod tests {
         .unwrap();
     }
 
+    /// What is stored for `answer`. `"cancel"` is a `reject` with the user's
+    /// consent to cancel the goal, spelled out here because stored rows hold it.
+    fn body_of(answer: &str) -> DecisionAnswer {
+        let cancel = answer == "cancel";
+        DecisionAnswer {
+            answer: if cancel { "reject" } else { answer }.to_string(),
+            choice_id: cancel.then(|| "end_goal".to_string()),
+            ..Default::default()
+        }
+    }
+
     async fn answer_and_apply(
         pool: &Pool<Sqlite>,
         decision_id: &str,
         answer: &str,
         actor: &str,
     ) -> crate::decisions_effects::EffectResult {
-        answer_decision(
-            pool,
-            decision_id,
-            &DecisionAnswer {
-                answer: answer.to_string(),
-                ..Default::default()
-            },
-            actor,
-        )
-        .await
-        .unwrap();
+        answer_decision(pool, decision_id, &body_of(answer), actor)
+            .await
+            .unwrap();
         let answered = crate::decisions::get_decision(pool, decision_id)
             .await
             .unwrap()
@@ -5366,9 +5596,8 @@ mod tests {
         );
     }
 
-    /// D8: rejecting a goal's unblock cancels the goal (it used to leave a
-    /// parked goal with no open question). An automated actor's reject never
-    /// cancels anything.
+    /// D8: rejecting a goal's unblock with the consent to cancel cancels the
+    /// goal. An automated actor's reject never cancels anything.
     #[tokio::test]
     async fn rejecting_a_goal_unblock_cancels_it_only_for_the_user() {
         let pool = test_pool().await;
@@ -5384,7 +5613,7 @@ mod tests {
         .await
         .unwrap();
         let (effect, _) =
-            answer_and_apply(&pool, &id, "reject", crate::decisions::ACTOR_JESSE).await;
+            answer_and_apply(&pool, &id, "cancel", crate::decisions::ACTOR_JESSE).await;
         assert_eq!(effect.as_deref(), Some("goal cancelled at your request"));
         assert_eq!(state_of(&pool, &goal.id).await, "cancelled");
 
@@ -5400,7 +5629,7 @@ mod tests {
         .await
         .unwrap();
         let (effect, _) =
-            answer_and_apply(&pool, &id, "reject", crate::decisions::ACTOR_HENRY).await;
+            answer_and_apply(&pool, &id, "cancel", crate::decisions::ACTOR_HENRY).await;
         assert!(effect.unwrap().contains("stays parked"));
         assert_eq!(state_of(&pool, &other.id).await, "failed");
     }
@@ -5461,6 +5690,49 @@ mod tests {
         assert_eq!(open.status, "open", "the goal's real question stays open");
     }
 
+    /// The consent to cancel is stored with the answer, because its effect can
+    /// run late: on a retry, for a "no" that an older build stored, or beside
+    /// the answer to the goal's other question.
+    #[tokio::test]
+    async fn a_late_effect_cancels_only_with_the_stored_consent() {
+        let pool = test_pool().await;
+        let mut cases = Vec::new();
+        for (answers, state) in [
+            (vec!["reject"], "failed"),
+            (vec!["cancel"], "cancelled"),
+            // Each was asked about while the other was still open.
+            (vec!["reject", "reject"], "failed"),
+        ] {
+            let goal = goal_in_state(&pool, "in_progress", 1).await;
+            park_goal(&pool, &goal.id, crate::decisions::ACTOR_SYSTEM, "parked")
+                .await
+                .unwrap();
+            let mut questions = Vec::new();
+            for _ in &answers {
+                questions.push(unblock_for(&pool, &goal.id).await);
+            }
+            for (id, answer) in questions.iter().zip(&answers) {
+                answer_decision(&pool, id, &body_of(answer), crate::decisions::ACTOR_JESSE)
+                    .await
+                    .unwrap();
+            }
+            cases.push((goal.id, answers, state));
+        }
+        // No question is open any more, and none of the effects has run.
+        crate::decisions_effects::drain_effect_outbox(&pool)
+            .await
+            .unwrap();
+        let ran: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM effect_outbox WHERE status = 'applied'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ran, 4);
+        for (goal, answers, state) in cases {
+            assert_eq!(state_of(&pool, &goal).await, state, "{answers:?}");
+        }
+    }
+
     /// Answer as the chat `answer_decisions` tool does: the agent actor, the
     /// chat-relay audit principal, a declared session.
     async fn answer_via_chat(
@@ -5471,10 +5743,7 @@ mod tests {
         let (answered, proof) = crate::decisions::answer_decision_as_session(
             pool,
             decision_id,
-            &DecisionAnswer {
-                answer: answer.to_string(),
-                ..Default::default()
-            },
+            &body_of(answer),
             crate::decisions::ACTOR_HENRY,
             crate::decisions_effects::CHAT_RELAY_PRINCIPAL,
             "chat-session-under-test",
@@ -5508,7 +5777,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let (effect, _) = answer_via_chat(&pool, &id, "reject").await;
+        let (effect, _) = answer_via_chat(&pool, &id, "cancel").await;
         assert_eq!(effect.as_deref(), Some("goal cancelled at your request"));
         assert_eq!(state_of(&pool, &goal.id).await, "cancelled");
         let outbox: String =
@@ -7181,6 +7450,10 @@ mod tests {
         assert_eq!(contract["task_id"], task);
         assert_eq!(contract["text"], card.description);
         assert_eq!(contract["finding_id"], finding.id);
+        assert_eq!(contract["title"], card.title);
+        assert_eq!(contract["severity"], finding.severity);
+        assert_eq!(contract["max_files"], settings.max_files);
+        assert_eq!(contract["max_lines"], settings.max_lines);
         assert_eq!(contract["manifest"], "requirements.txt");
         assert_eq!(
             crate::goal_attempts::passive_advisory_task(&pool, &card.id)
@@ -7195,10 +7468,9 @@ mod tests {
         );
         assert_eq!(initial, anchor);
 
-        // A stale projection and a legitimate newer trunk do not rewrite the
-        // frozen contract or let a caller nominate the dispatch baseline.
-        sqlx::query("UPDATE cards SET description='edited later',metadata_json=json_set(metadata_json,'$.baseline_commit','bogus') WHERE id=?")
-            .bind(&card.id).execute(&pool).await.unwrap();
+        // An edited assignment cannot reach a worker, including when the
+        // trusted original contract remains intact. Baseline metadata cannot
+        // nominate a Git head either.
         git(&["commit", "--allow-empty", "-m", "legitimate later trunk"]);
         let current = git(&["rev-parse", "HEAD"]);
         let mut claim = crate::goal_attempts::ClaimInput {
@@ -7206,13 +7478,31 @@ mod tests {
             lifecycle_id: "fixture-life".into(),
             worker_key: "fixture-worker".into(),
             execution_root: Some(root.display().to_string()),
-            input_head: Some(anchor),
+            input_head: Some(current.clone()),
         };
+        for change in [
+            "UPDATE cards SET description='edited later' WHERE id=?",
+            "UPDATE cards SET title='another assignment' WHERE id=?",
+            "UPDATE cards SET metadata_json=json_set(metadata_json,'$.acceptance_criteria',json('[]')) WHERE id=?",
+        ] {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query(change).bind(&card.id).execute(&mut *tx).await.unwrap();
+            let err = crate::goal_attempts::claim_tx(&mut tx, &card.id, PERSONAL_PROJECT_ID, &claim)
+                .await.unwrap_err();
+            assert!(err.to_string().contains("advisory task changed"), "{err}");
+            tx.rollback().await.unwrap();
+        }
+
+        sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.baseline_commit','bogus') WHERE id=?")
+            .bind(&card.id).execute(&pool).await.unwrap();
+        claim.input_head = Some(anchor);
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let err = crate::goal_attempts::claim_tx(&mut tx, &card.id, PERSONAL_PROJECT_ID, &claim)
+            .await
+            .unwrap_err();
         assert!(
-            crate::goal_attempts::claim_tx(&mut tx, &card.id, PERSONAL_PROJECT_ID, &claim)
-                .await
-                .is_err()
+            err.to_string().contains("Dispatch baseline differs"),
+            "{err}"
         );
         tx.rollback().await.unwrap();
         claim.input_head = Some(current.clone());
@@ -7444,5 +7734,242 @@ mod tests {
             "{}",
             warning
         );
+    }
+
+    #[tokio::test]
+    async fn owner_project_code_goal_freezes_native_contract_and_rejects_drift() {
+        let pool = test_pool().await;
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let root = std::fs::canonicalize(&repo).unwrap();
+        let base_rev = git(&["rev-parse", "HEAD"]);
+
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(root.to_string_lossy().as_ref())
+            .bind(PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let input = NewRoadmapGoal {
+            title: "Speed up index lookup".into(),
+            description: Some("Optimize lookup path and add a benchmark test.".into()),
+            acceptance_criteria: vec!["All existing tests pass.".into()],
+            tags: vec![],
+            depends_on: vec![],
+        };
+
+        // Non-owner actors cannot mint a native project-code contract.
+        let denied = insert_owner_project_code_goal(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            input.clone(),
+            decisions::ACTOR_SYSTEM,
+            OwnerProjectCodeContract {
+                validated_root: &root,
+                base_revision: &base_rev,
+                approval_channel: "home_master",
+                approval_decision_id: None,
+            },
+        )
+        .await;
+        assert!(matches!(denied, Err(GuardError::Denied(_))));
+
+        // Explicit owner creation freezes an immutable native binding.
+        let card = insert_owner_project_code_goal(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            input,
+            decisions::ACTOR_JESSE,
+            OwnerProjectCodeContract {
+                validated_root: &root,
+                base_revision: &base_rev,
+                approval_channel: "home_master",
+                approval_decision_id: None,
+            },
+        )
+        .await
+        .expect("owner project-code goal creation must succeed");
+
+        assert_eq!(
+            crate::goal_attempts::owner_project_code_task(&pool, &card.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(card.id.as_str())
+        );
+        assert!(
+            crate::goal_attempts::passive_advisory_task(&pool, &card.id)
+                .await
+                .unwrap()
+                .is_none(),
+            "owner project-code contract must stay distinct from passive advisories"
+        );
+        crate::goal_attempts::check_owner_project_code_card(&pool, &card)
+            .await
+            .expect("unchanged owner project-code card must verify");
+
+        // Post-creation tampering with description fails closed.
+        let mut tampered = card.clone();
+        tampered
+            .description
+            .push_str("\nAlso rewrite unrelated modules.");
+        assert!(
+            crate::goal_attempts::check_owner_project_code_card(&pool, &tampered)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_project_code_goal_requires_repo_root_and_clean_inputs() {
+        let pool = test_pool().await;
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let sub = repo.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(sub.join("lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let root = std::fs::canonicalize(&repo).unwrap();
+        let subroot = std::fs::canonicalize(&sub).unwrap();
+        let rev = git(&["rev-parse", "HEAD"]);
+        let input = |desc: String| NewRoadmapGoal {
+            title: "Speed up lookup".into(),
+            description: Some(desc),
+            acceptance_criteria: vec!["Tests pass.".into()],
+            tags: vec![],
+            depends_on: vec![],
+        };
+        let make = |root: &std::path::Path,
+                    rev: String,
+                    channel: &'static str,
+                    dec: Option<String>,
+                    desc: String| {
+            let pool = pool.clone();
+            let root = root.to_path_buf();
+            async move {
+                insert_owner_project_code_goal(
+                    &pool,
+                    PERSONAL_PROJECT_ID,
+                    input(desc),
+                    decisions::ACTOR_JESSE,
+                    OwnerProjectCodeContract {
+                        validated_root: &root,
+                        base_revision: &rev,
+                        approval_channel: channel,
+                        approval_decision_id: dec.as_deref(),
+                    },
+                )
+                .await
+            }
+        };
+        let point_at = |p: &std::path::Path| {
+            let pool = pool.clone();
+            let p = p.to_string_lossy().into_owned();
+            async move {
+                sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+                    .bind(p)
+                    .bind(PERSONAL_PROJECT_ID)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        // A project rooted in a subfolder must not pin the enclosing repository.
+        point_at(&subroot).await;
+        let res = make(&subroot, rev.clone(), "home_master", None, "Do it.".into()).await;
+        assert!(matches!(res, Err(GuardError::Denied(_))), "{res:?}");
+
+        point_at(&root).await;
+        // Whitespace around the revision, an oversize description and a phone
+        // channel without a decision are all refused up front.
+        let res = make(
+            &root,
+            format!("{rev} "),
+            "home_master",
+            None,
+            "Do it.".into(),
+        )
+        .await;
+        assert!(matches!(res, Err(GuardError::Invalid(_))), "{res:?}");
+        let big = "x".repeat(crate::session::session_manager::MAX_BUDGET_TASK_CONTRACT_BYTES + 1);
+        let res = make(&root, rev.clone(), "home_master", None, big).await;
+        assert!(matches!(res, Err(GuardError::Invalid(_))), "{res:?}");
+        let res = make(
+            &root,
+            rev.clone(),
+            "voice_project_work",
+            None,
+            "Do it.".into(),
+        )
+        .await;
+        assert!(matches!(res, Err(GuardError::Denied(_))), "{res:?}");
+
+        // A phone approval must be a Tier-2 voice_project_work decision.
+        for (id, class, expect_ok) in [
+            ("d-other", "some_other_gate", false),
+            ("d-work", "voice_project_work", true),
+        ] {
+            sqlx::query(
+                "INSERT INTO decisions (id,kind,project_id,tier,status,answer,acted_by,resolved_at,headline,detail,payload_json,created_at)
+                 VALUES (?,'risk_gate',?,2,'answered','approve','jesse',datetime('now'),'h','d',?,datetime('now'))",
+            )
+            .bind(id)
+            .bind(PERSONAL_PROJECT_ID)
+            .bind(serde_json::json!({"action_class": class}).to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let res = make(
+                &root,
+                rev.clone(),
+                "voice_project_work",
+                Some(id.into()),
+                "Do it.".into(),
+            )
+            .await;
+            assert_eq!(res.is_ok(), expect_ok, "{id}: {res:?}");
+        }
+        // The repository root itself still works without a phone channel.
+        make(&root, rev, "home_master", None, "Do it again.".into())
+            .await
+            .expect("repo root must work");
     }
 }

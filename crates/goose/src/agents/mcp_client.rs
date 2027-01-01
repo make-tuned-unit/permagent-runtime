@@ -550,6 +550,11 @@ impl McpClient {
         let handle = {
             let client = self.client.lock().await;
             client.service().set_session_id(session_id).await;
+            // After the waits, directly before the send: nothing starts once
+            // the owner has pressed Stop.
+            if cancel_token.is_cancelled() {
+                return Err(ServiceError::Cancelled { reason: None });
+            }
             client
                 .send_cancellable_request(request, PeerRequestOptions::no_options())
                 .await
@@ -602,16 +607,18 @@ async fn await_response(
     let peer = handle.peer;
     let request_id = handle.id;
     tokio::select! {
+        // A result that is there wins over the cancel: the tool did its work.
+        biased;
         result = receiver => {
             result.map_err(|_e| ServiceError::TransportClosed)?
-        }
-        _ = tokio::time::sleep(timeout) => {
-            send_cancel_message(&peer, request_id, Some("timed out".to_owned())).await?;
-            Err(ServiceError::Timeout{timeout})
         }
         _ = cancel_token.cancelled() => {
             send_cancel_message(&peer, request_id, Some("operation cancelled".to_owned())).await?;
             Err(ServiceError::Cancelled { reason: None })
+        }
+        _ = tokio::time::sleep(timeout) => {
+            send_cancel_message(&peer, request_id, Some("timed out".to_owned())).await?;
+            Err(ServiceError::Timeout{timeout})
         }
     }
 }
@@ -1154,5 +1161,100 @@ mod tests {
         assert_eq!(result.roots.len(), 1);
         assert_eq!(result.roots[0].uri, "file:///tmp/test-project");
         assert_eq!(result.roots[0].name.as_deref(), Some("working_directory"));
+    }
+
+    /// A client whose server shakes hands, passes on every message it gets and
+    /// answers no call.
+    async fn client_of_a_silent_server() -> (McpClient, mpsc::UnboundedReceiver<Value>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (server_read, client_write) = tokio::io::duplex(65536);
+        let (client_read, mut server_write) = tokio::io::duplex(65536);
+        let (pass_on, heard) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(server_read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let message: Value = serde_json::from_str(&line).unwrap();
+                if message["method"] == "initialize" {
+                    let answer = json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "silent", "version": "1"},
+                        },
+                    });
+                    let answer = format!("{answer}\n");
+                    server_write.write_all(answer.as_bytes()).await.unwrap();
+                }
+                let _ = pass_on.send(message);
+            }
+        });
+        let client = McpClient::connect(
+            (client_read, client_write),
+            Duration::from_secs(30),
+            Arc::new(Mutex::new(None)),
+            "test".to_string(),
+            GooseMcpClientCapabilities { mcpui: false },
+            PathBuf::from("/tmp"),
+        )
+        .await
+        .unwrap();
+        (client, heard)
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_another_call_holds_the_client_sends_nothing() {
+        let (client, mut heard) = client_of_a_silent_server().await;
+        let stop = CancellationToken::new();
+        let ctx = ToolCallContext::new("chat".to_string(), None, None);
+        let other_call = client.client.lock().await;
+        let mut call = std::pin::pin!(client.call_tool(&ctx, "send_mail", None, stop.clone()));
+        assert!(futures::poll!(call.as_mut()).is_pending());
+
+        stop.cancel();
+        drop(other_call);
+
+        assert!(matches!(call.await, Err(ServiceError::Cancelled { .. })));
+        // The server gets this after everything that was sent before it.
+        client
+            .update_working_dir(PathBuf::from("/tmp"))
+            .await
+            .unwrap();
+        let mut methods: Vec<String> = Vec::new();
+        while methods.last().map(String::as_str) != Some("notifications/roots/list_changed") {
+            let message = heard.recv().await.expect("the server listens");
+            methods.push(message["method"].as_str().unwrap_or_default().to_string());
+        }
+        assert!(!methods.iter().any(|m| m == "tools/call"), "{methods:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_a_call_tells_its_server() {
+        let (client, mut heard) = client_of_a_silent_server().await;
+        let stop = CancellationToken::new();
+        let ctx = ToolCallContext::new("chat".to_string(), None, None);
+        let server = async {
+            let mut asked = Value::Null;
+            loop {
+                let message = heard.recv().await.expect("the server listens");
+                match message["method"].as_str() {
+                    Some("tools/call") => {
+                        asked = message["id"].clone();
+                        stop.cancel();
+                    }
+                    Some("notifications/cancelled") => {
+                        return (asked, message["params"]["requestId"].clone());
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        let call = client.call_tool(&ctx, "slow", None, stop.clone());
+        let (ended, (asked, cancelled)) = tokio::join!(call, server);
+
+        assert!(matches!(ended, Err(ServiceError::Cancelled { .. })));
+        assert_eq!(cancelled, asked);
     }
 }

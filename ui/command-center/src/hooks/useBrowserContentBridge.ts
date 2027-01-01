@@ -8,8 +8,9 @@ import {
   type InboxCapture,
   type PageContentResult,
 } from '../lib/pageContentAnswer';
+import { waitForPanelTurn } from './browserPanelTurn';
 import type { MutableRefObject } from 'react';
-import type { BrowserPageLoadState } from '../components/browser/tabIdentity';
+import type { BrowserNavigationTiming, BrowserPageLoadState } from '../components/browser/tabIdentity';
 
 interface BrowserReadExpectation {
   webview_id: string;
@@ -27,9 +28,13 @@ interface BrowserReadExpectation {
 export function useBrowserContentBridge(
   activeWebviewId: string | null | undefined,
   pageLoadStatesRef: MutableRefObject<Map<string, BrowserPageLoadState>>,
+  /** Whether the panel is on the workspace its window shows. */
+  shown = true,
 ) {
   const webviewIdRef = useRef(activeWebviewId);
   webviewIdRef.current = activeWebviewId;
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
   // Navigation acknowledgements consult the same ref the read bridge uses,
   // rather than trusting Browser.tsx's separate tab state alone.
   const isActiveWebview = useCallback((webviewId: string) => webviewIdRef.current === webviewId, []);
@@ -43,13 +48,18 @@ export function useBrowserContentBridge(
       if (disposed) return;
       // Daemon token rides the WS query (C1/C2 auth); re-check `disposed`
       // after the await so a token load racing unmount never opens a socket.
-      const url = await eventsWsUrl();
+      const url = await eventsWsUrl('content');
       if (disposed) return;
-      ws = new WebSocket(url);
+      const socket = new WebSocket(url);
+      ws = socket;
+      const isCurrent = () => !disposed && ws === socket;
 
-      ws.onmessage = async (ev) => {
+      socket.onmessage = async (ev) => {
         try {
+          if (!isCurrent()) return;
           const event = JSON.parse(ev.data);
+          // Older daemons replay the entire backlog on reconnect.
+          if (event?.replayed === true) return;
           const eventType = wireEventType(event);
 
           if (eventType !== 'browser_content_requested') return;
@@ -58,6 +68,16 @@ export function useBrowserContentBridge(
           if (!requestId) return;
           const expected = event.payload?.expected as BrowserReadExpectation | null | undefined;
 
+          // A read that names its tab is for the panel showing that tab. To it,
+          // a panel on another page is one without a page.
+          const active = webviewIdRef.current;
+          if (!active || active !== expected?.webview_id) {
+            await waitForPanelTurn(event.payload?.panels, {
+              hasPage: Boolean(active) && !expected,
+              shown: shownRef.current,
+            });
+            if (!isCurrent()) return;
+          }
           const wvId = webviewIdRef.current;
 
           // Failure mode 1: no browser tab open
@@ -92,6 +112,7 @@ export function useBrowserContentBridge(
           // Attempt content extraction via Tauri command
           try {
             const core = await import('@tauri-apps/api/core');
+            if (!isCurrent()) return;
             if (webviewIdRef.current !== wvId) {
               await fulfill(requestId, {
                 title: '', url: '',
@@ -169,15 +190,13 @@ export function useBrowserContentBridge(
         }
       };
 
-      ws.onclose = () => {
-        if (!disposed) {
-          reconnectTimer = setTimeout(connect, 3000);
-        }
+      socket.onclose = () => {
+        if (!isCurrent()) return;
+        ws = null;
+        reconnectTimer = setTimeout(connect, 3000);
       };
 
-      ws.onerror = () => {
-        ws?.close();
-      };
+      socket.onerror = () => socket.close();
     }
 
     connect();
@@ -216,6 +235,7 @@ export async function acknowledgeNavigation(
     ok: boolean;
     requested_url?: string;
     navigation_started?: boolean;
+    timing?: BrowserNavigationTiming;
     webview_id?: string;
     url?: string;
     navigation_generation?: number;

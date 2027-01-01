@@ -23,6 +23,16 @@ pub const MAX_SURFACED: usize = 10;
 pub const MALFORMED_SCORE_FLOOR: f64 = 0.30;
 const BLOCKED_CAP: f64 = 5.0;
 const AGE_CAP_HOURS: f64 = 72.0;
+/// Score of a decision a person is waiting on right now. Above the formula's
+/// maximum of 1.0, so it outranks everything else in the inbox.
+pub const AWAITING_PERSON_SCORE: f64 = 2.0;
+/// How long after it opens a tool or session approval counts as "live": the
+/// agent turn that asked is parked on it and the owner is looking at a chat
+/// card. Past this the approval ranks like any other item (it can still be
+/// found by id through `?all=1`). There is no pool-level signal for "a turn is
+/// still parked on this", so the window is kept short (10 minutes) to limit how
+/// long a stale approval can sit at the top.
+pub const LIVE_APPROVAL_WINDOW_MINUTES: i64 = 10;
 
 /// Priority of the goal/card a decision is blocking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +65,15 @@ pub struct OpenDecision {
     /// the blocked goal (see [`transitive_dependents`]).
     pub blocked_goals: usize,
     pub malformed: bool,
+    /// A live `tool_approval` / `session_gate`: a person is waiting on it.
+    pub awaiting_person: bool,
+}
+
+/// True for an open `tool_approval` or `session_gate` that opened recently
+/// enough that its session is still waiting on the answer.
+pub fn is_awaiting_person(kind: &str, created_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    matches!(kind, "tool_approval" | "session_gate")
+        && now - created_at <= chrono::Duration::minutes(LIVE_APPROVAL_WINDOW_MINUTES)
 }
 
 /// A ranked decision with its score components, so the UI can explain
@@ -78,6 +97,9 @@ pub fn score_decision(d: &OpenDecision, now: DateTime<Utc>) -> RankedDecision {
     let mut score = 0.5 * blocked_norm + 0.3 * priority_norm + 0.2 * age_norm;
     if d.malformed {
         score = score.max(MALFORMED_SCORE_FLOOR);
+    }
+    if d.awaiting_person {
+        score = AWAITING_PERSON_SCORE;
     }
 
     RankedDecision {
@@ -157,40 +179,63 @@ pub fn priority_from_metadata(metadata: &serde_json::Value) -> Priority {
     }
 }
 
-/// Part B: deterministic re-rank pass over OPEN decisions — scores each one
-/// and persists the score into L1's `decisions.rank` column (GET
-/// /api/decisions orders by `rank DESC NULLS LAST`). Returns the number of
-/// rows updated.
+/// Part B: deterministic re-rank pass over OPEN decisions. Scores each one
+/// and persists the scores into L1's `decisions.rank` column (which
+/// `list_open_decisions` and every other inbox reader order by) — but only
+/// when the persisted order no longer matches the computed order or a row has
+/// no rank yet. The score includes the decision's age, so its value drifts on
+/// every call while the order almost never changes; writing on every GET made
+/// the inbox endpoint a write storm under disk load. Returns the number of
+/// rows updated (0 when the persisted order is already right).
 ///
-/// Call sites (outside this module; coordinator inserts): L1's list handler
-/// before listing, or the orchestrator heartbeat. Pure SQL + arithmetic —
-/// zero cloud tokens, no local model.
+/// Pure SQL + arithmetic — zero cloud tokens, no local model.
 pub async fn rerank_open_decisions(pool: &sqlx::Pool<sqlx::Sqlite>) -> Result<usize, String> {
-    let now = Utc::now();
     let open = crate::decisions::list_open_decisions(pool).await?;
+    rerank_listed_decisions(pool, &open).await
+}
+
+/// [`rerank_open_decisions`] over an already-loaded open list, so a caller
+/// that is about to list anyway does not load it twice.
+pub async fn rerank_listed_decisions(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    open: &[crate::decisions::OpenDecisionItem],
+) -> Result<usize, String> {
+    let now = Utc::now();
     if open.is_empty() {
         return Ok(0);
     }
 
-    // Dependency edges, loaded once per project referenced.
+    // All goal cards in one query, dependency edges once per project.
+    let goal_ids: Vec<String> = open
+        .iter()
+        .filter_map(|item| item.decision.goal_id.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let cards: HashMap<String, crate::cards::Card> = if goal_ids.is_empty() {
+        HashMap::new()
+    } else {
+        crate::cards::get_cards_by_ids(pool, &goal_ids)
+            .await?
+            .into_iter()
+            .map(|c| (c.id.clone(), c))
+            .collect()
+    };
     let mut edges_by_project: HashMap<String, Vec<(String, String)>> = HashMap::new();
 
-    let mut updated = 0usize;
-    for item in &open {
+    // (id, created_at as stored, persisted rank, computed score)
+    let mut rows: Vec<RankRow> = Vec::with_capacity(open.len());
+    for item in open {
         let d = &item.decision;
 
         let (priority, blocked_goals) = match d.goal_id.as_deref() {
-            Some(goal_id) => match crate::cards::get_card(pool, goal_id).await? {
+            Some(goal_id) => match cards.get(goal_id) {
                 Some(card) => {
-                    let edges = match edges_by_project.get(&card.project_id) {
-                        Some(e) => e,
-                        None => {
-                            let loaded = load_goal_dependency_edges(pool, &card.project_id).await?;
-                            edges_by_project
-                                .entry(card.project_id.clone())
-                                .or_insert(loaded)
-                        }
-                    };
+                    if !edges_by_project.contains_key(&card.project_id) {
+                        let loaded = load_goal_dependency_edges(pool, &card.project_id).await?;
+                        edges_by_project.insert(card.project_id.clone(), loaded);
+                    }
+                    let edges = &edges_by_project[&card.project_id];
                     (
                         priority_from_metadata(&card.metadata_json),
                         transitive_dependents(goal_id, edges),
@@ -212,20 +257,59 @@ pub async fn rerank_open_decisions(pool: &sqlx::Pool<sqlx::Sqlite>) -> Result<us
                 priority,
                 blocked_goals,
                 malformed: d.kind == "malformed",
+                awaiting_person: is_awaiting_person(&d.kind, created_at, now),
             },
             now,
         );
+        rows.push((d.id.clone(), d.created_at.clone(), d.rank, scored.score));
+    }
 
+    if !persisted_order_is_stale(&rows) {
+        return Ok(0);
+    }
+
+    // One transaction for the whole pass: one commit, not one per decision.
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let mut updated = 0usize;
+    for (id, _, persisted, score) in &rows {
+        if *persisted == Some(*score) {
+            continue;
+        }
         let result = sqlx::query("UPDATE decisions SET rank = ? WHERE id = ? AND status = 'open'")
-            .bind(scored.score)
-            .bind(&d.id)
-            .execute(pool)
+            .bind(score)
+            .bind(id)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
         updated += result.rows_affected() as usize;
     }
-
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(updated)
+}
+
+/// (id, created_at as stored, persisted rank, computed score).
+type RankRow = (String, String, Option<f64>, f64);
+
+/// True when listing by the persisted ranks would not give the order the
+/// computed scores would. Both orders use the inbox's tie-break (older
+/// `created_at` first, then id) and an unranked row sorts last, so a pass that
+/// finds them equal leaves exactly the order a rewrite would produce.
+fn persisted_order_is_stale(rows: &[RankRow]) -> bool {
+    if rows.iter().any(|(_, _, persisted, _)| persisted.is_none()) {
+        return true;
+    }
+    let by = |key: &dyn Fn(&RankRow) -> f64| {
+        let mut order: Vec<&RankRow> = rows.iter().collect();
+        order.sort_by(|a, b| {
+            key(b)
+                .partial_cmp(&key(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        order.into_iter().map(|r| r.0.as_str()).collect::<Vec<_>>()
+    };
+    by(&|r| r.2.unwrap_or(f64::NEG_INFINITY)) != by(&|r| r.3)
 }
 
 /// Load `(goal, depends_on_goal)` edges for a project from existing card
@@ -277,7 +361,29 @@ mod tests {
             priority,
             blocked_goals,
             malformed,
+            awaiting_person: false,
         }
+    }
+
+    #[test]
+    fn a_live_approval_outranks_everything() {
+        let mut approval = decision("approval", 0, Priority::Low, 0, false);
+        approval.awaiting_person = true;
+        let busiest = decision("busy", 72, Priority::Critical, 5, false); // 1.0
+        let ranked = rank_decisions(&[busiest, approval], now());
+        assert_eq!(ranked[0].id, "approval");
+        assert_eq!(ranked[0].score, AWAITING_PERSON_SCORE);
+    }
+
+    #[test]
+    fn only_a_recent_approval_is_awaiting_a_person() {
+        let t = now();
+        let fresh = t - Duration::minutes(2);
+        let stale = t - Duration::minutes(LIVE_APPROVAL_WINDOW_MINUTES + 1);
+        assert!(is_awaiting_person("tool_approval", fresh, t));
+        assert!(is_awaiting_person("session_gate", fresh, t));
+        assert!(!is_awaiting_person("tool_approval", stale, t));
+        assert!(!is_awaiting_person("risk_gate", fresh, t));
     }
 
     #[test]
@@ -560,5 +666,149 @@ mod tests {
         rerank_open_decisions(&pool).await.unwrap();
         let again = crate::decisions::list_open_decisions(&pool).await.unwrap();
         assert_eq!(again[0].decision.id, open[0].decision.id);
+    }
+
+    #[test]
+    fn stale_check_uses_the_inbox_tie_breaks() {
+        let row = |id: &str, created: &str, rank: Option<f64>, score: f64| {
+            (id.to_string(), created.to_string(), rank, score)
+        };
+        // Same order, drifted values: not stale.
+        assert!(!persisted_order_is_stale(&[
+            row("a", "2026-01-01", Some(0.50), 0.52),
+            row("b", "2026-01-02", Some(0.20), 0.21),
+        ]));
+        // Order flipped: stale.
+        assert!(persisted_order_is_stale(&[
+            row("a", "2026-01-01", Some(0.10), 0.52),
+            row("b", "2026-01-02", Some(0.20), 0.21),
+        ]));
+        // An unranked row is always stale.
+        assert!(persisted_order_is_stale(&[row(
+            "a",
+            "2026-01-01",
+            None,
+            0.5
+        )]));
+        // Equal scores: older created_at first, then id; a persisted tie
+        // resolved the same way is not stale.
+        assert!(!persisted_order_is_stale(&[
+            row("z", "2026-01-01", Some(0.3), 0.3),
+            row("a", "2026-01-02", Some(0.3), 0.3),
+            row("b", "2026-01-02", Some(0.3), 0.3),
+        ]));
+    }
+
+    /// A GET with nothing to change must not write at all: the database's
+    /// `data_version` (bumped by every commit from another connection) stays
+    /// put across repeated passes, while a real order change still persists.
+    #[tokio::test]
+    async fn rerank_and_expiry_passes_write_nothing_when_nothing_changed() {
+        use crate::projects::PERSONAL_PROJECT_ID;
+        use crate::session::spectral_schema::init_spectral_db;
+        use sqlx::Connection;
+
+        let dir = tempfile::tempdir().unwrap();
+        let opts = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("inbox.db"))
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(opts.clone())
+            .await
+            .unwrap();
+        init_spectral_db(&pool).await.unwrap();
+        crate::cards::seed_goal_columns(&pool, PERSONAL_PROJECT_ID)
+            .await
+            .unwrap();
+        let col = crate::cards::get_goal_column(&pool, PERSONAL_PROJECT_ID, "triage")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut goals = Vec::new();
+        for priority in ["low", "critical", "normal"] {
+            goals.push(
+                crate::cards::create_card(
+                    &pool,
+                    crate::cards::CreateCard {
+                        project_id: PERSONAL_PROJECT_ID.to_string(),
+                        title: "g".to_string(),
+                        description: None,
+                        card_type: Some("goal".to_string()),
+                        column_id: Some(col.id.clone()),
+                        created_by: None,
+                        metadata_json: Some(serde_json::json!({ "priority": priority })),
+                    },
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        for goal in &goals {
+            crate::decisions::create_decision(
+                &pool,
+                crate::decisions::NewDecision {
+                    kind: "unblock".to_string(),
+                    goal_id: Some(goal.id.clone()),
+                    project_id: Some(PERSONAL_PROJECT_ID.to_string()),
+                    headline: Some("A goal is stuck and needs your direction".to_string()),
+                    detail: Some("stuck".to_string()),
+                    payload: serde_json::json!({"reason": "stuck"}),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        // First pass: rows are unranked, so it persists.
+        assert_eq!(rerank_open_decisions(&pool).await.unwrap(), 3);
+        let order: Vec<String> = crate::decisions::list_open_decisions(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| i.decision.id)
+            .collect();
+
+        let mut observer = sqlx::sqlite::SqliteConnection::connect_with(&opts)
+            .await
+            .unwrap();
+        let before: i64 = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut observer)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            assert_eq!(rerank_open_decisions(&pool).await.unwrap(), 0);
+            assert_eq!(
+                crate::decisions::expire_stale_staged_answers(&pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+        }
+        let after: i64 = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut observer)
+            .await
+            .unwrap();
+        assert_eq!(before, after, "an unchanged inbox must not be written");
+
+        // Invert the persisted ranks: the next pass persists the right order
+        // again, in one go, and the listing matches the first pass.
+        for (i, id) in order.iter().enumerate() {
+            sqlx::query("UPDATE decisions SET rank = ? WHERE id = ?")
+                .bind(i as f64)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert!(rerank_open_decisions(&pool).await.unwrap() > 0);
+        let healed: Vec<String> = crate::decisions::list_open_decisions(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| i.decision.id)
+            .collect();
+        assert_eq!(healed, order);
     }
 }

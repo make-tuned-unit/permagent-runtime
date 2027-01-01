@@ -1,0 +1,29 @@
+/* Grow non-button interaction chrome & loading skeleton keyframes (migrated
+   out of runtime JSX <style> tags so Tauri CSP never blocks them). */
+[data-grow-chrome] .pa-grow-summary {
+  cursor: pointer;
+  border-radius: var(--pa-radius-sm, 6px);
+  padding: var(--pa-space-xs, 4px) var(--pa-space-sm, 6px);
+  margin-left: calc(-1 * var(--pa-space-sm, 6px));
+  transition:
+    background-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+[data-grow-chrome] .pa-grow-summary:hover {
+  background: var(--pa-grow-fill-hover);
+  color: var(--pa-grow-ink);
+}
+[data-grow-chrome] .pa-grow-link {
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition:
+    border-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+[data-grow-chrome] .pa-grow-link:hover {
+  border-bottom-color: var(--pa-grow-accent);
+}
+@keyframes pa-skeleton {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 0.85; }
+}

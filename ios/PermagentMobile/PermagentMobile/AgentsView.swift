@@ -20,6 +20,7 @@ struct AgentsView: View {
     @State private var errorText: String?
     @State private var busy: Set<String> = []
     @State private var stopCount = 0
+    @State private var approvalProblem: ApprovalError?
     @State private var gateEnabled: [String: Bool] = [:]
     /// Shake counters keyed by job id / gate key, bumped only when that action failed.
     @State private var shakes: [String: Int] = [:]
@@ -124,6 +125,7 @@ struct AgentsView: View {
         }
         .background { AppBackdrop() }
         .navigationTitle("Agents at work")
+        .approvalPrompt($approvalProblem)
         .refreshable { await load() }
         .task { await load() }
         .task { await subscribeLive() }
@@ -265,6 +267,9 @@ struct AgentsView: View {
         Task {
             do {
                 try await APIClient.shared.upsertConfig(key, value: value)
+            } catch let problem as ApprovalError {
+                gateEnabled[key] = prev
+                if problem != .cancelled { approvalProblem = problem }
             } catch {
                 gateEnabled[key] = prev
                 shakes[key, default: 0] += 1

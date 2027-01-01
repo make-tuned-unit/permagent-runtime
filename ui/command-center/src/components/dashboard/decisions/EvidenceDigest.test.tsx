@@ -12,7 +12,7 @@
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { EvidenceDigestData } from './types';
+import type { DispatchEvidenceData, EvidenceDigestData } from './types';
 
 const state = vi.hoisted(() => ({
   switchToSession: vi.fn().mockResolvedValue(undefined),
@@ -114,6 +114,31 @@ it('benchmark follow-up: the per-file diff renders in the visible summary layer,
   // Confirm it is OUTSIDE the collapsed disclosure: the toggle still reads
   // "Show details" (not yet expanded) while the files are already visible.
   expect(container.textContent).toContain('Show details');
+});
+
+it('the evidence line says where the work is: on this Mac, or on the remote it was pushed to', async () => {
+  const ev: DispatchEvidenceData = {
+    worktree_path: '/w/.permagent-goal-worktrees/cli-1',
+    baseline_commit: 'a1190cd',
+    head_commit: '7d4f9ea',
+    commits: ['7d4f9ea Add the parser'],
+    diffstat: '',
+    files_changed: 1,
+    insertions: 4,
+    deletions: 0,
+    push_target: null,
+    worker_summary: '',
+  };
+  client.evidence.mockResolvedValue(null);
+  client.dispatchEvidence.mockResolvedValue(ev);
+  await act(async () => { root.render(<EvidenceDigest projectId="p1" goalId="g1" />); });
+  await settle();
+  expect(container.textContent).toContain('Commit 7d4f9ea on this Mac, not pushed');
+
+  client.dispatchEvidence.mockResolvedValue({ ...ev, push_target: 'origin/goal/cli-1' });
+  await act(async () => { root.render(<EvidenceDigest projectId="p1" goalId="g2" />); });
+  await settle();
+  expect(container.textContent).toContain('Commit 7d4f9ea pushed to origin/goal/cli-1');
 });
 
 // The compact row used to append the digest's own attempt count and duration

@@ -29,10 +29,17 @@ final class HubLinkModel: ObservableObject {
     }
 }
 
+private struct ApprovalRefresh: Equatable {
+    let epoch: Int
+    let active: Bool
+}
+
 struct YourMacCard: View {
     @EnvironmentObject var session: HubSession
     @StateObject private var link = HubLinkModel()
     @State private var showingRepair = false
+    @State private var approval: APIClient.ApprovalStatus?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         RaisedCard {
@@ -60,6 +67,11 @@ struct YourMacCard: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Your Mac, \(link.host ?? "not paired"). \(spokenStatus)")
 
+                if let approval {
+                    ApprovalStatusRow(status: approval)
+                        .transition(.enterScaleFade)
+                }
+
                 Button {
                     showingRepair = true
                 } label: {
@@ -78,7 +90,18 @@ struct YourMacCard: View {
             }
         }
         .motion(Motion.enter, value: link.state)
+        .motion(Motion.enter, value: approval)
         .task(id: session.pairingEpoch) { await link.refresh() }
+        // Again on return, in case Face ID was turned on or off in Settings.
+        .task(id: ApprovalRefresh(epoch: session.pairingEpoch, active: scenePhase == .active)) {
+            #if DEBUG
+            if let sample = DesignPreview.approvalSample {
+                approval = sample
+                return
+            }
+            #endif
+            approval = await APIClient.shared.approvalStatus()
+        }
         .sheet(isPresented: $showingRepair) {
             PairingView(repairing: true,
                         onCancel: { showingRepair = false },

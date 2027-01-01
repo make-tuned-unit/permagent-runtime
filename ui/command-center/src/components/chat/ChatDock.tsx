@@ -11,6 +11,8 @@ import { Suspense, useCallback, useEffect, useRef, useState, type CSSProperties,
 import { FiExternalLink, FiVolume2, FiVolumeX, FiX } from 'react-icons/fi';
 import { Button } from '../common/Button';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
+import { useVoiceSurface } from '../../lib/voiceSurfaces';
+import { FloatHenryToggle } from '../voice/FloatHenryToggle';
 import { LazyChatView } from './lazyChat';
 import { PanelLoading } from '../common/lazyPanel';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -21,7 +23,7 @@ import { CHAT_DRAFT_FINAL, CHAT_DRAFT_FINAL_ACK, CHAT_DRAFT_SYNC, applyFinalDraf
 import { CHAT_SETUP_INTENT_EVENT, receiveChatSetupIntentChange, type ChatSetupIntentChange } from '../../lib/wizardIntent';
 import { useTheme } from '../../styles/useTheme';
 import { setSpeakReplies, useSpeakReplies } from '../../lib/speakReplies';
-import { duration, ease, focusRing, font, radius, space, z, textSize } from '../../styles/tokens';
+import { duration, ease, focusRing, font, radius, space, z, type } from '../../styles/tokens';
 import { animateSpring, releaseVelocity, rubberBandClamp, type SpringHandle } from '../../lib/motion';
 
 import { Tooltip } from '../common/Tooltip';
@@ -334,6 +336,7 @@ export function ChatDock() {
           ...(narrow ? { boxShadow: colors.elevationFloating } : null),
         }}
       >
+        <DockVoiceSurface />
         {!narrow && !compact && (
           <ResizeEdge
             width={width}
@@ -375,13 +378,14 @@ export function ChatDock() {
             ...hardScrollEdgeSurface(colors.surface),
           }}
         >
-          <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
+          <span style={{ ...type.heading, fontFamily: font.display, color: colors.text }}>
             Chat
           </span>
           <div style={{ flex: 1 }} />
           {/* Speak replies (#18) — the agent voices completed replies; this is
               the mute. Voice-first onboarding flips it on; the pref persists. */}
           <SpeakToggle />
+          <FloatHenryToggle variant="icon" />
           {isTauri() && <DetachButton />}
           <Tooltip content={endVoiceOnClose ? 'Close chat and end voice' : 'Close chat'}>
             <Button size="legacy"
@@ -627,6 +631,9 @@ function DetachButton() {
     </Tooltip>
   );
 }
+
+/** While the dock is on screen its composer mic and orb are the voice controls. */
+function DockVoiceSurface() { useVoiceSurface(); return null; }
 
 function SpeakToggle() {
   const { colors } = useTheme();

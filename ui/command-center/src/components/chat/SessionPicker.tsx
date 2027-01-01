@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { FiChevronDown } from 'react-icons/fi';
+import { FiCheck, FiChevronDown, FiClock } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
-import { labelSource, sessionDisplayLabel } from '../../lib/sessionLabel';
+import { labelSource, sessionDisplayLabel, sessionSearchText } from '../../lib/sessionLabel';
 import { CONCENTRIC_MIN, concentric, font, shape, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { SearchField } from '../common/Field';
 import { ListRow } from '../common/ListRow';
 import { Popover } from '../common/Popover';
 
-function timeAgo(dateStr: string): string {
+function timeAgo(dateStr: string): string | null {
   const diff = Date.now() - new Date(dateStr).getTime();
+  if (!Number.isFinite(diff)) return null;
   const mins = Math.floor(diff / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins}m ago`;
@@ -27,6 +29,7 @@ export function SessionPicker() {
   const chatSessionId = useCommandCenter(s => s.chatSessionId);
   const sessionsError = useCommandCenter(s => s.sessionsError);
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [createError, setCreateError] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -86,6 +89,10 @@ export function SessionPicker() {
   // Popover focuses it at once from the cache on every open after the first —
   // and focus fell to <body>.
   const showRows = !sessionsError && sessions.length > 0;
+  const needle = query.trim().toLowerCase();
+  const visible = open && needle
+    ? sessions.filter(session => sessionSearchText(labelSource(session)).includes(needle))
+    : sessions;
 
   // Status lines sit on the popover's panel glass: the on-glass inks.
   const note: CSSProperties = { padding: `${space.lg}px ${space.xl}px`, fontSize: textSize.caption, fontFamily: font.body };
@@ -103,7 +110,10 @@ export function SessionPicker() {
         aria-label="Choose chat session"
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          if (!open) { setQuery(''); setCreateError(false); }
+          setOpen(!open);
+        }}
         style={{
           '--pa-btn-fg': colors.text,
           '--pa-btn-fg-hover': colors.accentText,
@@ -114,10 +124,11 @@ export function SessionPicker() {
           fontSize: textSize.small, lineHeight: 1.5, fontFamily: font.body,
         } as CSSProperties}
       >
+        <FiClock size={14} aria-hidden="true" style={{ flexShrink: 0, color: colors.textMuted }} />
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
           {agentName}
         </span>
-        <FiChevronDown size={10} style={{ flexShrink: 0 }} />
+        <FiChevronDown size={12} aria-hidden="true" style={{ flexShrink: 0 }} />
       </button>
 
       {/* C3: on the Popover primitive — portalled panel glass (one tier, the
@@ -136,10 +147,27 @@ export function SessionPicker() {
         minWidth={260}
         panelRef={panelRef}
       >
+        {showRows && (sessions.length > 1 || query) && (
+          <div style={{ padding: space.xs, marginBottom: space.xs }}>
+            <SearchField
+              data-no-autofocus
+              aria-label="Search conversations"
+              placeholder="Search conversations"
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.key !== 'ArrowDown') return;
+                const first = panelRef.current?.querySelector<HTMLElement>('[data-chat-result]');
+                if (first) { event.preventDefault(); first.focus(); }
+              }}
+              style={{ width: '100%' }}
+            />
+          </div>
+        )}
         {/* The scroller clips at its edge, and the action's ring sits outside
             its box (3px + 1px offset): a 4px pad gives the ring room, and the
             matching negative margin keeps the footprint it had (R2-M3). */}
-        <div style={{ width: 260 - 2 * space.sm, maxHeight: 300, overflow: 'auto', padding: space.xs, margin: -space.xs }}>
+        <div style={{ width: 'min(304px, 80vw)', maxHeight: 'min(340px, 52vh)', overflow: 'auto', padding: space.xs, margin: -space.xs }}>
           <Button
             colors={colors}
             variant="bare"
@@ -197,8 +225,12 @@ export function SessionPicker() {
             </div>
           ) : null}
 
-          {showRows && sessions.map(session => {
+          {showRows && !visible.length && (
+            <div role="status" style={{ ...note, color: colors.textMutedOnGlass }}>No matching conversations</div>
+          )}
+          {showRows && visible.map(session => {
             const isCurrent = session.id === chatSessionId;
+            const age = session.updated_at && timeAgo(session.updated_at);
             // A session row: the row recipe (instant hover, inset ring); the
             // current session is the macOS selection — accentFill, white text.
             return (
@@ -206,20 +238,25 @@ export function SessionPicker() {
                 key={session.id}
                 variant="plain"
                 selected={isCurrent}
+                data-chat-result=""
                 data-autofocus={isCurrent ? true : undefined}
                 onOpen={() => { void handleSelectSession(session.id); }}
-                style={{ padding: `${space.sm}px ${space.xl}px` }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: space.md,
+                  padding: `${space.sm}px ${space.xl}px`,
+                  color: isCurrent ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.text,
+                }}
               >
-                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: space.xxs, lineHeight: 1.5 }}>
-                  <span style={{ fontSize: textSize.caption, color: isCurrent ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.text, fontFamily: font.body }}>
+                <span style={{ minWidth: 0, flex: 1, lineHeight: 1.45, fontFamily: font.body }}>
+                  <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: textSize.body, fontWeight: 500 }}>
                     {sessionDisplayLabel(labelSource(session))}
                   </span>
-                  {session.updated_at && (
-                    <span style={{ fontSize: textSize.micro, color: isCurrent ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.textMutedOnGlass, fontFamily: font.mono }}>
-                      {session.message_count} msgs · {timeAgo(session.updated_at)}
-                    </span>
-                  )}
+                  <span style={{ display: 'block', marginTop: space.xxs, fontSize: textSize.caption,
+                    color: isCurrent ? 'inherit' : colors.textMutedOnGlass }}>
+                    {session.message_count} {session.message_count === 1 ? 'message' : 'messages'}{age && ` · ${age}`}
+                  </span>
                 </span>
+                {isCurrent && <FiCheck size={15} aria-hidden="true" style={{ flexShrink: 0 }} />}
               </ListRow>
             );
           })}

@@ -71,6 +71,13 @@ describe('the composer placeholder', () => {
     expect(field().getAttribute('aria-label')).toBe(drawn.textContent);
   });
 
+  it('puts the draft first in reading order, followed by attachment and send controls', () => {
+    const attach = container.querySelector('[aria-label="Attach files"]')!;
+    const send = container.querySelector('[aria-label="Send message"]')!;
+    expect(field().compareDocumentPosition(attach) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(attach.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('disappears as soon as there is text, so it cannot sit under the caret', () => {
     type();
     expect(container.querySelector('[aria-hidden="true"]')).toBeNull();

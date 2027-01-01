@@ -18,8 +18,8 @@ use permagent_eval::invocation::{build_invocation, recipe_with_prompt};
 use permagent_eval::oracle::OracleOutcome;
 use permagent_eval::rejudge::{rejudge_runs, RunDirRef};
 use permagent_eval::runner::{
-    cargo_target_dir, headless_drain_secs, seed_custom_providers, unique_stamp, HarnessRunner,
-    RecipeSource, SubprocessHarnessRunner, SubprocessRecipeSource,
+    cargo_target_dir, headless_drain_secs, operator_custom_providers_dir, seed_custom_providers,
+    unique_stamp, HarnessRunner, RecipeSource, SubprocessHarnessRunner, SubprocessRecipeSource,
 };
 use permagent_eval::swebench::JudgeVerdict;
 use permagent_eval::task::{load_task_set, Task};
@@ -232,7 +232,7 @@ impl LiveBranchExecutor<'_> {
         for dir in [&workspace, &data_root, &logs] {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        seed_custom_providers(&data_root)?;
+        seed_custom_providers(&data_root, operator_custom_providers_dir().as_deref())?;
 
         let bin = &self.args.permagent_bin;
         let base_recipe = SubprocessRecipeSource

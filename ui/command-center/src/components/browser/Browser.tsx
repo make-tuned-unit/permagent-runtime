@@ -1,3 +1,4 @@
+import './browserChrome.css';
 import { useState, useCallback, useRef, useEffect, useId, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
@@ -34,6 +35,7 @@ import {
   applyEvent,
   bufferEvent,
   browserNavigationReady,
+  browserNavigationTiming,
   downloadCapturedDecision,
   extractTitle,
   isPlaceholderUrl,
@@ -345,10 +347,12 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       .catch(() => { /* webview gone — the tab close path handles it */ });
   }, [ingest]);
 
+  const workspaceVisible = useWorkspaceVisible();
   // Bridge: daemon MCP tool → Tauri webview content extraction → daemon fulfillment
   const contentBridgeHasActiveWebview = useBrowserContentBridge(
     activeTab?.webviewId ?? null,
     pageLoadStatesRef,
+    workspaceVisible,
   );
   // Bridge: daemon MCP tool → Tauri webview snapshot/act (#649) → daemon fulfillment
   // Owned webviews (all tabs), not just the active one: the act event fans out
@@ -356,6 +360,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   useBrowserActBridge(
     activeTab?.webviewId ?? null,
     tabs.map((t) => t.webviewId),
+    workspaceVisible,
   );
 
   // Initialize Tauri API
@@ -728,6 +733,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           pageLoadStatesRef.current.get(payload.webview_id),
           payload.url,
           payload.loading,
+          performance.now(),
         ),
       );
       if (payload.loading) {
@@ -969,9 +975,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       // IDs may be reused; both cases are handled by comparing the resulting
       // generation against this pre-request baseline.
       const pageLoadGenerationsBeforeOpen = new Map<string, number>();
-      pageLoadStatesRef.current.forEach((state, id) => {
-        pageLoadGenerationsBeforeOpen.set(id, state.generation);
-      });
+      let openedAt: number | undefined;
 
       try {
         if (navigationRequestId && !(await canStartBrowserNavigation(
@@ -981,6 +985,14 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           navigationIsCurrent,
           isNavigationPending,
         ))) return;
+        if (navigationRequestId) {
+          // Sample after the last asynchronous ownership check. A stale
+          // commit during that check must be part of the old baseline.
+          pageLoadStatesRef.current.forEach((state, id) => {
+            pageLoadGenerationsBeforeOpen.set(id, state.generation);
+          });
+          openedAt = performance.now();
+        }
         const webviewId = (await apiRef.current.invoke('create_browser_webview', {
           url,
           windowLabel: ownerWindowLabel,
@@ -1057,6 +1069,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               webview_id: tab.webviewId ?? undefined,
               url: loaded?.url,
               navigation_generation: loaded?.generation,
+              timing: browserNavigationTiming(openedAt, loaded),
             }
           : { ok: false, requested_url: url, error: 'The requested page did not finish loading in the active browser tab.' });
         if (!selected || !acknowledged) {
@@ -1371,7 +1384,6 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   // Keyboard shortcuts — scoped to the visible workspace and focused browser
   // pane (or a detached browser window) so Cmd+T/W/L/R never collide with the
   // adjacent Terminal pane or fire from a hidden workspace.
-  const workspaceVisible = useWorkspaceVisible();
   useEffect(() => {
     if (!workspaceVisible) return;
     const handler = (e: KeyboardEvent) => {
@@ -1631,7 +1643,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               // (and the flex-1 webview leftover) stays pixel-identical.
               className="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               // The containing address bar already supplies a visible focus border.
-              style={{ fontFamily: font.mono, color: colors.text, outline: 'none', minWidth: 0 }}
+              style={{ fontFamily: font.mono, color: colors.text, '--pa-browser-placeholder': colors.textMuted, outline: 'none', minWidth: 0 } as CSSProperties}
               aria-label="Search or enter URL"
             />
             <select
@@ -1656,7 +1668,6 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
                 <option key={entry.url} value={entry.url}>{entry.title}</option>
               ))}
             </datalist>
-            <style>{`.browser-url-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
           </div>
         </div>
 

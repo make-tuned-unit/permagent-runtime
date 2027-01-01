@@ -12,6 +12,7 @@ import { act } from 'react-dom/test-utils';
 import { StrictMode } from 'react';
 
 vi.mock('../../../lib/api', () => ({
+  getApiBaseUrl: () => '',
   api: { getCouncilLatest: vi.fn(), getCouncilReports: vi.fn() },
 }));
 vi.mock('../decisions/useDecisions', () => ({ useDecisions: () => ({}) }));
@@ -110,6 +111,7 @@ it('renders the report body as formatted markdown, not literal asterisks and has
     '**Risk:** high',
     '',
     '**Verdict:** fix the restart loop first.',
+    '', '![Details](https://report.example/chart)',
   ].join('\n');
   getLatest.mockResolvedValue({
     report: { headline: 'One systemic failure', markdown },
@@ -123,6 +125,8 @@ it('renders the report body as formatted markdown, not literal asterisks and has
   // The Home bundle leaves formatting out until a report needs it.
   await act(async () => { await vi.dynamicImportSettled(); });
   const body = container.querySelector('[data-testid="council-report-body"]') as HTMLElement;
+  expect(body.querySelector('img')).toBeNull();
+  expect(body.querySelector('button[aria-label="Show picture from report.example"]')).not.toBeNull();
   expect(body.textContent).toContain('Verdict:');
   expect(body.textContent).not.toContain('**');
   expect(body.textContent).not.toContain('####');

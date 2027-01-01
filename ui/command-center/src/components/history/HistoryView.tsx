@@ -223,7 +223,7 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
         </div>
       )}
       {tab === 'spend' && (
-        <div role="tabpanel" id="history-panel-spend" aria-labelledby="history-tab-spend" tabIndex={0} style={{ flex: 1, minHeight: 0 }}>
+        <div role="tabpanel" id="history-panel-spend" aria-labelledby="history-tab-spend" tabIndex={0} style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
           <SpendPanel />
         </div>
       )}

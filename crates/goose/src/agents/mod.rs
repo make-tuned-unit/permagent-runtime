@@ -15,6 +15,7 @@ pub mod mcp_client;
 pub mod moim;
 pub(crate) mod nested_tool_evidence;
 pub mod observation_mask;
+mod open_step;
 pub mod platform_extensions;
 pub mod platform_tools;
 pub mod prompt_manager;
@@ -36,12 +37,14 @@ pub mod validate_extensions;
 pub mod volatile_budget;
 
 pub use agent::{
-    Agent, AgentEvent, AgentRunnerConfig, AgentRuntimeOutcome, ExtensionLoadResult, GoosePlatform,
+    store_unanswered_message, Agent, AgentEvent, AgentRunnerConfig, AgentRuntimeOutcome,
+    ExtensionLoadResult, GoosePlatform,
 };
 pub use container::Container;
 pub use execute_commands::COMPACT_TRIGGERS;
 pub use extension::{ExtensionConfig, ExtensionError};
 pub use extension_manager::ExtensionManager;
+pub use open_step::OpenStep;
 pub use prompt_manager::PromptManager;
 pub use subagent_handler::{spawn_subagent_task, spawn_subagent_work, SUBAGENT_TOOL_REQUEST_TYPE};
 pub use subagent_task_config::TaskConfig;

@@ -808,13 +808,15 @@ async fn get_insights(
         })
         .collect();
 
-    let sessions = state
-        .session_manager()
-        .list_session_activity_summaries()
-        .await
-        .unwrap_or_default();
     let now = Utc::now();
     let today_midnight = now.date_naive().and_time(NaiveTime::MIN).and_utc();
+    // Only today's sessions are read below (created today implies updated
+    // today), so ask the `updated_at` index for just those.
+    let sessions = state
+        .session_manager()
+        .list_session_activity_since(today_midnight, false)
+        .await
+        .unwrap_or_default();
     let sessions_today = sessions
         .iter()
         .filter(|s| s.created_at >= today_midnight)

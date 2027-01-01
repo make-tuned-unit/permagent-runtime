@@ -262,6 +262,16 @@ pub fn worker_gate(descriptor_id: &str) -> Option<WorkerGate> {
     }
 }
 
+/// The config keys of every worker switch. DERIVED from [`worker_gate`]: the
+/// daemon lets a paired phone flip exactly these, so a second hand-written list
+/// could drift into letting it write something else.
+pub fn worker_gate_keys() -> impl Iterator<Item = &'static str> {
+    WORKER_DESCRIPTORS
+        .iter()
+        .filter_map(|d| worker_gate(d.id))
+        .map(|gate| gate.key)
+}
+
 /// Whether a worker descriptor should be rendered into the `permagent_self`
 /// brief. Almost all are always visible; a flag-gated, experimental worker is
 /// hidden until its flag is on, so the capability the agent can DESCRIBE is
@@ -540,11 +550,16 @@ pub fn dispatchable_workers_from_config(
             let status = match &w.engine {
                 WorkerEngineKind::Pending => "engine pending".to_string(),
                 _ => {
+                    // `probe` checks the turned-off list live, ahead of its cache.
                     let (ok, reason) = SELF_KNOWLEDGE_PROBE_CACHE.probe(key, &w.availability_check);
                     if ok {
                         if matches!(w.engine, WorkerEngineKind::ExternalCli { .. }) {
-                            let quota = crate::config::worker_quota::probe_worker_quota(key, 0);
+                            let quota =
+                                crate::config::worker_quota::probe_worker_quota_nonblocking(key, 0);
                             let tag = match quota.status {
+                                crate::config::worker_quota::QuotaStatus::OutOfUsage => {
+                                    "OUT OF USAGE, do not route here — "
+                                }
                                 crate::config::worker_quota::QuotaStatus::RateLimited => {
                                     "rate limited — "
                                 }
@@ -3360,7 +3375,6 @@ mod tests {
         // model that does not know the exact key cannot call configure_set.
         "initiative_enabled",
         "playbook_enabled",
-        "concierge_enabled",
         "strix_enabled",
         "dev_roots",
         "watcher_topics",

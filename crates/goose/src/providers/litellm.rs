@@ -10,7 +10,7 @@ use super::base::{
 };
 use super::embedding::EmbeddingCapable;
 use super::errors::ProviderError;
-use super::openai_compatible::handle_response_openai_compat;
+use super::openai_compatible::{handle_response_openai_compat, handle_status_openai_compat};
 use super::retry::ProviderRetry;
 use super::utils::{get_model, ImageFormat, RequestLog};
 use crate::conversation::message::Message;
@@ -84,12 +84,7 @@ impl LiteLLMProvider {
             .response_get()
             .await?;
 
-        if !response.status().is_success() {
-            return Err(ProviderError::RequestFailed(format!(
-                "Models endpoint returned status: {}",
-                response.status()
-            )));
-        }
+        let response = handle_status_openai_compat(response).await?;
 
         let response_json: Value = response.json().await.map_err(|e| {
             ProviderError::RequestFailed(format!("Failed to parse models response: {}", e))
@@ -176,6 +171,10 @@ impl ProviderDef for LiteLLMProvider {
 
 #[async_trait]
 impl Provider for LiteLLMProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -244,9 +243,7 @@ impl Provider for LiteLLMProvider {
     }
 
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
-        let models = self.fetch_models().await.map_err(|e| {
-            ProviderError::RequestFailed(format!("Failed to fetch models from LiteLLM: {}", e))
-        })?;
+        let models = self.fetch_models().await?;
         Ok(models.into_iter().map(|m| m.name).collect())
     }
 }

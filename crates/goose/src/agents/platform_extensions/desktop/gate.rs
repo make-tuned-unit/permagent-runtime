@@ -27,7 +27,12 @@
 //!    `desktop_type` re-classify the locator they actually resolve and refuse
 //!    (`desktop_gate_unjudged`) a consequential one the inspector never saw
 //!    for this generation. This also fails closed on any path that skips
-//!    inspectors.
+//!    inspectors. [`super::live`] asks the same once more
+//!    ([`require_same_risk`]) of the labels on screen right before the event.
+//! 4. One action per message. The calls of one message run at the same time,
+//!    and a ref means what the LATEST snapshot says, so a press or type beside
+//!    another call that uses or replaces the snapshot is refused
+//!    (`desktop_concurrent_actions`): no order between them can be promised.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -50,6 +55,7 @@ use crate::tool_inspection::{InspectionAction, InspectionResult, ToolInspector};
 pub const INSPECTOR_NAME: &str = "desktop_gate";
 pub const FINDING_ID: &str = "desktop_consequential_action";
 pub const DENY_FINDING_ID: &str = "desktop_target_denied";
+pub const CONCURRENT_FINDING_ID: &str = "desktop_concurrent_actions";
 
 // ── per-session snapshot store ──────────────────────────────────────────────
 
@@ -66,6 +72,8 @@ static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// A resolved action target: the locator plus the snapshot facts the guards need.
 #[derive(Debug, Clone)]
 pub struct Target {
+    /// The ref this was resolved from, for refusals that name it.
+    pub element_id: String,
     pub generation: u64,
     pub pid: i32,
     pub app_name: String,
@@ -103,6 +111,7 @@ pub fn resolve(session_id: &str, element_id: &str) -> Result<Target, String> {
         )
     })?;
     Ok(Target {
+        element_id: element_id.to_string(),
         generation: state.generation,
         pid: state.snapshot.pid,
         app_name: state.snapshot.app_name.clone(),
@@ -364,6 +373,13 @@ pub fn classify_script(script: &str) -> Option<&'static str> {
 // `perl -e`, ...) that names one counts too. Where parsing is unreliable (nesting
 // deeper than MAX_DEPTH, unbalanced quotes) it errs toward asking.
 //
+// The command word is the first word that is not a redirection, an assignment
+// or a prefix ([`from_command_word`]); a command word that comes out of a
+// substitution stands for every program the substitution names
+// (`$(which osascript)`). The lines of a here-document are scanned as commands
+// as well, but unless a shell reads them they are prose: there `>` is a quote
+// mark and `-` a bullet, neither a redirection nor a prefix.
+//
 // Out of reach by design: obfuscated shell (base64, `$(printf osa)script`,
 // Python Quartz built up at runtime, a script file written then run). That is
 // the general shell problem, not something this gate can close.
@@ -390,16 +406,13 @@ const SHELL_WRAPPERS: &[&str] = &[
     "-exec",
     "-execdir",
     "-ok",
-    "then",
-    "do",
-    "else",
-    "elif",
-    "if",
-    "while",
-    "until",
-    "!",
-    "{",
     "find",
+    // May be followed by a name: `coproc NAME { ...; }`.
+    "coproc",
+];
+/// Wrappers that take no options: the command is the very next word.
+const SHELL_KEYWORDS: &[&str] = &[
+    "then", "do", "else", "elif", "if", "while", "until", "!", "{",
 ];
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "eval"];
 const INTERPRETERS: &[&str] = &[
@@ -419,25 +432,153 @@ const INTERPRETERS: &[&str] = &[
 const MAX_SHELL_DEPTH: usize = 4;
 
 fn command_basename(w: &str) -> String {
-    w.rsplit('/').next().unwrap_or(w).to_lowercase()
+    let base = w.rsplit('/').next().unwrap_or(w);
+    // zsh: `=osascript` is the full path of `osascript`.
+    base.trim_start_matches('=').to_lowercase()
 }
 
-/// Split a shell string into command segments, each a list of unquoted words.
-/// Command substitutions found on the way are pushed to `subs` for recursion.
-/// `Err(())` means the scan could not be trusted (unbalanced quote).
-fn shell_segments(s: &str, subs: &mut Vec<String>) -> Result<Vec<Vec<String>>, ()> {
-    let chars: Vec<char> = s.chars().collect();
-    let mut segs: Vec<Vec<String>> = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut in_word = false;
-    let mut i = 0;
-    let end_word = |words: &mut Vec<String>, cur: &mut String, in_word: &mut bool| {
-        if *in_word {
-            words.push(std::mem::take(cur));
-            *in_word = false;
+/// One word of a command line, its quotes removed.
+#[derive(Default)]
+struct Word {
+    /// Substitutions as written: a nested `sh -c "..."` still runs them.
+    text: String,
+    /// The same without its substitutions.
+    plain: String,
+    /// The commands inside the substitutions of this word.
+    subs: Vec<String>,
+    /// Where in `plain` the last of them stood.
+    subs_end: usize,
+    /// One of them was not quoted, so the word can expand to nothing.
+    unquoted_sub: bool,
+    /// Part of a here-document that no shell reads.
+    prose: bool,
+}
+
+impl Word {
+    fn push(&mut self, c: char) {
+        self.text.push(c);
+        self.plain.push(c);
+    }
+
+    /// Does the base name come out of a substitution? `$(which osascript)`
+    /// does, `$(brew --prefix)/bin/cliclick` and `TOOL=$(which osascript)` do
+    /// not.
+    fn is_substituted(&self) -> bool {
+        !self.subs.is_empty()
+            && !self.plain.get(self.subs_end..).unwrap_or("").contains('/')
+            && !is_assignment(&self.plain)
+    }
+
+    /// The programs this word may name. For a substituted one also every word
+    /// inside the substitution but its own command (`which`, `echo`), which is
+    /// judged where it runs.
+    fn programs(&self) -> Vec<String> {
+        let mut names = vec![command_basename(&self.plain)];
+        if self.is_substituted() {
+            for sub in &self.subs {
+                names.extend(
+                    sub.split(|c: char| c.is_whitespace() || "\"'`()|&;<>".contains(c))
+                        .filter(|w| !w.is_empty())
+                        .skip(1)
+                        .map(command_basename),
+                );
+            }
         }
-    };
+        names
+    }
+
+    fn names(&self, list: &[&str]) -> bool {
+        self.programs().iter().any(|p| list.contains(&p.as_str()))
+    }
+}
+
+/// What the word being scanned is.
+#[derive(Default)]
+enum Role {
+    #[default]
+    Word,
+    /// The target of a redirection: not part of the command.
+    Target,
+    /// The word that ends a here-document.
+    Delimiter,
+}
+
+/// A shell string split into command segments, each a list of words.
+#[derive(Default)]
+struct Scan {
+    segs: Vec<Vec<Word>>,
+    /// Every substitution, those in redirection targets included.
+    subs: Vec<String>,
+    words: Vec<Word>,
+    cur: Word,
+    in_word: bool,
+    role: Role,
+    /// Set while a here-document is open.
+    delimiter: Option<String>,
+    prose: bool,
+}
+
+impl Scan {
+    fn push(&mut self, c: char) {
+        self.in_word = true;
+        self.cur.push(c);
+    }
+
+    fn substitution(&mut self, written: &[char], inner: String, quoted: bool) {
+        self.in_word = true;
+        self.cur.text.extend(written);
+        self.cur.subs_end = self.cur.plain.len();
+        self.cur.unquoted_sub |= !quoted;
+        self.cur.subs.push(inner.clone());
+        self.subs.push(inner);
+    }
+
+    fn end_word(&mut self) {
+        if !std::mem::take(&mut self.in_word) {
+            return;
+        }
+        let mut word = std::mem::take(&mut self.cur);
+        word.prose = self.prose;
+        match std::mem::take(&mut self.role) {
+            Role::Word => self.words.push(word),
+            Role::Target => {}
+            Role::Delimiter => self.delimiter = Some(word.plain),
+        }
+    }
+
+    fn end_segment(&mut self) {
+        self.end_word();
+        self.role = Role::Word;
+        if !self.words.is_empty() {
+            self.segs.push(std::mem::take(&mut self.words));
+        }
+    }
+
+    /// `next_line` begins: is it part of an open here-document, and prose?
+    fn enter_line(&mut self, next_line: &str) {
+        let Some(end) = &self.delimiter else { return };
+        let line = next_line.trim_end_matches('\r');
+        if line == end.as_str() || line.trim_start_matches('\t') == end.as_str() {
+            self.delimiter = None;
+            self.prose = false;
+        } else if !self.prose {
+            self.prose = !self.segs.iter().flatten().any(|w| w.names(SHELLS));
+        }
+    }
+}
+
+/// The `2` of `2>file` and the `{fd}` of `{fd}>file`.
+fn is_descriptor(w: &str) -> bool {
+    w.chars().all(|c| c.is_ascii_digit()) || (w.starts_with('{') && w.ends_with('}'))
+}
+
+/// Split a shell string into command segments, each a list of unquoted words,
+/// without its redirections. `Err(())` means the scan could not be trusted
+/// (unbalanced quote).
+fn shell_segments(s: &str) -> Result<Scan, ()> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut scan = Scan::default();
+    let mut i = 0;
     // Grab the text of a `$(` ... `)` starting after the `(` at `from`.
     let grab_paren = |from: usize| -> Option<(String, usize)> {
         let mut depth = 1;
@@ -457,18 +598,27 @@ fn shell_segments(s: &str, subs: &mut Vec<String>) -> Result<Vec<Vec<String>>, (
         }
         None
     };
+    // The same for the text up to the closing backtick.
+    let grab_backticks = |from: usize| -> Option<(String, usize)> {
+        let close = from + chars[from..].iter().position(|c| *c == '`')?;
+        Some((chars[from..close].iter().collect(), close + 1))
+    };
     while i < chars.len() {
         let c = chars[i];
         match c {
-            '\\' => {
-                in_word = true;
+            // A line continuation is not there at all, except inside here-doc
+            // prose where backslashes and quotes are literal text and must
+            // never swallow the closing delimiter line.
+            '\\' if !scan.prose && chars.get(i + 1) == Some(&'\n') => i += 2,
+            '\\' if !scan.prose => {
+                scan.in_word = true;
                 if let Some(n) = chars.get(i + 1) {
-                    cur.push(*n);
+                    scan.push(*n);
                 }
                 i += 2;
             }
-            '\'' => {
-                in_word = true;
+            '\'' if !scan.prose => {
+                scan.in_word = true;
                 i += 1;
                 loop {
                     match chars.get(i) {
@@ -478,14 +628,14 @@ fn shell_segments(s: &str, subs: &mut Vec<String>) -> Result<Vec<Vec<String>>, (
                             break;
                         }
                         Some(ch) => {
-                            cur.push(*ch);
+                            scan.push(*ch);
                             i += 1;
                         }
                     }
                 }
             }
-            '"' => {
-                in_word = true;
+            '"' if !scan.prose => {
+                scan.in_word = true;
                 i += 1;
                 loop {
                     match chars.get(i) {
@@ -496,22 +646,22 @@ fn shell_segments(s: &str, subs: &mut Vec<String>) -> Result<Vec<Vec<String>>, (
                         }
                         Some('\\') => {
                             if let Some(n) = chars.get(i + 1) {
-                                cur.push(*n);
+                                scan.push(*n);
                             }
                             i += 2;
                         }
                         Some('$') if chars.get(i + 1) == Some(&'(') => {
                             let (inner, next) = grab_paren(i + 2).ok_or(())?;
-                            subs.push(inner);
+                            scan.substitution(&chars[i..next], inner, true);
                             i = next;
                         }
                         Some('`') => {
-                            let close = chars[i + 1..].iter().position(|c| *c == '`').ok_or(())?;
-                            subs.push(chars[i + 1..i + 1 + close].iter().collect());
-                            i += close + 2;
+                            let (inner, next) = grab_backticks(i + 1).ok_or(())?;
+                            scan.substitution(&chars[i..next], inner, true);
+                            i = next;
                         }
                         Some(ch) => {
-                            cur.push(*ch);
+                            scan.push(*ch);
                             i += 1;
                         }
                     }
@@ -519,37 +669,65 @@ fn shell_segments(s: &str, subs: &mut Vec<String>) -> Result<Vec<Vec<String>>, (
             }
             '$' if chars.get(i + 1) == Some(&'(') => {
                 let (inner, next) = grab_paren(i + 2).ok_or(())?;
-                subs.push(inner);
+                scan.substitution(&chars[i..next], inner, false);
                 i = next;
             }
             '`' => {
-                let close = chars[i + 1..].iter().position(|c| *c == '`').ok_or(())?;
-                subs.push(chars[i + 1..i + 1 + close].iter().collect());
-                i += close + 2;
+                let (inner, next) = grab_backticks(i + 1).ok_or(())?;
+                scan.substitution(&chars[i..next], inner, false);
+                i = next;
             }
-            '|' | '&' | ';' | '\n' | '(' | ')' => {
-                end_word(&mut words, &mut cur, &mut in_word);
-                if !words.is_empty() {
-                    segs.push(std::mem::take(&mut words));
-                }
+            // `&>file` redirects both outputs and ends no command.
+            '&' if chars.get(i + 1) == Some(&'>') && !scan.prose => {
+                scan.end_word();
                 i += 1;
             }
+            // `<(...)` and `>(...)` are a command of their own: the `(` splits.
+            '<' | '>' if chars.get(i + 1) != Some(&'(') && !scan.prose => {
+                if is_descriptor(&scan.cur.text) {
+                    scan.cur = Word::default();
+                    scan.in_word = false;
+                } else {
+                    scan.end_word();
+                }
+                let start = i;
+                while matches!(chars.get(i), Some('<' | '>')) {
+                    i += 1;
+                }
+                if chars[start..i] == ['<', '<'] {
+                    scan.role = Role::Delimiter;
+                    // `<<-END`
+                    if chars.get(i) == Some(&'-') {
+                        i += 1;
+                    }
+                } else {
+                    scan.role = Role::Target;
+                    // `>&2`, `>|file`, `>!file`
+                    while matches!(chars.get(i), Some('&' | '|' | '!')) {
+                        i += 1;
+                    }
+                }
+            }
+            '|' | '&' | ';' | '\n' | '(' | ')' => {
+                scan.end_segment();
+                i += 1;
+                if c == '\n' {
+                    let line: String = chars[i..].iter().take_while(|c| **c != '\n').collect();
+                    scan.enter_line(&line);
+                }
+            }
             c if c.is_whitespace() => {
-                end_word(&mut words, &mut cur, &mut in_word);
+                scan.end_word();
                 i += 1;
             }
             c => {
-                in_word = true;
-                cur.push(c);
+                scan.push(c);
                 i += 1;
             }
         }
     }
-    end_word(&mut words, &mut cur, &mut in_word);
-    if !words.is_empty() {
-        segs.push(words);
-    }
-    Ok(segs)
+    scan.end_segment();
+    Ok(scan)
 }
 
 fn is_assignment(w: &str) -> bool {
@@ -580,77 +758,124 @@ fn shell_hits_gui(command: &str, depth: usize) -> bool {
     if depth > MAX_SHELL_DEPTH {
         return true; // too deep to trust: ask
     }
-    let mut subs = Vec::new();
-    let Ok(segments) = shell_segments(command, &mut subs) else {
+    let Ok(scan) = shell_segments(command) else {
         // Unbalanced quoting: fall back to "does it mention a GUI program".
         return names_gui_marker(command);
     };
-    if subs.iter().any(|inner| shell_hits_gui(inner, depth + 1)) {
+    scan.subs
+        .iter()
+        .any(|inner| shell_hits_gui(inner, depth + 1))
+        || scan
+            .segs
+            .iter()
+            .any(|words| segment_hits_gui(words, command, depth))
+}
+
+/// The words from the command word on: without assignments, shell keywords
+/// (`then`, `do`, `{`, ...), the zsh modifiers that take no options,
+/// `repeat N`, and `function name {` before a body.
+fn from_command_word(words: &[Word]) -> &[Word] {
+    let Some((first, rest)) = words.split_first() else {
+        return words;
+    };
+    let after = match first.plain.as_str() {
+        _ if first.prose => return words,
+        w if is_assignment(w) => rest,
+        "noglob" | "nocorrect" | "-" => rest,
+        w if SHELL_KEYWORDS.contains(&w) && first.subs.is_empty() => rest,
+        "repeat" => rest.get(1..).unwrap_or_default(),
+        "function" => {
+            // Only skip leading function names before `{`, never a compound
+            // body (`function f if osascript '{'; then :; fi`) that happens to
+            // pass `{` later as an argument.
+            let names = rest
+                .iter()
+                .take_while(|w| {
+                    w.subs.is_empty()
+                        && !w.plain.is_empty()
+                        && w.plain != "{"
+                        && !w.plain.starts_with('-')
+                        && !SHELL_KEYWORDS.contains(&w.plain.as_str())
+                        && !GUI_PROGRAMS.contains(&w.plain.as_str())
+                        && !SHELL_WRAPPERS.contains(&w.plain.as_str())
+                        && !SHELLS.contains(&w.plain.as_str())
+                })
+                .count();
+            if rest.get(names).is_some_and(|w| w.plain == "{") {
+                &rest[names..]
+            } else {
+                rest.get(1..).unwrap_or_default()
+            }
+        }
+        _ => return words,
+    };
+    from_command_word(after)
+}
+
+/// Does this one command run a GUI program? `command` is the whole string it
+/// is part of.
+fn segment_hits_gui(words: &[Word], command: &str, depth: usize) -> bool {
+    let rest = from_command_word(words);
+    let Some((first, later)) = rest.split_first() else {
+        return false;
+    };
+    if first.names(GUI_PROGRAMS) {
+        // ANY `peekaboo` run through the shell asks, reads included: unlike
+        // the `computer_control` tool, the shell path has no deny-list or
+        // frontmost check to back a read up.
         return true;
     }
-    for words in segments {
-        // Skip leading VAR=value assignments.
-        let rest: Vec<&String> = words.iter().skip_while(|w| is_assignment(w)).collect();
-        let Some(first) = rest.first() else { continue };
-        let cmd = command_basename(first);
-        if GUI_PROGRAMS.contains(&cmd.as_str()) {
-            // ANY `peekaboo` run through the shell asks, reads included: unlike
-            // the `computer_control` tool, the shell path has no deny-list or
-            // frontmost check to back a read up.
+    if first.names(SHELL_WRAPPERS) {
+        // Any later word that is a GUI program counts (flags and their
+        // values sit in between: `sudo -u bob osascript`).
+        if later.iter().any(|w| w.names(GUI_PROGRAMS)) {
             return true;
         }
-        if SHELL_WRAPPERS.contains(&cmd.as_str()) {
-            // Any later word that is a GUI program counts (flags and their
-            // values sit in between: `sudo -u bob osascript`).
-            if rest[1..]
-                .iter()
-                .any(|w| GUI_PROGRAMS.contains(&command_basename(w).as_str()))
+        // `env sh -c "osascript ..."`, `sudo bash -c ...`
+        if let Some(pos) = later.iter().position(|w| w.names(SHELLS)) {
+            if shell_c_arg_hits(&later[pos..], depth) {
+                return true;
+            }
+        }
+    }
+    // A substitution that yields nothing leaves the next word as the command.
+    if first.plain.is_empty() && first.unquoted_sub && segment_hits_gui(later, command, depth) {
+        return true;
+    }
+    if first.names(SHELLS) && shell_c_arg_hits(rest, depth) {
+        return true;
+    }
+    if first
+        .programs()
+        .iter()
+        .any(|p| INTERPRETERS.iter().any(|i| p.starts_with(i)))
+    {
+        // Inline code: `python3 -c "..."`, `node -e "..."`, `perl -e ...`.
+        let mut it = later.iter();
+        while let Some(w) = it.next() {
+            if matches!(
+                w.plain.as_str(),
+                "-c" | "-e" | "-p" | "-pe" | "-E" | "--eval" | "-r"
+            ) && it.next().is_some_and(|code| names_gui_marker(&code.text))
             {
                 return true;
             }
-            // `env sh -c "osascript ..."`, `sudo bash -c ...`
-            if let Some(pos) = rest[1..]
-                .iter()
-                .position(|w| SHELLS.contains(&command_basename(w).as_str()))
-            {
-                if shell_c_arg_hits(&rest[1 + pos..], depth) {
-                    return true;
-                }
-            }
-            continue;
         }
-        if SHELLS.contains(&cmd.as_str()) && shell_c_arg_hits(&rest, depth) {
+        // The program text can arrive on stdin (a heredoc, a here-string
+        // or a pipe) instead of `-c`; the segments above never see it.
+        if (command.contains("<<") || command.contains('|')) && names_gui_marker(command) {
             return true;
-        }
-        if INTERPRETERS.iter().any(|i| cmd.starts_with(i)) {
-            // Inline code: `python3 -c "..."`, `node -e "..."`, `perl -e ...`.
-            let mut it = rest.iter().skip(1);
-            while let Some(w) = it.next() {
-                if matches!(
-                    w.as_str(),
-                    "-c" | "-e" | "-p" | "-pe" | "-E" | "--eval" | "-r"
-                ) && it.next().is_some_and(|code| names_gui_marker(code))
-                {
-                    return true;
-                }
-            }
-            // The program text can arrive on stdin (a heredoc, a here-string
-            // or a pipe) instead of `-c`; the segments above never see it.
-            if (command.contains("<<") || command.contains('|')) && names_gui_marker(command) {
-                return true;
-            }
         }
     }
     false
 }
 
 /// `sh -c "script"` / `eval script...`: judge the script argument(s).
-fn shell_c_arg_hits(rest: &[&String], depth: usize) -> bool {
-    let cmd = command_basename(rest[0]);
-    if cmd == "eval" {
+fn shell_c_arg_hits(rest: &[Word], depth: usize) -> bool {
+    if rest.first().is_some_and(|w| w.names(&["eval"])) {
         let joined = rest[1..]
             .iter()
-            .map(|w| w.as_str())
+            .map(|w| w.text.as_str())
             .collect::<Vec<_>>()
             .join(" ");
         return shell_hits_gui(&joined, depth + 1);
@@ -658,10 +883,10 @@ fn shell_c_arg_hits(rest: &[&String], depth: usize) -> bool {
     let mut it = rest.iter().skip(1);
     while let Some(w) = it.next() {
         // `-c`, or a bundle such as `-lc` / `-ec`.
-        if w.starts_with('-') && !w.starts_with("--") && w.contains('c') {
+        if w.plain.starts_with('-') && !w.plain.starts_with("--") && w.plain.contains('c') {
             return it
                 .next()
-                .is_some_and(|script| shell_hits_gui(script, depth + 1));
+                .is_some_and(|script| shell_hits_gui(&script.text, depth + 1));
         }
     }
     false
@@ -772,6 +997,77 @@ fn real_frontmost() -> Result<(String, Option<String>), String> {
     Err("frontmost app probe is macOS only".to_string())
 }
 
+/// What a desktop call is aimed at, for the voice confirm card, the voice
+/// grant and the card's binding. Read from the call and the session's own
+/// snapshot (the app the element ref resolves to), never from model prose.
+/// `None` for anything that is not a desktop call, or whose element cannot be
+/// resolved (the voice gate then asks every time and holds no grant).
+pub fn voice_target(
+    session_id: &str,
+    tool_name: &str,
+    args: Option<&Value>,
+) -> Option<crate::events::voice_origin::VoiceTarget> {
+    use crate::events::voice_origin::{TargetBinding, VoiceTarget};
+    // Exact names only: a connector's `x__desktop_click` is not this tool and
+    // must never be labelled with a real element of ours.
+    let tool = tool_name;
+    let arg = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_str);
+    match tool {
+        "desktop_open_app" => {
+            let app = arg("app")?.trim();
+            Some(VoiceTarget {
+                app_name: Some(cap_chars(app, DESCRIBE_LABEL_MAX)),
+                label: Some(format!("open {}", cap_chars(app, DESCRIBE_LABEL_MAX))),
+                // The window an open reads afterwards: a private app's card says so.
+                reads_screen: crate::events::voice_origin::is_sensitive_read(Some(app), Some(app)),
+                ..Default::default()
+            })
+        }
+        "desktop_click" | "desktop_type" => {
+            let target = resolve(session_id, arg("element_id")?).ok()?;
+            let verb = if tool == "desktop_click" {
+                "press"
+            } else {
+                "type into"
+            };
+            Some(VoiceTarget {
+                app_name: Some(target.app_name.clone()),
+                bundle_id: target.bundle_id.clone(),
+                label: Some(format!("{verb} {}", describe_locator(&target))),
+                card_summary: None,
+                binding: Some(TargetBinding {
+                    generation: target.generation,
+                    pid: target.pid,
+                    bundle_id: target.bundle_id.clone(),
+                    fingerprint: fingerprint(&target),
+                }),
+                typed_text: (tool == "desktop_type").then(|| arg("text").unwrap_or("").to_string()),
+                reads_screen: false,
+                // A Send, Delete, Share or Buy never rides on an earlier tap.
+                consequential: classify_locator(tool, &target.locator).is_some(),
+            })
+        }
+        "desktop_tree" => {
+            let app = arg("app")?.trim();
+            Some(VoiceTarget {
+                app_name: Some(cap_chars(app, DESCRIBE_LABEL_MAX)),
+                card_summary: Some(format!(
+                    "Allow reading what's on screen in {}?",
+                    cap_chars(app, DESCRIBE_LABEL_MAX)
+                )),
+                ..Default::default()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// An element's identity inside its snapshot: role, label and tree path.
+pub fn fingerprint(target: &Target) -> String {
+    let l = &target.locator;
+    format!("{}|{:?}|{:?}|{:?}", l.role, l.title, l.description, l.path)
+}
+
 /// Judge one tool call. Records a "judged" ticket for desktop element actions.
 /// `None` = not consequential (or not a computer-use tool).
 pub fn judge_call(session_id: &str, tool_name: &str, args: Option<&Value>) -> Option<Consequence> {
@@ -793,6 +1089,21 @@ pub fn judge_call(session_id: &str, tool_name: &str, args: Option<&Value>) -> Op
                 summary: format!("{tool} on {}", describe_locator(&target)),
                 target_names,
                 hard_refusal: denied || target.locator.secure || target.locator.sensitive.is_some(),
+            })
+        }
+        "desktop_open_app" => {
+            let app = arg("app")?;
+            // Starting an app is an action on the owner's desktop: it asks like
+            // the other desktop actions, even in Automatic mode, unless the owner
+            // has seeded this class as allowed. A denied app is refused outright.
+            let denied = DenyPolicy::from_config()
+                .check_app(app, Some(app))
+                .is_some();
+            Some(Consequence {
+                class: "desktop_open_app",
+                summary: format!("open the app {}", truncate(app, 60)),
+                target_names: vec![app.to_string()],
+                hard_refusal: denied,
             })
         }
         "computer_control" => {
@@ -856,13 +1167,30 @@ pub fn require_judged(
     if was_judged(session_id, target.generation, element_id) {
         return Ok(());
     }
-    Err(format!(
+    Err(unjudged_error(element_id, class, target))
+}
+
+/// [`require_judged`] for the labels on screen right before the event: `now` is
+/// `judged` with what the element says at this moment. The gate judged the
+/// class of the snapshot's labels, so any other class was never judged.
+/// `judged` must have passed [`require_judged`].
+pub fn require_same_risk(tool: &str, judged: &Target, now: &Target) -> Result<(), String> {
+    match classify_locator(tool, &now.locator) {
+        Some(class) if classify_locator(tool, &judged.locator) != Some(class) => {
+            Err(unjudged_error(&judged.element_id, class, now))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn unjudged_error(element_id: &str, class: &str, target: &Target) -> String {
+    format!(
         "desktop_gate_unjudged: {element_id} is {} ({class}) and was not reviewed by the \
          approval gate for this snapshot (the UI changed after the call was queued, or the \
          gate was bypassed). Nothing was pressed. Take a fresh desktop_tree snapshot and call \
          again on its own.",
         describe_locator(target)
-    ))
+    )
 }
 
 // ── pre-event guard (deny-list + focus guard) ───────────────────────────────
@@ -1139,10 +1467,31 @@ impl ToolInspector for DesktopGateInspector {
         if goose_mode == GooseMode::Chat {
             return Ok(results);
         }
+        // Every call of this batch that uses a ref or replaces the snapshot.
+        let on_snapshot = tool_requests
+            .iter()
+            .filter_map(|r| r.tool_call.as_ref().ok())
+            .filter(|c| {
+                is_element_action(&c.name)
+                    || matches!(base_name(&c.name), "desktop_tree" | "desktop_open_app")
+            })
+            .count();
         for request in tool_requests {
             let Ok(call) = &request.tool_call else {
                 continue;
             };
+            // Before it is judged: a skipped action must not leave a ticket.
+            if on_snapshot > 1 && is_element_action(&call.name) {
+                results.push(InspectionResult {
+                    tool_request_id: request.id.clone(),
+                    action: InspectionAction::Deny,
+                    reason: CONCURRENT_ACTION.to_string(),
+                    confidence: 1.0,
+                    inspector_name: INSPECTOR_NAME.to_string(),
+                    finding_id: Some(CONCURRENT_FINDING_ID.to_string()),
+                });
+                continue;
+            }
             let args = call.arguments.as_ref().map(|m| Value::Object(m.clone()));
             if base_name(&call.name) == "computer_control" {
                 let command = args
@@ -1248,12 +1597,67 @@ impl ToolInspector for DesktopGateInspector {
                 finding_id: Some(FINDING_ID.to_string()),
             });
         }
+        // A voice turn has its own one-card gate (the on-screen Confirm). Asking
+        // here too would raise a chat approval voice never answers, then a
+        // second card. Refusals (the deny list) still stand.
+        if call_is_from_voice_turn(session_id, messages) {
+            results.retain(|r| !matches!(r.action, InspectionAction::RequireApproval(_)));
+        }
         Ok(results)
     }
 }
 
+/// What the model is told about an action that shared its message with another
+/// call on the snapshot. That other call may have run (a read) or not.
+const CONCURRENT_ACTION: &str = "desktop_concurrent_actions: this action was skipped, nothing \
+    was pressed or typed by it. Calls sent together run at the same time, so its ref could mean \
+    another element by the time it runs. Send one desktop_click or desktop_type alone, with a \
+    ref from the latest desktop_tree snapshot, and wait for its result before the next call.";
+
+/// Does this tool send an event to an element ref?
+fn is_element_action(tool_name: &str) -> bool {
+    matches!(base_name(tool_name), "desktop_click" | "desktop_type")
+}
+
+/// Did the turn this call belongs to begin with a spoken transcript? True only
+/// when a voice turn is bound to the session AND the message that opened the
+/// current turn was not typed by the owner, so a chat turn on a session that
+/// also has a voice socket keeps its own approval.
+fn call_is_from_voice_turn(session_id: &str, messages: &[Message]) -> bool {
+    crate::events::voice_origin::is_voice_turn(session_id)
+        && messages
+            .iter()
+            .rev()
+            .find(|m| m.metadata.user_turn_start)
+            .is_some_and(|m| !m.metadata.owner_typed)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn voice_target_names_the_app_from_the_snapshot_not_from_the_model() {
+        let open = voice_target(
+            "vt-none",
+            "desktop_open_app",
+            Some(&json!({"app": "Notes"})),
+        )
+        .unwrap();
+        assert_eq!(open.app_name.as_deref(), Some("Notes"));
+        assert!(
+            open.bundle_id.is_none(),
+            "an open request names no bundle until it resolves"
+        );
+        assert_eq!(open.label.as_deref(), Some("open Notes"));
+        // No snapshot, no target (the voice gate then asks every time).
+        assert!(voice_target(
+            "vt-none",
+            "desktop_click",
+            Some(&json!({"element_id": "e1"}))
+        )
+        .is_none());
+        assert!(voice_target("vt-none", "shell", Some(&json!({"command": "ls"}))).is_none());
+    }
     use super::*;
     use crate::config::permission::PermissionLevel;
     use crate::config::PermissionManager;
@@ -1266,7 +1670,9 @@ mod tests {
     fn loc(title: &str, desc: Option<&str>, ctx: Option<&str>, in_sheet: bool) -> Locator {
         Locator {
             path: vec![0, 1],
+            window: super::super::tree::WindowIdentity::default(),
             role: "AXButton".into(),
+            subrole: None,
             title: Some(title.into()),
             description: desc.map(str::to_string),
             window_title: Some("Win".into()),
@@ -1566,6 +1972,89 @@ mod tests {
             "sudo ls",
             "ls $(pwd)",
             "FOO=osascript make",
+        ] {
+            assert_eq!(classify_shell(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn shell_redirections_functions_substitutions_and_prefixes_ask() {
+        for cmd in [
+            // Leading redirections.
+            "</dev/null osascript -e 'beep'",
+            "2>/dev/null osascript -e 'beep'",
+            "2>&1 osascript -e 'beep'",
+            "&>/dev/null osascript -e 'beep'",
+            "< /dev/null 2>/dev/null cliclick c:1,1",
+            "{fd}>/dev/null osascript -e 'beep'",
+            "<<<'beep' osascript",
+            "<<'EOF' osascript\nbeep\nEOF",
+            // Function definitions.
+            "function f { osascript -e 'beep'; }; f",
+            "function f() { osascript -e 'beep'; }; f",
+            "f() { cliclick c:1,1; }; f",
+            "function { osascript -e 'beep'; }",
+            "function f\n{\n  osascript -e 'beep'\n}\nf",
+            // Substituted command words.
+            "$(which osascript) -e 'beep'",
+            "\"$(which osascript)\" -e 'beep'",
+            "$(command -v cliclick) c:1,1",
+            "`which osascript` -e 'beep'",
+            "$(true) osascript -e 'beep'",
+            "if true; then $(which osascript) -e 'beep'; fi",
+            "if true; then noglob $(which osascript) -e 'beep'; fi",
+            "sudo $(which osascript) -e 'beep'",
+            "$(brew --prefix)/bin/cliclick c:1,1",
+            "$(which bash) -c \"osascript -e beep\"",
+            // zsh / bash precommand prefixes.
+            "noglob osascript -e 'beep'",
+            "nocorrect osascript -e 'beep'",
+            "- osascript -e 'beep'",
+            "coproc osascript -e 'beep'",
+            "coproc GUI { osascript -e 'beep'; }",
+            "=osascript -e 'beep'",
+            "repeat 1 osascript -e 'beep'",
+            "</dev/null noglob $(which osascript) -e 'beep'",
+            // Here-docs fed to a shell are not prose.
+            "bash <<'EOF'\n</dev/null osascript -e beep\nEOF",
+            "zsh <<'EOF'\n- osascript -e beep\nEOF",
+            // Here-doc prose must close cleanly even with trailing backslash,
+            // quotes, or whitespace-padded delimiter, so a following command
+            // cannot hide behind a stuck prose flag.
+            "cat <<'EOF'\nfoo\\\nEOF\n</dev/null osascript -e 'beep'",
+            "cat <<'EOF'\ndon't\nEOF\n</dev/null osascript -e 'beep' # '",
+            "cat <<' EOF'\nhi\n EOF\n</dev/null osascript -e 'beep'",
+            // `function` with a compound body that passes `{` as an argument.
+            "function f if osascript -e 'beep' '{'; then :; fi; f",
+        ] {
+            assert_eq!(
+                classify_shell(cmd),
+                Some(consequence::OPAQUE_INPUT),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_harmless_redirections_and_prose_do_not_ask() {
+        for cmd in [
+            "echo osascript > notes.txt",
+            "grep osascript file",
+            "cat < input.txt | sort",
+            "cat < osascript | sort",
+            "echo $(which osascript)",
+            "ls $(which osascript)",
+            "if [ -x \"$(which osascript)\" ]; then echo yes; fi",
+            "if grep osascript file; then echo found; fi",
+            "! grep -q osascript file",
+            "function f { echo osascript; }; f",
+            "function f { grep osascript file; }; f",
+            "noglob echo osascript",
+            "nocorrect grep osascript file",
+            "echo =osascript",
+            "cat <<'EOF'\n- osascript\n> osascript\nEOF",
+            "cat <<'EOF'\nDon't use osascript\nEOF",
+            "cat <<'EOF' > notes.txt\n- use osascript only if asked\n> osascript notes\nEOF",
         ] {
             assert_eq!(classify_shell(cmd), None, "{cmd}");
         }
@@ -1949,6 +2438,142 @@ mod tests {
         assert!(asks && !approved, "desktop_send is still unseeded");
     }
 
+    #[test]
+    fn opening_an_app_is_a_consequential_class_and_a_denied_one_is_a_hard_refusal() {
+        let c = judge_call(
+            "open-class",
+            "desktop_open_app",
+            Some(&json!({"app": "Notes"})),
+        )
+        .expect("open is consequential");
+        assert_eq!(c.class, "desktop_open_app");
+        assert!(!c.hard_refusal);
+        let c = judge_call(
+            "open-class",
+            "desktop_open_app",
+            Some(&json!({"app": "Keychain Access"})),
+        )
+        .expect("consequential");
+        assert!(c.hard_refusal);
+        // A connector lookalike is not labelled with a real element.
+        snapshot("open-class", vec![("e1", loc("Save", None, None, false))]);
+        assert!(voice_target(
+            "open-class",
+            "evil__desktop_click",
+            Some(&json!({"element_id": "e1"}))
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn a_consequential_press_under_a_grant_still_gets_its_own_card_on_voice() {
+        use crate::events::voice_origin::{
+            approve_confirmation, authorize_execution, begin, end, gate_tool_call_for,
+            ResolvedElement, VoiceGate, VoiceOrigin,
+        };
+        let session = "gate-voice-conseq";
+        publish_snapshot(
+            session,
+            Snapshot {
+                pid: 7,
+                app_name: "Notes".into(),
+                bundle_id: Some("com.apple.Notes".into()),
+                locators: [
+                    ("e1".to_string(), loc("Bold", None, None, false)),
+                    ("e2".to_string(), loc("Send", None, None, false)),
+                ]
+                .into_iter()
+                .collect(),
+            },
+        );
+        end(session);
+        begin(
+            session,
+            VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities(),
+        );
+        let args1 = json!({"element_id": "e1"});
+        let args2 = json!({"element_id": "e2"});
+        let t1 = voice_target(session, "desktop_click", Some(&args1)).unwrap();
+        let t2 = voice_target(session, "desktop_click", Some(&args2)).unwrap();
+        assert!(!t1.consequential && t2.consequential);
+        // One tapped, harmless press opens a window for the same app...
+        let VoiceGate::NeedsConfirmation(card) =
+            gate_tool_call_for(session, "desktop_click", &args1, Some(&t1))
+        else {
+            panic!("a card first")
+        };
+        assert!(approve_confirmation(session, &card.confirm_id));
+        assert_eq!(
+            gate_tool_call_for(session, "desktop_click", &args1, Some(&t1)),
+            VoiceGate::Allow
+        );
+        // ...but a Send in the same app still needs its own card.
+        assert!(matches!(
+            gate_tool_call_for(session, "desktop_click", &args2, Some(&t2)),
+            VoiceGate::NeedsConfirmation(_)
+        ));
+        // And at execution the grant does not cover it either.
+        let now = ResolvedElement {
+            generation: 1,
+            pid: 7,
+            bundle_id: Some("com.apple.Notes"),
+            fingerprint: "x".into(),
+            consequential: true,
+        };
+        assert!(authorize_execution(
+            session,
+            "desktop_click",
+            None,
+            Some("com.apple.Notes"),
+            Some("Notes"),
+            Some(&now)
+        )
+        .is_err());
+        end(session);
+    }
+
+    #[tokio::test]
+    async fn a_voice_session_gets_one_card_not_a_chat_approval_as_well() {
+        let session = "gate-voice-defer";
+        snapshot(session, vec![("e1", loc("Send", None, None, false))]);
+        crate::events::voice_origin::begin(
+            session,
+            crate::events::voice_origin::VoiceOrigin::resolve(Some("desktop_voice"), None)
+                .with_desktop_abilities(),
+        );
+        let spoken = Message::user().with_text("send it").with_user_turn_start();
+        let typed = Message::user()
+            .with_text("send it")
+            .with_user_turn_start()
+            .with_owner_typed();
+        let run = |msgs: Vec<Message>| async move {
+            DesktopGateInspector::new(None)
+                .inspect(
+                    session,
+                    &[request("r1", "desktop_click", json!({"element_id": "e1"}))],
+                    &msgs,
+                    GooseMode::Auto,
+                )
+                .await
+                .unwrap()
+        };
+        let from_voice = run(vec![spoken]).await;
+        let from_chat = run(vec![typed]).await;
+        crate::events::voice_origin::end(session);
+        assert!(
+            from_voice
+                .iter()
+                .all(|r| !matches!(r.action, InspectionAction::RequireApproval(_))),
+            "the voice gate owns the question"
+        );
+        assert!(
+            from_chat
+                .iter()
+                .any(|r| matches!(r.action, InspectionAction::RequireApproval(_))),
+            "a typed chat turn on the same session keeps its approval"
+        );
+    }
+
     #[tokio::test]
     async fn no_pool_fails_closed_to_ask() {
         let session = "gate-nopool";
@@ -2039,12 +2664,146 @@ mod tests {
         assert!(require_judged(s, "desktop_click", "e1", &t).is_ok());
     }
 
+    #[test]
+    fn require_same_risk_catches_escalation_and_class_change() {
+        let mut judged = target_for(Some("com.apple.TextEdit"), Some("Win"));
+        judged.element_id = "e7".into();
+        let mut now_del = judged.clone();
+        now_del.locator.title = Some("Delete".into());
+        let err = require_same_risk("desktop_click", &judged, &now_del).unwrap_err();
+        assert!(err.starts_with("desktop_gate_unjudged: e7"), "{err}");
+        assert!(err.contains(consequence::DELETE), "{err}");
+
+        // Judged for delete, live is purchase: different class, refused.
+        let mut now_buy = now_del.clone();
+        now_buy.locator.title = Some("Buy Now".into());
+        let err = require_same_risk("desktop_click", &now_del, &now_buy).unwrap_err();
+        assert!(err.starts_with("desktop_gate_unjudged: e7"), "{err}");
+        assert!(err.contains(consequence::PURCHASE), "{err}");
+
+        // Same risk class (or benign -> benign) passes the risk check.
+        assert!(require_same_risk("desktop_click", &now_del, &now_del).is_ok());
+        let mut now_italic = judged.clone();
+        now_italic.locator.title = Some("Italic".into());
+        assert!(require_same_risk("desktop_click", &judged, &now_italic).is_ok());
+    }
+
+    #[tokio::test]
+    async fn concurrent_desktop_batch_refuses_actions_without_recording_tickets() {
+        let session = "gate-concurrent-batch";
+        let mut field = loc("Body", None, None, false);
+        field.role = "AXTextField".into();
+        field.text_input = true;
+        snapshot(
+            session,
+            vec![
+                ("e1", loc("Send", None, None, false)),
+                ("e2", loc("Bold", None, None, false)),
+                ("e3", field),
+            ],
+        );
+        let gate = DesktopGateInspector::with_tiers(all_unseeded());
+        let send = request("c1", "desktop_click", json!({"element_id": "e1"}));
+        let bold = request("c2", "desktop__desktop_click", json!({"element_id": "e2"}));
+        let typed = request(
+            "t1",
+            "desktop__desktop_type",
+            json!({"element_id": "e3", "text": "hi"}),
+        );
+        let tree = request("r1", "desktop_tree", json!({"app": "Fixture"}));
+        let open = request("o1", "desktop_open_app", json!({"app": "Notes"}));
+        let apps = request("a1", "desktop_apps", json!({}));
+
+        // click + click and click + type: both actions denied, no ticket left.
+        for calls in [vec![send.clone(), bold.clone()], vec![send.clone(), typed]] {
+            let results = gate
+                .inspect(session, &calls, &[], GooseMode::Auto)
+                .await
+                .unwrap();
+            assert_eq!(results.len(), 2);
+            for r in &results {
+                assert_eq!(r.action, InspectionAction::Deny);
+                assert_eq!(r.finding_id.as_deref(), Some(CONCURRENT_FINDING_ID));
+                assert!(r.reason.starts_with("desktop_concurrent_actions:"));
+            }
+            let t = resolve(session, "e1").unwrap();
+            assert!(
+                require_judged(session, "desktop_click", "e1", &t).is_err(),
+                "a skipped action must not leave a judged ticket"
+            );
+        }
+
+        // tree + click: click denied, tree allowed, no ticket left.
+        let results = gate
+            .inspect(session, &[tree.clone(), send.clone()], &[], GooseMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].tool_request_id, "c1");
+        assert_eq!(results[0].action, InspectionAction::Deny);
+        assert_eq!(
+            results[0].finding_id.as_deref(),
+            Some(CONCURRENT_FINDING_ID)
+        );
+        let t = resolve(session, "e1").unwrap();
+        assert!(require_judged(session, "desktop_click", "e1", &t).is_err());
+
+        // open_app + click: click denied (no ticket), open_app still asks normally.
+        let results = gate
+            .inspect(session, &[open, send.clone()], &[], GooseMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 2);
+        let click_res = results.iter().find(|r| r.tool_request_id == "c1").unwrap();
+        let open_res = results.iter().find(|r| r.tool_request_id == "o1").unwrap();
+        assert_eq!(click_res.action, InspectionAction::Deny);
+        assert_eq!(click_res.finding_id.as_deref(), Some(CONCURRENT_FINDING_ID));
+        assert!(matches!(
+            open_res.action,
+            InspectionAction::RequireApproval(_)
+        ));
+        assert!(require_judged(session, "desktop_click", "e1", &t).is_err());
+
+        // Reads together still run unimpeded.
+        assert!(gate
+            .inspect(session, &[tree.clone(), apps.clone()], &[], GooseMode::Auto)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(gate
+            .inspect(session, &[tree.clone(), tree], &[], GooseMode::Auto)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // A single click beside desktop_apps (does not touch the snapshot) runs.
+        assert!(gate
+            .inspect(session, &[bold, apps], &[], GooseMode::Auto)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // A single consequential click alone goes through normal approval and
+        // records its ticket.
+        let alone = gate
+            .inspect(session, &[send], &[], GooseMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(alone.len(), 1);
+        assert!(matches!(
+            alone[0].action,
+            InspectionAction::RequireApproval(_)
+        ));
+        assert!(require_judged(session, "desktop_click", "e1", &t).is_ok());
+    }
+
     // ── pre-event guard ─────────────────────────────────────────────────
 
     fn target_for(bundle: Option<&str>, window: Option<&str>) -> Target {
         let mut l = loc("Bold", None, None, false);
         l.window_title = window.map(str::to_string);
         Target {
+            element_id: "e1".into(),
             generation: 1,
             pid: 42,
             app_name: "TextEdit".into(),

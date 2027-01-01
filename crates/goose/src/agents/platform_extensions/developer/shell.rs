@@ -16,6 +16,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 #[cfg(not(windows))]
 use tokio::sync::OnceCell;
 use tokio_stream::{wrappers::SplitStream, StreamExt};
+use tokio_util::sync::CancellationToken;
 
 use super::shell_call_log::{self, ShellCallRecord};
 use crate::agents::platform_extensions::goal_engine::{self, worker_git_env};
@@ -346,13 +347,17 @@ impl ShellTool {
     }
 
     pub async fn shell(&self, params: ShellParams) -> CallToolResult {
-        self.shell_with_cwd(params, None).await
+        self.shell_with_cwd(params, None, &CancellationToken::new())
+            .await
     }
 
+    /// `stop` only keeps the command from starting. A command that runs ends
+    /// when its caller drops this future.
     pub async fn shell_with_cwd(
         &self,
         params: ShellParams,
         working_dir: Option<&std::path::Path>,
+        stop: &CancellationToken,
     ) -> CallToolResult {
         if params.command.trim().is_empty() {
             return Self::error_result("Command cannot be empty.", None);
@@ -382,6 +387,10 @@ impl ShellTool {
         let effective_timeout_secs = wall_timeout.secs;
         let (timeout_source, timeout_secs) =
             shell_call_log::timeout_source(caller_timeout_secs, effective_timeout_secs);
+        // No `await` from here to the start of the process.
+        if stop.is_cancelled() {
+            return Self::error_result("Stopped before the command ran.", None);
+        }
         let call_id = shell_call_log::begin(&params.command, timeout_source, timeout_secs);
         let started = Instant::now();
         let execution = match run_command(
@@ -527,6 +536,13 @@ impl ShellTool {
                  starts fresh in {next_dir}. To work in another directory, prefix the next \
                  command with `cd <dir> && ...` or use absolute paths.]"
             ));
+        }
+        // A read of a file stored only in iCloud fails with "Resource deadlock
+        // avoided". Say what it means once, so the model does not conclude a
+        // lock and start deleting things. The command's own output is untouched.
+        if let Some(note) = crate::icloud::shell_note_for(&rendered) {
+            rendered.push_str("\n\n");
+            rendered.push_str(note);
         }
         if let Some(error) = &execution.output_collection_error {
             rendered.push_str(&format!(
@@ -758,8 +774,10 @@ async fn run_command(
 
 /// Ephemeral `GIT_CONFIG_*` pairs for a shell command whose cwd is inside a
 /// goal worktree (P1-5). In-process workers inherit no per-dispatch env, so
-/// the push block that guards external CLI workers is re-derived from the
-/// one path goal worktrees ever live at. Empty for every other directory.
+/// what external CLI workers get at dispatch (the push block, and the hooks
+/// that record the worker's commits when they are installed) is re-derived
+/// from the one path goal worktrees ever live at. Empty for every other
+/// directory.
 fn goal_worktree_git_env(working_dir: Option<&std::path::Path>) -> Vec<(String, String)> {
     let Some(working_dir) = working_dir else {
         return Vec::new();
@@ -771,7 +789,8 @@ fn goal_worktree_git_env(working_dir: Option<&std::path::Path>) -> Vec<(String, 
         return Vec::new();
     }
 
-    let pairs = worker_git_env(None);
+    let hooks_dir = goal_engine::goal_worktree_hooks_dir(working_dir);
+    let pairs = worker_git_env(hooks_dir.as_ref());
     let mut env = Vec::with_capacity(1 + pairs.len() * 2);
     env.push(("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string()));
     for (index, (key, value)) in pairs.into_iter().enumerate() {
@@ -783,7 +802,7 @@ fn goal_worktree_git_env(working_dir: Option<&std::path::Path>) -> Vec<(String, 
 
 /// Lane R62b: the environment a developer-tool child process gets on top of
 /// what it inherits — the login-shell PATH when one resolved, and inside a
-/// goal worktree the push-blocking git config ([`goal_worktree_git_env`]).
+/// goal worktree the worker's git config ([`goal_worktree_git_env`]).
 /// [`build_shell_command`] applies it to every `shell` command and `verify`
 /// applies the same pairs to every check it spawns, so a check finds the same
 /// `python3` the worker's shell found (A61 bug B: verify inherited the process
@@ -1205,28 +1224,259 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "fenced-ok");
     }
 
-    #[test]
-    fn goal_worktree_git_env_blocks_push_only_in_goal_worktrees() {
+    #[tokio::test]
+    async fn goal_worktree_git_env_blocks_push_only_in_goal_worktrees() {
         let goal_path = std::path::Path::new("/repo-parent")
             .join(goal_engine::GOAL_WORKTREES_DIR)
             .join("run-id");
-        let env = goal_worktree_git_env(Some(&goal_path));
-
-        assert_eq!(
-            env,
-            vec![
-                ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
-                (
-                    "GIT_CONFIG_KEY_0".to_string(),
-                    "remote.origin.pushurl".to_string()
-                ),
-                (
-                    "GIT_CONFIG_VALUE_0".to_string(),
-                    goal_engine::PUSH_BLOCK_SENTINEL.to_string()
-                ),
-            ]
-        );
+        let push_block = vec![
+            ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+            (
+                "GIT_CONFIG_KEY_0".to_string(),
+                "remote.origin.pushurl".to_string(),
+            ),
+            (
+                "GIT_CONFIG_VALUE_0".to_string(),
+                goal_engine::PUSH_BLOCK_SENTINEL.to_string(),
+            ),
+        ];
+        assert_eq!(goal_worktree_git_env(Some(&goal_path)), push_block);
         assert!(goal_worktree_git_env(Some(std::path::Path::new("/ordinary/project"))).is_empty());
+
+        // The same on disk: a goal worktree without hooks, and a project whose
+        // own checkout has them.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("proj");
+        let base = init_repo(&repo);
+        let worktree = goal_engine::create_goal_worktree(&repo, &base, "no-hooks")
+            .await
+            .unwrap();
+        assert_eq!(goal_worktree_git_env(Some(&worktree)), push_block);
+        goal_engine::install_work_base_hooks(&repo).await.unwrap();
+        assert!(goal_worktree_git_env(Some(&repo)).is_empty());
+    }
+
+    /// `git` in `dir` with `env` on top, as a command of the worker's shell runs
+    /// it. The machine's own config stays out, it could name a `core.hooksPath`
+    /// itself.
+    fn git(dir: &std::path::Path, env: &[(String, String)], args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .envs(env.iter().cloned())
+            .output()
+            .expect("git must be on PATH for this test");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Commit in `dir` with `env`. Returns the new commit.
+    fn commit(dir: &std::path::Path, env: &[(String, String)], message: &str) -> String {
+        git(dir, env, &["commit", "-q", "--allow-empty", "-m", message]);
+        git(dir, env, &["rev-parse", "HEAD"])
+    }
+
+    /// Make a repository at `dir`. Returns its first commit.
+    fn init_repo(dir: &std::path::Path) -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &[], &["init", "-q", "-b", "main"]);
+        git(dir, &[], &["config", "user.email", "t@t.t"]);
+        git(dir, &[], &["config", "user.name", "t"]);
+        commit(dir, &[], &format!("start of {}", dir.display()))
+    }
+
+    /// The goal worktree of an in-process worker, made by the function that
+    /// dispatch calls, for a new project at `<parent>/proj`. Returns the project's
+    /// commit it starts from too.
+    async fn in_process_worktree(parent: &std::path::Path) -> (String, PathBuf) {
+        let repo = parent.join("proj");
+        let base = init_repo(&repo);
+        let (worktree, _) = goal_engine::resolve_internal_isolation(&repo, Some(&base), "run")
+            .await
+            .unwrap();
+        (base, worktree)
+    }
+
+    /// Base and head in the files the hooks write. The goal's evidence would hide a
+    /// missing head, it names the worktree's.
+    fn recorded(worktree: &std::path::Path) -> (Option<String>, Option<String>) {
+        let hooks_dir = goal_engine::goal_worktree_hooks_dir(worktree).unwrap();
+        let read = |name: &str| {
+            let text = std::fs::read_to_string(hooks_dir.join(name)).ok()?;
+            Some(text.trim().to_string())
+        };
+        (read("work_base"), read("work_head"))
+    }
+
+    /// A worker that works in a subfolder of its worktree and commits twice.
+    async fn assert_in_process_commits_are_recorded(parent: &std::path::Path) {
+        let (base, worktree) = in_process_worktree(parent).await;
+        let subfolder = worktree.join("src").join("deep");
+        std::fs::create_dir_all(&subfolder).unwrap();
+        let env = goal_worktree_git_env(Some(&subfolder));
+
+        commit(&subfolder, &env, "first");
+        let head = commit(&subfolder, &env, "second");
+        assert_eq!(recorded(&worktree), (Some(base), Some(head)));
+
+        // The shell reads the git dir from `.git`, dispatch asks git for it. Both
+        // must name it alike, or one of the two engines would lose its hooks.
+        let hooks_dir = goal_engine::install_work_base_hooks(&worktree)
+            .await
+            .unwrap();
+        let (key, value) = worker_git_env(Some(&hooks_dir)).pop().unwrap();
+        assert!(env.contains(&("GIT_CONFIG_KEY_1".to_string(), key)));
+        assert!(env.contains(&("GIT_CONFIG_VALUE_1".to_string(), value)));
+    }
+
+    #[tokio::test]
+    async fn an_in_process_workers_commits_are_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_in_process_commits_are_recorded(tmp.path()).await;
+    }
+
+    /// Git reads the path twice with rules of its own: as a wildcard pattern in
+    /// the include condition, and quoted in the config file.
+    #[tokio::test]
+    async fn an_in_process_workers_commits_are_recorded_under_an_odd_path() {
+        let odd = if cfg!(windows) {
+            "a [b] c"
+        } else {
+            r#"a [b] \c *? "d""#
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        assert_in_process_commits_are_recorded(&tmp.path().join(odd)).await;
+    }
+
+    /// Git may write a relative path into the worktree's `.git` file
+    /// (`worktree.useRelativePaths`), and a main checkout has a `.git` folder.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn an_in_process_workers_commits_are_recorded_for_every_kind_of_dot_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, worktree) = in_process_worktree(tmp.path()).await;
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../../proj/.git/worktrees/run\n",
+        )
+        .unwrap();
+        let head = commit(&worktree, &goal_worktree_git_env(Some(&worktree)), "work");
+        assert_eq!(recorded(&worktree), (Some(base), Some(head)));
+
+        let checkout = worktree.with_file_name("checkout");
+        let base = init_repo(&checkout);
+        goal_engine::install_work_base_hooks(&checkout)
+            .await
+            .unwrap();
+        let head = commit(&checkout, &goal_worktree_git_env(Some(&checkout)), "work");
+        assert_eq!(recorded(&checkout), (Some(base), Some(head)));
+    }
+
+    /// The worker can put anything in the place of `.git`, and the shell reads it
+    /// before every command. It answers at once then, without the hooks.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_replaced_dot_git_costs_the_hooks_and_not_the_shell() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, worktree) = in_process_worktree(tmp.path()).await;
+        let push_block = goal_worktree_git_env(Some(&worktree.with_file_name("none")));
+        assert_ne!(goal_worktree_git_env(Some(&worktree)), push_block);
+
+        // It still names the git dir. Only its length costs the hooks.
+        let dot_git = worktree.join(".git");
+        let mut text = std::fs::read_to_string(&dot_git).unwrap();
+        text.push_str(&"\n".repeat(1024 * 1024));
+        std::fs::write(&dot_git, text).unwrap();
+        assert_eq!(goal_worktree_git_env(Some(&worktree)), push_block);
+
+        std::fs::remove_file(&dot_git).unwrap();
+        let fifo = std::ffi::CString::new(dot_git.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `fifo` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        // In a thread of its own: a read that waits for a writer never returns.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(goal_worktree_git_env(Some(&worktree))));
+        let env = receiver.recv_timeout(Duration::from_secs(10));
+        assert_eq!(env, Ok(push_block));
+    }
+
+    /// The worker's commands come through the shell tool, not from the environment
+    /// alone.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_commit_through_the_shell_tool_is_recorded() {
+        // The child inherits this process's environment. Serialize with tests that
+        // change it.
+        let _env = env_lock::lock_env(std::iter::empty::<(&str, Option<&str>)>());
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, worktree) = in_process_worktree(tmp.path()).await;
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell_with_cwd(
+                ShellParams {
+                    command: "GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+                              git commit -q --allow-empty -m work"
+                        .to_string(),
+                    timeout_secs: None,
+                    owner_instruction: None,
+                },
+                Some(&worktree),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(result.is_error, Some(false), "{}", extract_text(&result));
+        let head = git(&worktree, &[], &["rev-parse", "HEAD"]);
+        assert_ne!(head, base);
+        assert_eq!(recorded(&worktree), (Some(base), Some(head)));
+    }
+
+    /// The worker's env also reaches the repositories its test suite works in.
+    /// Commits there are not the goal's work: they leave the record alone, before
+    /// and after the worker's first commit, and run that repository's own hooks.
+    #[tokio::test]
+    async fn an_in_process_workers_record_ignores_commits_in_other_repositories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, worktree) = in_process_worktree(tmp.path()).await;
+        let env = goal_worktree_git_env(Some(&worktree));
+        let other = tmp.path().join("suite");
+        init_repo(&other);
+        let own_hook = other.join(".git").join("hooks").join("post-commit");
+        std::fs::create_dir_all(own_hook.parent().unwrap()).unwrap();
+        std::fs::write(&own_hook, "#!/bin/sh\necho ran >> own-hook.log\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&own_hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        commit(&other, &env, "suite, before");
+        assert_eq!(recorded(&worktree), (None, None));
+
+        let head = commit(&worktree, &env, "the work");
+        commit(&other, &env, "suite, after");
+        assert_eq!(recorded(&worktree), (Some(base), Some(head)));
+
+        let log = std::fs::read_to_string(other.join("own-hook.log")).unwrap_or_default();
+        assert_eq!(log.lines().count(), 2, "the repository's own hook must run");
+    }
+
+    /// Git refuses a config key with a newline, and with it every command. A
+    /// project below such a path goes without the hooks; its worker's git works.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_newline_in_the_project_path_does_not_stop_the_workers_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, worktree) = in_process_worktree(&tmp.path().join("a\nb")).await;
+        commit(&worktree, &goal_worktree_git_env(Some(&worktree)), "work");
     }
 
     /// K2: a goal worktree's prepared environment comes first on PATH and the
@@ -1234,6 +1484,10 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn child_process_env_activates_the_worktree_environment_only_in_goal_worktrees() {
+        // Activation and the child process must resolve the same state root.
+        // Serialize with tests that temporarily redirect PERMAGENT_PATH_ROOT
+        // without changing it for unrelated readers.
+        let _env = env_lock::lock_env(std::iter::empty::<(&str, Option<&str>)>());
         let layout = worktree_env::EnvLayout::from_state_root();
         let run_id = format!("k2-env-{}", std::process::id());
         let venv_bin = layout.venv_dir(&run_id).join("bin");
@@ -1307,6 +1561,10 @@ mod tests {
     #[cfg(not(windows))]
     #[tokio::test]
     async fn shell_in_a_goal_worktree_runs_with_the_activated_environment() {
+        // Activation and the child process must resolve the same state root.
+        // Serialize with tests that temporarily redirect PERMAGENT_PATH_ROOT
+        // without changing it for unrelated readers.
+        let _env = env_lock::lock_env(std::iter::empty::<(&str, Option<&str>)>());
         let parent = tempfile::tempdir().unwrap();
         let run_id = format!("k2-shell-{}", std::process::id());
         let worktree = parent
@@ -1339,6 +1597,7 @@ mod tests {
                     owner_instruction: None,
                 },
                 Some(&worktree),
+                &CancellationToken::new(),
             )
             .await;
         let text = extract_text(&result);
@@ -1393,6 +1652,40 @@ mod tests {
         assert!(extract_text(&result).contains("Command exited with code 7"));
     }
 
+    /// The first command after a start waits for the login shell's PATH.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_stop_during_the_wait_for_the_path_starts_no_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let login_path = Arc::new(LoginPath {
+            cell: OnceCell::new(),
+        });
+        let mut tool = ShellTool::new_for_test().unwrap();
+        tool.login_path = Arc::clone(&login_path);
+        let (path_is_known, known) = tokio::sync::oneshot::channel::<()>();
+        let mut resolving = std::pin::pin!(login_path.cell.get_or_init(|| async {
+            known.await.unwrap();
+            None
+        }));
+        assert!(futures::poll!(resolving.as_mut()).is_pending());
+
+        let stop = CancellationToken::new();
+        let params = ShellParams {
+            command: "echo ran > ran.txt".to_string(),
+            timeout_secs: None,
+            owner_instruction: None,
+        };
+        let mut call = std::pin::pin!(tool.shell_with_cwd(params, Some(dir.path()), &stop));
+        assert!(futures::poll!(call.as_mut()).is_pending());
+        stop.cancel();
+        path_is_known.send(()).unwrap();
+        resolving.await;
+        let result = call.await;
+
+        assert_eq!(extract_text(&result), "Stopped before the command ran.");
+        assert!(!dir.path().join("ran.txt").exists());
+    }
+
     #[cfg(not(windows))]
     #[tokio::test]
     async fn shell_uses_working_dir_for_relative_execution() {
@@ -1406,6 +1699,7 @@ mod tests {
                     owner_instruction: None,
                 },
                 Some(dir.path()),
+                &CancellationToken::new(),
             )
             .await;
 
@@ -1560,6 +1854,7 @@ mod tests {
                     owner_instruction: None,
                 },
                 Some(dir.path()),
+                &CancellationToken::new(),
             )
             .await;
 
@@ -1601,10 +1896,44 @@ mod tests {
                     owner_instruction: None,
                 },
                 Some(dir.path()),
+                &CancellationToken::new(),
             )
             .await;
         assert_eq!(result.is_error, Some(false));
         assert!(!extract_text(&result).contains("directory changes do not persist"));
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn shell_explains_resource_deadlock_once_and_keeps_the_exit_status() {
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell(ShellParams {
+                command: "echo 'cat: x: Resource deadlock avoided' >&2; exit 1".to_string(),
+                timeout_secs: None,
+                owner_instruction: None,
+            })
+            .await;
+
+        let text = extract_text(&result);
+        assert_eq!(result.is_error, Some(true));
+        assert!(text.contains("cat: x: Resource deadlock avoided"), "{text}");
+        assert!(text.contains("Command exited with code 1"), "{text}");
+        assert_eq!(text.matches("stored only in iCloud").count(), 1, "{text}");
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn shell_adds_no_icloud_note_to_ordinary_output() {
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell(ShellParams {
+                command: "echo plain".to_string(),
+                timeout_secs: None,
+                owner_instruction: None,
+            })
+            .await;
+        assert!(!extract_text(&result).contains("iCloud"));
     }
 
     #[cfg(not(windows))]

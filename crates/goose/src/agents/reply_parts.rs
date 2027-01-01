@@ -18,10 +18,12 @@ use crate::cost_router::cache::SystemPromptParts;
 #[cfg(test)]
 use crate::providers::base::stream_from_single_message;
 use crate::providers::base::{MessageStream, Provider, ProviderUsage};
-use crate::providers::canonical::published_prices::published_pricing_upper_bound;
+use crate::providers::canonical::published_prices::{
+    cache_savings_usd as exact_cache_savings_usd, exact_settlement, published_route_upper_bound,
+};
 use crate::providers::canonical::{
-    cache_hit_rate_of, cache_savings_of, canonical_name, cost_breakdown, maybe_get_pricing,
-    offpeak_factor_at, worst_case_pricing,
+    cache_hit_rate_of, canonical_name, cost_breakdown, maybe_get_pricing, offpeak_factor_at,
+    worst_case_pricing,
 };
 use crate::providers::errors::ProviderError;
 use crate::providers::toolshim::{
@@ -1207,12 +1209,13 @@ impl Agent {
             Ok(session) => {
                 let has_recipe =
                     session.recipe.is_some() || self.final_output_tool.lock().await.is_some();
+                let voice_turn_for_tiering = crate::events::voice_origin::is_voice_turn(session_id);
                 let applies = crate::agents::tool_tiering::tiering_applies(
                     session.session_type,
                     &self.config.goose_platform,
                     self.config.headless_coding_coordinator,
                     self.config.compact_worker_profile,
-                    crate::events::voice_origin::is_voice_turn(session_id),
+                    voice_turn_for_tiering,
                     has_recipe,
                     tier_cfg.override_flag,
                 );
@@ -1245,7 +1248,9 @@ impl Agent {
                         crate::agents::tool_tiering::inherited_schedule_over_budget(&tools, limit)
                             .await;
                 }
-                crate::agents::tool_tiering::set_active(session_id, applies);
+                if !voice_turn_for_tiering {
+                    crate::agents::tool_tiering::set_active(session_id, applies);
+                }
                 if applies {
                     // Annotations (read-only etc.) for the whole catalog, so a
                     // tool enabled later or called while deferred is not
@@ -1282,9 +1287,11 @@ impl Agent {
                         crate::agents::tool_tiering::TIERING_PROMPT_KEY.to_string(),
                         crate::agents::tool_tiering::TIERING_PROMPT.to_string(),
                     );
-                } else {
+                } else if !voice_turn_for_tiering {
                     // Not (or no longer) tiered: never tell this session its
-                    // tool list is partial.
+                    // tool list is partial. (Voice turns leave the session's
+                    // chat tiering extra intact so a concurrent typed turn is
+                    // unaffected.)
                     self.prompt_manager.lock().await.remove_system_prompt_extra(
                         crate::agents::tool_tiering::TIERING_PROMPT_KEY,
                     );
@@ -1305,7 +1312,8 @@ impl Agent {
         // text-chat turns on the same session are unaffected.
         let voice_turn = crate::events::voice_origin::is_voice_turn(session_id);
         if voice_turn {
-            tools.retain(|t| crate::events::voice_origin::voice_slim_tool_allowed(&t.name));
+            tools.retain(|t| crate::events::voice_origin::voice_tool_allowed(session_id, &t.name));
+            crate::events::voice_origin::cap_voice_tools(&mut tools, |t| t.name.as_ref());
         }
 
         #[cfg(feature = "code-mode")]
@@ -1463,19 +1471,33 @@ impl Agent {
         // Get model name from provider
         let provider = self.provider().await?;
         let model_config = provider.get_model_config();
+        let model_identity = crate::agents::prompt_manager::model_identity_line(
+            provider.get_name(),
+            &model_config.model_name,
+        );
 
-        // M3: tell the model which model it is. Read from the live provider
-        // handle every turn — the SAME one the composer footer reads — so a
-        // mid-session failover moves this line with it instead of leaving the
-        // model to guess (and, on 2026-08-31, to guess wrong).
-        {
+        // Request-scoped voice turns carry their own `voice_reply_style`,
+        // `voice_origin`, and `model_identity` on the builder so they never
+        // mutate shared `PromptManager` state visible to a concurrent typed turn.
+        let voice_request_ctx =
+            crate::events::voice_origin::current_voice_context(Some(session_id))
+                .filter(|ctx| ctx.matches_agent(&self.provider));
+        let mut request_extras: Vec<(String, String)> = Vec::new();
+        if let Some(ctx) = voice_request_ctx {
+            request_extras.extend(ctx.prompt_extras.clone());
+            request_extras.push((
+                crate::agents::prompt_manager::MODEL_IDENTITY_KEY.to_string(),
+                model_identity,
+            ));
+        } else {
+            // M3: tell the model which model it is. Read from the live provider
+            // handle every turn — the SAME one the composer footer reads — so a
+            // mid-session failover moves this line with it instead of leaving the
+            // model to guess (and, on 2026-08-31, to guess wrong).
             let mut pm = self.prompt_manager.lock().await;
             pm.add_system_prompt_extra(
                 crate::agents::prompt_manager::MODEL_IDENTITY_KEY.to_string(),
-                crate::agents::prompt_manager::model_identity_line(
-                    provider.get_name(),
-                    &model_config.model_name,
-                ),
+                model_identity,
             );
         }
 
@@ -1567,6 +1589,7 @@ impl Agent {
             .with_inventory_style(inventory_style)
             .with_declared_extensions(declared_extensions)
             .with_voice_profile(voice_turn)
+            .with_request_extras(request_extras)
             // Tool-calling discipline is a per-family concern, so the family
             // that will actually answer picks its own short overlay rather than
             // every model paying for the weakest reader's patches.
@@ -1649,6 +1672,11 @@ impl Agent {
         reserved_output_tokens: Option<usize>,
         outer_deadline: Option<std::time::Duration>,
     ) -> Result<MessageStream, ProviderError> {
+        // Here so that a failover or a model switch in the middle of a device's
+        // turn cannot move it to a model that runs its own tools.
+        if crate::security::owner_gate::is_unproved() && !provider.tool_calls_gated() {
+            return Err(crate::security::owner_gate::cannot_limit());
+        }
         let config = provider.get_model_config();
 
         let filtered_messages: Vec<Message> = crate::agents::observation_mask::model_view(messages);
@@ -2038,10 +2066,16 @@ pub(crate) async fn record_provider_usage(
         .as_deref()
         .map(|p| offpeak_factor_at(p, &model, chrono::Utc::now()))
         .unwrap_or(1.0);
-    let breakdown = pricing
-        .as_ref()
-        .and_then(|p| cost_breakdown(&usage.usage, p))
-        .map(|b| b.scaled(offpeak_factor));
+    // Haiku 5.5 bills by prompt-length tier and cache-write TTL, which a flat
+    // `Pricing` cannot express, so it settles through its own exact function
+    // when the usage is complete. Incomplete usage falls through to the
+    // upper-bound estimate below, still marked `is_estimated`.
+    let settlement = provider
+        .as_deref()
+        .and_then(|p| exact_settlement(p, &model, &usage.usage, pricing.as_ref()));
+    // An assumed 1-hour cache-write share makes the row an estimate.
+    let settlement_estimated = settlement.is_some_and(|s| s.estimated);
+    let breakdown = settlement.map(|s| s.breakdown.scaled(offpeak_factor));
     if offpeak_factor != 1.0 {
         tracing::debug!(
             offpeak_factor,
@@ -2067,9 +2101,7 @@ pub(crate) async fn record_provider_usage(
     let estimated_breakdown = if cost_tier.is_chargeable() && breakdown.is_none() {
         provider
             .as_deref()
-            .and_then(|p| {
-                published_pricing_upper_bound(p, &model).or_else(|| worst_case_pricing(p))
-            })
+            .and_then(|p| published_route_upper_bound(p, &model).or_else(|| worst_case_pricing(p)))
             .and_then(|p| cost_breakdown(&usage.usage, &p))
     } else {
         None
@@ -2079,7 +2111,7 @@ pub(crate) async fn record_provider_usage(
             model = %model,
             provider = provider.as_deref().unwrap_or("unknown"),
             estimated_cost_usd = est.total_cost,
-            pricing_source = if provider.as_deref().and_then(|p| published_pricing_upper_bound(p, &model)).is_some() {
+            pricing_source = if provider.as_deref().and_then(|p| published_route_upper_bound(p, &model)).is_some() {
                 "published_upper_bound"
             } else {
                 "worst_case"
@@ -2098,7 +2130,7 @@ pub(crate) async fn record_provider_usage(
                 b.output_cost,
                 b.cache_read_cost,
                 b.cache_write_cost,
-                cache_write_detail_missing,
+                cache_write_detail_missing || settlement_estimated,
             ),
             (true, None, Some(b)) => (
                 b.total_cost,
@@ -2113,9 +2145,11 @@ pub(crate) async fn record_provider_usage(
             (true, None, None) => (0.0, 0.0, 0.0, 0.0, 0.0, true),
         };
     let cache_savings_usd = if cost_tier.is_chargeable() {
-        pricing
-            .as_ref()
-            .map(|p| cache_savings_of(&usage.usage, p) * offpeak_factor)
+        provider
+            .as_deref()
+            .map(|p| {
+                exact_cache_savings_usd(p, &model, &usage.usage, pricing.as_ref()) * offpeak_factor
+            })
             .unwrap_or(0.0)
     } else {
         0.0
@@ -3077,6 +3111,43 @@ pub(crate) enum FastModelPolicy {
     KeepRequestedModel,
 }
 
+/// A prewarm asks for zero output tokens. The reservation refuses zero, so the
+/// hold covers one.
+pub(crate) fn prewarm_hold_config(config: &crate::model::ModelConfig) -> crate::model::ModelConfig {
+    let mut hold = config.clone();
+    hold.max_tokens = Some(1);
+    hold
+}
+
+/// A prewarm is one attempt, never retried.
+pub(crate) const PREWARM_ATTEMPTS: u32 = 1;
+
+/// How long a prewarm request may take once it is on the wire.
+pub(crate) const PREWARM_REQUEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether the budget lets an optional prewarm spend money now. It looks at the
+/// dollar band only (unpriced calls are already billed at their worst case
+/// inside those dollars, so one estimated row in history does not close it for
+/// good), and a session with no budget task yet is "not now", not an error. A
+/// snapshot that cannot be read denies it.
+pub(crate) async fn prewarm_budget_gate(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    session_id: &str,
+) -> Result<bool> {
+    use crate::agents::platform_extensions::orchestrator::{spend_snapshot, SpendSnapshotError};
+    let snapshot = match spend_snapshot(pool, session_id).await {
+        Ok(snapshot) => snapshot,
+        Err(SpendSnapshotError::MissingTaskIdentity(_)) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let verdict = crate::cost_router::budget::budget_verdict(
+        snapshot.task_spent_usd,
+        snapshot.session_spent_usd,
+        &crate::cost_router::budget::load_budget_config(),
+    );
+    Ok(crate::cost_router::budget::prewarm_allowed(&verdict))
+}
+
 /// One reserved `complete_fast` attempt. It owns an immutable provider and
 /// session snapshot so background context work cannot accidentally inherit a
 /// model switch or a new task on the next turn.
@@ -3192,6 +3263,10 @@ pub(crate) async fn pinned_compaction_provider(
         }
     };
     match crate::providers::create(&role.provider, config, Vec::new()).await {
+        // Summaries are written beside the turn, where its limits do not hold.
+        Ok(provider) if !crate::security::owner_gate::may_leave_the_turn(provider.as_ref()) => {
+            fail(format!("{} runs its own tools", role.provider))
+        }
         Ok(provider) => Ok(Some(provider)),
         Err(e) => fail(format!(
             "could not create {}/{}: {e}",
@@ -3432,10 +3507,11 @@ impl Drop for FastReservationUnknownGuard {
 ///
 /// The shared spend governor: a call that never reached the provider has its
 /// governor hold released and is recorded as not sent, as the loop's own
-/// pre-dispatch cancel does; a call settled from its usage settles the
-/// governor through `record_provider_usage`, as the loop would; a call that
-/// may have reached the provider without usage leaves the governor row as
-/// it was (`held`, then the governor's own lease expiry).
+/// pre-dispatch cancel does; a call settled from its usage reaches the
+/// governor through `record_provider_usage`, with its hold kept as unknown
+/// when the stream was still open; a call that may have reached the provider
+/// without usage leaves the governor row as it was (`held`, then the
+/// governor's own lease expiry).
 pub(crate) struct StreamReservationGuard {
     manager: Arc<SessionManager>,
     session_id: String,
@@ -3465,8 +3541,8 @@ impl StreamReservationGuard {
         }
     }
 
-    /// Keep the latest usage snapshot, with the shared-hold choice the
-    /// loop's own settlement would make for it.
+    /// Keep the latest usage snapshot, and whether settling from it leaves the
+    /// shared hold unknown.
     pub(crate) fn observe_usage(&mut self, usage: &ProviderUsage, retain_shared_hold: bool) {
         if self.invocation.is_some() {
             self.usage = Some((usage.clone(), retain_shared_hold));
@@ -3904,6 +3980,179 @@ impl AccountedFastCompletion {
         Ok((response, usage))
     }
 
+    /// Write the prompt cache for this exact request prefix through the same
+    /// reservation and settlement boundary as every other chargeable call: the
+    /// spend gate can refuse it (the caller treats a refusal as "skip"), and its
+    /// cache-write tokens are priced into a `prompt_prewarm` ledger row. `None`
+    /// when the provider has no zero-output prefill (nothing was sent, nothing
+    /// is recorded).
+    pub(crate) async fn prewarm_accounted(
+        manager: Arc<SessionManager>,
+        session: Session,
+        provider: Arc<dyn Provider>,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<ProviderUsage>> {
+        let model_config = provider.get_model_config();
+        let completion = Self {
+            manager,
+            session,
+            provider,
+            is_compaction_usage: false,
+            provenance: CallProvenance::with_purpose(CallPurpose::PromptPrewarm),
+        };
+        completion
+            .prewarm_one(model_config, system, messages, tools, cancel)
+            .await
+    }
+
+    async fn prewarm_one(
+        &self,
+        model_config: crate::model::ModelConfig,
+        system: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<ProviderUsage>> {
+        let rendered = system.render();
+        let counted = counted_prompt_tokens(&[rendered.as_str()], messages, tools).await;
+        let invocation = reserve_provider_invocation_for_model(
+            Arc::clone(&self.manager),
+            &self.session,
+            self.provider.get_name(),
+            self.provider.cost_tier(),
+            // A prewarm asks for zero output tokens, so the hold covers one
+            // (the reservation refuses zero) and a single attempt: it is never
+            // retried.
+            prewarm_hold_config(&model_config),
+            PREWARM_ATTEMPTS,
+            uuid::Uuid::new_v4().to_string(),
+            counted,
+            self.provenance.clone(),
+        )
+        .await
+        .map_err(|failure| anyhow::anyhow!(failure.to_string()))?;
+        let mut unknown_guard = FastReservationUnknownGuard::new(
+            Arc::clone(&self.manager),
+            invocation.reservation_id.clone(),
+            invocation.invocation_id.clone(),
+        );
+        let mut native_route_unsent_guard =
+            NativeRouteUnsentGuard::new(Arc::clone(&self.manager), &invocation);
+        // A reply that started while this was still being set up cancels it
+        // here, before anything is sent: the hold is released cleanly. After
+        // the request is on the wire it is left to finish (bounded below), so
+        // the cache write it makes is read by the reply and recorded.
+        if cancel.is_cancelled() {
+            unknown_guard.release_not_sent().await?;
+            native_route_unsent_guard.disarm();
+            return Ok(None);
+        }
+        match mark_provider_dispatch_possible(&self.manager, &invocation).await? {
+            DispatchMark::Marked => native_route_unsent_guard.disarm(),
+            DispatchMark::ReservationInactive => {
+                anyhow::bail!("paid provider reservation disappeared before dispatch");
+            }
+            DispatchMark::NativeRefused(error) => {
+                unknown_guard.disarm();
+                return Err(error.context(
+                    "native worker provider route could not be marked before dispatch; \
+                     the request was not sent",
+                ));
+            }
+        }
+        let (result, attempt_evidence) =
+            crate::cost_router::authorized_attempts::with_reservation_attempts_evidence(
+                Arc::clone(&self.manager),
+                invocation.invocation_id.clone(),
+                invocation.attempts_reserved,
+                async {
+                    // At most PREWARM_REQUEST_BUDGET once sent: a reply that
+                    // arrives meanwhile waits for this, and no longer.
+                    tokio::time::timeout(
+                        PREWARM_REQUEST_BUDGET,
+                        self.provider
+                            // permagent-dispatch: seam=voice_prompt_prewarm_v1 class=wrapped contract=reservation_settlement
+                            .prewarm_prefix(
+                                &model_config,
+                                &self.session.id,
+                                system,
+                                messages,
+                                tools,
+                            ),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(crate::providers::errors::ProviderError::NetworkError(
+                            "prompt prewarm took too long".to_string(),
+                        ))
+                    })
+                },
+            )
+            .await;
+        let usage = match result {
+            Ok(Some(usage)) => usage,
+            Ok(None) => {
+                // Nothing was sent: release the hold and record nothing.
+                unknown_guard.release_not_sent().await?;
+                mark_provider_dispatch_not_sent(&self.manager, &invocation).await?;
+                return Ok(None);
+            }
+            Err(error) => {
+                if crate::cost_router::authorized_attempts::is_proven_not_sent(
+                    &error,
+                    &attempt_evidence,
+                ) {
+                    unknown_guard.release_not_sent().await?;
+                    mark_provider_dispatch_not_sent(&self.manager, &invocation).await?;
+                } else {
+                    unknown_guard
+                        .mark_unknown(FastUnknownCause::ProviderError)
+                        .await?;
+                }
+                return Err(anyhow::Error::new(error).context("prompt prewarm failed"));
+            }
+        };
+        let has_usage = usage.input_tokens.is_some()
+            || usage.cache_read_input_tokens.is_some()
+            || usage.cache_write_input_tokens.is_some();
+        if invocation.cost_tier.is_chargeable() && !has_usage {
+            unknown_guard
+                .mark_unknown(FastUnknownCause::MissingUsage)
+                .await?;
+            return Err(anyhow::anyhow!(
+                "prompt prewarm returned no authoritative provider usage"
+            ));
+        }
+        let usage = ProviderUsage::new(model_config.model_name.clone(), usage)
+            .with_invocation_id(invocation.invocation_id.clone());
+        if let Err(error) = record_provider_usage(
+            Arc::clone(&self.manager),
+            &self.session.id,
+            self.session.schedule_id.clone(),
+            &usage,
+            false,
+            Some(&invocation),
+            None,
+            // No generated content: an empty, fully observed response.
+            CallOutcome::from_message(&Message::assistant()),
+            attempt_evidence.may_have_unsettled_billable_attempts(),
+        )
+        .await
+        {
+            unknown_guard
+                .mark_unknown(FastUnknownCause::SettlementFailure)
+                .await?;
+            return Err(anyhow::anyhow!(
+                "prompt prewarm usage settlement failed: {error}"
+            ));
+        }
+        unknown_guard.disarm();
+        Ok(Some(usage))
+    }
+
     async fn complete_fast_inner(
         &self,
         system: &str,
@@ -4148,6 +4397,17 @@ pub fn is_tool_visible_to_model(tool: &Tool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// Hold the process-wide environment lock without changing anything.
+    ///
+    /// Other tests set `PERMAGENT_PATH_ROOT`, `HOME` and friends under this lock
+    /// for the length of a test. A test that builds an `Agent`, opens a session
+    /// or reads config without taking it runs in parallel and sees those values
+    /// mid-run (and the temp dirs they name, deleted when that test ends).
+    fn hold_process_env() -> env_lock::EnvGuard<'static> {
+        env_lock::lock_env(Vec::<(&'static str, Option<&'static str>)>::new())
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -4234,6 +4494,7 @@ mod tests {
 
     #[test]
     fn strict_governor_bound_cannot_be_shrunk_by_caller_context_override() {
+        let _env = hold_process_env();
         let config =
             crate::model::ModelConfig::new_or_fail("gpt-5.4-mini").with_context_limit(Some(4_096));
         let strict =
@@ -4251,6 +4512,7 @@ mod tests {
     #[serial_test::serial(routing_env)]
     async fn headless_coordinator_prompt_rehydrates_fresh_model_roster_without_history(
     ) -> anyhow::Result<()> {
+        let _env = hold_process_env();
         use crate::cost_router::inventory::{
             build_snapshot, replace_decision_inputs_for_test, restore_snapshot_state_for_test,
             AdapterInput, InventoryInputs,
@@ -4640,6 +4902,7 @@ mod tests {
     /// mock provider actually received, not a comment.
     #[tokio::test]
     async fn stream_response_from_provider_sends_the_reserved_cap_to_the_provider() {
+        let _env = hold_process_env();
         let seen = Arc::new(Mutex::new(None));
         let provider: Arc<dyn Provider> = Arc::new(CapturingModelConfigProvider {
             model_config: ModelConfig {
@@ -4694,6 +4957,7 @@ mod tests {
 
     #[tokio::test]
     async fn al1_a_provider_whose_stream_future_never_resolves_is_bounded() {
+        let _env = hold_process_env();
         let provider: Arc<dyn Provider> = Arc::new(PendingPaidProvider {
             calls: Arc::new(AtomicUsize::new(0)),
             model_config: ModelConfig {
@@ -4727,8 +4991,88 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
+    /// Failover and mid-turn switches all pass through here.
+    #[tokio::test]
+    async fn a_limited_turn_refuses_a_model_that_runs_its_own_tools() {
+        let _env = hold_process_env();
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider {
+            model_config: ModelConfig::new("test-model").unwrap(),
+        });
+        let system_prompt = SystemPromptParts::all_stable(String::new());
+        let gate = crate::security::owner_gate::TurnGate::new("s", "d", Vec::new());
+        let result = crate::security::owner_gate::scope(
+            Some(gate),
+            Agent::stream_response_from_provider_bounded(
+                provider,
+                "session-id",
+                &system_prompt,
+                &[],
+                &[],
+                &[],
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert!(result
+            .err()
+            .is_some_and(|e| e.to_string().contains("runs its own tools")));
+    }
+
+    /// A paired phone or Watch that speaks is held to it too; the Mac is not.
+    #[tokio::test]
+    async fn a_spoken_device_turn_refuses_a_model_that_runs_its_own_tools() {
+        use crate::events::voice_origin::{scope_voice, VoiceOrigin, VoiceTurnContext};
+        let _env = hold_process_env();
+        let system_prompt = SystemPromptParts::all_stable(String::new());
+        let phone = VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone"));
+        let claims_to_be_the_mac = VoiceOrigin::resolve(Some("desktop_voice"), None);
+        let watch = VoiceOrigin::resolve(Some("watch_voice"), None).with_voice_only();
+        let mac = VoiceOrigin::resolve(Some("desktop_voice"), None).with_owner_credential();
+        for (origin, refused) in [
+            (phone, true),
+            (claims_to_be_the_mac, true),
+            (watch.clone(), true),
+            (watch.with_owner_credential(), true),
+            (mac, false),
+        ] {
+            let provider: Arc<dyn Provider> = Arc::new(MockProvider {
+                model_config: ModelConfig::new("test-model").unwrap(),
+            });
+            let slot = Arc::new(tokio::sync::Mutex::new(None));
+            let who = format!("{origin:?}");
+            let turn = VoiceTurnContext::for_agent("session-id", origin, &slot, None, Vec::new());
+            let turn = Arc::new(turn);
+            let side_task = scope_voice(Arc::clone(&turn), async {
+                crate::security::owner_gate::may_leave_the_turn(provider.as_ref())
+            });
+            assert_eq!(side_task.await, !refused, "{who}");
+            let result = scope_voice(
+                turn,
+                Agent::stream_response_from_provider_bounded(
+                    provider,
+                    "session-id",
+                    &system_prompt,
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                    None,
+                ),
+            )
+            .await;
+            let said = result.err().map(|e| e.to_string()).unwrap_or_default();
+            assert_eq!(
+                said.contains("runs its own tools"),
+                refused,
+                "{who}: {said}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn al1_a_normal_provider_is_unaffected_by_the_deadline() {
+        let _env = hold_process_env();
         let seen = Arc::new(Mutex::new(None));
         let provider: Arc<dyn Provider> = Arc::new(CapturingModelConfigProvider {
             model_config: ModelConfig {
@@ -4765,6 +5109,7 @@ mod tests {
     /// capped by a paid-only mechanism.
     #[tokio::test]
     async fn stream_response_from_provider_leaves_unpaid_calls_uncapped() {
+        let _env = hold_process_env();
         let seen = Arc::new(Mutex::new(None));
         let provider: Arc<dyn Provider> = Arc::new(CapturingModelConfigProvider {
             model_config: ModelConfig {
@@ -5072,6 +5417,7 @@ mod tests {
     async fn paid_reply_agent(
         directory: &TempDir,
         server_uri: String,
+        model: &str,
     ) -> (Arc<SessionManager>, crate::agents::Agent, Session) {
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
         let mut agent = crate::agents::Agent::with_config(crate::agents::AgentRunnerConfig::new(
@@ -5092,7 +5438,7 @@ mod tests {
             .await
             .unwrap();
         manager.begin_budget_task(&session.id).await.unwrap();
-        let mut model = ModelConfig::new_or_fail("gpt-5.4-mini");
+        let mut model = ModelConfig::new_or_fail(model);
         model.context_limit = Some(400_000);
         model.max_tokens = Some(8192);
         let provider = Arc::new(crate::providers::openai::OpenAiProvider::new(
@@ -5175,7 +5521,8 @@ mod tests {
             })
             .mount(&server)
             .await;
-        let (manager, agent, session) = paid_reply_agent(&directory, server.uri()).await;
+        let (manager, agent, session) =
+            paid_reply_agent(&directory, server.uri(), "gpt-5.4-mini").await;
 
         let mut reply = agent
             .reply(
@@ -5264,7 +5611,8 @@ mod tests {
             )
             .mount(&server)
             .await;
-        let (manager, agent, session) = paid_reply_agent(&directory, server.uri()).await;
+        let (manager, agent, session) =
+            paid_reply_agent(&directory, server.uri(), "gpt-5.4-mini").await;
 
         let cancel = tokio_util::sync::CancellationToken::new();
         let mut reply = agent
@@ -5294,6 +5642,79 @@ mod tests {
         assert_eq!(holds[0].1, "settled", "{holds:?}");
         let ledger = session_ledger_calls(&manager, &session).await;
         assert_eq!(ledger, vec![holds[0].0.clone()]);
+    }
+
+    /// The usage came, then the stream ended without its end mark. The figure
+    /// is recorded, but more of the answer may be billed, so the shared hold
+    /// stays unknown. With the end mark the same answer settles it.
+    #[tokio::test]
+    async fn an_answer_cut_after_its_usage_keeps_the_shared_hold_unknown() {
+        use crate::cost_router::spend_governor;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        // A model on the chat path: Responses gives usage with its end mark.
+        let model = "gpt-4.1-mini";
+        let cut = format!(
+            "data: {}\n\ndata: {}\n\n",
+            serde_json::json!({"model": model, "choices": [
+                {"index": 0, "delta": {"role": "assistant", "content": "Hello"}}]}),
+            serde_json::json!({"model": model, "choices": [], "usage": {
+                "prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}}),
+        );
+        let whole = format!("{cut}data: [DONE]\n\n");
+        for (body, shared_state) in [(whole, "settled"), (cut, "unknown")] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().to_str().unwrap().to_string();
+            let db = directory.path().join("governor.sqlite3");
+            let _env = env_lock::lock_env([
+                ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+                ("PERMAGENT_OPENAI_TPM_BUDGET", Some("100000000")),
+                ("PERMAGENT_OPENAI_MIN_INTERVAL_MS", Some("0")),
+                (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
+                (spend_governor::SCOPE_ENV, Some("cut-answer-scope")),
+                (spend_governor::RUN_ID_ENV, Some("cut-answer-run")),
+                (spend_governor::RUN_CEILING_ENV, Some("50")),
+                (spend_governor::AGGREGATE_CEILING_ENV, None),
+                (spend_governor::PROVIDER_CEILINGS_ENV, None),
+            ]);
+            let _governor_env = spend_governor::EnvScopeForTest::enter();
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/event-stream")
+                        .set_body_string(body),
+                )
+                .mount(&server)
+                .await;
+            let (manager, agent, session) = paid_reply_agent(&directory, server.uri(), model).await;
+            let mut reply = agent
+                .reply(
+                    Message::user().with_text("Say something."),
+                    reply_config(&session),
+                    None,
+                )
+                .await
+                .unwrap();
+            let mut said = String::new();
+            while let Some(event) = reply.next().await {
+                if let crate::agents::AgentEvent::Message(message) = event.unwrap() {
+                    said.push_str(&message.as_concat_text());
+                }
+            }
+            drop(reply);
+
+            let ledger = session_ledger_calls(&manager, &session).await;
+            assert_eq!(ledger.len(), 1, "{shared_state}: {said}");
+            let state: String = rusqlite::Connection::open(&db)
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM spend_governor_invocations WHERE invocation_id = ?1",
+                    [&ledger[0]],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(state, shared_state, "{said}");
+        }
     }
 
     async fn reservation_rows(run: &InBandReplyRun) -> Vec<(String, String)> {
@@ -5427,6 +5848,25 @@ mod tests {
                 Message::assistant().with_text("summary"),
                 ProviderUsage::new("claude-haiku-4-5".to_string(), self.usage),
             ))
+        }
+
+        async fn prewarm_prefix(
+            &self,
+            _model_config: &ModelConfig,
+            _session_id: &str,
+            _system: &SystemPromptParts,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<Option<Usage>, ProviderError> {
+            use crate::providers::{ProviderRetry, RetryConfig};
+            self.with_retry_config(
+                || async {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(self.usage))
+                },
+                RetryConfig::new(0, 1, 2.0, 1),
+            )
+            .await
         }
 
         // Exercise the same physical-attempt audit as real adapters so an
@@ -5808,6 +6248,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_success_settles_once_with_a_durable_task() {
+        let _env = hold_process_env();
         let fixture = FastAccountingProvider::paid(Usage {
             input_tokens: Some(12),
             output_tokens: Some(5),
@@ -5853,6 +6294,7 @@ mod tests {
     /// `run_decomposition` (`orchestrator.rs`) uses.
     #[tokio::test]
     async fn complete_accounted_with_purpose_records_planning_on_the_ledger() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage {
             input_tokens: Some(10),
             output_tokens: Some(4),
@@ -5886,8 +6328,136 @@ mod tests {
         assert_eq!(purpose.as_deref(), Some("planning"));
     }
 
+    /// A prewarm is a chargeable call: it reserves, settles from real usage and
+    /// lands on the ledger as `prompt_prewarm`.
+    #[tokio::test]
+    async fn a_prewarm_settles_and_lands_on_the_ledger_as_prompt_prewarm() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage {
+            input_tokens: Some(20),
+            output_tokens: Some(0),
+            total_tokens: Some(20),
+            cache_write_input_tokens: Some(18_000),
+            ..Usage::default()
+        }));
+        let calls = Arc::clone(&fixture.calls);
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+
+        let usage = AccountedFastCompletion::prewarm_accounted(
+            Arc::clone(&manager),
+            session.clone(),
+            fixture,
+            &SystemPromptParts::all_stable("system".to_string()),
+            &[Message::user().with_text("warmup")],
+            &[],
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .expect("the fixture supports a prewarm");
+        assert_eq!(usage.usage.cache_write_input_tokens, Some(18_000));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let pool = manager.storage().pool().await.unwrap();
+        let (purpose, cost): (Option<String>, f64) =
+            sqlx::query_as("SELECT call_purpose, cost_usd FROM cost_ledger WHERE session_id = ?")
+                .bind(&session.id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(purpose.as_deref(), Some("prompt_prewarm"));
+        assert!(cost > 0.0, "cache writes are priced from real usage");
+        let settled: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cost_reservations WHERE session_id = ? AND state = 'settled'",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(settled, 1);
+    }
+
+    /// A reply that arrives before the request is sent cancels the prewarm: the
+    /// hold is released as not sent and nothing reaches the provider or ledger.
+    #[tokio::test]
+    async fn a_prewarm_cancelled_before_it_is_sent_releases_its_hold_cleanly() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage {
+            input_tokens: Some(20),
+            output_tokens: Some(0),
+            total_tokens: Some(20),
+            ..Usage::default()
+        }));
+        let calls = Arc::clone(&fixture.calls);
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+
+        let outcome = AccountedFastCompletion::prewarm_accounted(
+            Arc::clone(&manager),
+            session.clone(),
+            fixture,
+            &SystemPromptParts::all_stable("system".to_string()),
+            &[Message::user().with_text("warmup")],
+            &[],
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing was sent");
+        let pool = manager.storage().pool().await.unwrap();
+        let unknown: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cost_reservations WHERE session_id = ? AND state = 'unknown'",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(unknown, 0, "a clean release is not an unknown hold");
+        let ledger: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?")
+                .bind(&session.id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(ledger, 0);
+    }
+
+    #[test]
+    fn a_prewarm_holds_one_output_token_for_one_attempt() {
+        let config = ModelConfig::new("claude-sonnet-5-5").unwrap();
+        assert_eq!(prewarm_hold_config(&config).max_tokens, Some(1));
+        assert_eq!(PREWARM_ATTEMPTS, 1);
+        assert!(PREWARM_REQUEST_BUDGET <= std::time::Duration::from_secs(3));
+    }
+
+    /// The budget gate reads the dollar band only, and a session that has no
+    /// budget task yet is not an error: it is "not now".
+    #[tokio::test]
+    async fn the_prewarm_budget_gate_needs_a_task_and_ignores_estimated_history() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), false).await;
+        let pool = manager.pool_clone().await.unwrap();
+        assert!(!prewarm_budget_gate(&pool, &session.id).await.unwrap());
+
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture, true).await;
+        let pool = manager.pool_clone().await.unwrap();
+        assert!(prewarm_budget_gate(&pool, &session.id).await.unwrap());
+        // An estimated row in the ledger does not close it.
+        sqlx::query("UPDATE cost_ledger SET is_estimated = 1 WHERE session_id = ?")
+            .bind(&session.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(prewarm_budget_gate(&pool, &session.id).await.unwrap());
+    }
+
     #[tokio::test]
     async fn primary_stream_reservation_refuses_paid_dispatch_without_a_task() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, _completion) =
@@ -5916,6 +6486,7 @@ mod tests {
 
     #[tokio::test]
     async fn haiku_upper_bound_settlement_remains_estimated_and_accounts_for_cache_writes() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -5976,6 +6547,78 @@ mod tests {
         );
         assert!((cache_write - 0.1).abs() < 1e-12);
         assert!((cost - 0.1025005).abs() < 1e-12);
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn haiku_complete_usage_settles_exactly_and_is_not_estimated() {
+        let _env = hold_process_env();
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+        let config = ModelConfig {
+            model_name: "claude-haiku-5-5".to_string(),
+            context_limit: Some(128_000),
+            max_tokens: Some(4096),
+            ..ModelConfig::default()
+        };
+        let invocation = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            "anthropic",
+            CostTier::PaidApi,
+            config,
+            2,
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            CallProvenance::default(),
+        )
+        .await
+        .expect("published envelope should authorize within the existing fixture budget");
+        let usage = ProviderUsage::new(
+            "claude-haiku-5-5".to_string(),
+            Usage {
+                input_tokens: Some(50_000),
+                output_tokens: Some(1_000),
+                total_tokens: Some(51_000),
+                cache_read_input_tokens: Some(10_000),
+                cache_write_input_tokens: Some(20_000),
+                cache_write_1h_input_tokens: Some(5_000),
+            },
+        )
+        .with_invocation_id(invocation.invocation_id.clone());
+        record_provider_usage(
+            Arc::clone(&manager),
+            &session.id,
+            None,
+            &usage,
+            false,
+            Some(&invocation),
+            None,
+            CallOutcome::default(),
+            false,
+        )
+        .await
+        .unwrap();
+        let pool = manager.storage().pool().await.unwrap();
+        let (estimated, cost, cache_write): (bool, f64, f64) = sqlx::query_as(
+            "SELECT is_estimated, cost_usd, cache_write_cost FROM cost_ledger WHERE call_id = ?",
+        )
+        .bind(&invocation.invocation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(
+            !estimated,
+            "complete Haiku usage must settle exactly, not as an estimate"
+        );
+        // 5K 1-hour + 15K 5-minute writes, 20K fresh input, 10K read, 1K out,
+        // all at the short-prompt tier.
+        assert!(
+            (cache_write - (0.001875 + 0.001)).abs() < 1e-12,
+            "{cache_write}"
+        );
+        assert!((cost - 0.005475).abs() < 1e-12, "{cost}");
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -6202,6 +6845,7 @@ mod tests {
 
     #[tokio::test]
     async fn primary_stream_settles_one_authoritative_snapshot_per_invocation() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6335,6 +6979,7 @@ mod tests {
     /// old behavior.
     #[tokio::test]
     async fn gate_auto_answer_retries_in_place_without_requeuing_the_goal() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6464,6 +7109,7 @@ mod tests {
     /// slot (see this function's own doc comment for why).
     #[tokio::test]
     async fn gate_auto_answer_is_a_no_op_when_not_headless() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6529,6 +7175,7 @@ mod tests {
     /// replacement path directly.
     #[tokio::test]
     async fn session_scoped_gate_auto_answer_lets_the_coordinator_continue_without_a_goal() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6716,6 +7363,7 @@ mod tests {
     /// and reuse the first still-open one.
     #[tokio::test]
     async fn session_scoped_gate_auto_answer_does_not_duplicate_the_decision_on_a_retry() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6820,6 +7468,7 @@ mod tests {
     /// leave any decision it raised open for a human, never auto-answer.
     #[tokio::test]
     async fn session_scoped_gate_auto_answer_is_a_no_op_when_not_headless() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6867,6 +7516,7 @@ mod tests {
     /// query in isolation from the rest of the auto-answer machinery.
     #[tokio::test]
     async fn session_scoped_gate_auto_answer_escalates_once_the_cap_is_reached() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -6980,6 +7630,7 @@ mod tests {
 
     #[tokio::test]
     async fn goal_scoped_gate_auto_answer_escalates_once_the_cap_is_reached() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture, true).await;
@@ -7055,6 +7706,7 @@ mod tests {
 
     #[tokio::test]
     async fn goal_scoped_gate_count_excludes_headless_escalation_answers() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture, true).await;
@@ -7087,6 +7739,7 @@ mod tests {
 
     #[tokio::test]
     async fn goal_scoped_gate_and_session_scoped_gate_counts_are_independent() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture, true).await;
@@ -7192,6 +7845,7 @@ mod tests {
     #[tokio::test]
     async fn reusable_gate_grant_invocation_id_lets_the_same_session_retry_without_a_new_gate_decision(
     ) {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -7257,6 +7911,7 @@ mod tests {
     /// completely untouched — session A can still consume it afterward.
     #[tokio::test]
     async fn reusable_gate_grant_invocation_id_is_none_for_a_different_session() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory_a, manager, session_a, _completion_a) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -7313,6 +7968,7 @@ mod tests {
     /// the ordinary gate/budget path runs again for it.
     #[tokio::test]
     async fn reusable_gate_grant_invocation_id_is_none_once_the_grant_has_expired() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -7452,6 +8108,7 @@ mod tests {
     /// AD2: a call that names a model is served by that model.
     #[tokio::test]
     async fn ad_keep_requested_model_calls_the_regular_model() {
+        let _env = hold_process_env();
         let (selected, served) = run_with_policy(FastModelPolicy::KeepRequestedModel).await;
         assert_eq!(selected, ["picked-strong-model"]);
         assert_eq!(served, "picked-strong-model");
@@ -7460,6 +8117,7 @@ mod tests {
     /// AD2: class (a) callers keep today's behaviour, the provider's fast model.
     #[tokio::test]
     async fn ad_use_provider_fast_model_calls_the_fast_model() {
+        let _env = hold_process_env();
         let (selected, served) = run_with_policy(FastModelPolicy::UseProviderFastModel).await;
         assert_eq!(selected, ["provider-small-model"]);
         assert_eq!(served, "provider-small-model");
@@ -7467,6 +8125,7 @@ mod tests {
 
     #[tokio::test]
     async fn coding_session_summary_bills_the_fast_model_as_context_maintenance() {
+        let _env = hold_process_env();
         let dir = TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
         let fixture = Arc::new(EchoServedModelProvider::new());
@@ -7506,6 +8165,7 @@ mod tests {
 
     #[tokio::test]
     async fn coding_session_summary_never_retries_a_failed_paid_call_on_the_full_model() {
+        let _env = hold_process_env();
         let dir = TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
         let mut fixture = FastAccountingProvider::paid(Usage::default());
@@ -7529,6 +8189,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_background_session_attaches_durable_budget_task_for_new_and_legacy_sessions() {
+        let _env = hold_process_env();
         let dir = tempfile::TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(dir.path().to_path_buf()));
 
@@ -7586,6 +8247,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_refuses_paid_dispatch_without_a_durable_task() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, _completion) =
@@ -7607,6 +8269,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_full_refuses_paid_dispatch_without_a_durable_task() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, _completion) =
@@ -7628,6 +8291,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_missing_usage_keeps_the_paid_hold_unknown() {
+        let _env = hold_process_env();
         let fixture = FastAccountingProvider::paid(Usage::default());
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, completion) =
@@ -7677,6 +8341,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_paid_failure_does_not_dispatch_the_regular_fallback() {
+        let _env = hold_process_env();
         let mut fixture = FastAccountingProvider::paid(Usage::default());
         fixture.fail = true;
         fixture.model_config = ModelConfig::new("claude-sonnet-4-5")
@@ -8080,6 +8745,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_spend_marker_survives_accounted_local_failure_and_blocks_fallback() {
+        let _env = hold_process_env();
         let fixture = LocalFastFallbackProvider::stopping_on_first_attempt();
         let calls = Arc::clone(&fixture.calls);
         let selected_models = Arc::clone(&fixture.selected_models);
@@ -8105,6 +8771,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_local_failure_retries_the_full_model_as_a_separate_attempt() {
+        let _env = hold_process_env();
         let fixture = LocalFastFallbackProvider::new();
         let calls = Arc::clone(&fixture.calls);
         let selected_models = Arc::clone(&fixture.selected_models);
@@ -8141,6 +8808,7 @@ mod tests {
     /// and carries the observed outcome of the complete response.
     #[tokio::test]
     async fn accounted_fast_local_fallback_row_is_labelled_retry_with_outcome() {
+        let _env = hold_process_env();
         let fixture = LocalFastFallbackProvider::new();
         let (_directory, manager, session, completion) =
             fast_accounting_fixture(Arc::new(fixture), false).await;
@@ -8270,6 +8938,7 @@ mod tests {
 
     #[tokio::test]
     async fn fast_unknown_drop_diagnostics_keep_the_original_cause_without_a_runtime() {
+        let _env = hold_process_env();
         let directory = TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
         // SQLx needs a runtime to construct the manager. Keep its owning Arc
@@ -8330,6 +8999,7 @@ mod tests {
     // must now say it ran, and carry the prompt count the seam was handed.
     #[tokio::test]
     async fn an_unpaid_call_logs_that_it_skipped_the_hold_and_what_it_counted() {
+        let _env = hold_process_env();
         let fixture = LocalFastFallbackProvider::new();
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(Arc::new(fixture.clone()), false).await;
@@ -8369,6 +9039,7 @@ mod tests {
     // the count it was given and the input the hold actually covers.
     #[tokio::test]
     async fn a_paid_call_logs_the_counted_prompt_and_the_input_it_reserved() {
+        let _env = hold_process_env();
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -8408,6 +9079,7 @@ mod tests {
 
     #[tokio::test]
     async fn accounted_fast_cancelled_paid_dispatch_keeps_the_hold_unknown() {
+        let _env = hold_process_env();
         let fixture = PendingPaidProvider {
             calls: Arc::new(AtomicUsize::new(0)),
             model_config: ModelConfig::new("claude-haiku-4-5")
@@ -8491,6 +9163,7 @@ mod tests {
     /// (it follows a switch) and volatile (it must not bust the cached prefix).
     #[tokio::test]
     async fn the_prompt_says_which_model_is_actually_serving() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         let agent = crate::agents::Agent::new();
         let session = agent
             .config
@@ -8586,6 +9259,7 @@ mod tests {
     /// - Anthropic's one tools breakpoint stays on the last core tool.
     #[tokio::test]
     async fn enabling_a_tool_appends_after_the_core_tools_20261117() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         use crate::agents::tool_tiering::{self, TierPlan};
         use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
 
@@ -8723,6 +9397,7 @@ mod tests {
     /// that is not interactive chat keeps the full catalog.
     #[tokio::test]
     async fn text_chat_prefix_is_slim_by_default_20261019() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         use crate::agents::tool_tiering::{self, TierPlan};
         use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
 
@@ -8917,6 +9592,7 @@ mod tests {
     /// not completed.
     #[tokio::test]
     async fn a_headless_session_prompt_never_offers_the_tour() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         const TOUR_TEXT: &str = "This user has not been shown around yet.";
         let tour_completed = crate::config::Config::global()
             .get_param::<bool>(crate::agents::self_knowledge::TOUR_COMPLETED_KEY)
@@ -9017,6 +9693,7 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_tools_returns_sorted_tools_including_frontend() -> anyhow::Result<()> {
+        let _env = hold_process_env();
         let agent = crate::agents::Agent::new();
 
         let session = agent
@@ -9121,6 +9798,7 @@ mod tests {
 
     #[tokio::test]
     async fn categorize_tool_requests_keeps_thinking_when_not_previously_streamed() {
+        let _env = hold_process_env();
         let agent = crate::agents::Agent::new();
         let response = Message::assistant()
             .with_thinking("final-only reasoning", "")
@@ -9146,6 +9824,7 @@ mod tests {
 
     #[tokio::test]
     async fn categorize_tool_requests_drops_replayed_thinking_after_streaming() {
+        let _env = hold_process_env();
         let agent = crate::agents::Agent::new();
         let response = Message::assistant()
             .with_thinking("replayed reasoning", "")
@@ -9167,6 +9846,7 @@ mod tests {
 
     #[tokio::test]
     async fn categorize_tool_requests_skips_externally_dispatched_and_preserves_marker() {
+        let _env = hold_process_env();
         // External requests must (1) survive coercion with goose.external_dispatch
         // intact, (2) be excluded from both dispatch buckets, (3) stay in
         // filtered_message.
@@ -9356,6 +10036,7 @@ mod tests {
     /// `prompt_token_margin` is for — only that nothing sent is left out.
     #[tokio::test]
     async fn counted_prompt_never_undercounts_the_chat_token_estimator() {
+        let _env = hold_process_env();
         let system = "You are a careful coding agent. Follow the repository rules.";
         let messages = vec![
             Message::user().with_text("Fix the failing test in src/lib.rs and explain the cause."),
@@ -9396,6 +10077,7 @@ mod tests {
     /// capacity (`context - output`).
     #[tokio::test]
     async fn a_thirty_thousand_token_prompt_is_not_reserved_as_the_whole_window() {
+        let _env = hold_process_env();
         let body = "word ".repeat(30_000);
         let messages = vec![Message::user().with_text(body)];
         let counted = counted_prompt_tokens(&["system"], &messages, &[])
@@ -9680,6 +10362,7 @@ mod tests {
     /// exactly as before the pin existed.
     #[tokio::test]
     async fn compaction_unset_pin_uses_the_worker_providers_fast_model() {
+        let _env = hold_process_env();
         let worker = LocalFastFallbackProvider::new();
         let worker_models = Arc::clone(&worker.selected_models);
         let (_directory, manager, session, _completion) =
@@ -9708,6 +10391,7 @@ mod tests {
     /// `context_maintenance`.
     #[tokio::test]
     async fn compaction_pin_routes_to_the_pinned_provider_and_model() {
+        let _env = hold_process_env();
         let worker = LocalFastFallbackProvider::new();
         let worker_calls = Arc::clone(&worker.calls);
         let pinned = local_pinned_fixture();
@@ -9747,6 +10431,7 @@ mod tests {
     /// to the worker provider.
     #[tokio::test]
     async fn compaction_invalid_pin_fails_closed_without_dispatch() {
+        let _env = hold_process_env();
         let worker = LocalFastFallbackProvider::new();
         let worker_calls = Arc::clone(&worker.calls);
         let (_directory, manager, session, _completion) =
@@ -9769,6 +10454,7 @@ mod tests {
 
     #[tokio::test]
     async fn pinned_compaction_provider_unset_is_none_and_bad_pins_error() {
+        let _env = hold_process_env();
         use crate::cost_router::role_map::RoleModel;
         assert!(matches!(
             pinned_compaction_provider(Ok(None)).await,
@@ -9784,5 +10470,27 @@ mod tests {
         })))
         .await
         .is_err());
+    }
+
+    /// `prewarm_one` must use the one-token hold, one attempt and the three
+    /// second budget, and must check for a cancel before it dispatches.
+    #[test]
+    #[allow(clippy::string_slice)]
+    fn prewarm_one_uses_the_hold_the_attempt_count_and_the_cancel_check() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let source = squash(include_str!("reply_parts.rs"));
+        let from = source.find("asyncfnprewarm_one(").unwrap();
+        let body =
+            &source[from..from + source[from..].find("asyncfncomplete_fast_inner(").unwrap()];
+        assert!(body.contains("prewarm_hold_config(&model_config)"));
+        assert!(body.contains("PREWARM_ATTEMPTS"));
+        assert!(body.contains("PREWARM_REQUEST_BUDGET"));
+        let cancel = body.find("cancel.is_cancelled()").unwrap();
+        let dispatch = body.find("mark_provider_dispatch_possible(").unwrap();
+        assert!(
+            cancel < dispatch,
+            "a cancel must be checked before anything is sent"
+        );
+        assert!(body.contains("release_not_sent()"));
     }
 }

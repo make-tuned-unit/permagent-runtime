@@ -25,10 +25,29 @@ struct MeetingView: View {
 
     @State private var projects: [ProjectSummary] = []
     @State private var chosenProject: ProjectSummary?
+    @State private var projectPairing: MeetingPairing?
+    @State private var projectError = false
+    @State private var refreshAttempt = 0
+
+    private struct ReturnKey: Equatable {
+        let pairing: MeetingPairing?
+        let id: UUID?
+        let attempt: Int
+    }
+
+    private var activePairing: MeetingPairing? { scenePhase == .active ? uploader.pairing : nil }
+    private var returnKey: ReturnKey {
+        ReturnKey(pairing: activePairing, id: uploader.lastMeeting?.id, attempt: refreshAttempt)
+    }
+    @State private var contacts: [MeetingContact] = []
+    @State private var selectedContact: String?
+    @State private var contactsUnavailable = false
+    @State private var requestingMic = false
     @State private var pickingProjectFor: PickerTarget?
     @State private var errorText: String?
     @State private var micDenied = false
     @State private var confirmingDelete: UUID?
+    @State private var showingLocal = false
     @State private var recordTaps = 0
     /// Bumped when starting a recording fails — shakes the arm card beside the red text.
     @State private var shakeCount = 0
@@ -53,6 +72,10 @@ struct MeetingView: View {
                     liveCard
                         .transition(.enterScaleFade)
                 } else {
+                    if let meeting = uploader.lastMeeting, let activePairing,
+                       meeting.bookmark.pairing.matches(activePairing) {
+                        receiptCard(meeting).id(meeting.id)
+                    }
                     armCard
                         .shake(trigger: shakeCount)
                         .transition(.enterScaleFade)
@@ -61,17 +84,18 @@ struct MeetingView: View {
                     errorCard(errorText)
                         .transition(.enterScaleFade)
                 }
-                if !store.unfinished.isEmpty {
+                if !currentQueue.isEmpty {
                     queueSection
                         .transition(.enterScaleFade)
                 }
+                if !heldQueue.isEmpty { heldSection }
                 truthCard
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 18)
             .motion(Motion.enter, value: capture.isRecording)
             .motion(Motion.enter, value: errorText)
-            .motion(Motion.expand, value: store.unfinished.isEmpty)
+            .motion(Motion.expand, value: store.unfinished.filter(\.isClosed).isEmpty)
             .motion(Motion.enter, value: uploader.isDraining)
             .motion(Motion.enter, value: chosenProject?.id)
             .motion(Motion.enter, value: capture.lastProblem)
@@ -84,31 +108,79 @@ struct MeetingView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $pickingProjectFor) { target in projectPicker(for: target) }
         .sensoryFeedback(.impact(weight: .medium), trigger: recordTaps)
-        .task { await load() }
+        .task {
+            capture.onSegmentReady = { MeetingUploader.shared.requestDrain() }
+            await uploader.synchronizePairing()
+        }
+        .task(id: activePairing) {
+            guard activePairing != nil else { return }
+            await load()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                showingLocal = false
+                confirmingDelete = nil
+            }
+        }
+        .onChange(of: uploader.pairing) { _, pairing in
+            confirmingDelete = nil
+            showingLocal = false
+            if projectPairing != pairing {
+                projects = []
+                chosenProject = nil
+                projectPairing = nil
+                pickingProjectFor = nil
+                clearContacts()
+            }
+        }
+        .task(id: contactTarget) { await loadContacts() }
+        .task(id: returnKey) {
+            guard activePairing != nil, let id = uploader.lastMeeting?.id else { return }
+            // Recover from a brief outage without keeping a retry loop alive
+            // after the owner leaves. The refresh button remains available.
+            for wait in [0, 8, 25] {
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait) * NSEC_PER_SEC) }
+                guard !Task.isCancelled, activePairing != nil, uploader.lastMeeting?.id == id else { return }
+                await uploader.trackMeeting(id)
+                guard uploader.lastMeeting?.retryable == true else { return }
+            }
+        }
+        .refreshable {
+            refreshAttempt += 1
+            uploader.requestDrain()
+            await load()
+        }
+        .onDisappear { uploader.hideReview() }
         // Keep trying while this screen is open. The queue also drains at
         // launch and whenever a segment lands, so a meeting recorded with the
         // hub asleep sends itself the moment the Mac wakes up.
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 uploader.requestDrain()
                 try? await Task.sleep(nanoseconds: 20 * NSEC_PER_SEC)
             }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { uploader.requestDrain() }
-        }
         .confirmationDialog(
-            "Delete this recording and its audio?",
+            deletingRecording?.hasUnreadableManifest == true
+                ? "Delete recovery data from this phone?"
+                : "Delete this recording from this phone?",
             isPresented: Binding(get: { confirmingDelete != nil }, set: { if !$0 { confirmingDelete = nil } }),
-            titleVisibility: .visible
-        ) {
+            titleVisibility: .visible,
+            presenting: deletingRecording
+        ) { recording in
             Button("Delete permanently", role: .destructive) {
-                if let id = confirmingDelete { store.remove(id) }
+                guard scenePhase == .active, canDelete(recording), store.recording(recording.id) == recording else { return }
+                if !store.remove(recording.id) { errorText = "Couldn’t remove the recording. Check your phone’s storage." }
                 confirmingDelete = nil
             }
             Button("Keep it", role: .cancel) { confirmingDelete = nil }
-        } message: {
-            Text("The audio is on this phone and nowhere else. This cannot be undone.")
+        } message: { recording in
+            if recording.hasUnreadableManifest {
+                Text("This data may contain the only copy of audio or words from several recordings. Deleting it is permanent. Saved notes on your Mac are unchanged.")
+            } else {
+                Text("\(localLabel(recording))\nThis permanently removes the local audio and transcript, including anything unsent. Saved notes on your Mac are unchanged.")
+            }
         }
     }
 
@@ -118,8 +190,16 @@ struct MeetingView: View {
         RaisedCard {
             Text("RECORD A MEETING")
                 .font(.brandLabel).tracking(0.88).foregroundStyle(ChatSurface.spark)
-            Text("Phone flat on the table. It keeps recording with the screen locked, for as long as the meeting runs.")
+            Text("Set your phone on the table. Recording continues when you lock it.")
                 .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+
+            if uploader.pairing == nil {
+                Text("Pair with your Mac using its current QR code to record meetings.")
+                    .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            } else if projectError {
+                Button("Retry loading projects") { Task { await load() } }
+                    .font(.brandCaption).foregroundStyle(ChatSurface.spark)
+            }
 
             Button { pickingProjectFor = .newRecording } label: {
                 HStack(spacing: 12) {
@@ -144,13 +224,35 @@ struct MeetingView: View {
                 }
             }
             .buttonStyle(.pressable)
+            .disabled(projectPairing == nil || projectPairing != uploader.pairing)
+
+            if !contacts.isEmpty {
+                HStack {
+                    Label("In CRM", systemImage: "person.crop.circle")
+                        .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                    Spacer(minLength: 6)
+                    Picker("Log meeting with", selection: $selectedContact) {
+                        Text("No contact").tag(nil as String?)
+                        ForEach(contacts) { contact in
+                            Text("\(contact.display_name) · \(contact.canonical_id)").tag(Optional(contact.id))
+                        }
+                    }
+                    .tint(ChatSurface.spark)
+                    .labelsHidden()
+                }
+            } else if contactsUnavailable {
+                Text("Contacts unavailable. You can link this meeting on your Mac.")
+                    .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            }
 
             if let free = MeetingCapture.freeMegabytes(), free < 600 {
                 Text("Only \(Int(free)) MB free on this phone. Audio waiting to send takes about \(Int(MeetingCapture.megabytesPerHour)) MB an hour.")
                     .font(.brandCaption).foregroundStyle(Brand.warning)
             }
 
-            SparkCTA(title: "Start recording", systemImage: "record.circle", enabled: chosenProject != nil) {
+            Text("Get everyone’s consent before recording. Your Mac transcribes the audio and may use a cloud model for the write-up.")
+                .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            SparkCTA(title: "Start recording", systemImage: "record.circle", enabled: contactTarget != nil && !requestingMic) {
                 recordTaps += 1
                 startRecording()
             }
@@ -158,6 +260,117 @@ struct MeetingView: View {
                 Text("Pick a project first — that is where the notes and follow-ups go.")
                     .font(.caption2).foregroundStyle(ChatSurface.dim)
                     .transition(.enterScaleFade)
+            }
+        }
+    }
+
+    private func receiptCard(_ meeting: FiledMeeting) -> some View {
+        RaisedCard {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("LATEST MEETING")
+                        .font(.brandLabel).tracking(0.88).foregroundStyle(ChatSurface.spark)
+                    if let project = meeting.review?.projectName, !project.isEmpty {
+                        Text(verbatim: project).font(.brandHeadline).foregroundStyle(ChatSurface.text)
+                    }
+                    Text(meeting.bookmark.startedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                }
+                Spacer(minLength: 8)
+                if meeting.refreshing {
+                    ProgressView().tint(ChatSurface.spark).accessibilityLabel("Refreshing meeting")
+                } else {
+                    Button { refreshAttempt += 1 } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .frame(width: 44, height: 44)
+                            .background(ChatSurface.control, in: Circle())
+                    }
+                    .foregroundStyle(ChatSurface.spark)
+                    .accessibilityLabel("Refresh meeting and follow-ups")
+                }
+            }
+            if let review = meeting.review {
+                if review.cards.isEmpty {
+                    Text("No current board follow-ups.")
+                        .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                } else {
+                    DisclosureGroup {
+                        ForEach(review.cards) { card in
+                            followUpRow(card)
+                        }
+                    } label: {
+                        Label("Board follow-ups · \(review.cards.count)", systemImage: "list.bullet")
+                            .font(.brandCaption).foregroundStyle(ChatSurface.text)
+                    }
+                    .tint(ChatSurface.spark)
+                }
+                if meeting.receipt?.truncated == true {
+                    Text("Check the shortened write-up on your Mac.")
+                        .font(.brandCaption).foregroundStyle(Brand.warning)
+                }
+            } else {
+                Text(meeting.problem ?? meeting.receipt?.statusLine ?? "Checking the latest follow-ups…")
+                    .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            }
+            if meeting.bookmark.contactId != nil, let review = meeting.review {
+                let name = review.contactName.flatMap { $0.isEmpty ? nil : $0 }
+                Text(review.contactConfirmed
+                     ? (name.map { "Logged in CRM with \($0)." } ?? "CRM link confirmed.")
+                     : "Check the CRM link on your Mac.")
+                    .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+            }
+            if !meeting.savedLocally {
+                Text("Saved on your Mac. This phone couldn’t keep the shortcut.")
+                    .font(.brandCaption).foregroundStyle(Brand.warning)
+            }
+        }
+    }
+
+    /// Render model-authored text literally, without Markdown links or actions.
+    private func followUpRow(_ card: MeetingReview.FollowUp) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider().overlay(ChatSurface.border)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: card.closed ? "checkmark.circle" : "circle")
+                    .foregroundStyle(card.closed ? ChatSurface.dim : ChatSurface.spark)
+                    .accessibilityLabel(card.closed ? "Closed" : "Open")
+                Text(verbatim: card.title)
+                    .font(.brandCaption.weight(.semibold))
+                    .foregroundStyle(card.closed ? ChatSurface.muted : ChatSurface.text)
+                    .textSelection(.enabled)
+            }
+            if let preparation = card.preparation {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Suggested next steps")
+                        .font(.brandLabel).foregroundStyle(ChatSurface.spark)
+                    ForEach(preparation.steps, id: \.self) { step in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("•").foregroundStyle(ChatSurface.spark).accessibilityHidden(true)
+                            Text(verbatim: step).foregroundStyle(ChatSurface.text)
+                        }
+                    }
+                    Text(verbatim: "“\(preparation.evidence)”")
+                        .italic().foregroundStyle(ChatSurface.muted)
+                }
+                .font(.brandCaption)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(ChatSurface.control, in: RoundedRectangle(cornerRadius: 12))
+            }
+            if let draft = card.draft {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Unsent draft · For your review")
+                        .font(.brandLabel).foregroundStyle(ChatSurface.spark)
+                    Text(verbatim: draft)
+                        .font(.brandBody).foregroundStyle(ChatSurface.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(ChatSurface.control, in: RoundedRectangle(cornerRadius: 12))
             }
         }
     }
@@ -213,18 +426,93 @@ struct MeetingView: View {
     /// than from view state — the recorder outlives this screen, so the label
     /// has to come from the same place the recording does.
     private var liveProjectName: String? {
-        capture.recordingId.flatMap { store.recording($0)?.projectName }
+        guard let pairing = uploader.pairing, let id = capture.recordingId,
+              let recording = store.recording(id), recording.canSend(to: pairing) else { return nil }
+        return recording.projectName
     }
 
     private var progressLine: String {
         let captured = capture.segmentsCaptured
-        let waiting = store.segmentsWaiting
+        guard let id = capture.recordingId, let pairing = uploader.pairing,
+              let recording = store.recording(id), recording.canSend(to: pairing) else {
+            return "Recording stays on this phone for its original pairing."
+        }
+        let waiting = recording.waitingCount
         if captured == 0 { return "First piece is still recording." }
-        if waiting == 0 { return "\(captured) piece\(captured == 1 ? "" : "s") captured — all of it is on your Mac." }
-        return "\(captured) piece\(captured == 1 ? "" : "s") captured, \(waiting) still waiting to send."
+        let words = recording.sentCount
+        if waiting == 0 && words == captured {
+            return "\(words) piece\(words == 1 ? "" : "s") transcribed. Words saved on this phone."
+        }
+        return "\(words) of \(captured) transcribed. Audio stays here until the words are saved."
     }
 
     // ── The queue ────────────────────────────────────────────────────────────
+
+    private var currentQueue: [CapturedRecording] {
+        guard let pairing = activePairing else { return [] }
+        return store.unfinished.filter {
+            $0.isClosed && ($0.canSend(to: pairing) || $0.canConfirm(on: pairing))
+        }
+    }
+
+    private var heldQueue: [CapturedRecording] {
+        guard scenePhase == .active else { return [] }
+        return store.unfinished.filter { $0.heldLocally(for: uploader.pairing) }
+    }
+
+    private var deletingRecording: CapturedRecording? {
+        guard let confirmingDelete, let item = store.recording(confirmingDelete),
+              item.isClosed, !item.isFinished else { return nil }
+        return item
+    }
+
+    private func localLabel(_ item: CapturedRecording) -> String {
+        if item.hasUnreadableManifest { return "Unreadable recording data" }
+        let when = item.startedAt.formatted(date: .abbreviated, time: .standard)
+        return "\(when) · \(CaptureText.elapsed(item.duration))"
+    }
+
+    private func canDelete(_ item: CapturedRecording) -> Bool {
+        item.isClosed && !item.segments.contains(where: { $0.state == .uploading })
+            && !(uploader.isDraining && item.isReadyToFile)
+    }
+
+    private func deleteButton(_ item: CapturedRecording) -> some View {
+        Button("Delete") { confirmingDelete = item.id }
+            .font(.caption.weight(.semibold)).foregroundStyle(Brand.danger)
+            .disabled(!canDelete(item))
+            .accessibilityLabel(item.hasUnreadableManifest ? "Delete recovery data" : "Delete recording from \(localLabel(item))")
+    }
+
+    /// This section has no path to a project picker or an upload. Suppress
+    /// titles, contact names, transcripts and errors from previous pairings.
+    private var heldSection: some View {
+        RaisedCard {
+            DisclosureGroup(isExpanded: $showingLocal) {
+                ForEach(heldQueue) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(localLabel(item)).font(.brandCaption).foregroundStyle(ChatSurface.text)
+                            Text(item.hasUnreadableManifest
+                                 ? "Kept on this phone. This may include unsent transcripts."
+                                 : item.recoveryBlocked == true
+                                    ? "Couldn’t verify every piece. Kept locally."
+                                    : "Held for the original pairing.")
+                                .font(.caption2).foregroundStyle(ChatSurface.muted)
+                        }
+                        Spacer()
+                        deleteButton(item)
+                    }
+                    .padding(.vertical, 6)
+                }
+            } label: {
+                Label("Held on this phone · \(heldQueue.count)", systemImage: "lock")
+                    .font(.brandHeadline).foregroundStyle(ChatSurface.text)
+            }
+            .tint(ChatSurface.spark)
+        }
+        .privacySensitive()
+    }
 
     private var queueSection: some View {
         VStack(spacing: 12) {
@@ -234,7 +522,9 @@ struct MeetingView: View {
                 Spacer()
                 if uploader.isDraining {
                     ThinkingDots()
-                } else {
+                } else if let pairing = activePairing, currentQueue.contains(where: {
+                    $0.canSend(to: pairing) && ($0.nextToSend != nil || $0.isReadyToFile)
+                }) {
                     Button("Send now") { uploader.requestDrain() }
                         .font(.caption.weight(.semibold)).foregroundStyle(ChatSurface.spark)
                 }
@@ -247,17 +537,34 @@ struct MeetingView: View {
                     .transition(.enterScaleFade)
             }
 
-            ForEach(store.unfinished) { recording in
-                queueRow(recording)
-                    .transition(.enterScaleFade)
+            ForEach(currentQueue) { recording in
+                if let pairing = uploader.pairing, recording.canConfirm(on: pairing) {
+                    RaisedCard {
+                        Text(localLabel(recording))
+                            .font(.brandHeadline).foregroundStyle(ChatSurface.text)
+                        Text(recording.kind == .note
+                             ? "Choose a project to send this recording as a note to your paired Mac."
+                             : "Choose a project to send this meeting to your paired Mac. No contact will be linked.")
+                            .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                        HStack {
+                            Button("Confirm project") { pickingProjectFor = .existing(recording.id) }
+                                .disabled(projectPairing != pairing)
+                                .font(.brandCaption).foregroundStyle(ChatSurface.spark)
+                            Spacer()
+                            deleteButton(recording)
+                        }
+                    }
+                } else {
+                    queueRow(recording)
+                        .transition(.enterScaleFade)
+                }
             }
         }
     }
 
     private var waitingHeadline: String {
-        let n = store.recordingsWaiting
-        if n == 0 { return "Finishing up" }
-        return "\(n) recording\(n == 1 ? "" : "s") waiting to send"
+        let n = currentQueue.count
+        return "\(n) recording\(n == 1 ? "" : "s") on this phone"
     }
 
     private func queueRow(_ recording: CapturedRecording) -> some View {
@@ -285,11 +592,11 @@ struct MeetingView: View {
             }
 
             HStack(spacing: 14) {
-                if recording.projectId == nil {
-                    Button("Choose a project") { pickingProjectFor = .existing(recording.id) }
+                if recording.unheardCount > 0 && !uploader.isDraining {
+                    Button("Retry audio") { uploader.retryUnheard(recordingId: recording.id) }
                         .font(.caption.weight(.semibold)).foregroundStyle(ChatSurface.spark)
                 }
-                if recording.waitingCount > 0 && recording.hasWords {
+                if recording.waitingCount > 0 && recording.hasWords && !uploader.isDraining {
                     // The desktop recorder's honesty, as a button: the part
                     // that transcribed survived — file it as the note.
                     Button("File what transcribed") {
@@ -298,8 +605,7 @@ struct MeetingView: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(ChatSurface.spark)
                 }
                 Spacer()
-                Button("Delete") { confirmingDelete = recording.id }
-                    .font(.caption.weight(.semibold)).foregroundStyle(Brand.danger)
+                deleteButton(recording)
             }
         }
     }
@@ -312,13 +618,17 @@ struct MeetingView: View {
                 : "Filed without \(held) piece\(held == 1 ? "" : "s") that never transcribed — their audio is still here."
         }
         if recording.projectId == nil {
-            return "Transcribed, but it has nowhere to go yet — pick a project and it files itself."
+            return "Choose a project to file this recording."
+        }
+        if recording.unheardCount > 0 {
+            let n = recording.unheardCount
+            return "No words came back for \(n) piece\(n == 1 ? "" : "s"). Retry the audio or keep it here. The note is on hold."
         }
         if recording.waitingCount > 0 {
             let waiting = recording.waitingCount
-            return "\(recording.sentCount) of \(recording.segments.count) pieces on your Mac. \(waiting) piece\(waiting == 1 ? " is" : "s are") still only on this phone."
+            return "\(recording.sentCount) of \(recording.segments.count) pieces transcribed. \(waiting) still waiting on this phone."
         }
-        return "All of it is on your Mac. Writing the note…"
+        return "Transcript saved on this phone. Waiting for the Mac to confirm the note."
     }
 
     // ── The truth card ───────────────────────────────────────────────────────
@@ -329,7 +639,7 @@ struct MeetingView: View {
                 .font(.brandLabel).tracking(0.88).foregroundStyle(ChatSurface.dim)
             Text("The microphone records this phone's surroundings — your side of the room, not a phone call. Nothing on this screen captures a call.")
                 .font(.brandCaption).foregroundStyle(ChatSurface.muted)
-            Text("Audio is written to this phone first and kept there until your Mac confirms it has the words. It is transcribed by Whisper running on your own Mac.")
+            Text("Your Mac uses Whisper to transcribe each piece. This phone keeps the audio until it saves the words, then holds the transcript until the Mac confirms the note.")
                 .font(.brandCaption).foregroundStyle(ChatSurface.muted)
             // PR #1027 exists because a blanket "nothing goes to a cloud
             // service" claim was false for this pass. Say exactly what is true.
@@ -337,7 +647,7 @@ struct MeetingView: View {
                 .font(.brandCaption).foregroundStyle(ChatSurface.muted)
             // The honest version of the storage number: what it costs depends
             // entirely on whether the Mac is there to take it.
-            Text("Each piece is deleted from this phone as soon as your Mac confirms it, so a normal recording holds about two minutes of audio at a time. If your Mac is unreachable the whole way through, the audio stays here — about \(Int(MeetingCapture.megabytesPerHour)) MB an hour — until it can send.")
+            Text("Each piece stays here until its words are saved. If your Mac returns no words, you can retry that piece. A typical meeting keeps about two minutes of audio on this phone at a time. If your Mac is unreachable the whole way through, the audio stays here — about \(Int(MeetingCapture.megabytesPerHour)) MB an hour — until it can send.")
                 .font(.caption2).foregroundStyle(ChatSurface.dim)
         }
     }
@@ -357,15 +667,25 @@ struct MeetingView: View {
     // ── Project picker ───────────────────────────────────────────────────────
 
     private func projectPicker(for target: PickerTarget) -> some View {
-        NavigationStack {
+        let available = projects.filter { project in
+            guard projectPairing == uploader.pairing else { return false }
+            if case .existing(let id) = target, let original = store.recording(id)?.projectId {
+                return project.id == original
+            }
+            return true
+        }
+        return NavigationStack {
             List {
-                ForEach(projects) { p in
+                ForEach(available) { p in
                     Button {
                         switch target {
                         case .newRecording:
+                            if chosenProject?.id != p.id { clearContacts() }
                             chosenProject = p
                         case .existing(let id):
-                            uploader.setTargetAndDrain(recordingId: id, projectId: p.id, projectName: p.name)
+                            guard let projectPairing else { return }
+                            uploader.setTargetAndDrain(recordingId: id, projectId: p.id,
+                                projectName: p.name, pairing: projectPairing)
                         }
                         pickingProjectFor = nil
                     } label: {
@@ -382,8 +702,8 @@ struct MeetingView: View {
                     }
                     .listRowBackground(Color.clear)
                 }
-                if projects.isEmpty {
-                    Text("No projects yet — create one on your desktop first.")
+                if available.isEmpty {
+                    Text("No matching project is available on this Mac.")
                         .font(.brandCaption).foregroundStyle(ChatSurface.muted)
                         .listRowBackground(Color.clear)
                 }
@@ -401,25 +721,66 @@ struct MeetingView: View {
 
     // ── Flow ─────────────────────────────────────────────────────────────────
 
+    private var contactTarget: MeetingDestination? {
+        guard let project = chosenProject, let projectPairing, uploader.pairing == projectPairing else { return nil }
+        return projectPairing.destination(project: project.id)
+    }
+
+    private func clearContacts() {
+        selectedContact = nil
+        contacts = []
+        contactsUnavailable = false
+    }
+
+    private func loadContacts() async {
+        clearContacts()
+        guard let target = contactTarget else { return }
+        let rows = try? await APIClient.shared.meetingContacts(target)
+        guard !Task.isCancelled, target == contactTarget else { return }
+        contacts = rows ?? []
+        contactsUnavailable = rows == nil
+    }
+
     private func load() async {
-        projects = (try? await APIClient.shared.projects()) ?? []
-        capture.onSegmentReady = { MeetingUploader.shared.requestDrain() }
-        uploader.requestDrain()
+        guard let pairing = activePairing else { return }
+        let result = try? await APIClient.shared.meetingProjects(pairing)
+        guard !Task.isCancelled, pairing == activePairing else { return }
+        projectError = result == nil
+        guard let result else { return }
+        projects = result
+        if projectPairing != pairing || !projects.contains(where: { $0.id == chosenProject?.id }) {
+            chosenProject = nil
+            clearContacts()
+        }
+        projectPairing = pairing
     }
 
     private func startRecording() {
         errorText = nil
         micDenied = false
-        guard let project = chosenProject else { return }
+        guard let project = chosenProject, let target = contactTarget, !requestingMic else { return }
+        let contact = contacts.first(where: { $0.id == selectedContact })
+        guard contact?.id == selectedContact else { return }
+        requestingMic = true
         Task {
+            defer { requestingMic = false }
             guard await capture.requestPermission() == .granted else {
                 micDenied = true
                 shakeCount += 1
                 errorText = "Microphone access is off for Permagent. Turn it on in Settings to record a meeting."
                 return
             }
+            let current = await APIClient.shared.meetingPairing()
+            guard let current, current == target.pairing,
+                  contactTarget == target, selectedContact == contact?.id else {
+                errorText = "Your selection changed. Check the project and contact, then tap Record again."
+                await load()
+                return
+            }
+            let destination = current.destination(project: project.id, attendee: contact?.attendee)
             do {
-                try capture.start(projectId: project.id, projectName: project.name)
+                try capture.start(projectId: project.id, projectName: project.name, destination: destination)
+                selectedContact = nil
             } catch {
                 shakeCount += 1
                 errorText = "Couldn't start the microphone — close other recording apps and try again."

@@ -113,6 +113,9 @@ describe('BackupsSection', () => {
     await act(async () => { runBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     expect(allowed.runBackups).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain('Back up all databases now?');
+    // What `select_retained` in crates/goose/src/backup.rs keeps, and no more.
+    expect(document.body.textContent).toContain('The first and the latest copy of today are kept.');
+    expect(document.body.textContent).not.toContain('any existing snapshot');
     const confirmButtons = Array.from(document.querySelectorAll('button')).filter(b => b.textContent === 'Back up now');
     await act(async () => { confirmButtons[confirmButtons.length - 1].dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     expect(allowed.runBackups).toHaveBeenCalledOnce();

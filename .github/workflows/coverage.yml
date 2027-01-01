@@ -60,6 +60,22 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: true
+      # Same step as ci.yml. The step above frees the runner's swap
+      # (`swap-storage: true`, unlike ci.yml), so this job compiles the large
+      # `permagent` crate under llvm-cov instrumentation with no swap at all.
+      # Exit 143 (runner shutdown) while compiling fits memory exhaustion, but
+      # that is inferred from the evidence rather than proven.
+      - name: Reserve memory for native compilation
+        if: runner.os == 'Linux'
+        run: |
+          echo 'CMAKE_BUILD_PARALLEL_LEVEL=1' >> "$GITHUB_ENV"
+          if ! swapon --noheadings --show=NAME | grep -q .; then
+            swapfile="$RUNNER_TEMP/cargo-test.swap"
+            sudo install -m 600 /dev/null "$swapfile"
+            sudo fallocate -l 8G "$swapfile"
+            sudo mkswap "$swapfile"
+            sudo swapon "$swapfile"
+          fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:

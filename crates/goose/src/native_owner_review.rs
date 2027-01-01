@@ -310,6 +310,12 @@ pub(crate) async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_native_owner_review_goal_head
+         ON native_owner_review_jobs(goal_id, candidate_head, state, finished_at DESC)",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -532,7 +538,7 @@ pub async fn view(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<OwnerRevi
         STATE_NOT_APPROVED | STATE_UNCERTAIN | STATE_FAILED | STATE_CANCELLED | STATE_INTERRUPTED
     );
     let review_again_blocked =
-        review_again_blocked(pool, &job.goal_id, &job.candidate_head).await?;
+        review_again_blocked_with_count(pool, &job.goal_id, &job.candidate_head, reviews).await?;
     Ok(OwnerReviewView {
         job_id: job.job_id.clone(),
         decision_id: job.decision_id.clone(),
@@ -769,18 +775,49 @@ pub async fn request(
     let root = lineage.canonical_root.to_string_lossy().into_owned();
     // A head already on trunk (equal to or behind root HEAD) is reviewable
     // only after an interrupted landing of exactly this head; otherwise the
-    // candidate must still fast-forward trunk.
-    let on_trunk = root_relation(&root, &lineage.candidate.head, false).await;
-    let allowed = if on_trunk {
-        // Landing would refuse a head that trunk has moved past, so do not
-        // pay for a review of one: trunk must still be exactly this head.
-        let at_head = matches!(
-            crate::goal_landing::git(&root, &["rev-parse", "HEAD"]).await,
-            Some((true, ref root_head)) if root_head.trim() == lineage.candidate.head
-        );
-        at_head && recovery_pending(pool, &goal_id, &lineage.candidate.head).await?
-    } else {
-        root_relation(&root, &lineage.candidate.head, true).await
+    // candidate must still fast-forward trunk. Resolve trunk HEAD once.
+    let root_head = match crate::goal_landing::git(&root, &["rev-parse", "HEAD"]).await {
+        Some((true, h)) => Some(h.trim().to_string()),
+        _ => None,
+    };
+    let allowed = match root_head.as_deref() {
+        None => false,
+        Some(trunk_head) if trunk_head == lineage.candidate.head => {
+            recovery_pending(pool, &goal_id, &lineage.candidate.head).await?
+        }
+        Some(trunk_head) => {
+            let on_trunk = matches!(
+                crate::goal_landing::git(
+                    &root,
+                    &[
+                        "merge-base",
+                        "--is-ancestor",
+                        &lineage.candidate.head,
+                        trunk_head
+                    ],
+                )
+                .await,
+                Some((true, _))
+            );
+            if on_trunk {
+                // Trunk moved past this candidate; recovery only applies when trunk == candidate.
+                false
+            } else {
+                matches!(
+                    crate::goal_landing::git(
+                        &root,
+                        &[
+                            "merge-base",
+                            "--is-ancestor",
+                            trunk_head,
+                            &lineage.candidate.head
+                        ],
+                    )
+                    .await,
+                    Some((true, _))
+                )
+            }
+        }
     };
     if !allowed {
         let reason = TRUNK_MOVED.to_string();
@@ -795,6 +832,12 @@ pub async fn request(
         return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
     }
     if let Some(reason) = task_gate_refusal(pool, &lineage.task_id).await? {
+        return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
+    }
+    if let Err(reason) =
+        crate::decisions_effects::verify_native_owner_review_preflight(pool, decision_id, &lineage)
+            .await
+    {
         return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
     }
     let contract_sha256 = contract_digest(pool, &goal_id).await?;
@@ -873,6 +916,21 @@ async fn review_again_blocked(
     Ok(None)
 }
 
+async fn review_again_blocked_with_count(
+    pool: &Pool<Sqlite>,
+    goal_id: &str,
+    head: &str,
+    reviews: i64,
+) -> Result<Option<&'static str>, String> {
+    if last_answered_review(pool, goal_id, head).await?.as_deref() == Some(STATE_NOT_APPROVED) {
+        return Ok(Some(BLOCKED_CHANGES_REQUESTED));
+    }
+    if reviews >= MAX_REVIEWS_PER_CANDIDATE {
+        return Ok(Some(BLOCKED_CAP_REACHED));
+    }
+    Ok(None)
+}
+
 /// The state of the last review of this head a reviewer answered.
 async fn last_answered_review(
     pool: &Pool<Sqlite>,
@@ -905,6 +963,16 @@ async fn contract_digest(pool: &Pool<Sqlite>, goal_id: &str) -> Result<String, S
 /// Approve starts an independent review.
 pub async fn is_native_goal(pool: &Pool<Sqlite>, goal_id: &str) -> Result<bool, String> {
     goal_candidates::has_native_binding(pool, goal_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Batch variant of [`is_native_goal`] for inbox listing.
+pub async fn native_goal_ids(
+    pool: &Pool<Sqlite>,
+    goal_ids: &[String],
+) -> Result<std::collections::HashSet<String>, String> {
+    goal_candidates::native_binding_ids(pool, goal_ids)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1139,6 +1207,24 @@ pub async fn run_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<(), String> {
             .await
         }
     };
+    if let Err(reason) = crate::decisions_effects::verify_native_owner_review_preflight(
+        pool,
+        &job.decision_id,
+        &lineage,
+    )
+    .await
+    {
+        return finish(
+            pool,
+            &job,
+            STATE_FAILED,
+            "landing_refused",
+            &reason,
+            &[],
+            None,
+        )
+        .await;
+    }
     let time_limit = Duration::from_secs(u64::try_from(job.time_limit_secs).unwrap_or(0));
     let controls = register_running(&job.job_id, time_limit);
     let _registration = RunningRegistration(job.job_id.clone());
@@ -1306,17 +1392,28 @@ async fn land(
             Ok(())
         }
         Err(error) => {
-            let reason = format!("the reviewer approved, but landing was refused: {error}");
-            finish(
-                pool,
-                job,
-                STATE_FAILED,
-                "landing_refused",
-                &reason,
-                &[],
-                Some(record),
-            )
-            .await
+            // If Git trunk is at the exact reviewed candidate after a post-merge
+            // fence or transaction commit failure, mark the job
+            // `recovery_required` so the owner's next Approve can run a fresh
+            // recovery review instead of stranding the goal on `TRUNK_MOVED`.
+            // If trunk moved past the candidate, report `landing_refused`.
+            let root = binding.lineage.canonical_root.to_string_lossy();
+            let at_head = matches!(
+                crate::goal_landing::git(&root, &["rev-parse", "HEAD"]).await,
+                Some((true, ref root_head)) if root_head.trim() == job.candidate_head
+            );
+            let (outcome, reason) = if at_head {
+                (
+                    OUTCOME_RECOVERY_REQUIRED,
+                    format!("{RECOVERY_REQUIRED_REASON} ({error})"),
+                )
+            } else {
+                (
+                    "landing_refused",
+                    format!("the reviewer approved, but landing was refused: {error}"),
+                )
+            };
+            finish(pool, job, STATE_FAILED, outcome, &reason, &[], Some(record)).await
         }
     }
 }
@@ -1394,12 +1491,14 @@ pub(crate) async fn claim_landing_tx(
     .await
 }
 
-/// Cancel the goal's pending or running job (the owner sent the work back).
+/// Cancel only the answered decision's job. An outbox retry can arrive after
+/// the owner started a review on a replacement decision for the same goal.
 /// The in-flight reviewer call is dropped; spend already made is not
 /// refunded. `Ok(true)` when a job was cancelled.
 pub async fn cancel_active(
     pool: &Pool<Sqlite>,
     goal_id: &str,
+    decision_id: &str,
     outcome: &str,
     reason: &str,
 ) -> Result<bool, String> {
@@ -1410,11 +1509,12 @@ pub async fn cancel_active(
         "UPDATE native_owner_review_jobs
          SET state = 'cancelled', outcome = ?, reason = ?,
              finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-         WHERE job_id = ? AND state IN ('pending', 'running')",
+         WHERE job_id = ? AND decision_id = ? AND state IN ('pending', 'running')",
     )
     .bind(outcome)
     .bind(reason)
     .bind(&job.job_id)
+    .bind(decision_id)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?

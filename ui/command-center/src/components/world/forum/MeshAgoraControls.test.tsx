@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
-import { MeshRoomController } from './meshRoom';
+import { MeshRoomController, type VerifiedRoomBinding } from './meshRoom';
 import { MeshAgoraControls } from './MeshAgoraControls';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,6 +29,27 @@ it('closes the session as soon as the host hides the Agora controls', () => {
   expect(view.textContent).toContain('Meet a friend');
   act(() => root!.render(<MeshAgoraControls room={room} visible={false} />));
   expect(leave).toHaveBeenCalled();
+});
+
+it.each(['expired', 'other agent', 'other session'])('withholds the badge and device details for %s proof', kind => {
+  vi.stubGlobal('RTCPeerConnection', class {});
+  const snapshot = room.getSnapshot();
+  vi.spyOn(room, 'getSnapshot').mockReturnValue({
+    ...snapshot, phase: 'connected', peerPresent: true, roomId: 'current', trust: 'verified',
+    peerAgent: 'peer', message: 'Verified peer for group-admin-approved presence.',
+  });
+  const agent = kind === 'other agent' ? 'unrelated' : 'peer';
+  const proof = {
+    roomId: 'current', sessionId: kind === 'other session' ? 'old' : 'current',
+    peer: { agentId: agent, deviceKeyId: 'private-key-id' }, peerAgentId: agent,
+    expiresAt: Date.now() + (kind === 'expired' ? -1 : 10_000),
+  } as VerifiedRoomBinding;
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  act(() => root!.render(<MeshAgoraControls room={room} proof={proof} />));
+  expect(host.querySelector('.agora-presence')?.getAttribute('data-trust')).toBe('verifying');
+  expect(host.querySelector('.agora-proof')).toBeNull();
+  expect(host.textContent).not.toContain('private-key-id');
+  expect(host.textContent).not.toContain('Verified peer');
 });
 
 it('uses Disconnect for the session action and explains that forum return is separate', () => {

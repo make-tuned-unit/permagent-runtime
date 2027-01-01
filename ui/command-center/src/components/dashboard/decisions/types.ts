@@ -101,6 +101,10 @@ export interface Decision {
    *  `{ approve: "Wakes the goal…" }`. Optional; the UI falls back to its own
    *  per-kind table (`decisionPlan`). */
   effects?: Record<string, string> | null;
+  /** Whether a reject ends the goal for good: a security fix in review is then
+   *  declined, not sent back. The daemon refuses such a reject (422) unless
+   *  the answer carries `end_goal`. Optional: older daemons never send it. */
+  reject_ends_goal?: boolean | null;
   /** The machine-readable layer shown only under "Technical details"
    *  (daemon lane D2). Optional; the fallback is `detail` plus the row's ids. */
   technical?: DecisionTechnical | null;
@@ -191,13 +195,16 @@ export type AnswerKind = 'approve' | 'reject' | 'choice' | 'input' | 'edit';
 
 /**
  * UI-side answer body. The client maps to the wire's camelCase
- * (choiceId/inputText — routes/decisions.rs:53-60).
+ * (choiceId/inputText/endGoal — `AnswerRequest` in routes/decisions.rs).
  */
 export interface AnswerBody {
   answer: AnswerKind;
   note?: string;
   choice_id?: string;
   input_text?: string;
+  /** The user was asked and agreed that this reject ends the goal for good
+   *  (`Decision.reject_ends_goal`). Never set it without asking first. */
+  end_goal?: boolean;
 }
 
 /** POST answer result (routes/decisions.rs:62-71; effectError → effect_error). */
@@ -391,7 +398,7 @@ export interface EvidenceDigestData {
 // Reached via the goal card: GET /api/projects/{pid}/cards/{gid} →
 // metadataJson.dispatch_evidence. Captured at completion for external-CLI goals
 // (commit SHAs, diffstat, push target, worker summary) — zero LLM, always
-// present for a worktree+push dispatch even when the L2 digest is absent.
+// present for a worktree dispatch even when the L2 digest is absent.
 // Source of truth: crates/goose/src/agents/platform_extensions/goal_engine.rs.
 
 export interface DispatchEvidenceData {
@@ -405,7 +412,7 @@ export interface DispatchEvidenceData {
   files_changed: number;
   insertions: number;
   deletions: number;
-  /** Remote ref the work was pushed to, or null (worktree only). */
+  /** Remote ref the work was pushed to, or null (not pushed, the default). */
   push_target?: string | null;
   /** Tail of the worker's own stdout — its self-reported summary. */
   worker_summary: string;
@@ -588,6 +595,13 @@ export class DecisionConflictError extends Error {
   }
 }
 
+export interface AnswerOptions {
+  /** Send an ordinary held answer on page exit. */
+  keepalive?: boolean;
+  /** One tap on the full mobile preview. Never queued for Undo or retry. */
+  reviewed?: import('./mobileReview').MobileReview;
+}
+
 /**
  * The hook seam: useDecisions() talks to this interface only, so the mock
  * server (VITE_DECISIONS_MOCK=1) and the real daemon client are drop-in swaps.
@@ -595,7 +609,7 @@ export class DecisionConflictError extends Error {
 export interface DecisionsClient {
   list(opts?: { all?: boolean }): Promise<DecisionsResponse>;
   /** `keepalive`: the request must outlive the page (a hold flushed on exit). */
-  answer(id: string, body: AnswerBody, opts?: { keepalive?: boolean }): Promise<AnswerOutcome>;
+  answer(id: string, body: AnswerBody, opts?: AnswerOptions): Promise<AnswerOutcome>;
   history(): Promise<DecisionHistoryResponse>;
   /** L2 digest for a goal-bound decision; null when none recorded yet. */
   evidence(projectId: string, goalId: string): Promise<EvidenceDigestData | null>;

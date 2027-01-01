@@ -206,6 +206,7 @@ function pendingClaimCode(): string | null {
     const code = frag.get('claim');
     if (!code) return null;
     frag.delete('claim');
+    frag.delete('k'); // the phone's enrolment secret: a browser enrols no key
     const rest = frag.toString();
     history.replaceState(null, '', window.location.pathname + window.location.search + (rest ? `#${rest}` : ''));
     return code;
@@ -436,12 +437,21 @@ function browserCredential(): Promise<string> {
  *  reconnect loop then retried it forever — the World page left open in
  *  Chrome put a /events 401 in daemon.err every few seconds. Holding the URL
  *  back keeps each caller's socket unopened with no change to the callers:
- *  they all re-check their own disposal after this await. */
-export async function eventsWsUrl(): Promise<string> {
+ *  they all re-check their own disposal after this await.
+ *
+ *  This is the one place where a window says that it is the Mac app: the
+ *  daemon counts the app as open only while such a socket is, and asks nothing
+ *  of the in-app browser without it. */
+export async function eventsWsUrl(browserBridge?: 'act' | 'content'): Promise<string> {
   if (!isTauri) await browserCredential();
   const token = await getStreamToken();
   const base = getApiBaseUrl().replace(/^http/, 'ws');
-  return token ? `${base}/events?token=${encodeURIComponent(token)}` : `${base}/events`;
+  const query = [
+    token && `token=${encodeURIComponent(token)}`,
+    browserBridge && `browser_bridge=${browserBridge}`,
+    isTauri && 'client=mac_app',
+  ].filter(Boolean).join('&');
+  return query ? `${base}/events?${query}` : `${base}/events`;
 }
 
 // --- Daemon types ---
@@ -485,6 +495,9 @@ export interface DaemonMessage {
 
 /** Session as returned by the daemon (snake_case, no rename_all) */
 export interface Session {
+  /** Request ids of the session's in-flight turns (GET /sessions/{id} only; absent
+   *  from an older daemon, which does not say). */
+  active_request_ids?: string[];
   id: string;
   name: string;
   working_dir: string;
@@ -946,6 +959,8 @@ export interface MeetingAttendee {
  *  ones are kept but flagged. */
 export interface MeetingCard {
   id: string;
+  draft?: string | null;
+  preparation?: { evidence: string; steps: string[] } | null;
   title: string;
   columnName?: string | null;
   status?: 'open' | 'done' | string;
@@ -1752,7 +1767,14 @@ export interface IncidentView {
   resolved_at: string | null;
 }
 
+/** One call-ledger reading, including estimated or unpriced calls. */
+export interface SpendHistory {
+  throughUnixSeconds: number;
+  hours: { calls: number; estimatedCalls: number; costUsd: number | null; tokens: number }[];
+}
+
 export interface SpendSnapshot {
+  history?: SpendHistory | null;
   runningTotalUsd: number;
   totalTokens: number;
   sessionCount: number;
@@ -2083,10 +2105,10 @@ export const api = {
   listDevices: () => apiFetch<DeviceInfo[]>('/api/devices'),
 
   /** Mint a one-time claim code for a device named `name`. The pairing URL is
-   *  `http://<hub>:3001/ui/#claim=<claim_code>`; the code is single-use and
-   *  expires at `expires_at`. */
+   *  `http://<hub>:3001/ui/#claim=<claim_code>&k=<enrolment_secret>`; the code
+   *  is single-use and expires at `expires_at`. */
   pairDevice: (name: string) =>
-    apiFetch<{ claim_code: string; expires_at: string }>('/api/devices/pair', {
+    apiFetch<{ claim_code: string; expires_at: string; enrolment_secret?: string }>('/api/devices/pair', {
       method: 'POST',
       body: JSON.stringify({ name }),
     }),
@@ -2140,6 +2162,11 @@ export const api = {
   getSession: (id: string, signal?: AbortSignal) =>
     apiFetch<Session>(`/api/sessions/${encodeURIComponent(id)}`, { signal }),
 
+  /** Whether a turn is running in the session: GET /api/sessions/{id}/active.
+   *  Light (no conversation), for polling. */
+  getSessionActivity: (id: string) =>
+    apiFetch<{ active_request_ids: string[] }>(`/api/sessions/${encodeURIComponent(id)}/active`),
+
   /** Parent + child cost rollup — GET /api/sessions/{id}/cost */
   getSessionCost: (id: string) =>
     apiFetch<SessionCostRollup>(`/api/sessions/${encodeURIComponent(id)}/cost`),
@@ -2174,9 +2201,10 @@ export const api = {
     }),
 
   // The on-screen tap for a spoken side-effect (voice_confirm_requested card).
+  // `ran`/`detail`/`is_error` say what the held call did when the tap approved it.
   // 404 = the confirm expired or is unknown; the caller should dismiss the card.
   resolveVoiceConfirm: (confirmId: string, sessionId: string, decision: 'approve' | 'deny') =>
-    apiFetch<{ confirm_id: string; outcome: 'approved' | 'denied' }>(
+    apiFetch<VoiceConfirmResult>(
       `/api/voice/confirm/${encodeURIComponent(confirmId)}`,
       { method: 'POST', body: JSON.stringify({ decision, session_id: sessionId }) },
     ),
@@ -2733,18 +2761,18 @@ export const api = {
     }
   },
 
-  /** Validate a provider against stored config, optionally overlaying a typed
-   *  key for validate-without-save. The overlay is not persisted; a stored
-   *  keychain value still wins. Rejects when the provider cannot be built or
-   *  refuses the key. Resolves with what was proved: `live` is true only when
+  /** Check a provider with its stored key, or with a typed key or a password
+   *  manager reference (`source`) used instead of it. Stores nothing. Rejects
+   *  when the provider cannot be built or refuses the key. Resolves with what was proved: `live` is true only when
    *  the key answered an authenticated model listing. An older daemon answers
    *  with an empty body, which resolves `undefined` (built, not proved live). */
-  checkProvider: (provider: string, apiKey?: string): Promise<ProviderCheckResult | undefined> =>
+  checkProvider: (provider: string, apiKey?: string, source?: string): Promise<ProviderCheckResult | undefined> =>
     apiFetch<ProviderCheckResult | undefined>('/config/check_provider', {
       method: 'POST',
       body: JSON.stringify({
         provider,
         ...(apiKey ? { api_key: apiKey } : {}),
+        ...(source ? { source } : {}),
       }),
     }),
 
@@ -3473,7 +3501,8 @@ export const api = {
       last_error: string | null;
     }>('/api/librarian/run-status'),
 
-  getHenryStatus: () =>
+  /** In the two totals `null` is "not counted yet", never zero. */
+  getHenryStatus: (signal?: AbortSignal) =>
     apiFetch<{
       identity: { name: string; traits: string[]; tone: string };
       current_state: string;
@@ -3481,10 +3510,10 @@ export const api = {
       current_tool: string | null;
       tasks_in_flight: number;
       recent_tasks: { id: string; description: string; status: string; tool_used: string | null; completed_at: string | null }[];
-      today_totals: { messages_sent: number; tasks_dispatched: number; scheduled_fires: number; memories_formed: number };
-      lifetime_stats: { total_memories: number; total_sessions: number; days_active: number; first_active: string | null };
+      today_totals: { messages_sent: number | null; tasks_dispatched: number | null; scheduled_fires: number | null; memories_formed: number | null };
+      lifetime_stats: { total_memories: number | null; total_sessions: number | null; days_active: number | null; first_active: string | null };
       next_scheduled: { id: string; cron: string; currently_running: boolean } | null;
-    }>('/api/henry/status'),
+    }>('/api/henry/status', { signal }),
 
   // World View "Carved Cave" depth strata — real memory history sliced by time.
   // N is clamped to 1..6 by the daemon (the depth curve). Honest-empty on read
@@ -3661,3 +3690,11 @@ export const api = {
   // this hub; UI-less until now. See crates/goose-server/src/tunnel/mod.rs. ─
   getTunnelInfo: () => apiFetch<TunnelInfo>('/tunnel/status'),
 };
+
+export interface VoiceConfirmResult {
+  confirm_id: string;
+  outcome: 'approved' | 'denied';
+  ran?: boolean;
+  detail?: string | null;
+  is_error?: boolean;
+}

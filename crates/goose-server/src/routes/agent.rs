@@ -179,6 +179,7 @@ async fn start_agent(
                 #[cfg(feature = "telemetry")]
                 permagent::posthog::emit_error("recipe_deeplink_decode_failed", &err.to_string());
                 return Err(ErrorResponse {
+                    code: None,
                     message: err.to_string(),
                     status: StatusCode::BAD_REQUEST,
                 });
@@ -196,6 +197,7 @@ async fn start_agent(
     if let Some(ref recipe) = original_recipe {
         if let Err(err) = validate_recipe(recipe) {
             return Err(ErrorResponse {
+                code: None,
                 message: err.message,
                 status: err.status,
             });
@@ -221,6 +223,7 @@ async fn start_agent(
             #[cfg(feature = "telemetry")]
             permagent::posthog::emit_error("session_create_failed", &err.to_string());
             ErrorResponse {
+                code: None,
                 message: format!("Failed to create session: {}", err),
                 status: StatusCode::BAD_REQUEST,
             }
@@ -236,6 +239,7 @@ async fn start_agent(
         Some(recipe_dir.as_path()),
     )
     .map_err(|err| ErrorResponse {
+        code: None,
         message: err.to_string(),
         status: StatusCode::FORBIDDEN,
     })?;
@@ -259,6 +263,7 @@ async fn start_agent(
             );
         }
         return Err(ErrorResponse {
+            code: None,
             message: format!(
                 "Failed to initialize session extensions ({}): {}",
                 extension_names.join(", "),
@@ -275,6 +280,7 @@ async fn start_agent(
         .map_err(|err| {
             error!("Failed to save initial extension state: {}", err);
             ErrorResponse {
+                code: None,
                 message: format!("Failed to save initial extension state: {}", err),
                 status: StatusCode::INTERNAL_SERVER_ERROR,
             }
@@ -298,6 +304,7 @@ async fn start_agent(
         update.apply().await.map_err(|err| {
             error!("Failed to update session with recipe: {}", err);
             ErrorResponse {
+                code: None,
                 message: format!("Failed to update session with recipe: {}", err),
                 status: StatusCode::INTERNAL_SERVER_ERROR,
             }
@@ -311,6 +318,7 @@ async fn start_agent(
         .map_err(|err| {
             error!("Failed to get updated session: {}", err);
             ErrorResponse {
+                code: None,
                 message: format!("Failed to get updated session: {}", err),
                 status: StatusCode::INTERNAL_SERVER_ERROR,
             }
@@ -388,6 +396,7 @@ async fn resume_agent(
             #[cfg(feature = "telemetry")]
             permagent::posthog::emit_error("session_resume_failed", &err.to_string());
             ErrorResponse {
+                code: None,
                 message: format!("Failed to resume session: {}", err),
                 status: StatusCode::NOT_FOUND,
             }
@@ -428,6 +437,7 @@ async fn resume_agent(
             .get_agent_for_route(payload.session_id.clone())
             .await
             .map_err(|code| ErrorResponse {
+                code: None,
                 message: "Failed to get agent for route".into(),
                 status: code,
             })?;
@@ -436,6 +446,7 @@ async fn resume_agent(
             .restore_provider_from_session(&session)
             .await
             .map_err(|e| ErrorResponse {
+                code: None,
                 message: e.to_string(),
                 status: StatusCode::INTERNAL_SERVER_ERROR,
             })?;
@@ -446,6 +457,7 @@ async fn resume_agent(
                 .get_session(&payload.session_id, true)
                 .await
                 .map_err(|err| ErrorResponse {
+                    code: None,
                     message: format!("Failed to re-fetch session: {}", err),
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                 })?
@@ -500,6 +512,7 @@ async fn update_from_session(
         .get_agent_for_route(payload.session_id.clone())
         .await
         .map_err(|status| ErrorResponse {
+            code: None,
             message: format!("Failed to get agent: {}", status),
             status,
         })?;
@@ -508,6 +521,7 @@ async fn update_from_session(
         .get_session(&payload.session_id, false)
         .await
         .map_err(|err| ErrorResponse {
+            code: None,
             message: format!("Failed to get session: {}", err),
             status: StatusCode::INTERNAL_SERVER_ERROR,
         })?;
@@ -530,6 +544,7 @@ async fn update_from_session(
             }
             Err(e) => {
                 return Err(ErrorResponse {
+                    code: None,
                     message: e.to_string(),
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                 });
@@ -774,6 +789,7 @@ async fn agent_remove_extension(
         .map_err(|e| {
             error!("Failed to remove extension: {}", e);
             ErrorResponse {
+                code: None,
                 message: format!("Failed to remove extension: {}", e),
                 status: StatusCode::INTERNAL_SERVER_ERROR,
             }
@@ -830,6 +846,7 @@ async fn stop_agent(
         .remove_session(&session_id)
         .await
         .map_err(|e| ErrorResponse {
+            code: None,
             message: format!("Failed to stop agent for session {}: {}", session_id, e),
             status: StatusCode::NOT_FOUND,
         })?;
@@ -855,6 +872,7 @@ async fn restart_agent_internal(
         .get_agent_for_route(session_id.to_string())
         .await
         .map_err(|code| ErrorResponse {
+            code: None,
             message: "Failed to create new agent during restart".into(),
             status: code,
         })?;
@@ -864,6 +882,7 @@ async fn restart_agent_internal(
 
     let (provider_result, extension_results) = tokio::join!(provider_future, extensions_future);
     provider_result.map_err(|e| ErrorResponse {
+        code: None,
         message: e.to_string(),
         status: StatusCode::INTERNAL_SERVER_ERROR,
     })?;
@@ -887,6 +906,7 @@ async fn restart_agent_internal(
             }
             Err(e) => {
                 return Err(ErrorResponse {
+                    code: None,
                     message: e.to_string(),
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                 });
@@ -921,6 +941,7 @@ async fn restart_agent(
         .map_err(|err| {
             error!("Failed to get session during restart: {}", err);
             ErrorResponse {
+                code: None,
                 message: format!("Failed to get session: {}", err),
                 status: StatusCode::NOT_FOUND,
             }
@@ -952,6 +973,7 @@ async fn update_working_dir(
 
     if working_dir.is_empty() {
         return Err(ErrorResponse {
+            code: None,
             message: "Working directory cannot be empty".into(),
             status: StatusCode::BAD_REQUEST,
         });
@@ -960,6 +982,7 @@ async fn update_working_dir(
     let path = PathBuf::from(working_dir);
     if !path.exists() || !path.is_dir() {
         return Err(ErrorResponse {
+            code: None,
             message: "Invalid directory path".into(),
             status: StatusCode::BAD_REQUEST,
         });
@@ -975,6 +998,7 @@ async fn update_working_dir(
         .map_err(|e| {
             error!("Failed to update session working directory: {}", e);
             ErrorResponse {
+                code: None,
                 message: format!("Failed to update working directory: {}", e),
                 status: StatusCode::INTERNAL_SERVER_ERROR,
             }
@@ -988,6 +1012,7 @@ async fn update_working_dir(
         .map_err(|err| {
             error!("Failed to get session after working dir update: {}", err);
             ErrorResponse {
+                code: None,
                 message: format!("Failed to get session: {}", err),
                 status: StatusCode::NOT_FOUND,
             }
@@ -1136,6 +1161,7 @@ async fn list_apps(
         .get_agent_for_route(session_id.clone())
         .await
         .map_err(|status| ErrorResponse {
+            code: None,
             message: "Failed to get agent".to_string(),
             status,
         })?;
@@ -1143,6 +1169,7 @@ async fn list_apps(
     let apps = fetch_mcp_apps(&agent.extension_manager, &session_id)
         .await
         .map_err(|e| ErrorResponse {
+            code: None,
             message: format!("Failed to list apps: {}", e.message),
             status: StatusCode::INTERNAL_SERVER_ERROR,
         })?;
@@ -1192,11 +1219,13 @@ async fn export_app(
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Result<impl IntoResponse, ErrorResponse> {
     let cache = McpAppCache::new().map_err(|e| ErrorResponse {
+        code: None,
         message: format!("Failed to access app cache: {}", e),
         status: StatusCode::INTERNAL_SERVER_ERROR,
     })?;
 
     let apps = cache.list_apps().map_err(|e| ErrorResponse {
+        code: None,
         message: format!("Failed to list apps: {}", e),
         status: StatusCode::INTERNAL_SERVER_ERROR,
     })?;
@@ -1205,11 +1234,13 @@ async fn export_app(
         .into_iter()
         .find(|a| a.resource.name == name)
         .ok_or_else(|| ErrorResponse {
+            code: None,
             message: format!("App '{}' not found", name),
             status: StatusCode::NOT_FOUND,
         })?;
 
     let html = app.to_html().map_err(|e| ErrorResponse {
+        code: None,
         message: format!("Failed to generate HTML: {}", e),
         status: StatusCode::INTERNAL_SERVER_ERROR,
     })?;
@@ -1248,11 +1279,13 @@ async fn import_app(
     Json(body): Json<ImportAppRequest>,
 ) -> Result<(StatusCode, Json<ImportAppResponse>), ErrorResponse> {
     let cache = McpAppCache::new().map_err(|e| ErrorResponse {
+        code: None,
         message: format!("Failed to access app cache: {}", e),
         status: StatusCode::INTERNAL_SERVER_ERROR,
     })?;
 
     let mut app = GooseApp::from_html(&body.html).map_err(|e| ErrorResponse {
+        code: None,
         message: format!("Invalid Goose App HTML: {}", e),
         status: StatusCode::BAD_REQUEST,
     })?;
@@ -1275,6 +1308,7 @@ async fn import_app(
     app.mcp_servers = vec!["apps".to_string()];
 
     cache.store_app(&app).map_err(|e| ErrorResponse {
+        code: None,
         message: format!("Failed to store app: {}", e),
         status: StatusCode::INTERNAL_SERVER_ERROR,
     })?;

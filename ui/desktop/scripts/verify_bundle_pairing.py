@@ -62,6 +62,7 @@ def verify(bundle, previous=None, rollback=False):
             with urlopen(Request(origin + path, data=data, headers=headers), timeout=8) as response:
                 return response.read()
 
+        master = None
         paired_token = None
         project_id = None
         revisions = [previous or bundle, bundle]
@@ -128,14 +129,16 @@ def verify(bundle, previous=None, rollback=False):
                                 raise
                         else:
                             raise RuntimeError("Claim was accepted twice")
-                        project_id = json.loads(request("/api/projects", paired_token, {
+                        # A paired device may not create projects: the Mac does, the
+                        # paired token reads them back.
+                        project_id = json.loads(request("/api/projects", master, {
                             "name": "Release smoke workspace",
                         }))["id"]
                     project = json.loads(request("/api/projects/" + project_id, paired_token))
                     if project["name"] != "Release smoke workspace":
                         raise RuntimeError("Paired browser could not recover its saved project")
                     if rollback and launch == 1:
-                        candidate_project = json.loads(request("/api/projects", paired_token, {
+                        candidate_project = json.loads(request("/api/projects", master, {
                             "name": "Candidate-created workspace",
                         }))["id"]
                     if rollback and launch == 2:

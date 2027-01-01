@@ -27,8 +27,16 @@ export function reviewUsd(usd: number): string {
   return usd > 0 && usd < 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`;
 }
 
-/** Why "Approve & Land" is not offered again for this change. */
-export function blockedLine(review: OwnerReviewView): string {
+/** Why "Approve & Land" is not offered again for this change. A security fix
+ *  has no send back to point to: its card offers only to decline it. */
+export function blockedLine(review: OwnerReviewView, declinesFix = false): string {
+  if (declinesFix) {
+    if (review.reviewAgainBlocked === 'changes_requested') return 'The reviewer asked for changes, so this fix can only be declined.';
+    if (review.reviewAgainBlocked === 'cap_reached') {
+      return `This commit has been reviewed ${review.reviewsOfThisCommit} times, so this fix can only be declined.`;
+    }
+    return 'Another review isn\'t available for this change, so this fix can only be declined.';
+  }
   if (review.reviewAgainBlocked === 'changes_requested') return 'The reviewer asked for changes — send the work back.';
   if (review.reviewAgainBlocked === 'cap_reached') {
     return `This commit has been reviewed ${review.reviewsOfThisCommit} times — send the work back.`;
@@ -88,7 +96,8 @@ const HEADLINE: Record<string, string> = {
   cancelled: 'Independent review was stopped',
 };
 
-export function OwnerReviewPanel({ review, starting = false }: { review: OwnerReviewView | null; starting?: boolean }) {
+/** `declinesFix`: the card offers "Decline fix…" instead of "Send back". */
+export function OwnerReviewPanel({ review, starting = false, declinesFix = false }: { review: OwnerReviewView | null; starting?: boolean; declinesFix?: boolean }) {
   const { colors } = useTheme();
   const active = reviewIsActive(review);
   const elapsed = useElapsed(review, active);
@@ -122,7 +131,7 @@ export function OwnerReviewPanel({ review, starting = false }: { review: OwnerRe
         </div>
         {review && (
           <span style={{ color: colors.textMuted }}>
-            The goal has not landed. The time limit is a ceiling, not an estimate. Send back stops the review.
+            The goal has not landed. The time limit is a ceiling, not an estimate. {declinesFix ? 'Declining the fix' : 'Send back'} stops the review.
           </span>
         )}
       </div>
@@ -134,7 +143,7 @@ export function OwnerReviewPanel({ review, starting = false }: { review: OwnerRe
   return (
     <div data-testid="owner-review" data-state={review.state} role="status" aria-live="polite" style={box}>
       <strong style={{ fontWeight: 600 }}>{HEADLINE[review.state] ?? 'Independent review finished'}</strong>
-      {review.state === 'approved' && <span style={{ color: colors.textMuted }}>Landing now. It is done once the card resolves. Sending back now may be too late: the work may already have landed.</span>}
+      {review.state === 'approved' && <span style={{ color: colors.textMuted }}>Landing now. It is done once the card resolves. {declinesFix ? 'Declining' : 'Sending back'} now may be too late: the work may already have landed.</span>}
       {review.reason && <span>{review.reason}</span>}
       {review.findings.length > 0 && (
         <ul data-testid="owner-review-findings" style={{ margin: 0, paddingLeft: space.xxl, display: 'flex', flexDirection: 'column', gap: space.xs }}>
@@ -143,7 +152,7 @@ export function OwnerReviewPanel({ review, starting = false }: { review: OwnerRe
       )}
       {(count || spentLine) && <span style={{ color: colors.textMuted }}>{[count, spentLine].filter(Boolean).join(' ')}</span>}
       {reviewDidNotApprove(review) && !review.canReviewAgain && (
-        <span data-testid="owner-review-blocked" style={{ color: colors.textMuted }}>{blockedLine(review)}</span>
+        <span data-testid="owner-review-blocked" style={{ color: colors.textMuted }}>{blockedLine(review, declinesFix)}</span>
       )}
     </div>
   );

@@ -36,30 +36,31 @@ async fn scan_handler(
     // Write-then-respond: a scan whose findings never hit disk would show the
     // user an empty findings list with no error (bug-sweep wave 1), so a
     // failed write is a 500, and the write is atomic (temp + rename).
-    let findings_dir = {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-        std::path::PathBuf::from(home).join(".permagent/automation/findings")
-    };
-
+    //
     // Same validated ledger the automation UI reads. An unverified dump made
     // the run look like the findings could not be saved even when the rows
     // were on disk.
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
-    storage_health::scanner::persist_structured_findings(
-        &result.findings,
-        &result.run_id,
-        &findings_dir,
-        &home,
-        &storage_health::inuse::action::ActionProbe,
-    )
-    .map_err(|e| {
-        tracing::error!(
-            "Failed to persist scan findings for run {}: {}",
-            result.run_id,
-            e
-        );
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let result = tokio::task::spawn_blocking(move || {
+        storage_health::scanner::persist_structured_findings(
+            &result.findings,
+            &result.run_id,
+            &storage_health::ledger::findings_dir(),
+            &home,
+            &storage_health::inuse::action::ActionProbe,
+        )
+        .map_err(|e| {
+            tracing::error!(
+                "Failed to persist scan findings for run {}: {}",
+                result.run_id,
+                e
+            );
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        Ok::<_, StatusCode>(result)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
 
     let categories = result
         .categories

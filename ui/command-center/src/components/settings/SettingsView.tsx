@@ -1,5 +1,5 @@
 import './settingsLayout.css';
-import { useState, useEffect, useCallback, useRef, useLayoutEffect, useSyncExternalStore, type CSSProperties } from 'react';
+import { useState, useEffect, useCallback, useRef, useLayoutEffect, type CSSProperties } from 'react';
 import {
   FiCommand, FiCpu, FiDatabase, FiEdit3, FiKey, FiLock, FiServer,
   FiShield, FiSliders, FiSmartphone, FiSun, FiUser, FiUsers,
@@ -38,7 +38,7 @@ import { StateBlock } from '../common/StateBlock';
 import { H1 } from '../common/H1';
 import { Tooltip } from '../common/Tooltip';
 import { Toggle } from '../common/Toggle';
-import { getFloatMode, setFloatMode, subscribeFloatMode, type FloatMode } from '../../lib/floatHenry';
+import { setFloatOpen, useFloatOpen } from '../../lib/floatHenry';
 import { CallOfferSettings } from './CallOfferSettings';
 import { makeQrMatrix } from '../../lib/qrMatrix';
 import { resolvePairingBase } from './pairingBase';
@@ -211,6 +211,7 @@ export function paneForSection(section: string): string {
 type PanelProps = { goto: (key: string) => void; section: string };
 
 function PersonaPanel() {
+  const wakeWord = useCommandCenter(s => s.voiceEngine?.wakeWord);
   const { colors } = useThemeHook();
   const { data, loading, saving, error, save, reload } = usePersona();
   const { values, change, dirty, saved } = useDraftFields({
@@ -246,27 +247,41 @@ function PersonaPanel() {
     <div>
       <H1 sub="Shape how your agent thinks, talks, and decides. Changes take effect at the start of the next conversation.">Persona</H1>
       <Section title="Identity">
-        {/* Wraps rather than clips: the portrait and the fields sat side by side
-            with the fields on a bare `flex: 1`, so in a narrow column (chat
-            docked) the 140px portrait kept its width and Name/Greeting were
-            pushed off the card's right edge. The fields column is its own
-            size container, so its rows stack against the width THEY have, not
-            the card's. */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: space.huge, marginBottom: space.md }}>
-          <Mobius size={140} state="idle" glow={1} />
-          <div style={{ flex: '1 1 280px', minWidth: 0, containerType: 'inline-size' }}>
-            <Row label="Name" hint="What you'll call them."><TextInput value={name} onChange={changeName} /></Row>
-            <Row label="Greeting" hint="The first line they'll say each session."><TextInput multi value={greeting} onChange={changeGreeting} /></Row>
+        {/* Balanced profile header inside a single padded Block (no nested
+            <Row>-inside-<Block> double padding): compact jewel-like Mobius
+            portrait beside measure-constrained Name and full-width Greeting. */}
+        <div className="pa-set-identity">
+          <div className="pa-set-identity-avatar">
+            <Mobius size={112} state="idle" glow={1} />
+          </div>
+          <div className="pa-set-identity-fields">
+            <div>
+              <div style={{ fontSize: textSize.small, fontWeight: 500, color: colors.text }}>Name</div>
+              <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, marginBottom: space.sm, lineHeight: 1.45 }}>What you&apos;ll call them.</div>
+              <div style={{ maxWidth: 320 }}>
+                <TextInput value={name} onChange={changeName} />
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: textSize.small, fontWeight: 500, color: colors.text }}>Greeting</div>
+              <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, marginBottom: space.sm, lineHeight: 1.45 }}>The first line they&apos;ll say each session.</div>
+              <TextInput multi value={greeting} onChange={changeGreeting} />
+            </div>
           </div>
         </div>
       </Section>
       <Section title="Voice">
-        <Row label="Voice" hint="The spoken voice used for voice replies and the greeting. Tap ▶ to audition.">
+        <Row label="Spoken voice" hint="The voice used for spoken replies and the greeting. Tap ▶ to audition.">
           <VoicePicker value={voiceId} onChange={changeVoice} />
         </Row>
+        {wakeWord && (
+          <Row label="Require a wake word" hint="Off lets any nearby speech start a conversation while hands-free is on. Changes apply immediately.">
+            <Toggle on={wakeWord.enabled} onChange={wakeWord.setEnabled} />
+          </Row>
+        )}
         <Details summary="Pronunciation"><PronunciationSection /></Details>
       </Section>
-      <Section title="Tone">
+      <Section title="Speaking style">
         <Row label="Tone" hint="How they describe their own speaking style (text, not audio)."><TextInput multi value={tone} onChange={changeTone} /></Row>
         <Row label="Traits" hint="Pick from suggestions or add your own. The agent will lean into these.">
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
@@ -288,7 +303,7 @@ function PersonaPanel() {
           </div>
         </Row>
       </Section>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: space.xl }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: space.xl, marginBottom: space.huge }}>
         {error && <span style={{ fontSize: textSize.caption, color: colors.danger }}>{error}</span>}
         {/* Failed initial load: offer a retry instead of leaving a form that
             reads as broken (#167). Saving still works from the form's values. */}
@@ -1574,19 +1589,10 @@ function ServicesPanel() {
 
 function FloatHenryPreference() {
   const agentName = useCommandCenter(s => s.agentName);
-  const mode = useSyncExternalStore(subscribeFloatMode, getFloatMode, getFloatMode);
+  const open = useFloatOpen();
   return (
-    <Row label={`Show ${agentName}`} hint="Keep the avatar visible across tabs and apps, including while the microphone is off.">
-      <Select
-        aria-label={`${agentName} desktop visibility`}
-        value={mode}
-        onChange={event => setFloatMode(event.target.value as FloatMode)}
-        wrapperStyle={SELECT_LAYOUT}
-      >
-        <option value="off">Off</option>
-        <option value="voice-only">When voice is active</option>
-        <option value="pinned">Keep {agentName} visible</option>
-      </Select>
+    <Row label={`Show ${agentName} on your desktop`} hint="Keeps the avatar floating above your other apps until you close it. It steps aside while World is on screen.">
+      <Toggle on={open} onChange={setFloatOpen} label={`Show ${agentName} on your desktop`} />
     </Row>
   );
 }
@@ -1608,7 +1614,7 @@ function AppearancePanel() {
   return (
     <div>
       <H1 sub="How Permagent looks while it runs alongside you.">Appearance</H1>
-      <Section title="Desktop avatar" sub="Choose when the avatar appears in a floating window.">
+      <Section title="Desktop avatar" sub="Show the avatar in a floating window above your other apps.">
         <FloatHenryPreference />
       </Section>
       <Section title="Theme" sub="System matches macOS neutral colors — silver by day, neutral graphite when your other apps go dark.">
@@ -1708,14 +1714,13 @@ export const SHORTCUT_GROUPS: Array<{ g: string; items: Array<[string, string[]]
 ];
 
 function ShortcutsPanel() {
-  const { colors } = useThemeHook();
   return (
     <div>
       <H1 sub="The current keyboard map — every binding listed here works today. Rebinding is coming later.">Shortcuts</H1>
       {SHORTCUT_GROUPS.map(grp => (
         <Section key={grp.g} title={grp.g}>
           {grp.items.map(([l, keys]) => (
-            <div key={l} style={{ display: 'flex', alignItems: 'center', padding: '12px 0', borderTop: `1px solid ${colors.border}` }}>
+            <div key={l} style={{ display: 'flex', alignItems: 'center', gap: space.xl }}>
               <span style={{ fontSize: textSize.small, flex: 1 }}>{l}</span>
               <div style={{ display: 'flex', gap: space.xs }}>{keys.map((k, i) => <Kbd key={i}>{k}</Kbd>)}</div>
             </div>
@@ -2065,7 +2070,7 @@ export function DevicesPanel() {
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [devicesFailed, setDevicesFailed] = useState(false);
   const [pairName, setPairName] = useState('');
-  const [claim, setClaim] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [claim, setClaim] = useState<{ code: string; secret?: string; expiresAt: string } | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -2114,7 +2119,10 @@ export function DevicesPanel() {
   // not at the phone itself. null = no tailnet address known yet.
   const remoteBase = resolvePairingBase({ serveUrl: access?.serve_url, typedHost, fallbackBase: hubFallbackBase });
   const usingFallbackBase = !remoteBase;
-  const pairingUrl = claim && remoteBase ? `${remoteBase}/ui/#claim=${claim.code}` : null;
+  // `k` lets a phone prove its Face ID key: it reads it here and never sends it.
+  const pairingUrl = claim && remoteBase
+    ? `${remoteBase}/ui/#claim=${claim.code}${claim.secret ? `&k=${claim.secret}` : ''}`
+    : null;
   const isHub = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   const [detail, setDetail] = useState(0); // progressive disclosure depth
   const [hubUp, setHubUp] = useState<boolean | null>(null);
@@ -2390,7 +2398,7 @@ export function DevicesPanel() {
                 const name = pairName.trim();
                 if (!name) { setPairError('Give the device a name first.'); return false; }
                 return api.pairDevice(name)
-                  .then(r => { setClaim({ code: r.claim_code, expiresAt: r.expires_at }); setPairError(null); return true; })
+                  .then(r => { setClaim({ code: r.claim_code, secret: r.enrolment_secret, expiresAt: r.expires_at }); setPairError(null); return true; })
                   .catch(e => { setClaim(null); setPairError(e instanceof Error ? e.message : 'Pairing failed'); return false; });
               }}
             >Create pairing link</Button>
@@ -2536,10 +2544,10 @@ export function SettingsView() {
 
   return (
     <GlassView className="pa-settings" style={{ containerType: 'inline-size', width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
-      <div className="pa-settings-rail" {...slabAttrs} style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px 14px`, overflow: 'auto', flexShrink: 0 }} data-settings-rail>
-        <div style={{ ...type.heading, fontFamily: font.display, padding: `0 ${space.lg}px ${space.xxxl}px` }}>Settings</div>
+      <div className="pa-settings-rail" {...slabAttrs} style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px ${space.xl}px`, overflow: 'auto', flexShrink: 0 }} data-settings-rail>
+        <div data-tauri-drag-region style={{ ...type.heading, fontFamily: font.display, padding: `0 ${space.lg}px ${space.xxxl}px` }}>Settings</div>
         {CATEGORIES.map(cat => (
-          <div key={cat.group} style={{ marginBottom: space.xxl }}>
+          <div key={cat.group} style={{ marginBottom: space.xxl, display: 'flex', flexDirection: 'column', gap: space.xxs }}>
             <div style={{ ...type.label, color: glassInk.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>{cat.group}</div>
             {cat.items.map(it => {
               const on = pane === it.key;

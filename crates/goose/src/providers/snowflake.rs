@@ -262,8 +262,9 @@ impl SnowflakeProvider {
             let parsed_input = if tool_input.is_empty() {
                 json!({})
             } else {
-                serde_json::from_str::<Value>(&tool_input)
-                    .unwrap_or_else(|_| json!({"raw_input": tool_input}))
+                // Input that is no JSON was cut off. It goes on as text, which
+                // the format turns into an error instead of a call.
+                serde_json::from_str::<Value>(&tool_input).unwrap_or_else(|_| json!(tool_input))
             };
 
             content_list.push(json!({
@@ -325,6 +326,10 @@ impl ProviderDef for SnowflakeProvider {
 
 #[async_trait]
 impl Provider for SnowflakeProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -338,6 +343,10 @@ impl Provider for SnowflakeProvider {
             .iter()
             .map(|s| s.to_string())
             .collect())
+    }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
     }
 
     async fn stream(

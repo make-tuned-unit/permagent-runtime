@@ -220,6 +220,32 @@ it('cleans up the exact native tab when expiry occurs during native creation', a
   nowSpy.mockRestore();
 });
 
+it('times a single fresh load when a reused view commits during the last pending check', async () => {
+  const finish = (url: string) => {
+    for (const loading of [true, false]) {
+      bridge.pageLoadHandler?.({ payload: { webview_id: 'test-webview', url, loading } });
+    }
+  };
+  bridge.pending.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+    finish('https://example.test/stale');
+    return true;
+  });
+  await mountPendingNavigation('measure-once');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 45)); });
+  expect(bridge.acknowledge).not.toHaveBeenCalled();
+  await act(async () => {
+    finish('https://example.test/redirected');
+    await new Promise(resolve => setTimeout(resolve, 45));
+  });
+  expect(bridge.invoke.mock.calls.filter(([name]) => name === 'create_browser_webview')).toHaveLength(1);
+  expect(bridge.acknowledge).toHaveBeenCalledTimes(1);
+  expect(bridge.acknowledge).toHaveBeenCalledWith('measure-once', expect.objectContaining({
+    ok: true, webview_id: 'test-webview', url: 'https://example.test/redirected',
+    navigation_generation: 2,
+    timing: { navigation_generation: 2, open_to_commit_ms: expect.any(Number), commit_to_finish_ms: expect.any(Number) },
+  }));
+});
+
 it('keeps an acknowledged tab if the ACK response crosses its deadline', async () => {
   let now = Date.now();
   const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);

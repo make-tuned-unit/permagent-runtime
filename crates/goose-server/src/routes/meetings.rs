@@ -415,11 +415,25 @@ async fn attendee_view(pool: &Pool<Sqlite>, attendee: MeetingAttendee) -> Attend
 }
 
 async fn attendee_views(pool: &Pool<Sqlite>, attendees: Vec<MeetingAttendee>) -> Vec<AttendeeView> {
-    let mut views = Vec::with_capacity(attendees.len());
-    for attendee in attendees {
-        views.push(attendee_view(pool, attendee).await);
-    }
-    views
+    let uuids: Vec<String> = attendees
+        .iter()
+        .filter_map(|a| a.suggested_entity_uuid.clone())
+        .collect();
+    let people_map = people::get_by_uuids(pool, &uuids).await.unwrap_or_default();
+    attendees
+        .into_iter()
+        .map(|attendee| {
+            let suggested = attendee
+                .suggested_entity_uuid
+                .as_deref()
+                .and_then(|uuid| people_map.get(uuid));
+            AttendeeView {
+                suggested_display_name: suggested.map(|p| p.display_name.clone()),
+                suggested_company: suggested.and_then(|p| p.company.clone()),
+                attendee,
+            }
+        })
+        .collect()
 }
 
 /// The flat meeting object of Contract v2.
@@ -1030,13 +1044,16 @@ async fn delete_triage_session(
             }
         }
     }
-    let hidden = manager
-        .list_sessions_by_types(&[SessionType::Hidden])
-        .await
-        .map_err(|e| e.to_string())?;
-    for session in hidden {
-        if session.name == name && !ids.contains(&session.id) {
-            ids.push(session.id);
+    let pool = manager.pool_clone().await.map_err(|e| e.to_string())?;
+    let hidden_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE session_type = 'hidden' AND name = ?")
+            .bind(&name)
+            .fetch_all(&pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    for id in hidden_ids {
+        if !ids.contains(&id) {
+            ids.push(id);
         }
     }
     for id in ids {
@@ -1256,6 +1273,7 @@ pub(crate) async fn run_meeting_delete(
         None => match meetings::get_tombstone(pool, id)
             .await
             .map_err(ApiError::internal)?
+            .filter(|tomb| project_hint.is_none_or(|project| project == tomb.project_id))
         {
             Some(tombstone) => (tombstone, json!({ "deleted": [], "detached": [] })),
             None => return Err(ApiError::not_found("Meeting")),
@@ -1334,10 +1352,19 @@ pub(crate) async fn delete_recording_of_project(
     recording_id: &str,
     project_id: &str,
 ) -> Result<ProjectDeleteKind, ApiError> {
-    let meeting = meetings::get_meeting(pool, recording_id)
+    // An ID stays with its original project after deletion. A retry of that
+    // delete cannot stand in for removing a different project's own note.
+    let owner = match meetings::get_meeting(pool, recording_id)
         .await
-        .map_err(ApiError::internal)?;
-    if meeting.is_some_and(|meeting| meeting.project_id != project_id) {
+        .map_err(ApiError::internal)?
+    {
+        Some(meeting) => Some(meeting.project_id),
+        None => meetings::get_tombstone(pool, recording_id)
+            .await
+            .map_err(ApiError::internal)?
+            .map(|tomb| tomb.project_id),
+    };
+    if owner.is_some_and(|id| id != project_id) {
         meeting_triage::delete_triage_rows(pool, project_id, recording_id, false)
             .await
             .map_err(delete_error)?;
@@ -1384,7 +1411,7 @@ pub(crate) async fn delete_project_meetings(
                     let tomb = meetings::get_tombstone(pool, &id)
                         .await
                         .map_err(ApiError::internal)?;
-                    if let Some(tomb) = tomb {
+                    if let Some(tomb) = tomb.filter(|tomb| tomb.project_id == project_id) {
                         let manager = state.session_manager();
                         finish_stores(state.brain.as_ref(), manager, pool, &tomb).await;
                     }
@@ -3702,6 +3729,63 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[serial]
+    async fn a_delete_receipt_cannot_satisfy_a_different_projects_note_delete() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "shared-deleted", vec![]).await;
+        let owner_note = note_id_of(&fx.pool, &id).await;
+        let other = create_project(&fx.pool, project_named(&format!("Other {}", tag())))
+            .await
+            .unwrap();
+        let other_note = save_in_project(&fx.pool, &other.id, &id).await;
+        let foreign = format!("/api/meetings/{id}?projectId={}", other.id);
+        let (status, _) = call(&fx.app, "GET", &foreign, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let owner = format!("/api/meetings/{id}?projectId={PERSONAL_PROJECT_ID}&confirm={id}");
+        for _ in 0..2 {
+            let (status, receipt) = call(&fx.app, "DELETE", &owner, None).await;
+            assert_eq!(status, StatusCode::OK, "{receipt}");
+            assert_eq!(receipt["noteId"], owner_note.as_str());
+        }
+        let (status, refused) =
+            call(&fx.app, "DELETE", &format!("{foreign}&confirm={id}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(refused.get("noteId").is_none());
+        let (status, _) = call(&fx.app, "GET", &foreign, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
+        assert_eq!(count(&fx.pool, note, &owner_note).await, 0);
+        assert_eq!(count(&fx.pool, note, &other_note).await, 1);
+        let uri = format!("/api/projects/{}/notes/{other_note}", other.id);
+        set_status(&fx.pool, &id, "running").await;
+        let (status, _) = call(&fx.app, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(count(&fx.pool, note, &other_note).await, 1);
+
+        set_status(&fx.pool, &id, "completed").await;
+        let (status, _) = call(&fx.app, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(count(&fx.pool, note, &other_note).await, 0);
+        assert_eq!(
+            count(
+                &fx.pool,
+                "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?",
+                &id
+            )
+            .await,
+            0
+        );
+        let tomb = meetings::get_tombstone(&fx.pool, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tomb.project_id, PERSONAL_PROJECT_ID);
+        assert_eq!(tomb.note_id, Some(owner_note));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
     async fn deleting_a_project_deletes_its_meetings_first() {
         let fx = fixture().await;
         let project = create_project(&fx.pool, project_named(&format!("Doomed {}", tag())))
@@ -3803,9 +3887,12 @@ mod tests {
         let fx = fixture().await;
         let full = crate::routes::configure(fx.state.clone());
         let (device_token, _) = fx.state.device_registry.pair("r4 test phone").unwrap();
+        let master = fx.state.daemon_token.clone().unwrap();
         let uri = "/api/meetings/settings";
-        let (_, before) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
-        let wanted = !before["localOnly"].as_bool().unwrap_or(false);
+        let (status, before) = call_with(&full, "GET", uri, None, Some(&master)).await;
+        assert_eq!(status, StatusCode::OK, "{before}");
+        let wanted = !before["localOnly"].as_bool().unwrap();
+        // The device route list refuses it before the handler's own owner check.
         let (status, body) = call_with(
             &full,
             "PUT",
@@ -3815,8 +3902,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(body["error"].is_string());
-        let (_, after) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
+        let (_, after) = call_with(&full, "GET", uri, None, Some(&master)).await;
         assert_eq!(
             after["localOnly"], before["localOnly"],
             "nothing was changed"

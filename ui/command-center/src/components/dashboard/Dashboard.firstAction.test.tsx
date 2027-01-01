@@ -42,6 +42,9 @@ vi.mock('./Echo', () => ({ Echo: () => null }));
 vi.mock('./dashboardLayoutPreviewEvent', () => ({ useDashboardLayoutPreviewEvent: () => null }));
 vi.mock('./cards/useCardRegistry', () => ({ useCardRegistry: () => ({ registry: {}, status: 'ready' }) }));
 
+// Keep the decorative vector paths out of 16 otherwise identical markup snapshots.
+vi.mock('./HomeHorizon', () => ({ HomeHorizon: () => <svg aria-hidden="true" /> }));
+
 let host: HTMLDivElement;
 let root: Root;
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -168,6 +171,7 @@ it('daily overview keeps attention, commitments and activity in order without sa
     });
   };
 
+  act(() => button('All cards').click());
   const defaultGeometry = geometry();
   expect(defaultGeometry.find(cell => cell.id === 'decisions')?.gridColumn).toBe('1 / -1');
   expect(defaultGeometry.find(cell => cell.id === 'decisions')?.height).toBe('212px');

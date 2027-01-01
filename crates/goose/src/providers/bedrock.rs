@@ -333,6 +333,10 @@ impl ProviderDef for BedrockProvider {
 
 #[async_trait]
 impl Provider for BedrockProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -347,6 +351,10 @@ impl Provider for BedrockProvider {
 
     async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         Ok(BEDROCK_KNOWN_MODELS.iter().map(|s| s.to_string()).collect())
+    }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
     }
 
     async fn stream(

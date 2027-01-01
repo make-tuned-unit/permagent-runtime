@@ -111,7 +111,13 @@ describe('PTY attach / reattach behaviour is frozen (gate 6)', () => {
     // "completion not verified" notice to the terminal when the daemon reports
     // `implemented: false` or the call fails, instead of swallowing it. The
     // hash was stale on the base commit, not changed by this lane.
-    expect(hash).toBe('b11d5a4d68691ee54a38761a5b33e82031dd7eb369caf826a9d59d13f7b7a0ea');
+    // RE-FROZEN 2026-12-29 for a behaviour fix: this effect no longer takes a
+    // typed line for a command. Any line could be the password a program asked
+    // for, and it was recorded. The shell now says what it ran, the backend
+    // reports it (`shell_marks.rs`), and this effect only hears that a command
+    // ended, as an event or with the replay. Pinned in
+    // Terminal.codingSession.test.tsx.
+    expect(hash).toBe('d581991f6ee875f66e52aa70e4d25d414193e2ff0966c254672b68a435e11d32');
   });
 
   it('still measures the opaque pty-terminal container (no padding on it)', () => {

@@ -215,23 +215,61 @@ fn probe_feed(body: &str, limit: usize) -> Result<Vec<crate::rss::Item>, String>
 /// `default-features = false`, so the URL already carries any query string (see
 /// [`crate::rss::google_news_search_url`]).
 async fn fetch_feed(url: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("Permagent/1.0 (audience listener)")
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("could not reach it ({e})"))?;
+    // The same guarded fetch as `read_webpage`: one URL parser, private
+    // addresses refused after DNS, resolved addresses pinned, no proxy, and a
+    // fresh check on every redirect hop.
+    let (resp, _) = super::browser::guarded_get(
+        url,
+        "Permagent/1.0 (audience listener)",
+        std::time::Duration::from_secs(15),
+        None,
+    )
+    .await
+    .map_err(|e| format!("could not reach it ({e})"))?;
     if !resp.status().is_success() {
         return Err(format!("answered {}", resp.status()));
     }
-    resp.text()
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    // Streamed with a byte cap: a feed is never allowed to fill memory.
+    let body = super::browser::read_capped(resp, FEED_BYTE_CAP)
         .await
-        .map_err(|e| format!("could not read its response ({e})"))
+        .map_err(|e| format!("could not read its response ({e})"))?;
+    Ok(decode_feed(&body, content_type.as_deref()))
 }
+
+/// Decode feed bytes in the charset the feed declares: the `Content-Type`
+/// charset first, then the XML declaration's `encoding`, else UTF-8.
+fn decode_feed(bytes: &[u8], content_type: Option<&str>) -> String {
+    let from_header = content_type.and_then(|ct| {
+        ct.split(';')
+            .filter_map(|p| p.trim().strip_prefix("charset="))
+            .next()
+            .map(|c| c.trim_matches('"').to_string())
+    });
+    let from_xml = || {
+        let head = String::from_utf8_lossy(bytes.get(..bytes.len().min(200)).unwrap_or_default())
+            .into_owned();
+        let decl = head.trim_start_matches('\u{feff}');
+        let (decl, _) = decl.split_once("?>")?;
+        let (_, after) = decl.split_once("encoding")?;
+        let rest = after.trim_start().strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let (label, _) = rest.strip_prefix(quote)?.split_once(quote)?;
+        Some(label.to_string())
+    };
+    let encoding = from_header
+        .or_else(from_xml)
+        .and_then(|label| encoding_rs::Encoding::for_label(label.trim().as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(bytes).0.into_owned()
+}
+
+/// The most of a feed that is read.
+const FEED_BYTE_CAP: usize = 2 * 1024 * 1024;
 
 /// Format healthy items into the tool result, headed by which backend answered.
 fn format_items(topic: &str, label: &str, items: &[crate::rss::Item]) -> String {
@@ -468,5 +506,24 @@ mod tests {
         assert!(out.contains("did not make anything up"));
         assert!(out.contains("web_search"));
         assert!(out.contains("404"));
+    }
+}
+
+#[cfg(test)]
+mod feed_decode_tests {
+    use super::decode_feed;
+
+    #[test]
+    fn a_feed_is_decoded_in_the_charset_it_declares() {
+        // "café" in ISO-8859-1: the 0xE9 byte is not valid UTF-8.
+        let latin1 = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><rss><t>caf\xe9</t></rss>";
+        assert!(decode_feed(latin1, None).contains("café"));
+        // The header wins over the declaration.
+        let plain = b"<rss><t>caf\xe9</t></rss>";
+        assert!(
+            decode_feed(plain, Some("application/rss+xml; charset=iso-8859-1")).contains("café")
+        );
+        // No declaration at all is UTF-8.
+        assert!(decode_feed("<rss>café</rss>".as_bytes(), None).contains("café"));
     }
 }

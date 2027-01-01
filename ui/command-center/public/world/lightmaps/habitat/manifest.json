@@ -1,0 +1,22 @@
+{
+  "schema": "permagent.forum.habitat-lightmap.v1",
+  "bounds": {
+    "minX": -20,
+    "maxX": 22,
+    "minZ": -58,
+    "maxZ": 20
+  },
+  "day": "day-gi.webp",
+  "night": "night-gi.webp",
+  "ao": "contact-ao.webp",
+  "hdrScale": 2.4,
+  "dayIntensity": 0.85,
+  "nightIntensity": 1.05,
+  "aoIntensity": 0.72,
+  "source": {
+    "engine": "Blender 4.2.8 LTS Cycles (OPTIX:Tesla T4, Tesla T4)",
+    "resolution": 2048,
+    "giSamples": 512,
+    "aoSamples": 64
+  }
+}

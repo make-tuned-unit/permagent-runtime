@@ -22,7 +22,7 @@ vi.mock('@react-three/fiber', async () => {
       useMemo(() => measureForumStartup('Canvas creation (DOM / GPU double)', () => document.createElement('canvas')), []);
       const pick = (nodes: ReactNode): ReactNode => Children.map(nodes, node => {
         if (!isValidElement<{children?: ReactNode}>(node)) return null;
-        if (typeof node.type === 'function' && ['HabitatScene','ForumStageReady','ForumEnvironment','ForumCanvasActivity'].includes(node.type.name)) return node;
+        if (typeof node.type === 'function' && ['HabitatScene','ForumStageReady','ForumRevealReady','ForumLightingPreparation','ForumEnvironment','ForumCanvasActivity'].includes(node.type.name)) return node;
         return pick(node.props.children);
       });
       return <div data-canvas={className}>{pick(children)}</div>;
@@ -48,7 +48,8 @@ afterEach(()=>{ observeForumStartup(); vi.restoreAllMocks(); vi.unstubAllGlobals
 it('keeps the first-entry HUD responsive at 120 ms while real geometry is prepared', async () => {
   const rows: ForumStartupSample[]=[]; observeForumStartup(row=>rows.push(row));
   vi.spyOn(console,'error').mockImplementation(()=>{});
-  vi.stubGlobal('fetch',vi.fn(async()=>({ok:false})));
+  // An unsupported kit manifest is a permanent failure at once, so the kit settles without real-time retries.
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({version:'unsupported'})})));
   localStorage.clear();
   let importMs=0;
   const World=lazy(()=>loadForumModule('World lazy module',async()=>{const before=performance.now();const module=await import('./ForumView');importMs=performance.now()-before;return {default:module.ForumView};}));

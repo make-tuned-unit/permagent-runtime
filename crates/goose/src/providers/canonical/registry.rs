@@ -1419,14 +1419,21 @@ mod tests {
             "precondition: a published decision snapshot exists"
         );
         let generation = crate::cost_router::inventory::decision_generation();
+        let marks = crate::cost_router::inventory::stale_marks_on_this_thread_for_test();
 
         let refreshed = doc(rows_per_provider_over_bundled_half(), "2026-10-02");
         let source_hash = hex::encode(Sha256::digest(serde_json::to_vec(&refreshed).unwrap()));
         install_snapshot_with_source_hash(&refreshed, source_hash).unwrap();
 
+        // Exact on this thread's own invalidations; the global counter also
+        // moves when a parallel test writes a Config, so it is only bounded.
         assert_eq!(
-            crate::cost_router::inventory::decision_generation(),
-            generation + 1,
+            crate::cost_router::inventory::stale_marks_on_this_thread_for_test(),
+            marks + 1,
+            "a successful production catalog refresh invalidates the inventory exactly once"
+        );
+        assert!(
+            crate::cost_router::inventory::decision_generation() > generation,
             "a successful production catalog refresh advances inventory generation"
         );
         assert!(

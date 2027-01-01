@@ -371,6 +371,7 @@ fn sidecar_runtime() -> &'static tokio::runtime::Runtime {
             .worker_threads(1)
             .enable_all()
             .thread_name("apple-fm-sidecar")
+            .on_thread_start(crate::icloud::thread_start_hook)
             .build()
             .expect("failed to build the on-device sidecar runtime")
     })

@@ -4,6 +4,7 @@
  * (it is persisted there); this only shows it and asks it to forget an entry.
  */
 import { useEffect } from 'react';
+import { textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Toggle } from '../common/Toggle';
@@ -27,8 +28,12 @@ export function CallOfferSettings() {
           <Toggle on={enabled} onChange={setEnabled} label="Offer to take notes when a call starts" />
         </Row>
       </Section>
-      <Section title="Calls Permagent stays quiet about" sub={never.length === 0 ? 'Nothing yet. When you choose Never for a site or app on an offer, it is listed here.' : undefined}>
-        {never.map(n => (
+      <Section title="Calls Permagent stays quiet about">
+        {never.length === 0 ? (
+          <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5 }}>
+            Nothing yet. When you choose Never for a site or app on an offer, it is listed here.
+          </div>
+        ) : never.map(n => (
           <Row key={`${n.kind}:${n.id}`} label={n.label} hint={n.kind === 'host' ? 'Website' : 'App'}>
             <Button colors={colors} variant="bare" size="regular" flashSuccess={false} aria-label={`Remove ${n.label}`} onClick={() => removeNever(n)} style={{ '--pa-btn-fg': colors.accentText } as React.CSSProperties}>Remove</Button>
           </Row>

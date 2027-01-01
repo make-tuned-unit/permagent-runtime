@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use sha2::{Digest, Sha256};
 
+use crate::agents::platform_extensions::goal_engine::NO_PROJECT_HOOKS;
+
 /// The structured result of one check-command execution. Deliberately just
 /// `passed` today: every call site this module serves today
 /// (`evaluate_completion_check_locally`'s `command_exit_zero` arm,
@@ -114,7 +116,8 @@ pub fn hit_count(goal_id: &str) -> usize {
         .unwrap_or(0)
 }
 
-async fn run_git(working_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+/// The output of one Git command, or `None` when it did not succeed.
+pub(crate) async fn run_git(working_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = tokio::process::Command::new("git")
         .arg("-C")
         .arg(working_dir)
@@ -163,7 +166,7 @@ async fn tracked_identity(working_dir: &Path, stash: &[u8]) -> Option<(usize, Ve
 /// Refuse links anywhere below the workspace. Nonblocking opens also let us
 /// reject a FIFO before reading rather than hanging the verification loop.
 #[cfg(unix)]
-fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
+pub(crate) fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
     use rustix::fs::{openat, Mode, OFlags, CWD};
     use std::os::unix::ffi::OsStrExt;
 
@@ -181,7 +184,7 @@ fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
 }
 
 #[cfg(not(unix))]
-fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
+pub(crate) fn open_untracked(root: &Path, name: &[u8]) -> Option<std::fs::File> {
     let mut path = root.to_path_buf();
     for part in Path::new(std::str::from_utf8(name).ok()?).components() {
         let Component::Normal(part) = part else {
@@ -260,7 +263,8 @@ fn hash_snapshot(
 /// A failed Git command, missing file or unsupported path disables reuse for
 /// this call. The caller must run the check instead of caching a partial key.
 pub async fn content_fingerprint(working_dir: &Path) -> Option<String> {
-    let stash = run_git(working_dir, &["stash", "create"]).await?;
+    let [flag, no_hooks] = NO_PROJECT_HOOKS;
+    let stash = run_git(working_dir, &[flag, no_hooks, "stash", "create"]).await?;
     // Keep untracked names relative to the worktree root. From a nested
     // package, Git otherwise emits "../" paths that must never be opened.
     let (tracked, untracked) = tokio::join!(

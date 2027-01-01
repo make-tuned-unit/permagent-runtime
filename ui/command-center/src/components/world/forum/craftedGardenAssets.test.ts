@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Box3, Mesh, MeshStandardMaterial, Raycaster, Vector3, SRGBColorSpace } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { withMeshopt } from './forumGltf';
 import { instanceGardenDecor } from './staticGardenInstances';
 import { ARCHIVE_DECOR, COMMONS_SURFACE_Y, HABITAT_DECOR, STATION_DESKS, habitatCollisionSource, habitatWalkable } from './habitatLayout';
 
@@ -14,7 +15,7 @@ async function loadAsset(file:string) {
     const decoded=await sharp(Buffer.from(await source.arrayBuffer())).ensureAlpha().raw().toBuffer({resolveWithObject:true});
     return {width:decoded.info.width,height:decoded.info.height,data:decoded.data,close(){}} as unknown as ImageBitmap;
   };
-  try{return {bytes,gltf:await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'')};}
+  try{return {bytes,gltf:await withMeshopt(new GLTFLoader()).parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'')};}
   finally{globalThis.createImageBitmap=oldBitmap;globalThis.self=oldSelf;}
 }
 function disposeScene(root:import('three').Object3D){

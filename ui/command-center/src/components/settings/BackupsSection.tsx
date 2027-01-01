@@ -77,6 +77,7 @@ export function BackupsSection() {
   const rows = snapshots ? latestPerDb(snapshots) : [];
 
   return (
+    <>
     <Section
       title="Backups"
       sub="Snapshots of your memory, graph, and session databases, taken automatically and on demand. Stored locally only — nothing here leaves this machine."
@@ -99,24 +100,14 @@ export function BackupsSection() {
           Back up now
         </Button>
       </Row>
-      <Row
-        label="Whole-profile recovery"
-        hint={
-          'Quit the app and stop the daemon. Run permagentd profile-backup DIRECTORY with a new destination on an encrypted volume outside the profile. ' +
-          'The backup includes databases, attachments, settings, and credentials stored in the profile. Back up OS Keychain entries and project files outside the profile separately. ' +
-          'To restore at the original profile path, move the old profile aside and run permagentd profile-restore DIRECTORY.'
-        }
-      />
-      {confirming && (
-        <ConfirmDialog
-          title="Back up all databases now?"
-          consequence="Takes a fresh, compacted snapshot of the memory, graph, recognition, and session databases right away. This can take a few seconds and use disk I/O; it does not touch or replace any existing snapshot."
-          confirmLabel="Back up now"
-          failureLabel="Backup failed"
-          onConfirm={runBackup}
-          onCancel={() => setConfirming(false)}
-        />
-      )}
+      <div>
+        <div style={{ fontSize: textSize.small, fontWeight: 500, color: colors.text }}>Whole-profile recovery</div>
+        <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xs, lineHeight: 1.5, maxWidth: 620 }}>
+          Quit the app and stop the daemon. Run permagentd profile-backup DIRECTORY with a new destination on an encrypted volume outside the profile.
+          {' '}The backup includes databases, attachments, settings, and credentials stored in the profile. Back up OS Keychain entries and project files outside the profile separately.
+          {' '}To restore at the original profile path, move the old profile aside and run permagentd profile-restore DIRECTORY.
+        </div>
+      </div>
       {lastRun && (
         <div style={{ fontSize: textSize.caption, color: colors.textMuted, padding: `${space.sm}px 0`, lineHeight: 1.6 }}>
           {(Object.entries(lastRun) as [string, BackupRunResponse[keyof BackupRunResponse]][]).map(([db, result]) => (
@@ -144,5 +135,16 @@ export function BackupsSection() {
         ))
       )}
     </Section>
+    {confirming && (
+      <ConfirmDialog
+        title="Back up all databases now?"
+        consequence="Makes a fresh copy of the memory, graph, recognition and session databases now. Large databases can take a few minutes. The first and the latest copy of today are kept."
+        confirmLabel="Back up now"
+        failureLabel="Backup failed"
+        onConfirm={runBackup}
+        onCancel={() => setConfirming(false)}
+      />
+    )}
+    </>
   );
 }

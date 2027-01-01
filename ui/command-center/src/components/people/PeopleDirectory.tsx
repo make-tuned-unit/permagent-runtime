@@ -252,7 +252,7 @@ export function PeopleDirectory() {
   };
 
   return (
-    <GlassView style={{ padding: `${space.xxxl}px ${pageInset.x}px`, display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <GlassView style={{ padding: `${space.xxxl}px ${pageInset.x}px`, display: 'flex', flexDirection: 'column', gap: space.xxl, maxWidth: 1120, width: '100%', marginInline: 'auto', boxSizing: 'border-box' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.xl }}>
         <TextField
           value={query}

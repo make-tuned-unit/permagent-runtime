@@ -154,11 +154,29 @@ pub fn budget_config_from(
     }
 }
 
+/// Parse one ceiling from an environment string. Non-numeric and non-finite
+/// values (`NaN`, `inf`, `-inf`, `Infinity`) are treated as unset.
+fn parse_ceiling(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 /// Load the budget config from env / config, falling back to the spec defaults
-/// for any unset key. Thin wrapper over `budget_config_from`.
+/// for any unset key. Thin wrapper over `budget_config_from`. Reads `config.yaml`
+/// at most once instead of 6 separate disk reads.
 pub fn load_budget_config() -> BudgetConfig {
     let cfg = crate::config::Config::global();
-    let read = |key: &str| cfg.get_param::<f64>(key).ok();
+    let values = cfg.all_values().ok();
+    let read = |key: &str| -> Option<f64> {
+        let env_key = key.to_uppercase();
+        if let Ok(val) = std::env::var(&env_key) {
+            return parse_ceiling(&val);
+        }
+        values
+            .as_ref()
+            .and_then(|map| map.get(key))
+            .and_then(|v| serde_json::from_value::<f64>(v.clone()).ok())
+            .filter(|v| v.is_finite())
+    };
     budget_config_from(
         read(KEY_TASK_SOFT),
         read(KEY_TASK_GATE),
@@ -238,6 +256,13 @@ impl BudgetVerdict {
     pub fn must_stop(&self) -> bool {
         self.band == BudgetBand::Hard
     }
+}
+
+/// Optional work that spends money (a prompt-cache prewarm) runs only while the
+/// budget is healthy: any band above `Ok`, including the non-blocking `Soft`,
+/// skips it. A skipped prewarm only costs the next turn its cold prefill.
+pub fn prewarm_allowed(verdict: &BudgetVerdict) -> bool {
+    verdict.band == BudgetBand::Ok
 }
 
 /// Zero-dollar activity does not exhaust a zero-dollar budget. Positive spend
@@ -326,6 +351,21 @@ pub fn budget_verdict_with_unpriced(
     verdict
 }
 
+/// The one sentence that says what an estimated-price call does to a spend
+/// total. Most estimated rows are billed at an upper-bound rate and so
+/// over-state spend, but not all: a row with no usable price is recorded at
+/// $0, a call with an unknown cache-write split bills writes at the input rate,
+/// and a metered call counts locally estimated tokens. So the total is
+/// approximate, mostly pessimistic, and not a guaranteed ceiling or floor.
+/// (`unpriced_calls` counts ledger rows with `is_estimated = 1`;
+/// exactly-settled calls never count.)
+pub fn estimated_price_note(estimated_calls: u32) -> String {
+    format!(
+        "{estimated_calls} call(s) in this total used estimated prices (mostly upper bounds), \
+         so it is approximate, not exact."
+    )
+}
+
 // ── The Decision-Inbox gate (near-pure: builds the request; thin async writer) ─
 
 /// Option ids on the spend-gate `choice` — stable identifiers the answer path
@@ -390,8 +430,8 @@ pub fn gate_decision_request(
     );
     if verdict.unpriced_calls > 0 {
         detail.push_str(&format!(
-            " This figure is a floor because {} call(s) ran on a model with no published price.",
-            verdict.unpriced_calls
+            " {}",
+            estimated_price_note(verdict.unpriced_calls)
         ));
     }
     NewDecision {
@@ -679,11 +719,48 @@ pub fn spawn_unknown_hold_sweeper(pool: Pool<Sqlite>) -> tokio::task::JoinHandle
 }
 
 #[cfg(test)]
+mod prewarm_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_prewarm_runs_only_while_the_budget_is_ok() {
+        let cfg = BudgetConfig::default();
+        assert!(prewarm_allowed(&budget_verdict(0.0, 0.0, &cfg)));
+        let hard = budget_verdict(1.0e9, 1.0e9, &cfg);
+        assert!(!prewarm_allowed(&hard));
+        // Unpriced spend lifts Ok to Soft, which also skips optional work.
+        assert!(!prewarm_allowed(&budget_verdict_with_unpriced(
+            0.0, 0.0, 1, &cfg
+        )));
+    }
+
+    /// The agent's gate uses the dollar band alone: unpriced calls are already
+    /// billed at their worst case inside those dollars, so one estimated row in
+    /// history must not close the gate for good.
+    #[test]
+    fn estimated_history_alone_does_not_close_the_prewarm_gate() {
+        let cfg = BudgetConfig::default();
+        let verdict = budget_verdict(0.05, 0.05, &cfg);
+        assert_eq!(verdict.unpriced_calls, 0);
+        assert!(prewarm_allowed(&verdict));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn approx(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9, "expected {b}, got {a}");
+    }
+
+    #[test]
+    fn env_ceiling_parsing_rejects_non_finite_values() {
+        for bad in ["NaN", "inf", "-inf", "Infinity", "abc", ""] {
+            assert_eq!(parse_ceiling(bad), None, "{bad}");
+        }
+        assert_eq!(parse_ceiling(" 5 "), Some(5.0));
+        assert_eq!(parse_ceiling("1e3"), Some(1000.0));
     }
 
     // ── Defaults are the spec's dollar figures ─────────────────────────────
@@ -912,7 +989,7 @@ mod tests {
         let req = gate_decision_request(priced, 10.0, None, None);
         let detail = req.detail.as_deref().unwrap();
         assert!(
-            !detail.contains("floor") && !detail.contains("no published price"),
+            !detail.contains("approximate") && !detail.contains("estimated"),
             "priced gate detail must not mention unpriced calls, got: {detail}"
         );
 
@@ -920,8 +997,8 @@ mod tests {
         let req = gate_decision_request(unpriced, 10.0, None, None);
         let detail = req.detail.as_deref().unwrap();
         assert!(
-            detail.contains("floor") && detail.contains("2 call(s)"),
-            "unpriced gate detail must name the floor and call count, got: {detail}"
+            detail.contains("approximate, not exact") && detail.contains("2 call(s)"),
+            "estimated gate detail must say the total is approximate and the call count, got: {detail}"
         );
         // Headline stays short (Decision Inbox 80-char cap).
         assert!(req.headline.as_deref().unwrap().chars().count() <= 80);

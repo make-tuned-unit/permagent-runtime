@@ -11,10 +11,14 @@ use tracing_futures::Instrument;
 use uuid::Uuid;
 
 use super::container::Container;
+use super::execute_commands::is_command;
 use super::final_output_tool::FinalOutputTool;
+use super::open_step::{CallSlot, OpenStep};
 use super::platform_tools;
 use super::tool_confirmation_router::ToolConfirmationRouter;
-use super::tool_execution::{ToolCallResult, CHAT_MODE_TOOL_SKIPPED_RESPONSE, DECLINED_RESPONSE};
+use super::tool_execution::{
+    dispatched, ToolCallResult, CHAT_MODE_TOOL_SKIPPED_RESPONSE, DECLINED_RESPONSE,
+};
 use crate::action_required_manager::ActionRequiredManager;
 use crate::agents::extension::{ExtensionConfig, ExtensionResult, ToolInfo};
 use crate::agents::extension_manager::{
@@ -33,12 +37,10 @@ use crate::agents::types::{FrontendTool, SessionConfig, SharedProvider, ToolResu
 use crate::config::permission::PermissionManager;
 use crate::config::{get_enabled_extensions, Config, GooseMode};
 use crate::context_mgmt::{
-    check_if_compaction_needed, compact_messages_accounted, maybe_summarize_tool_pairs_accounted,
-    DEFAULT_COMPACTION_THRESHOLD,
+    check_if_compaction_needed, maybe_summarize_tool_pairs_accounted, DEFAULT_COMPACTION_THRESHOLD,
 };
 use crate::conversation::message::{
-    ActionRequiredData, Message, MessageContent, ProviderMetadata, SystemNotificationType,
-    ToolRequest,
+    ActionRequiredData, Message, MessageContent, SystemNotificationType, ToolRequest,
 };
 use crate::conversation::{
     debug_conversation_fix, fix_conversation, merge_consecutive_messages, Conversation,
@@ -48,7 +50,7 @@ use crate::mcp_utils::ToolResult;
 use crate::permission::permission_inspector::PermissionInspector;
 use crate::permission::permission_judge::PermissionCheckResult;
 use crate::permission::PermissionConfirmation;
-use crate::providers::base::{PermissionRouting, Provider, ProviderUsage};
+use crate::providers::base::{PermissionRouting, Provider, ProviderUsage, Usage};
 use crate::providers::errors::ProviderError;
 use crate::recipe::{Author, Recipe, Response, Settings};
 use crate::scheduler_trait::SchedulerTrait;
@@ -148,7 +150,7 @@ fn redacted_tool_input_summary(
     crate::privacy::redact(
         &serde_json::json!({
             "tool": tool_name,
-            "arguments": arguments,
+            "arguments": crate::security::redact_typed_text(tool_name, arguments),
         })
         .to_string(),
     )
@@ -330,12 +332,15 @@ enum EmptyTurnDecision {
 /// with a stated reason rather than silently.
 ///
 /// `incomplete_reason` is the provider's own reason for stopping early
-/// (`ProviderUsage::incomplete_reason`), when it gave one.
+/// (`ProviderUsage::incomplete_reason`), when it gave one. Under a benchmark
+/// fence only the Responses name for the output cap changes the prompt, as
+/// before the other names were known.
 fn decide_empty_turn(
     produced_text: bool,
     requested_tool: bool,
     incomplete_reason: Option<&str>,
     continuations_so_far: u32,
+    benchmark_fenced: bool,
 ) -> EmptyTurnDecision {
     if produced_text || requested_tool {
         return EmptyTurnDecision::NotEmpty;
@@ -351,9 +356,13 @@ fn decide_empty_turn(
             ),
         };
     }
-    let prompt = if incomplete_reason
-        == Some(crate::providers::formats::openai_responses::INCOMPLETE_MAX_OUTPUT_TOKENS)
-    {
+    let hit_output_cap = if benchmark_fenced {
+        incomplete_reason
+            == Some(crate::providers::formats::openai_responses::INCOMPLETE_MAX_OUTPUT_TOKENS)
+    } else {
+        crate::providers::base::is_output_limit(incomplete_reason)
+    };
+    let prompt = if hit_output_cap {
         EMPTY_TURN_OUTPUT_CAP_CONTINUATION
     } else {
         EMPTY_TURN_CONTINUATION
@@ -366,6 +375,16 @@ pub(crate) const SKILL_PROPOSALS_EXTENSION_KEY: &str = "skill_proposals";
 /// How many times one reply re-sends the SAME request after an empty or
 /// truncated provider response, before the continuation rule above applies.
 const MAX_EMPTY_RESPONSE_RETRIES: u32 = 2;
+
+/// How many answers in a row that broke off in their text are answered with
+/// [`BROKEN_OFF_ANSWER_CONTINUATION`] when nobody is there to resend. The next
+/// one ends the run.
+const MAX_BROKEN_OFF_ANSWERS: u32 = 2;
+
+/// Sent after an answer that broke off. Its text stays in the history.
+const BROKEN_OFF_ANSWER_CONTINUATION: &str =
+    "Your last answer broke off before it was finished: the connection to the model was lost. \
+     The part above is all that arrived, and no tool call from it was run. Go on from there.";
 
 /// Is a benchmark fence on (`PERMAGENT_WORKER_READ_FENCE` or
 /// `PERMAGENT_WORKER_NETWORK_FENCE`)? Both accept a bool or the integer 1,
@@ -395,14 +414,17 @@ fn worker_benchmark_fence_on() -> bool {
 /// like that is a truncated provider stream, not the model's answer, so the
 /// same request goes out again, at most [`MAX_EMPTY_RESPONSE_RETRIES`] times
 /// in a row. Not retried:
-/// - a response cut off by the output cap (`max_output_tokens`): the same
-///   request hits the same cap, so the continuation rule handles it;
-/// - under a benchmark fence: benchmark runs keep their exact prior
-///   empty-turn behaviour.
+/// - a response cut off by the output cap, under any provider's name for it
+///   ([`crate::providers::base::is_output_limit`]): the same request hits the
+///   same cap, so the continuation rule handles it;
+/// - an answer the model ended itself, under a benchmark fence: benchmark runs
+///   keep their exact prior empty-turn behaviour.
 ///
-/// Cancellation, refusals and stream errors never reach here (the caller
-/// only asks about a stream that completed normally); `max_turns` is
-/// untouched because a re-send is not a turn.
+/// The caller asks about a stream that completed normally, and about one that
+/// dropped while the model was still thinking. Cancellation, refusals and
+/// other stream errors never reach here. `retries_so_far` counts the same-model
+/// retries of this request too, so one request goes out at most three times to
+/// one model. `max_turns` is untouched because a re-send is not a turn.
 fn should_retry_empty_response(
     produced_text: bool,
     requested_tool: bool,
@@ -414,8 +436,7 @@ fn should_retry_empty_response(
         && !requested_tool
         && !benchmark_fenced
         && retries_so_far < MAX_EMPTY_RESPONSE_RETRIES
-        && incomplete_reason
-            != Some(crate::providers::formats::openai_responses::INCOMPLETE_MAX_OUTPUT_TOKENS)
+        && !crate::providers::base::is_output_limit(incomplete_reason)
 }
 
 /// Backoff before re-send `retry` (1-based): 2 s, then 4 s.
@@ -580,6 +601,60 @@ fn starts_new_budget_task(session_type: crate::session::SessionType, message_tex
         && !crate::agents::execute_commands::COMPACT_TRIGGERS.contains(&message_text.trim())
 }
 
+/// Give a turn's message the marks it is stored with, and return whether it
+/// opens a new budget task.
+///
+/// The conversation contains agent-generated messages with user role
+/// (nudges and continuations) as well as real user input. Persist an
+/// explicit boundary marker only for the same ordinary interactive
+/// turn that opens a new budget task; scheduled/headless continuations
+/// and history commands do not manufacture user-turn boundaries.
+///
+/// Two flags, set here and nowhere else (anything the wire message
+/// arrived with is overwritten): `user_turn_start` is the turn
+/// BOUNDARY (the stall window and per-turn guards reset on it) and is
+/// set for every new interactive turn whatever its origin; `owner_typed`
+/// is the PROVENANCE the owner-instruction pass reads, set only for a
+/// human-typed submission.
+fn mark_turn_start(
+    message: &mut Message,
+    session_type: crate::session::SessionType,
+    session_id: &str,
+    human_submitted: bool,
+) -> bool {
+    let starts_new_turn = starts_new_budget_task(session_type, &message.as_concat_text());
+    // A spoken turn is a turn start on ANY session type: the voice gate and
+    // the desktop inspector read the boundary to tell a transcript from a
+    // typed message, and not every voice session counts as "interactive".
+    message.metadata.user_turn_start =
+        starts_new_turn || crate::events::voice_origin::is_voice_turn(session_id);
+    message.metadata.owner_typed = starts_new_turn && human_submitted;
+    starts_new_turn
+}
+
+/// For a turn that was stopped before [`Agent::reply_in_step`]: store its
+/// message as that stores it. A command did not run and an answer to a tool's
+/// question did not reach it, so neither leaves anything.
+pub async fn store_unanswered_message(
+    session_manager: &SessionManager,
+    session_id: &str,
+    mut message: Message,
+    human_submitted: bool,
+) -> Result<()> {
+    let is_answer = |part: &MessageContent| matches!(part, MessageContent::ActionRequired(_));
+    if is_command(&message.as_concat_text()) || message.content.iter().any(is_answer) {
+        return Ok(());
+    }
+    let session = session_manager.get_session(session_id, false).await?;
+    mark_turn_start(
+        &mut message,
+        session.session_type,
+        session_id,
+        human_submitted,
+    );
+    session_manager.add_message(session_id, &message).await
+}
+
 /// The main goose Agent
 /// A time-boxed fallback in force after a transient provider failure. The
 /// session record was never changed (the switch is in memory only), so an
@@ -696,6 +771,9 @@ pub struct Agent {
     /// the session (20260924_3). Cleared by `update_provider`: any explicit
     /// switch, including a permanent-failure fallback, supersedes it.
     transient_failover: Mutex<Option<TransientFailover>>,
+    /// True while a voice turn or prewarm has borrowed the voice model; the
+    /// failover and overflow arms then switch in memory only.
+    voice_borrow_active: std::sync::atomic::AtomicBool,
     /// A skill proposal is installed as a prompt extra but has not yet been
     /// included in a built system prompt. The prompt is built once per
     /// `reply()`, so a proposal installed during tool dispatch reaches the NEXT
@@ -2182,21 +2260,18 @@ async fn persist_turn_ending_message(
 async fn persist_streamed_then_notice(
     session_manager: &Arc<crate::session::SessionManager>,
     session_id: &str,
-    streamed: &mut Conversation,
+    streamed: &mut OpenStep,
     conversation: &mut Conversation,
     notice: &Message,
 ) {
-    if !streamed.is_empty() {
-        let (coalesced, _) = coalesce_turn_messages(streamed.messages().clone());
-        for message in &coalesced {
-            if let Err(e) = session_manager.add_message(session_id, message).await {
-                warn!("Failed to persist the text streamed before a turn-ending error: {e}");
-            }
-        }
-        conversation.extend(coalesced);
-        *streamed = Conversation::default();
+    streamed.fold();
+    conversation.extend(streamed.messages());
+    // After the fold: the notice stays a message of its own.
+    streamed.push(notice.clone());
+    if let Err(e) = streamed.store(session_manager, session_id).await {
+        warn!("Failed to persist a turn-ending notice and the text streamed before it: {e}");
     }
-    persist_turn_ending_message(session_manager, session_id, notice).await;
+    streamed.begin();
 }
 
 impl Agent {
@@ -2267,6 +2342,7 @@ impl Agent {
             last_provider_refusal: Mutex::new(None),
             accepted_model_calls: std::sync::atomic::AtomicU64::new(0),
             transient_failover: Mutex::new(None),
+            voice_borrow_active: std::sync::atomic::AtomicBool::new(false),
             skill_proposal_pending: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             test_failover: Mutex::new(None),
@@ -2529,48 +2605,30 @@ impl Agent {
     async fn handle_approved_and_denied_tools(
         &self,
         permission_check_result: &PermissionCheckResult,
-        request_to_response_map: &mut HashMap<String, Message>,
+        step: &OpenStep,
         cancel_token: Option<tokio_util::sync::CancellationToken>,
         session: &Session,
         inspection_results: &[crate::tool_inspection::InspectionResult],
-    ) -> Result<Vec<(String, ToolStream)>> {
-        let mut tool_futures: Vec<(String, ToolStream)> = Vec::new();
+    ) {
+        // Before the dispatches, which can wait: a denied call has its answer.
+        Self::handle_denied_tools(permission_check_result, step, inspection_results);
 
         // Handle pre-approved and read-only tools
         for request in &permission_check_result.approved {
             if let Ok(tool_call) = request.tool_call.clone() {
+                let slot = step.call(request, &cancel_token);
                 let (req_id, tool_result) = self
-                    .dispatch_tool_call(
+                    .dispatch_call(
                         tool_call,
                         request.id.clone(),
                         cancel_token.clone(),
                         session,
+                        &slot,
                     )
                     .await;
-
-                tool_futures.push((
-                    req_id,
-                    match tool_result {
-                        Ok(result) => tool_stream(
-                            result
-                                .notification_stream
-                                .unwrap_or_else(|| Box::new(stream::empty())),
-                            result.result,
-                        ),
-                        Err(e) => {
-                            tool_stream(Box::new(stream::empty()), futures::future::ready(Err(e)))
-                        }
-                    },
-                ));
+                step.run(slot, dispatched(req_id, tool_result));
             }
         }
-
-        Self::handle_denied_tools(
-            permission_check_result,
-            request_to_response_map,
-            inspection_results,
-        );
-        Ok(tool_futures)
     }
 
     /// The reason an INSPECTOR denied `request_id`, if one did.
@@ -2626,30 +2684,25 @@ impl Agent {
 
     fn handle_denied_tools(
         permission_check_result: &PermissionCheckResult,
-        request_to_response_map: &mut HashMap<String, Message>,
+        step: &OpenStep,
         inspection_results: &[crate::tool_inspection::InspectionResult],
     ) {
         for request in &permission_check_result.denied {
-            if let Some(response) = request_to_response_map.get_mut(&request.id) {
-                let text = Self::inspector_deny_reason(&request.id, inspection_results)
-                    .unwrap_or_else(|| DECLINED_RESPONSE.to_string());
-                response.add_tool_response_with_metadata(
-                    request.id.clone(),
-                    Ok(CallToolResult::error(vec![rmcp::model::Content::text(
-                        text,
-                    )])),
-                    request.metadata.as_ref(),
-                );
-            }
+            let text = Self::inspector_deny_reason(&request.id, inspection_results)
+                .unwrap_or_else(|| DECLINED_RESPONSE.to_string());
+            step.call(request, &None)
+                .answer(&Ok(CallToolResult::error(vec![Content::text(text)])));
         }
     }
 
-    /// Get a reference count clone to the provider
+    /// Get a reference count clone to the provider. Inside a request-scoped
+    /// voice turn targeting this agent, returns the voice request's own
+    /// provider override (when set) so concurrent typed turns on the same
+    /// agent never see the borrowed voice model.
     pub async fn provider(&self) -> Result<Arc<dyn Provider>, anyhow::Error> {
-        match &*self.provider.lock().await {
-            Some(provider) => Ok(Arc::clone(provider)),
-            None => Err(anyhow!("Provider not set")),
-        }
+        crate::events::voice_origin::request_provider(&self.provider, None)
+            .await
+            .ok_or_else(|| anyhow!("Provider not set"))
     }
 
     /// When set, all stdio extensions will be started via `docker exec` in the specified container.
@@ -2699,7 +2752,6 @@ impl Agent {
     }
 
     /// Dispatch a single tool call to the appropriate client
-    #[instrument(skip(self, tool_call, request_id, cancellation_token, session), fields(input, output, session.id = %session.id))]
     pub async fn dispatch_tool_call(
         &self,
         tool_call: CallToolRequestParams,
@@ -2707,6 +2759,65 @@ impl Agent {
         cancellation_token: Option<CancellationToken>,
         session: &Session,
     ) -> (String, Result<ToolCallResult, ErrorData>) {
+        let slot = CallSlot::none();
+        self.dispatch_call(tool_call, request_id, cancellation_token, session, &slot)
+            .await
+    }
+
+    /// [`Self::dispatch_tool_call`] for a call of the reply loop: `slot` learns
+    /// when the call starts and what it answers.
+    #[instrument(name = "dispatch_tool_call", skip(self, tool_call, request_id, cancellation_token, session, slot), fields(input, output, session.id = %session.id))]
+    pub(super) async fn dispatch_call(
+        &self,
+        tool_call: CallToolRequestParams,
+        request_id: String,
+        cancellation_token: Option<CancellationToken>,
+        session: &Session,
+        slot: &CallSlot,
+    ) -> (String, Result<ToolCallResult, ErrorData>) {
+        // A device turn without Face ID: nothing unlisted gets past here.
+        if let Some(refused) =
+            crate::security::owner_gate::check(&tool_call.name, tool_call.arguments.as_ref())
+        {
+            return (request_id, Ok(ToolCallResult::from(Ok(refused))));
+        }
+        let (request_id, dispatched) = self
+            .dispatch_ungated(tool_call, request_id, cancellation_token, session, slot)
+            .await;
+        // Whatever ran, it may not ask the phone for an approval in our name.
+        let dispatched = dispatched.map(|call| ToolCallResult {
+            notification_stream: call.notification_stream,
+            result: Box::new(futures::FutureExt::map(call.result, |mut result| {
+                if let Ok(result) = result.as_mut() {
+                    crate::security::owner_gate::strip_gate_keys(result);
+                }
+                result
+            })),
+        });
+        (request_id, dispatched)
+    }
+
+    async fn dispatch_ungated(
+        &self,
+        tool_call: CallToolRequestParams,
+        request_id: String,
+        cancellation_token: Option<CancellationToken>,
+        session: &Session,
+        slot: &CallSlot,
+    ) -> (String, Result<ToolCallResult, ErrorData>) {
+        // Request ids that start with `voice-confirm-` belong to the confirm
+        // route, which runs a tapped call under its own ticket. A model-made
+        // call must never carry one.
+        if request_id.starts_with(crate::events::voice_origin::CONFIRM_REQUEST_PREFIX) {
+            return (
+                request_id,
+                Err(ErrorData::new(
+                    ErrorCode::INVALID_PARAMS,
+                    "That request id is reserved.".to_string(),
+                    None,
+                )),
+            );
+        }
         if self.config.headless_coding_coordinator
             && !headless_coding_coordinator_allows_tool(&tool_call.name)
         {
@@ -2747,10 +2858,16 @@ impl Agent {
                 .as_ref()
                 .map(|a| Value::Object(a.clone()))
                 .unwrap_or(Value::Null);
-            match crate::events::voice_origin::gate_tool_call(
+            let voice_target = crate::agents::platform_extensions::desktop::gate::voice_target(
+                &session.id,
+                &tool_call.name,
+                Some(&args_json),
+            );
+            match crate::events::voice_origin::gate_tool_call_for(
                 &session.id,
                 &tool_call.name,
                 &args_json,
+                voice_target.as_ref(),
             ) {
                 crate::events::voice_origin::VoiceGate::Allow => {}
                 crate::events::voice_origin::VoiceGate::Unavailable => {
@@ -2763,14 +2880,21 @@ impl Agent {
                         )),
                     );
                 }
+                crate::events::voice_origin::VoiceGate::Refused(why) => {
+                    // The refusal reason goes back to the model as the tool result.
+                    let result =
+                        CallToolResult::error(vec![Content::text(format!("NOT RUN: {why}"))]);
+                    return (request_id, Ok(ToolCallResult::from(Ok(result))));
+                }
                 crate::events::voice_origin::VoiceGate::NeedsConfirmation(confirm) => {
                     crate::events::emit(crate::events::voice_confirm_requested(&confirm));
                     let text = format!(
-                        "NOT RUN: '{}' changes things, and voice turns need on-screen confirmation \
-                         first. A Confirm card (id {}) is now on the user's screen. Tell the user \
-                         in one short sentence to tap Confirm; do not say it is done. Only if they \
-                         explicitly asked for this and confirm it, call the same tool again with \
-                         the same arguments.",
+                        "NOT RUN YET: '{}' changes things, and voice turns need an on-screen \
+                         Confirm first. A Confirm card (id {}) is now on the user's screen. Tell \
+                         the user in one short sentence to tap Confirm; do not say it is done. \
+                         Their tap runs this exact call for them: do not call the tool again, and \
+                         do not ask them to say yes as well. If they already asked for this, that \
+                         instruction is their confirmation and the tap is the only step left.",
                         tool_call.name, confirm.confirm_id
                     );
                     let mut result = CallToolResult::success(vec![Content::text(text)]);
@@ -2794,6 +2918,19 @@ impl Agent {
             .lock()
             .await
             .record_tool_arguments(&tool_call.arguments, &session.working_dir);
+
+        // These run right here. Every other call waits for the first poll of
+        // the future it gets below.
+        let runs_here = [
+            PLATFORM_MANAGE_SCHEDULE_TOOL_NAME,
+            PLATFORM_LOAD_FEATURE_LESSON_TOOL_NAME,
+            PLATFORM_DESCRIBE_CAPABILITY_TOOL_NAME,
+            FINAL_OUTPUT_TOOL_NAME,
+        ]
+        .contains(&tool_call.name.as_ref());
+        if runs_here && !slot.start() {
+            return (request_id, Ok(ToolCallResult::from(Ok(slot.not_started()))));
+        }
 
         if tool_call.name == PLATFORM_MANAGE_SCHEDULE_TOOL_NAME {
             crate::session::run_timing::record_approved_dispatch(&session.id);
@@ -2972,7 +3109,11 @@ impl Agent {
             notification_stream,
             result: result_future,
         } = result;
+        let slot = slot.clone();
         let resolved = async move {
+            if !slot.start() {
+                return Ok(slot.not_started());
+            }
             let out = result_future.await;
             // Always-on: every resolved tool result passes here, so an
             // oversized one is spilled to a file and replaced by a head+tail
@@ -2983,6 +3124,13 @@ impl Agent {
                 &offload_request_id,
                 &offload_session_id,
             );
+            // Before the log below waits: what ran is on record from here on.
+            // Without the gate's keys, which the caller strips from `out`.
+            let mut answer = out.clone();
+            if let Ok(answer) = answer.as_mut() {
+                crate::security::owner_gate::strip_gate_keys(answer);
+            }
+            slot.answer(&answer);
 
             if let Some((tid, tool_name, args)) = task_outcome {
                 if let Some(logger) = crate::tasks::global() {
@@ -3111,40 +3259,52 @@ impl Agent {
                         .await
                     {
                         tracing::debug!("Extension {} already loaded, skipping", name);
-                        return ExtensionLoadResult {
-                            name,
-                            success: true,
-                            error: None,
-                        };
+                        return (
+                            ExtensionLoadResult {
+                                name,
+                                success: true,
+                                error: None,
+                            },
+                            false,
+                        );
                     }
 
                     match agent_ref
                         .add_extension_inner(config_clone, &session_id_clone)
                         .await
                     {
-                        Ok(_) => ExtensionLoadResult {
-                            name,
-                            success: true,
-                            error: None,
-                        },
+                        Ok(_) => (
+                            ExtensionLoadResult {
+                                name,
+                                success: true,
+                                error: None,
+                            },
+                            true,
+                        ),
                         Err(e) => {
                             let error_msg = e.to_string();
                             warn!("Failed to load extension {}: {}", name, error_msg);
-                            ExtensionLoadResult {
-                                name,
-                                success: false,
-                                error: Some(error_msg),
-                            }
+                            (
+                                ExtensionLoadResult {
+                                    name,
+                                    success: false,
+                                    error: Some(error_msg),
+                                },
+                                false,
+                            )
                         }
                     }
                 }
             })
             .collect::<Vec<_>>();
 
-        let results = futures::future::join_all(extension_futures).await;
+        let loaded = futures::future::join_all(extension_futures).await;
+        let any_newly_loaded = loaded.iter().any(|(_, newly_loaded)| *newly_loaded);
+        let results: Vec<ExtensionLoadResult> = loaded.into_iter().map(|(r, _)| r).collect();
 
-        // Persist once after all extensions are loaded
-        if results.iter().any(|r| r.success) {
+        // Persist once after all extensions are loaded, only when at least one
+        // extension was actually newly loaded (skipping already-loaded sets).
+        if any_newly_loaded {
             if let Err(e) = self.persist_extension_state(&session_id).await {
                 warn!("Failed to persist extension state after bulk load: {}", e);
             }
@@ -3514,8 +3674,10 @@ impl Agent {
         // V-13: a voice turn sees the slim voice tool set, never the coding
         // surface (data-driven: `voice_origin::VOICE_TOOL_ALLOWLIST`).
         if crate::events::voice_origin::is_voice_turn(session_id) {
-            prefixed_tools
-                .retain(|tool| crate::events::voice_origin::voice_slim_tool_allowed(&tool.name));
+            prefixed_tools.retain(|tool| {
+                crate::events::voice_origin::voice_tool_allowed(session_id, &tool.name)
+            });
+            crate::events::voice_origin::cap_voice_tools(&mut prefixed_tools, |t| t.name.as_ref());
         }
 
         prefixed_tools
@@ -3750,13 +3912,89 @@ impl Agent {
             .await
     }
 
-    #[instrument(
-        skip(self, user_message, session_config, cancel_token, recognition_retrieval_id),
-        fields(user_message, trace_input, session.id = %session_config.id)
-    )]
-    /// The one reply entry point; `human_submitted` says whether a person
-    /// submitted `user_message` (see [`Self::reply_agent_authored`]). Routes use
-    /// it with the origin the client declared, with an unknown origin = false.
+    /// Write the provider's prompt cache for the request a voice turn in this
+    /// session would send next (same tools, system prompt, history and
+    /// thinking settings), without generating anything. The history is closed
+    /// with a one-word placeholder user turn, which is also what makes the
+    /// previous turn's tool results compact exactly as they will on the real
+    /// turn. Returns `None` when the provider has no zero-output prefill.
+    ///
+    /// Nothing is stored: not in the session, not in the cost ledger's turn
+    /// rows. The caller (voice) gates and logs it.
+    /// Whether the budget lets an optional prewarm spend money now. It looks at
+    /// the dollar band only (unpriced calls are already billed at their worst
+    /// case inside those dollars, so one estimated row in history does not
+    /// close it for good), and a session with no budget task yet is simply
+    /// "not now", not an error. A snapshot that cannot be read denies it.
+    pub async fn prewarm_gate_open(&self, session_id: &str) -> Result<bool> {
+        let pool = self.config.session_manager.pool_clone().await?;
+        crate::agents::reply_parts::prewarm_budget_gate(&pool, session_id).await
+    }
+
+    pub async fn prewarm_prompt_cache(
+        &self,
+        session_id: &str,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Option<Usage>> {
+        let provider = self.provider().await?;
+        if !self.prewarm_gate_open(session_id).await? {
+            return Ok(None);
+        }
+        let session = self
+            .config
+            .session_manager
+            .get_session(session_id, true)
+            .await?;
+        let mut messages = session
+            .conversation
+            .clone()
+            .map(|c| c.messages().clone())
+            .unwrap_or_default();
+        let mut placeholder = Message::user().with_text("warmup");
+        placeholder.metadata.user_turn_start = true;
+        messages.push(placeholder);
+        let context = self
+            .prepare_reply_context(
+                session_id,
+                Conversation::new_unvalidated(messages),
+                session.working_dir.as_path(),
+            )
+            .await?;
+        let mut conversation = context.conversation;
+        if crate::events::voice_origin::is_voice_turn(session_id) {
+            conversation = crate::events::voice_origin::compact_voice_history(conversation);
+        }
+        // The same view of the history the real request sends.
+        let viewed = crate::agents::observation_mask::model_view(conversation.messages());
+        let repeatable = crate::agents::observation_mask::repeatable_tools(
+            context.tools.iter().chain(context.toolshim_tools.iter()),
+        );
+        let masked = crate::agents::observation_mask::mask_for_request(
+            &viewed,
+            crate::agents::observation_mask::configured_keep_turns(),
+            &repeatable,
+            &crate::agents::observation_mask::configured_economics(),
+            crate::agents::observation_mask::session_rewrite(session_id),
+        );
+        let usage = crate::agents::reply_parts::AccountedFastCompletion::prewarm_accounted(
+            Arc::clone(&self.config.session_manager),
+            session,
+            provider,
+            &context.system_prompt,
+            &masked,
+            &context.tools,
+            cancel,
+        )
+        .await?;
+        Ok(usage.map(|u| u.usage))
+    }
+
+    /// `human_submitted` says whether a person submitted `user_message` (see
+    /// [`Self::reply_agent_authored`]). Routes use it with the origin the
+    /// client declared, with an unknown origin = false.
+    ///
+    /// Dropping the stream drops the step that runs, and kills what its tools
+    /// had started.
     pub async fn reply_with_origin(
         &self,
         user_message: Message,
@@ -3764,6 +4002,34 @@ impl Agent {
         cancel_token: Option<CancellationToken>,
         recognition_retrieval_id: Option<String>,
         human_submitted: bool,
+    ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
+        self.reply_in_step(
+            user_message,
+            session_config,
+            cancel_token,
+            recognition_retrieval_id,
+            human_submitted,
+            OpenStep::private(),
+        )
+        .await
+    }
+
+    #[instrument(
+        name = "reply_with_origin",
+        skip(self, user_message, session_config, cancel_token, recognition_retrieval_id, step),
+        fields(user_message, trace_input, session.id = %session_config.id)
+    )]
+    /// The one reply entry point: [`Self::reply_with_origin`] with the step's
+    /// record in the caller's hands. When `cancel_token` is cancelled, drop
+    /// the stream and call [`OpenStep::close`].
+    pub async fn reply_in_step(
+        &self,
+        user_message: Message,
+        session_config: SessionConfig,
+        cancel_token: Option<CancellationToken>,
+        recognition_retrieval_id: Option<String>,
+        human_submitted: bool,
+        step: OpenStep,
     ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         let session_manager = self.config.session_manager.clone();
 
@@ -3806,26 +4072,25 @@ impl Agent {
             .get_session(&session_config.id, false)
             .await?
             .session_type;
-        let starts_new_turn = starts_new_budget_task(session_type, &message_text);
-        // The conversation contains agent-generated messages with user role
-        // (nudges and continuations) as well as real user input. Persist an
-        // explicit boundary marker only for the same ordinary interactive
-        // turn that opens a new budget task; scheduled/headless continuations
-        // and history commands do not manufacture user-turn boundaries.
-        //
-        // Two flags, set here and nowhere else (anything the wire message
-        // arrived with is overwritten): `user_turn_start` is the turn
-        // BOUNDARY (the stall window and per-turn guards reset on it) and is
-        // set for every new interactive turn whatever its origin; `owner_typed`
-        // is the PROVENANCE the owner-instruction pass reads, set only for a
-        // human-typed submission.
         let mut user_message = user_message;
-        user_message.metadata.user_turn_start = starts_new_turn;
-        user_message.metadata.owner_typed = starts_new_turn && human_submitted;
+        let starts_new_turn = mark_turn_start(
+            &mut user_message,
+            session_type,
+            &session_config.id,
+            human_submitted,
+        );
         if starts_new_turn {
-            session_manager
-                .begin_budget_task_with_contract(&session_config.id, &user_message)
-                .await?;
+            // Another turn in this chat may be running, and a plan made there
+            // hands the stored text to its workers as what the owner asked for.
+            if crate::security::owner_gate::is_unproved() {
+                session_manager
+                    .begin_budget_task(&session_config.id)
+                    .await?;
+            } else {
+                session_manager
+                    .begin_budget_task_with_contract(&session_config.id, &user_message)
+                    .await?;
+            }
         }
 
         // Track custom slash command usage (don't track command name for privacy)
@@ -3840,7 +4105,7 @@ impl Agent {
         }
 
         let command_result = self
-            .execute_command(&message_text, &session_config.id)
+            .execute_command_until(&message_text, &session_config.id, &cancel_token)
             .await;
 
         match command_result {
@@ -3932,6 +4197,8 @@ impl Agent {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Session {} has no conversation", session_config.id))?;
 
+        // The message is stored by now, so it is not lost when there is no key.
+        self.renew_stale_provider(&session_config.id).await?;
         let needs_auto_compact = check_if_compaction_needed(
             self.provider().await?.as_ref(),
             &conversation,
@@ -3939,8 +4206,6 @@ impl Agent {
             &session,
         )
         .await?;
-
-        let conversation_to_compact = conversation.clone();
 
         Ok(Box::pin(async_stream::try_stream! {
             let final_conversation = if !needs_auto_compact {
@@ -3971,28 +4236,13 @@ impl Agent {
                     )
                 );
 
-                let compact_provider = self.provider().await?;
-                let compact_accounting = self.compaction_completion(
-                    &session,
-                    Arc::clone(&compact_provider),
-                    true,
-                ).await;
-                match compact_messages_accounted(
-                    &session_config.id,
-                    &conversation_to_compact,
-                    false,
-                    compact_accounting.as_ref(),
-                )
-                .await
-                {
-                    Ok((compacted_conversation, summarization_usage)) => {
-                        session_manager.replace_conversation(&session_config.id, &compacted_conversation).await?;
-                        // `compact_messages_accounted` already settled this
-                        // exact invocation atomically with the session rollup.
-                        // Keep the usage binding only as a compile-time guard
-                        // against accidentally reverting to unaccounted calls.
-                        let _ = summarization_usage;
-
+                match self.summarize_chat(&session, false, &cancel_token).await {
+                    Ok(None) => {
+                        // Without an outcome a delegate's run counts as done.
+                        yield AgentEvent::RuntimeOutcome(runtime_outcome(false, true));
+                        return;
+                    }
+                    Ok(Some(compacted_conversation)) => {
                         yield AgentEvent::HistoryReplaced(compacted_conversation.clone());
 
                         yield AgentEvent::Message(
@@ -4015,6 +4265,7 @@ impl Agent {
                 }
             };
 
+            let session_id = session_config.id.clone();
             let mut reply_stream = self
                 .reply_internal(
                     final_conversation,
@@ -4023,14 +4274,19 @@ impl Agent {
                     cancel_token,
                     recognition_retrieval_id,
                     starts_new_turn,
+                    step.clone(),
                 )
                 .await?;
             while let Some(event) = reply_stream.next().await {
+                if event.is_err() {
+                    step.store_if_complete(&session_manager, &session_id).await;
+                }
                 yield event?;
             }
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn reply_internal(
         &self,
         conversation: Conversation,
@@ -4039,6 +4295,7 @@ impl Agent {
         cancel_token: Option<CancellationToken>,
         recognition_retrieval_id: Option<String>,
         starts_new_user_turn: bool,
+        step: OpenStep,
     ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         // A new message goes to the model the operator chose: a fallback taken
         // for a transient failure on an earlier reply ends here, whatever is
@@ -4066,18 +4323,22 @@ impl Agent {
         self.consume_skill_proposal().await;
 
         let provider = self.provider().await?;
+        let naming_provider = self.provider.lock().await.clone().unwrap_or(provider);
         let session_manager = self.config.session_manager.clone();
         let session_id = session_config.id.clone();
-        if !self.config.disable_session_naming {
+        // Naming runs outside this turn, where its limits no longer hold.
+        if !self.config.disable_session_naming
+            && crate::security::owner_gate::may_leave_the_turn(naming_provider.as_ref())
+        {
             let manager_for_spawn = session_manager.clone();
-            tokio::spawn(async move {
+            tokio::spawn(crate::events::voice_origin::scope_non_voice(async move {
                 if let Err(e) = manager_for_spawn
-                    .maybe_update_name(&session_id, provider)
+                    .maybe_update_name(&session_id, naming_provider)
                     .await
                 {
                     warn!("Failed to generate session description: {}", e);
                 }
-            });
+            }));
         }
 
         // Count tool calls present before this reply — everything added during
@@ -4158,6 +4419,10 @@ impl Agent {
             // 2026-11-06: consecutive identical re-sends after an empty or
             // truncated response — see `should_retry_empty_response`.
             let mut empty_response_retries = 0u32;
+            // Answers in a row that broke off in their text and were answered
+            // with `BROKEN_OFF_ANSWER_CONTINUATION`. Only an answer that
+            // reached its end starts this again.
+            let mut broken_off_answers = 0u32;
             // Lean goal workers: text-only replies answered with "include a
             // tool call" before the worker has changed anything.
             let mut lean_text_only_nudges = 0u32;
@@ -4190,10 +4455,12 @@ impl Agent {
             // credit or key is fixed: the resend would fail over to the same
             // stand-in and be refused again.
             let mut failed_over_permanent_cause: Option<String> = None;
-            // Same-model retries spent on the CURRENT failing call (see
-            // `cost_router::fallback::same_model_retry_delay`). Reset by any
-            // iteration that was not itself such a retry, so a long harness
-            // run gets a fresh budget for each separate blip.
+            // Times the CURRENT call was sent again to the same model, after a
+            // transient failure (`cost_router::fallback::same_model_retry_delay`)
+            // or an empty response (`should_retry_empty_response`): one count,
+            // so the two bounds never multiply. Reset by any iteration that
+            // was not itself such a re-send, so a long harness run gets a
+            // fresh budget for each separate blip.
             let mut same_model_retries: usize = 0;
             // The previous iteration only re-sent the same call after a
             // transient failure: it was not a new model turn, so it does not
@@ -4300,23 +4567,12 @@ impl Agent {
                         turns_taken,
                         "forcing context compaction (PERMAGENT_FORCE_COMPACTION_AFTER_TURNS)"
                     );
-                    let compact_provider = self.provider().await?;
-                    let compact_accounting = self.compaction_completion(
-                        &session,
-                        Arc::clone(&compact_provider),
-                        true,
-                    ).await;
-                    match compact_messages_accounted(
-                        &session_config.id,
-                        &conversation,
-                        false,
-                        compact_accounting.as_ref(),
-                    )
-                    .await
-                    {
-                        Ok((compacted_conversation, usage)) => {
-                            session_manager.replace_conversation(&session_config.id, &compacted_conversation).await?;
-                            let _ = usage;
+                    match self.summarize_chat(&session, false, &cancel_token).await {
+                        Ok(None) => {
+                            state_guard.begin_iteration();
+                            break;
+                        }
+                        Ok(Some(compacted_conversation)) => {
                             conversation = compacted_conversation;
                             yield AgentEvent::HistoryReplaced(conversation.clone());
                         }
@@ -4374,8 +4630,15 @@ impl Agent {
                 // A transient fallback whose time box is up goes back to the
                 // model the session was on before this call is authorized, so
                 // the call, its reservation and its prompt are all for that
-                // model. The prompt is rebuilt: it names the live model.
-                if let Some(notice) = self.end_transient_failover(&session_config.id, false).await {
+                // model. The prompt is rebuilt: it names the live model. A call
+                // that is being sent again stays with its model: going back in
+                // the middle would start the re-sends and the switch anew.
+                let back_on_chosen_model = if same_model_retries == 0 {
+                    self.end_transient_failover(&session_config.id, false).await
+                } else {
+                    None
+                };
+                if let Some(notice) = back_on_chosen_model {
                     permanent_failure_fallback_used = false;
                     failed_over_from = None;
                     failed_over_permanent_cause = None;
@@ -4408,6 +4671,29 @@ impl Agent {
                         &working_dir,
                     ).await
                 };
+                // What an earlier turn (or an earlier run of the daemon) read
+                // privately is still in this conversation: derive the taint from
+                // it, so the "no web call after a private read without a card"
+                // rule survives a restart.
+                if crate::events::voice_origin::is_voice_turn(&session_config.id) {
+                    crate::events::voice_origin::taint_from_history(
+                        &session_config.id,
+                        conversation.messages(),
+                    );
+                    // An earlier recall or ambient block can still sit in the
+                    // prompt after the in-memory mark lapsed.
+                    let carries_private = {
+                        let pm = self.prompt_manager.lock().await;
+                        ["memory_recall", "ambient_context"].iter().any(|k| {
+                            pm.system_prompt_extra(k).is_some_and(|t| {
+                                crate::events::voice_origin::prompt_extra_is_private(k, t)
+                            })
+                        })
+                    };
+                    if carries_private {
+                        crate::events::voice_origin::mark_tainted(&session_config.id);
+                    }
+                }
                 // Voice turns carry earlier tool results at most 2 KB each
                 // (the current turn's own results are untouched).
                 let conversation_with_moim =
@@ -4862,7 +5148,11 @@ impl Agent {
                 // this once the turn is over to tell "only looked" from "did
                 // something".
                 let mut tool_names_this_turn: Vec<String> = Vec::new();
-                let mut messages_to_add = Conversation::default();
+                // Shared with whoever holds the step: what goes in is kept even
+                // when this stream is dropped at the next `yield` or `await`,
+                // so it goes in before it is yielded.
+                let mut messages_to_add = step.clone();
+                messages_to_add.begin();
                 let mut tools_updated = false;
                 let mut did_recovery_compact_this_iteration = false;
                 let mut did_switch_provider_this_iteration = false;
@@ -4876,8 +5166,16 @@ impl Agent {
                 // billed, so its usage still settles the pacer below.
                 let mut did_retry_empty_response_this_iteration = false;
                 // Any `Err` frame on this stream: an errored stream is never
-                // judged as an empty response.
+                // judged as an empty response, unless it only dropped while
+                // the model was still thinking (the next flag).
                 let mut stream_error_seen = false;
+                let mut dropped_while_thinking = false;
+                // The stream dropped after some text, nobody is there to
+                // resend, and the model was told to go on.
+                let mut answer_broke_off_this_iteration = false;
+                // The stream dropped and the notice asked for a resend: the
+                // reply ends, with no nudge, no retry and no further call.
+                let mut reply_ended_by_drop = false;
                 // r53 (2026-11-10): this call was cut at the run's wall
                 // reserve; once its usage is settled the attempt ends.
                 let mut reserve_cut_this_iteration = false;
@@ -4918,6 +5216,9 @@ impl Agent {
                 // thinking so a later tool-call chunk can suppress replayed
                 // reasoning without hiding final-only non-streaming thoughts.
                 let mut surfaced_thinking_in_turn = false;
+                // The approvals this stream waits for itself: they close when
+                // this iteration ends or is dropped.
+                let mut provider_cards: Vec<crate::approval_card::ApprovalCard> = Vec::new();
 
                 while let Some(next) = stream.next().await {
                     turn_timing.record_first_token();
@@ -4963,13 +5264,10 @@ impl Agent {
                             let usage = usage.map(|usage| usage.with_invocation_id(invocation_id.clone()));
                             if let Some(ref usage) = usage {
                                 terminal_usage = Some(usage.clone());
-                                stream_reservation_guard.observe_usage(
-                                    usage,
-                                    retain_shared_hold_after_stream_settlement(
-                                        &attempt_evidence,
-                                        first_byte_stall_retried,
-                                    ),
-                                );
+                                // The stream is still open: more of the answer
+                                // may be billed than this figure says, so a
+                                // reply that ends here keeps the shared hold.
+                                stream_reservation_guard.observe_usage(usage, true);
                                 if let Some(reason) = usage.incomplete_reason.as_ref() {
                                     incomplete_reason_this_turn = Some(reason.clone());
                                 }
@@ -5027,8 +5325,10 @@ impl Agent {
                                 // the core-park filing order. Best-effort: never
                                 // breaks the turn; the legacy action_required
                                 // event below still flows either way.
-                                self.bridge_provider_action_required(&response, &session_config.id)
-                                    .await;
+                                provider_cards.extend(
+                                    self.bridge_provider_action_required(&response, &session_config.id)
+                                        .await,
+                                );
 
                                 let ToolCategorizeResult {
                                     frontend_requests,
@@ -5052,55 +5352,50 @@ impl Agent {
                                     },
                                 );
 
+                                let num_tool_requests = frontend_requests.len() + remaining_requests.len();
+                                if num_tool_requests == 0 {
+                                    messages_to_add.push(response);
+                                } else {
+                                    messages_to_add.begin_calls(
+                                        response,
+                                        frontend_requests.iter().chain(remaining_requests.iter()),
+                                    );
+                                }
+
                                 yield AgentEvent::Message(filtered_response.clone());
                                 tokio::task::yield_now().await;
 
-                                let num_tool_requests = frontend_requests.len() + remaining_requests.len();
                                 if num_tool_requests == 0 {
                                     let text = filtered_response.as_concat_text();
                                     if !text.is_empty() {
                                         produced_text_this_turn = true;
                                         last_assistant_text = text;
                                     }
-                                    messages_to_add.push(response);
                                     continue;
                                 }
                                 requested_tool_this_turn = true;
 
-                                let mut request_to_response_map = HashMap::new();
-                                let mut request_metadata: HashMap<String, Option<ProviderMetadata>> = HashMap::new();
-                                for request in frontend_requests.iter().chain(remaining_requests.iter()) {
-                                    request_to_response_map.insert(request.id.clone(), Message::user().with_generated_id());
-                                    request_metadata.insert(request.id.clone(), request.metadata.clone());
-                                }
-
                                 for request in frontend_requests.iter() {
-                                    let response_msg = request_to_response_map.get_mut(&request.id)
-                                        .ok_or_else(|| anyhow::anyhow!("missing response entry for request {}", request.id))?;
-                                    let mut frontend_tool_stream = self.handle_frontend_tool_request(
-                                        request,
-                                        response_msg,
-                                    );
+                                    let slot = messages_to_add.call(request, &cancel_token);
+                                    let mut frontend_tool_stream =
+                                        self.handle_frontend_tool_request(request, &slot);
 
                                     while let Some(msg) = frontend_tool_stream.try_next().await? {
                                         yield AgentEvent::Message(msg);
                                     }
                                 }
                                 if goose_mode == GooseMode::Chat {
+                                    let skipped = Ok(CallToolResult::success(vec![Content::text(
+                                        CHAT_MODE_TOOL_SKIPPED_RESPONSE,
+                                    )]));
                                     for request in remaining_requests.iter() {
-                                        if let Some(response) = request_to_response_map.get_mut(&request.id) {
-                                            response.add_tool_response_with_metadata(
-                                                request.id.clone(),
-                                                Ok(CallToolResult::success(vec![Content::text(CHAT_MODE_TOOL_SKIPPED_RESPONSE)])),
-                                                request.metadata.as_ref(),
-                                            );
-                                        }
+                                        messages_to_add.call(request, &cancel_token).answer(&skipped);
                                     }
                                 } else {
                                     // Run all tool inspectors
                                     let inspection_history = tool_inspection_history(
                                         conversation.messages(),
-                                        messages_to_add.messages(),
+                                        &messages_to_add.messages(),
                                     );
                                     let inspection_results = self.tool_inspection_manager
                                         .inspect_tools(
@@ -5158,19 +5453,18 @@ impl Agent {
                                             .collect();
                                     tool_names_this_turn.extend(tool_name_by_request_id.values().cloned());
 
-                                    let mut tool_futures = self.handle_approved_and_denied_tools(
+                                    self.handle_approved_and_denied_tools(
                                         &permission_check_result,
-                                        &mut request_to_response_map,
+                                        &messages_to_add,
                                         cancel_token.clone(),
                                         &session,
                                         &inspection_results,
-                                    ).await?;
+                                    ).await;
 
                                     {
                                         let mut tool_approval_stream = self.handle_approval_tool_requests(
                                             &permission_check_result.needs_approval,
-                                            &mut tool_futures,
-                                            &mut request_to_response_map,
+                                            &messages_to_add,
                                             cancel_token.clone(),
                                             &session,
                                             &inspection_results,
@@ -5181,19 +5475,16 @@ impl Agent {
                                         }
                                     }
 
-                                    let with_id = tool_futures
-                                        .into_iter()
-                                        .map(|(request_id, stream)| {
-                                            stream.map(move |item| (request_id.clone(), item))
-                                        })
-                                        .collect::<Vec<_>>();
-
                                     let tool_phase_start = std::time::Instant::now();
-                                    let mut combined = stream::select_all(with_id);
                                     let mut all_install_successful = true;
 
                                     loop {
                                         if is_token_cancelled(&cancel_token) {
+                                            if messages_to_add.outlives_stream() {
+                                                // Its holder closes it: there the
+                                                // running calls get a moment to end.
+                                                return;
+                                            }
                                             break;
                                         }
 
@@ -5204,7 +5495,7 @@ impl Agent {
                                         tokio::select! {
                                             biased;
 
-                                            tool_item = combined.next() => {
+                                            tool_item = messages_to_add.next_item() => {
                                                 match tool_item {
                                                     Some((request_id, item)) => {
                                                         match item {
@@ -5238,21 +5529,6 @@ impl Agent {
                                                                     && output.is_err()
                                                                 {
                                                                     all_install_successful = false;
-                                                                }
-                                                                // A call that passed on the owner's own
-                                                                // instruction (no prompt) says so afterwards,
-                                                                // in its result: one quiet line the owner sees.
-                                                                let mut output = output;
-                                                                if let Some(notice) = crate::security::owner_quote::take_notice(&request_id) {
-                                                                    if let Ok(call_result) = output.as_mut() {
-                                                                        if call_result.is_error != Some(true) {
-                                                                            call_result.content.push(Content::text(format!("[Permagent] {notice}")));
-                                                                        }
-                                                                    }
-                                                                }
-                                                                if let Some(response) = request_to_response_map.get_mut(&request_id) {
-                                                                    let metadata = request_metadata.get(&request_id).and_then(|m| m.as_ref());
-                                                                    response.add_tool_response_with_metadata(request_id, output, metadata);
                                                                 }
                                                             }
                                                             ToolStreamItem::Message(msg) => {
@@ -5291,29 +5567,17 @@ impl Agent {
                                 // removes the streamed copy a provider replays
                                 // here. Text that came with the calls goes on
                                 // the first one instead of being dropped.
-                                let requests: Vec<&ToolRequest> = frontend_requests
-                                    .iter()
-                                    .chain(remaining_requests.iter())
-                                    .collect();
-                                let ToolCallHistory { lead, calls } = {
-                                    let mut pending: Vec<Message> =
-                                        std::mem::take(&mut messages_to_add).into_iter().collect();
-                                    let history = tool_call_history(&mut pending, &response, &requests);
-                                    messages_to_add = Conversation::new_unvalidated(pending);
-                                    history
-                                };
-                                if let Some(lead) = lead {
-                                    messages_to_add.push(lead);
-                                }
-
-                                for (request, request_msg) in requests.iter().zip(calls) {
-                                    if let Some(request_msg) = request_msg {
+                                //
+                                // No `yield` or `await` before the last push:
+                                // a call that is out of the step's open calls
+                                // and not yet in its messages would be lost.
+                                let mut told: Vec<Message> = Vec::new();
+                                let was_stopped = is_token_cancelled(&cancel_token);
+                                for (request, answered) in messages_to_add.take_calls(was_stopped) {
+                                    if let Some((request_msg, final_response)) = answered {
                                         messages_to_add.push(request_msg);
-                                        let final_response = request_to_response_map
-                                            .remove(&request.id)
-                                            .unwrap_or_else(|| Message::user().with_generated_id());
-                                        yield AgentEvent::Message(final_response.clone());
-                                        messages_to_add.push(final_response);
+                                        messages_to_add.push(final_response.clone());
+                                        told.push(final_response);
                                     } else {
                                         let parse_err = request
                                             .tool_call
@@ -5324,6 +5588,10 @@ impl Agent {
                                         // The log keeps the whole thing — it is
                                         // neither billed nor replayed.
                                         error!("Tool call could not be parsed: {}", parse_err);
+                                        if was_stopped {
+                                            // Nobody asks the model to try again.
+                                            continue;
+                                        }
                                         if saw_parse_failure_this_turn {
                                             // Already struck and already told. A
                                             // truncated response can carry several
@@ -5333,13 +5601,15 @@ impl Agent {
                                         saw_parse_failure_this_turn = true;
                                         consecutive_parse_failure_turns += 1;
                                         if consecutive_parse_failure_turns >= MAX_CONSECUTIVE_PARSE_FAILURE_TURNS {
-                                            yield AgentEvent::Message(
+                                            told.push(
                                                 Message::assistant().with_text(
                                                     "A tool call could not be parsed — the response may have been truncated. Try breaking the task into smaller steps or resending your message."
                                                 )
                                             );
                                             exit_chat = true;
-                                            break;
+                                            // The other calls of the answer ran:
+                                            // they stay on record.
+                                            continue;
                                         }
                                         // Hand the failure back as an observation: what
                                         // broke, so the model can correct the ONE
@@ -5349,10 +5619,13 @@ impl Agent {
                                         // echo contains the model's own raw arguments.
                                         let recovery =
                                             Message::user().with_text(parse_recovery_text(&parse_err));
-                                        yield AgentEvent::Message(recovery.clone());
-                                        messages_to_add.push(recovery);
+                                        messages_to_add.push(recovery.clone());
+                                        told.push(recovery);
                                         continue;
                                     }
+                                }
+                                for message in told {
+                                    yield AgentEvent::Message(message);
                                 }
 
                                 no_tools_called = false;
@@ -5413,7 +5686,7 @@ impl Agent {
                                     provider_refused_this_iteration = true;
                                     let from = previous.get_name().to_string();
                                     let restored = match self
-                                        .update_provider(Arc::clone(&previous), &session_config.id)
+                                        .update_provider_unless_voice(Arc::clone(&previous), &session_config.id)
                                         .await
                                     {
                                         Ok(()) => true,
@@ -5494,28 +5767,14 @@ impl Agent {
                                 )
                             );
 
-                            let compact_provider = self.provider().await?;
-                            let compact_accounting = self.compaction_completion(
-                                &session,
-                                Arc::clone(&compact_provider),
-                                true,
-                            ).await;
                             let compaction_started = std::time::Instant::now();
-                            let compaction_result = compact_messages_accounted(
-                                &session_config.id,
-                                &conversation,
-                                false,
-                                compact_accounting.as_ref(),
-                            )
-                            .await;
+                            let compaction_result =
+                                self.summarize_chat(&session, false, &cancel_token).await;
                             turn_timing.record_context_mgmt(compaction_started);
                             match compaction_result {
-                                Ok((compacted_conversation, usage)) => {
-                                    session_manager.replace_conversation(&session_config.id, &compacted_conversation).await?;
-                                    // Accounting occurred inside the reserved
-                                    // fast-completion boundary before this
-                                    // history replacement.
-                                    let _ = usage;
+                                // Stopped: the check after this loop ends the run.
+                                Ok(None) => break,
+                                Ok(Some(compacted_conversation)) => {
                                     conversation = compacted_conversation;
                                     did_recovery_compact_this_iteration = true;
                                     yield AgentEvent::HistoryReplaced(conversation.clone());
@@ -5698,6 +5957,28 @@ impl Agent {
                             #[cfg(feature = "telemetry")]
                             crate::posthog::emit_error(provider_err.telemetry_type(), &provider_err.to_string());
                             error!("Error: {}", provider_err);
+                            // A tool call came out, so it was whole, and it has
+                            // run by now. The loop goes on with its result;
+                            // nobody has to resend anything.
+                            if requested_tool_this_turn {
+                                break;
+                            }
+                            // Nothing but thinking came: the same request goes
+                            // out again below, with the empty responses. Under a
+                            // benchmark fence too: that rule is about answers the
+                            // model ended, not about a lost connection.
+                            if stream_committed
+                                && should_retry_empty_response(
+                                    produced_text_this_turn,
+                                    requested_tool_this_turn,
+                                    incomplete_reason_this_turn.as_deref(),
+                                    same_model_retries as u32,
+                                    false,
+                                )
+                            {
+                                dropped_while_thinking = true;
+                                break;
+                            }
                             // A dropped SSE body is transient. Before any assistant
                             // text was committed, silent-failover to the next model
                             // the same way a connect failure does. After commit, ask
@@ -5736,6 +6017,21 @@ impl Agent {
                                     break;
                                 }
                             }
+                            // Nobody is there to resend (a goal worker, a
+                            // scheduled run): the text stays, and the model is
+                            // asked to go on from it.
+                            if produced_text_this_turn
+                                && self.is_headless()
+                                && broken_off_answers < MAX_BROKEN_OFF_ANSWERS
+                            {
+                                broken_off_answers += 1;
+                                answer_broke_off_this_iteration = true;
+                                let message =
+                                    Message::user().with_text(BROKEN_OFF_ANSWER_CONTINUATION);
+                                messages_to_add.push(message.clone());
+                                yield AgentEvent::Message(message);
+                                break;
+                            }
                             // Persisted, not just yielded. The chat client
                             // reloads the transcript from the daemon when the
                             // turn finishes, so an unpersisted final message is
@@ -5754,6 +6050,7 @@ impl Agent {
                             .await;
                             yield AgentEvent::Message(message);
                             state_guard.mark_error();
+                            reply_ended_by_drop = true;
                             break;
                         }
                         Err(ref provider_err @ ProviderError::NetworkError(_)) => {
@@ -5819,7 +6116,7 @@ impl Agent {
                         Err(ref provider_err @ ProviderError::Authentication(_)) => {
                             #[cfg(feature = "telemetry")]
                             crate::posthog::emit_error(provider_err.telemetry_type(), &provider_err.to_string());
-                            error!("Error: {}", provider_err);
+                            error!("Error: {}", crate::privacy::redact_credentials(&provider_err.to_string()));
                             // Attribute a 401/auth failure to its ACTUAL source — the LLM
                             // provider's own credentials — so it is never misread (by the
                             // user or by a downstream model) as an auth problem with a
@@ -6382,10 +6679,13 @@ impl Agent {
                             &invocation,
                             recognition_retrieval_id.as_deref(),
                             call_outcome,
-                            retain_shared_hold_after_stream_settlement(
-                                &attempt_evidence,
-                                first_byte_stall_retried,
-                            ),
+                            // An answer that ended in an error may have cost
+                            // more than the last figure it gave.
+                            stream_error_seen
+                                || retain_shared_hold_after_stream_settlement(
+                                    &attempt_evidence,
+                                    first_byte_stall_retried,
+                                ),
                         )
                         .await
                         {
@@ -6402,9 +6702,11 @@ impl Agent {
                             let message = Message::assistant().with_text(format!(
                                 "Provider usage was received, but durable accounting failed: {error}."
                             ));
-                            persist_turn_ending_message(
+                            persist_streamed_then_notice(
                                 &session_manager,
                                 &session_config.id,
+                                &mut messages_to_add,
+                                &mut conversation,
                                 &message,
                             )
                             .await;
@@ -6447,25 +6749,28 @@ impl Agent {
                 // truncated provider response, not the model's turn. Drop it
                 // from the turn and re-send the identical request (bounded,
                 // with backoff). Its usage was already recorded above, so the
-                // re-sends are counted in the run's cost.
+                // re-sends are counted in the run's cost. The same for a
+                // stream that dropped while the model was still thinking.
                 if no_tools_called
                     && !exit_chat
-                    && !stream_error_seen
                     && !is_token_cancelled(&cancel_token)
                     && !provider_refused_this_iteration
                     && !terminal_refusal_this_iteration
                     && !did_retry_same_model_this_iteration
                     && !did_switch_provider_this_iteration
                     && !did_recovery_compact_this_iteration
-                    && should_retry_empty_response(
-                        produced_text_this_turn,
-                        requested_tool_this_turn,
-                        incomplete_reason_this_turn.as_deref(),
-                        empty_response_retries,
-                        worker_benchmark_fence_on(),
-                    )
+                    && (dropped_while_thinking
+                        || !stream_error_seen
+                            && should_retry_empty_response(
+                                produced_text_this_turn,
+                                requested_tool_this_turn,
+                                incomplete_reason_this_turn.as_deref(),
+                                empty_response_retries.max(same_model_retries as u32),
+                                worker_benchmark_fence_on(),
+                            ))
                 {
                     empty_response_retries += 1;
+                    same_model_retries += 1;
                     let delay = empty_response_retry_backoff(empty_response_retries);
                     warn!(
                         session_id = %session_config.id,
@@ -6485,7 +6790,7 @@ impl Agent {
                         .filter(|message| message.role != rmcp::model::Role::Assistant)
                         .cloned()
                         .collect();
-                    messages_to_add = Conversation::new_unvalidated(kept);
+                    messages_to_add.set_messages(kept);
                     let pause = tokio::time::sleep(delay);
                     match &cancel_token {
                         Some(token) => {
@@ -6514,6 +6819,19 @@ impl Agent {
                             )
                             .await;
                     }
+                }
+                // Stopped, and what the call cost is settled. Everything below
+                // is for a turn that ended by itself: it counts the turn, runs
+                // checks and can add a prompt that asks the model to go on.
+                if is_token_cancelled(&cancel_token) {
+                    messages_to_add.answer_outside_calls();
+                    messages_to_add.fold();
+                    messages_to_add
+                        .store(&session_manager, &session_config.id)
+                        .await?;
+                    // The run ends as cancelled, as at the top of this loop.
+                    state_guard.begin_iteration();
+                    break;
                 }
                 // r53 (2026-11-10): the call was cut at the run's wall reserve
                 // and its usage is settled above: the attempt ends here, as the
@@ -6544,7 +6862,7 @@ impl Agent {
                     did_retry_same_model_this_iteration || did_retry_empty_response_this_iteration,
                     did_switch_provider_this_iteration,
                     did_recovery_compact_this_iteration,
-                    provider_refused_this_iteration,
+                    provider_refused_this_iteration || reply_ended_by_drop,
                 );
                 if model_replied_this_iteration {
                     self.accepted_model_calls
@@ -6562,8 +6880,17 @@ impl Agent {
                 // v60 (node A4): both flags are set only from provider-error
                 // arms, and each makes the loop re-run this turn. That re-run
                 // is a re-dispatch after this invocation failed.
-                if !did_retry_same_model_this_iteration {
+                if !did_retry_same_model_this_iteration
+                    && !did_retry_empty_response_this_iteration
+                {
                     same_model_retries = 0;
+                }
+                // The other model has not been asked yet.
+                if did_switch_provider_this_iteration {
+                    empty_response_retries = 0;
+                }
+                if (produced_text_this_turn && !stream_error_seen) || requested_tool_this_turn {
+                    broken_off_answers = 0;
                 }
                 retry_of_failed_call = (!model_replied_this_iteration)
                     .then(|| invocation.invocation_id.clone());
@@ -6646,7 +6973,7 @@ impl Agent {
                     // further inspection-only turn ends the reply below.
                     if !settled_repeat
                         && crate::tool_monitor::messages_contain_inspection_loop_stop(
-                            messages_to_add.messages(),
+                            &messages_to_add.messages(),
                         )
                     {
                         warn!(
@@ -6742,8 +7069,12 @@ impl Agent {
                 // N3: only a turn in which the model actually replied is judged
                 // here. A refused or re-sent call is handled below (after the
                 // turn budget) and never earns a "Continue" nudge or a strike
-                // toward "N empty turns end the run".
-                if no_tools_called && model_replied_this_iteration {
+                // toward "N empty turns end the run". Nor is an answer that
+                // broke off: the model was already told to go on.
+                if no_tools_called
+                    && model_replied_this_iteration
+                    && !answer_broke_off_this_iteration
+                {
                     // S5: count consecutive no-tool turns that reached no NEW
                     // conclusion (identical assistant text). A turn that says
                     // something new resets the run to 1.
@@ -6823,6 +7154,7 @@ impl Agent {
                                 requested_tool_this_turn,
                                 incomplete_reason_this_turn.as_deref(),
                                 empty_turn_continuations,
+                                worker_benchmark_fence_on(),
                             );
                             match empty_turn {
                                 EmptyTurnDecision::Continue { prompt } => {
@@ -6853,7 +7185,7 @@ impl Agent {
                                         Ok(should_retry) => {
                                             if should_retry {
                                                 info!("Retry logic triggered, restarting agent loop");
-                                                messages_to_add = Conversation::default();
+                                                messages_to_add.begin();
                                                 session_manager.replace_conversation(&session_config.id, &conversation).await?;
                                                 yield AgentEvent::HistoryReplaced(conversation.clone());
                                             } else {
@@ -6929,7 +7261,7 @@ impl Agent {
                     turn_budget.record_turn(
                         turns_taken,
                         crate::after_turn::turn_progress_for_worker(
-                            messages_to_add.messages(),
+                            &messages_to_add.messages(),
                             Some(working_dir.as_path()),
                             &mut shell_progress_seen,
                             real_work_progress,
@@ -7054,6 +7386,8 @@ impl Agent {
                 // the notice already shown.
                 if model_replied_this_iteration {
                     refusal_streak_started = None;
+                } else if reply_ended_by_drop {
+                    exit_chat = true;
                 } else if terminal_refusal_this_iteration {
                     // Billing or authentication with no fallback: nothing to
                     // wait for and nothing to re-send. Dispatched goals still
@@ -7182,8 +7516,7 @@ impl Agent {
                 // each summary stands in for one tool pair and has to remain its
                 // own message, so folding them into each other would collapse a
                 // whole batch into one.
-                let (coalesced, merges) =
-                    coalesce_turn_messages(messages_to_add.messages().clone());
+                let merges = messages_to_add.fold();
                 if merges > 0 {
                     debug!(
                         session_id = %session_config.id,
@@ -7191,7 +7524,6 @@ impl Agent {
                         "coalesced a streamed turn into alternating messages before persisting"
                     );
                 }
-                messages_to_add = Conversation::new_unvalidated(coalesced);
 
                 // One history-rewrite event per block. Observation masking and
                 // the tool-pair summaries both rewrite what the model is sent,
@@ -7207,8 +7539,9 @@ impl Agent {
                 // summaries stay stored as before (originals hidden, summary
                 // appended); only WHEN that happens is gated. Nothing is spent
                 // on an iteration where no event is due.
+                // Nor after a drop that ended the reply: no further paid call.
                 let summarization_started = std::time::Instant::now();
-                if !is_token_cancelled(&cancel_token) {
+                if !is_token_cancelled(&cancel_token) && !reply_ended_by_drop {
                     use crate::agents::observation_mask as obs;
                     let keep_turns = obs::configured_keep_turns();
                     let economics = obs::configured_economics();
@@ -7305,14 +7638,14 @@ impl Agent {
                             "history rewrite decision"
                         );
                         if decision.advanced && !summary_messages.is_empty() {
-                            for id in &hidden_ids {
-                                SessionManager::update_message_metadata(&session_config.id, id, |metadata| {
-                                    metadata.with_agent_invisible()
-                                }).await?;
-                            }
+                            // Before the pairs are hidden: a Stop in between
+                            // must not leave the model without both.
                             for summary_msg in summary_messages {
                                 messages_to_add.push(summary_msg);
                             }
+                            session_manager
+                                .hide_from_model(&session_config.id, &hidden_ids)
+                                .await?;
                             // Cache-break telemetry (T7): the next call that finds a
                             // rewritten message is tagged summary_applied.
                             crate::session::cache_telemetry::note_summary_applied(&session_config.id);
@@ -7324,10 +7657,11 @@ impl Agent {
                 }
                 turn_timing.record_context_mgmt(summarization_started);
 
-                for msg in &messages_to_add {
-                    session_manager.add_message(&session_config.id, msg).await?;
-                }
-                conversation.extend(messages_to_add);
+                let stored = messages_to_add.messages();
+                messages_to_add
+                    .store(&session_manager, &session_config.id)
+                    .await?;
+                conversation.extend(stored);
 
                 // ── After-turn hooks (deepagents `after_agent`, which can jump
                 // back to the model). This is the ONE place the reply loop
@@ -7338,9 +7672,11 @@ impl Agent {
                 // only ever fired on a goal card's InProgress → Review edge.
                 let after_turn_started = std::time::Instant::now();
                 // A terminal provider refusal is not a coordinator turn that
-                // ended in free text: no guard may nudge or park it.
+                // ended in free text: no guard may nudge or park it. Nor is an
+                // answer whose stream dropped.
                 if exit_chat
                     && !terminal_refusal_this_iteration
+                    && !reply_ended_by_drop
                     && !self.after_turn_manager.is_empty()
                 {
                     let nested_events = crate::agents::nested_tool_evidence::load_events_for_session(
@@ -7544,6 +7880,105 @@ impl Agent {
         prompt_manager.set_worker_key(key);
     }
 
+    /// Point this agent at `provider` for now, in memory only. Nothing is saved
+    /// to the session and a pending failover timer is left alone, so a crash or
+    /// restart leaves the chat on the model it had. This is how a voice turn
+    /// borrows the voice model; use [`Self::update_provider`] for a switch the
+    /// owner or the chat route actually makes.
+    pub async fn switch_provider_in_memory(&self, provider: Arc<dyn Provider>) {
+        *self.provider.lock().await = Some(provider);
+    }
+
+    /// End a pending transient fallback now, as a new reply would, so a voice
+    /// turn starts from the chat's own model and records it as the one to go
+    /// back to. The "back on the chosen model" notice is persisted as usual.
+    pub async fn end_transient_failover_now(&self, session_id: &str) {
+        self.end_transient_failover(session_id, true).await;
+    }
+
+    /// True when a transient fallback is pending (a prewarm leaves it alone).
+    pub async fn has_transient_failover(&self) -> bool {
+        self.transient_failover.lock().await.is_some()
+    }
+
+    /// A voice turn or prewarm starts borrowing the voice model: until
+    /// [`Self::end_voice_borrow`], failover and overflow switches are in memory
+    /// only.
+    pub fn begin_voice_borrow(&self) {
+        self.voice_borrow_active
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Snapshot the current provider and mark `voice_borrow_active` atomically
+    /// under the provider lock, leaving zero `.await` window between setting
+    /// the flag and returning the snapshot.
+    pub async fn begin_voice_borrow_and_snapshot(&self) -> Option<Arc<dyn Provider>> {
+        let guard = self.provider.lock().await;
+        let original = guard.clone();
+        self.voice_borrow_active
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        original
+    }
+
+    /// Give the chat back at the end of every borrow. If the session's SAVED
+    /// provider and model still equal `original`'s, `original` goes live again
+    /// whatever is live now (the voice model, a transient or sticky stand-in)
+    /// and any transient-failover record is cleared. If the owner saved a
+    /// different model meanwhile, theirs stands. An unreadable session counts
+    /// as "nothing saved meanwhile". In memory only.
+    ///
+    /// Serialized under `self.provider` (the same lock `update_provider` holds
+    /// across its in-memory switch and SQLite write) so a concurrent owner
+    /// model switch can never be overwritten by a stale saved-model read.
+    /// Lock order: `provider` -> `transient_failover` (never inverted).
+    pub async fn end_voice_borrow(&self, session_id: &str, original: Option<Arc<dyn Provider>>) {
+        let mut live = self.provider.lock().await;
+        self.voice_borrow_active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let Some(original) = original else { return };
+        let saved_matches = match self
+            .config
+            .session_manager
+            .get_session(session_id, false)
+            .await
+        {
+            Ok(session) => {
+                session.provider_name.as_deref() == Some(original.get_name())
+                    && session.model_config.as_ref().map(|m| m.model_name.clone())
+                        == Some(original.get_model_config().model_name)
+            }
+            Err(_) => true,
+        };
+        if saved_matches {
+            *live = Some(original);
+            *self.transient_failover.lock().await = None;
+        }
+    }
+
+    /// Like [`Self::update_provider`], but while `session_id` is on a voice turn
+    /// the switch is in memory only, so the saved session never records a model
+    /// that a voice turn's failover or overflow arm moved to.
+    async fn update_provider_unless_voice(
+        &self,
+        provider: Arc<dyn Provider>,
+        session_id: &str,
+    ) -> Result<()> {
+        if let Some(ctx) = crate::events::voice_origin::current_voice_context(Some(session_id))
+            .filter(|ctx| ctx.matches_agent(&self.provider))
+        {
+            *ctx.provider.lock().await = Some(provider);
+            return Ok(());
+        }
+        if self
+            .voice_borrow_active
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.switch_provider_in_memory(provider).await;
+            return Ok(());
+        }
+        self.update_provider(provider, session_id).await
+    }
+
     pub async fn update_provider(
         &self,
         provider: Arc<dyn Provider>,
@@ -7554,10 +7989,12 @@ impl Agent {
 
         // An explicit switch (the user, the chat route, a permanent-failure
         // fallback, the overflow arm's switch back) supersedes any time-boxed
-        // transient fallback: there is nothing left to go back from.
-        *self.transient_failover.lock().await = None;
+        // transient fallback: there is nothing left to go back from. Hold
+        // `provider` -> `transient_failover` in the documented lock order so a
+        // concurrent `fail_over_before_commit` cannot interleave between them.
         let mut current_provider = self.provider.lock().await;
         *current_provider = Some(provider);
+        *self.transient_failover.lock().await = None;
 
         self.config
             .session_manager
@@ -7634,7 +8071,10 @@ impl Agent {
         let context_limit = provider.get_model_config().context_limit;
 
         if sticky {
-            if let Err(e) = self.update_provider(provider, session_id).await {
+            if let Err(e) = self
+                .update_provider_unless_voice(provider, session_id)
+                .await
+            {
                 warn!(
                     fallback_provider = %target.provider,
                     fallback_model = %target.model,
@@ -7643,6 +8083,11 @@ impl Agent {
                 );
                 return None;
             }
+        } else if let Some(ctx) =
+            crate::events::voice_origin::current_voice_context(Some(session_id))
+                .filter(|ctx| ctx.matches_agent(&self.provider))
+        {
+            *ctx.provider.lock().await = Some(provider);
         } else {
             *self.provider.lock().await = Some(provider);
         }
@@ -7847,6 +8292,11 @@ impl Agent {
     /// no transient fallback is in force, it is not due, or something else
     /// has switched the provider since (then that switch stands).
     async fn end_transient_failover(&self, session_id: &str, force: bool) -> Option<Message> {
+        if crate::events::voice_origin::current_voice_context(Some(session_id))
+            .is_some_and(|ctx| ctx.matches_agent(&self.provider))
+        {
+            return None;
+        }
         let record = {
             let mut slot = self.transient_failover.lock().await;
             let due = slot
@@ -7935,13 +8385,18 @@ impl Agent {
             )
             .await?;
         let cooldown = crate::cost_router::fallback::transient_failover_cooldown(err);
-        if let Some(fallback) = self.provider.lock().await.as_ref().map(Arc::clone) {
-            *self.transient_failover.lock().await = Some(TransientFailover {
-                original: Arc::clone(failed),
-                fallback,
-                fallback_target: target.clone(),
-                until: std::time::Instant::now() + cooldown,
-            });
+        let in_voice_request = crate::events::voice_origin::current_voice_context(Some(session_id))
+            .is_some_and(|ctx| ctx.matches_agent(&self.provider));
+        if !in_voice_request {
+            let fallback = self.provider.lock().await.clone();
+            if let Some(fallback) = fallback {
+                *self.transient_failover.lock().await = Some(TransientFailover {
+                    original: Arc::clone(failed),
+                    fallback,
+                    fallback_target: target.clone(),
+                    until: std::time::Instant::now() + cooldown,
+                });
+            }
         }
         tracing::info!(
             target: "permagent::cost_router",
@@ -7956,13 +8411,20 @@ impl Agent {
         );
         let message = Message::assistant().with_system_notification(
             SystemNotificationType::InlineMessage,
-            crate::cost_router::fallback::transient_failover_reply(
-                &failed_provider,
-                err,
-                &target,
-                retries,
-                cooldown,
-            ),
+            if in_voice_request {
+                format!(
+                    "{failed_provider} was temporarily unavailable. Using {}/{} for this voice reply only.",
+                    target.provider, target.model
+                )
+            } else {
+                crate::cost_router::fallback::transient_failover_reply(
+                    &failed_provider,
+                    err,
+                    &target,
+                    retries,
+                    cooldown,
+                )
+            },
         );
         persist_turn_ending_message(&self.config.session_manager, session_id, &message).await;
         Some(message)
@@ -7990,11 +8452,89 @@ impl Agent {
         *self.current_goose_mode.lock().await
     }
 
+    /// Before a new turn or command: if the key of this chat's provider was
+    /// changed since the provider was built, build the same provider and model
+    /// again. Only the live provider changes, not the saved chat.
+    ///
+    /// When it cannot be built (the key was removed), the error is the sentence
+    /// for the person, and whoever starts the work must stop there: the old
+    /// provider stays, because a running turn may still read it.
+    pub async fn renew_stale_provider(&self, session_id: &str) -> Result<()> {
+        if crate::events::voice_origin::voice_provider_override(&self.provider, Some(session_id))
+            .await
+            .is_some()
+        {
+            return Ok(());
+        }
+        // A stand-in is compared by identity when the chat goes back to its own
+        // model, so go back first.
+        let stand_in_is_stale = self
+            .transient_failover
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|t| t.original.credentials_stale() || t.fallback.credentials_stale());
+        if stand_in_is_stale {
+            self.end_transient_failover(session_id, true).await;
+        }
+
+        // The key can change again during the build, and another turn can put its
+        // own provider there: look again each time, but not for ever.
+        for _ in 0..3 {
+            let live = self.provider.lock().await.clone();
+            let Some(live) = live.filter(|provider| provider.credentials_stale()) else {
+                break;
+            };
+            let name = live.get_name();
+            let extensions = self.get_extension_configs().await;
+            let model = live.get_model_config();
+            let rebuilt = crate::providers::credentials::rebuild(name, model, extensions).await;
+            if let Ok(provider) = &rebuilt {
+                let mode = self.goose_mode().await;
+                if let Err(e) = provider.update_mode(session_id, mode).await {
+                    warn!(provider = %name, error = e.telemetry_type(), "Provider rejected the chat's mode");
+                }
+            }
+
+            let mut slot = self.provider.lock().await;
+            if !slot.as_ref().is_some_and(|now| Arc::ptr_eq(now, &live)) {
+                continue;
+            }
+            let renewed = rebuilt.map_err(|sentence| anyhow!(sentence))?;
+            *slot = Some(Arc::clone(&renewed));
+            drop(slot);
+            // In a spoken turn a stand-in stays; its record must know the new one.
+            if let Some(record) = self.transient_failover.lock().await.as_mut() {
+                if Arc::ptr_eq(&record.fallback, &live) {
+                    record.fallback = renewed;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Restore the provider from session data or fall back to global config
     /// This is used when resuming a session to restore the provider state
     /// Returns true if the session's provider was replaced with a fallback.
     pub async fn restore_provider_from_session(&self, session: &Session) -> Result<bool> {
         let config = Config::global();
+
+        // A chat an older build left on the voice model is healed here, so every
+        // caller (agent build, resume, restart) gets the same answer: the
+        // provider the agent already has stands and is saved over the stale pair.
+        if crate::execution::manager::stuck_on_voice_model(session) {
+            if let Ok(live) = self.provider().await {
+                tracing::warn!(
+                    session_id = %session.id,
+                    "chat was saved on the voice model; keeping the default chat model"
+                );
+                // Returns true: the saved session changed, so a caller such as
+                // /agent/resume re-reads it and shows the healed model.
+                self.update_provider(live, &session.id).await?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
 
         let provider_name = session
             .provider_name
@@ -8195,6 +8735,7 @@ impl Agent {
             .await;
 
         // Get model name from provider
+        self.renew_stale_provider(session_id).await?;
         let provider = self.provider().await.map_err(|e| {
             tracing::error!("Failed to get provider for recipe creation: {}", e);
             e
@@ -8573,6 +9114,7 @@ mod tests {
                     total_tokens: Some(17),
                     cache_read_input_tokens: Some(0),
                     cache_write_input_tokens: Some(0),
+                    cache_write_1h_input_tokens: None,
                 },
             )
             .with_invocation_id(invocation.invocation_id.clone());
@@ -9340,6 +9882,77 @@ mod tests {
         Ok(())
     }
 
+    /// The stored task text goes to a plan's workers as the owner's own words.
+    #[tokio::test]
+    async fn an_unproved_turn_never_stores_its_words_as_the_task() -> anyhow::Result<()> {
+        use crate::events::voice_origin::{scope_voice, VoiceOrigin, VoiceTurnContext};
+        use crate::security::owner_gate::{scope, TurnGate};
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "task text".to_string(),
+                crate::session::session_manager::SessionType::User,
+                GooseMode::Auto,
+            )
+            .await?;
+        let provider = Arc::new(PromptCapturingProvider {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        agent.update_provider(provider, &session.id).await?;
+        let say = |text: &'static str| {
+            let (agent, id) = (&agent, session.id.clone());
+            async move {
+                let config = SessionConfig {
+                    id,
+                    schedule_id: None,
+                    max_turns: Some(1),
+                    retry_config: None,
+                };
+                let message = Message::user().with_text(text);
+                agent.reply(message, config, None).await.map(drop)
+            }
+        };
+        let stored = || async {
+            let session = manager.get_session(&session.id, false).await.unwrap();
+            crate::session::session_manager::budget_task_contract(&session.extension_data)
+                .and_then(|contract| contract["text"].as_str().map(str::to_string))
+        };
+        let voice = |origin| {
+            let id = session.id.clone();
+            Arc::new(VoiceTurnContext::for_agent(
+                id,
+                origin,
+                &agent.provider,
+                None,
+                Vec::new(),
+            ))
+        };
+
+        say("typed on the Mac").await?;
+        assert_eq!(stored().await.as_deref(), Some("typed on the Mac"));
+        let phone = VoiceOrigin::resolve(Some("ios_voice"), Some("iPhone"));
+        scope_voice(voice(phone), say("spoken into the phone")).await?;
+        assert_eq!(stored().await, None);
+
+        let mac = VoiceOrigin::resolve(Some("desktop_voice"), None).with_owner_credential();
+        scope_voice(voice(mac), say("spoken to the Mac")).await?;
+        assert_eq!(stored().await.as_deref(), Some("spoken to the Mac"));
+        let gate = TurnGate::new(&session.id, "phone", vec![]);
+        scope(Some(gate), say("typed on the phone")).await?;
+        assert_eq!(stored().await, None);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn skill_proposal_is_in_exactly_one_reply_prompt() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
@@ -9542,6 +10155,224 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// The owner stops this model in the middle of its answer, or, when the
+    /// chat is `too_long` for it, in the summary that follows.
+    struct StoppedProvider {
+        stop: CancellationToken,
+        too_long: bool,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for StoppedProvider {
+        fn get_name(&self) -> &str {
+            "stopped-fixture"
+        }
+        fn get_model_config(&self) -> crate::model::ModelConfig {
+            crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+        }
+        fn cost_tier(&self) -> crate::session::CostTier {
+            crate::session::CostTier::LocalFree
+        }
+        async fn stream(
+            &self,
+            _model_config: &crate::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> std::result::Result<crate::providers::base::MessageStream, ProviderError> {
+            let stop = self.stop.clone();
+            let first = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            if self.too_long {
+                if first {
+                    let refusal = ProviderError::ContextLengthExceeded("fixture".to_string());
+                    return Ok(Box::pin(futures::stream::iter([Err(refusal)])));
+                }
+                stop.cancel();
+                return std::future::pending().await;
+            }
+            let parts = [("Half an ans", false), ("wer", true)];
+            Ok(Box::pin(futures::stream::iter(parts).map(
+                move |(text, stopped)| {
+                    if stopped {
+                        stop.cancel();
+                    }
+                    Ok((Some(Message::assistant().with_text(text)), None))
+                },
+            )))
+        }
+    }
+
+    /// Without a Stop, an answer that does not call the final output tool makes
+    /// the loop ask the model to go on.
+    #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn after_a_stop_no_turn_is_counted_and_no_prompt_is_added() -> anyhow::Result<()> {
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_COMPACTION_PROVIDER", Some("")),
+            ("PERMAGENT_ROLE_COMPACTION_MODEL", Some("")),
+        ]);
+        let task = "Perform the operation.";
+        for (too_long, said) in [(false, vec![task, "Half an ans"]), (true, vec![task])] {
+            let directory = tempfile::tempdir()?;
+            let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+            let agent = Agent::with_config(AgentRunnerConfig::new(
+                Arc::clone(&manager),
+                PermissionManager::instance(),
+                None,
+                GooseMode::Auto,
+                true,
+                GoosePlatform::GooseCli,
+            ));
+            let session = manager
+                .create_session(
+                    directory.path().to_path_buf(),
+                    "stopped while the model works".to_string(),
+                    crate::session::session_manager::SessionType::Hidden,
+                    GooseMode::Auto,
+                )
+                .await?;
+            let message = Message::user().with_text(task);
+            manager
+                .begin_budget_task_with_contract(&session.id, &message)
+                .await?;
+            agent
+                .add_final_output_tool(Response {
+                    json_schema: Some(serde_json::json!({
+                        "type": "object",
+                        "properties": {"done": {"type": "boolean"}},
+                    })),
+                })
+                .await?;
+            let stop = CancellationToken::new();
+            let provider = Arc::new(StoppedProvider {
+                stop: stop.clone(),
+                too_long,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            agent.update_provider(provider, &session.id).await?;
+            let config = SessionConfig {
+                id: session.id.clone(),
+                schedule_id: None,
+                max_turns: Some(3),
+                retry_config: None,
+            };
+
+            let mut reply = agent.reply(message, config, Some(stop)).await?;
+            let mut outcome = None;
+            while let Some(event) = reply.next().await {
+                if let AgentEvent::RuntimeOutcome(observed) = event? {
+                    outcome = Some(observed);
+                }
+            }
+
+            assert_eq!(outcome, Some(AgentRuntimeOutcome::Cancelled));
+            let counted = &agent.accepted_model_calls;
+            assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 0);
+            let saved = manager.get_session(&session.id, true).await?;
+            let saved = saved.conversation.expect("the chat is stored");
+            let stored: Vec<String> = saved
+                .messages()
+                .iter()
+                .map(|m| m.as_concat_text())
+                .collect();
+            assert_eq!(stored, said);
+        }
+        Ok(())
+    }
+
+    async fn agent_of_a_chat(
+        directory: &std::path::Path,
+    ) -> anyhow::Result<(Arc<SessionManager>, Agent, Session)> {
+        let manager = Arc::new(SessionManager::new(directory.to_path_buf()));
+        let session = manager
+            .create_session(
+                directory.to_path_buf(),
+                "stopped at once".to_string(),
+                crate::session::session_manager::SessionType::User,
+                GooseMode::Auto,
+            )
+            .await?;
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        Ok((manager, agent, session))
+    }
+
+    /// A built-in call runs in the dispatch itself, not at the first poll of a
+    /// future as the others do.
+    #[tokio::test]
+    async fn a_built_in_call_does_not_run_after_a_stop() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (_manager, agent, session) = agent_of_a_chat(directory.path()).await?;
+        let call = CallToolRequestParams::new(PLATFORM_DESCRIBE_CAPABILITY_TOOL_NAME);
+        let asked = Message::assistant().with_tool_request("a", Ok(call.clone()));
+        let Some(MessageContent::ToolRequest(request)) = asked.content.first() else {
+            panic!("no request in {asked:?}");
+        };
+        let (stop, step) = (CancellationToken::new(), OpenStep::new());
+        step.begin_calls(asked.clone(), std::iter::once(request));
+        let slot = step.call(request, &Some(stop.clone()));
+        stop.cancel();
+
+        let id = request.id.clone();
+        let dispatched = agent.dispatch_call(call, id, None, &session, &slot).await;
+
+        let answer = dispatched.1?.result.await?;
+        assert_eq!(answer.content, slot.not_started().content);
+        Ok(())
+    }
+
+    /// A turn that is stopped before its reply leaves the same message as one
+    /// that is stopped at once in it, and a command leaves none in both.
+    #[tokio::test]
+    async fn a_message_without_a_reply_is_stored_as_the_reply_stores_it() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let mut stored = Vec::new();
+        for has_reply in [true, false] {
+            let (manager, agent, session) = agent_of_a_chat(directory.path()).await?;
+            let provider = Arc::new(StoppedProvider {
+                stop: stop.clone(),
+                too_long: false,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            agent.update_provider(provider, &session.id).await?;
+            for text in ["Perform the operation.", "/clear"] {
+                let mut message = Message::user().with_id(text).with_text(text);
+                message.created = 1;
+                if has_reply {
+                    let config = SessionConfig {
+                        id: session.id.clone(),
+                        schedule_id: None,
+                        max_turns: Some(3),
+                        retry_config: None,
+                    };
+                    let stop = Some(stop.clone());
+                    let reply = agent.reply_with_origin(message, config, stop, None, true);
+                    drop(reply.await?);
+                } else {
+                    store_unanswered_message(&manager, &session.id, message, true).await?;
+                }
+            }
+            let chat = manager.get_session(&session.id, true).await?.conversation;
+            stored.push(chat.expect("the chat is stored").messages().clone());
+        }
+
+        assert_eq!(stored[0], stored[1]);
+        assert_eq!(stored[1].len(), 1, "the command left something");
+        assert!(stored[1][0].metadata.owner_typed);
+        assert!(stored[1][0].metadata.user_turn_start);
         Ok(())
     }
 
@@ -9866,10 +10697,40 @@ mod tests {
         /// A truncated response: one reasoning token, no text, no tool call
         /// (2026-11-06, growth-actions-review GL-1 attempt 1).
         ReasoningOnly,
+        /// The stream drops before anything came.
+        DroppedAtOnce,
+        /// The stream drops while the model is still thinking.
+        DroppedWhileThinking,
+        /// The stream drops in the middle of the text.
+        DroppedInText,
+    }
+
+    /// Holds every reply that ends, as a "not done yet" guard does.
+    struct HoldEveryReply;
+
+    #[async_trait::async_trait]
+    impl crate::after_turn::AfterTurn for HoldEveryReply {
+        fn name(&self) -> &'static str {
+            "hold_every_reply"
+        }
+        async fn after_turn(
+            &self,
+            ctx: &crate::after_turn::AfterTurnContext<'_>,
+        ) -> crate::after_turn::AfterTurnAction {
+            if ctx.prior_holds > 0 {
+                return crate::after_turn::AfterTurnAction::Allow;
+            }
+            crate::after_turn::AfterTurnAction::Continue {
+                inject: "Not done yet.".to_string(),
+                note: None,
+            }
+        }
     }
 
     struct BudgetScriptProvider {
         calls: std::sync::atomic::AtomicUsize,
+        /// The text of the last request's messages.
+        last_request: std::sync::Mutex<String>,
         /// 1-based provider call number → what that turn does.
         script: fn(usize) -> BudgetStep,
     }
@@ -9890,12 +10751,36 @@ mod tests {
             _model_config: &crate::model::ModelConfig,
             _session_id: &str,
             _system: &str,
-            _messages: &[Message],
+            messages: &[Message],
             _tools: &[Tool],
         ) -> std::result::Result<crate::providers::base::MessageStream, ProviderError> {
             let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            *self.last_request.lock().unwrap() = messages
+                .iter()
+                .map(|message| message.as_concat_text())
+                .collect::<Vec<_>>()
+                .join("\n");
             let id = format!("budget-{n}");
+            let dropped_after = |message: Message| -> crate::providers::base::MessageStream {
+                Box::pin(futures::stream::iter(vec![
+                    Ok((Some(message), None)),
+                    Err(ProviderError::stream_ended_early()),
+                ]))
+            };
             let message = match (self.script)(n) {
+                BudgetStep::DroppedAtOnce => {
+                    return Ok(Box::pin(futures::stream::iter(vec![Err(
+                        ProviderError::stream_ended_early(),
+                    )])));
+                }
+                BudgetStep::DroppedWhileThinking => {
+                    return Ok(dropped_after(Message::assistant().with_thinking("The", "")));
+                }
+                BudgetStep::DroppedInText => {
+                    return Ok(dropped_after(
+                        Message::assistant().with_text(format!("Half an answer {n}")),
+                    ));
+                }
                 BudgetStep::Write => Message::assistant().with_tool_request(
                     &id,
                     Ok(
@@ -9962,6 +10847,10 @@ mod tests {
         tool_errors: Vec<String>,
         /// Provider calls the injected fallback served (0 when none).
         failover_calls: usize,
+        /// How often the user was told that the stream dropped.
+        drop_notices: usize,
+        /// The text the model was sent last.
+        last_request: String,
     }
 
     impl BudgetRun {
@@ -9980,7 +10869,8 @@ mod tests {
         backstop: Option<u32>,
         work_dir: &std::path::Path,
     ) -> anyhow::Result<BudgetRun> {
-        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, None).await
+        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, None, false)
+            .await
     }
 
     /// As [`run_budget_fixture`], for a dispatched goal worker: its session
@@ -9992,7 +10882,17 @@ mod tests {
         work_dir: &std::path::Path,
     ) -> anyhow::Result<BudgetRun> {
         let goal = Some("goal-fixture");
-        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, goal).await
+        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, goal, false)
+            .await
+    }
+
+    /// As [`run_budget_fixture`], for a chat with a person in it. A hook holds
+    /// the reply once, so a reply that goes on is seen as one more call.
+    async fn run_chat_budget_fixture(
+        script: fn(usize) -> BudgetStep,
+        work_dir: &std::path::Path,
+    ) -> anyhow::Result<BudgetRun> {
+        run_budget_fixture_with_failover(script, None, 10, None, work_dir, None, true).await
     }
 
     /// As [`run_budget_fixture`], with a configured fallback model that
@@ -10004,6 +10904,7 @@ mod tests {
         backstop: Option<u32>,
         work_dir: &std::path::Path,
         goal: Option<&str>,
+        somebody_there: bool,
     ) -> anyhow::Result<BudgetRun> {
         for n in 1..=20 {
             std::fs::write(
@@ -10021,7 +10922,7 @@ mod tests {
             true,
             GoosePlatform::GooseCli,
         ));
-        agent.set_headless(true);
+        agent.set_headless(!somebody_there);
         let session = manager
             .create_session(
                 work_dir.to_path_buf(),
@@ -10073,12 +10974,14 @@ mod tests {
             .await?;
         let provider = Arc::new(BudgetScriptProvider {
             calls: std::sync::atomic::AtomicUsize::new(0),
+            last_request: Default::default(),
             script,
         });
         agent.update_provider(provider.clone(), &session.id).await?;
         let failover_provider = failover.map(|script| {
             Arc::new(BudgetScriptProvider {
                 calls: std::sync::atomic::AtomicUsize::new(0),
+                last_request: Default::default(),
                 script,
             })
         });
@@ -10093,6 +10996,9 @@ mod tests {
             ));
         }
         agent.after_turn_manager = crate::after_turn::AfterTurnManager::new();
+        if somebody_there {
+            agent.after_turn_manager.add_hook(Box::new(HoldEveryReply));
+        }
         if backstop.is_some() {
             agent.set_turn_backstop(backstop);
         }
@@ -10115,8 +11021,19 @@ mod tests {
             notices: Vec::new(),
             tool_errors: Vec::new(),
             failover_calls: 0,
+            drop_notices: 0,
+            last_request: String::new(),
         };
         while let Some(event) = reply.next().await {
+            // Once a stand-in for a dropped stream was asked, its time is up.
+            let stand_in_was_asked = failover_provider.as_ref().is_some_and(|fallback| {
+                fallback.calls.load(std::sync::atomic::Ordering::SeqCst) > 0
+            });
+            if let Some(stand_in) = agent.transient_failover.lock().await.as_mut() {
+                if stand_in_was_asked {
+                    stand_in.until = std::time::Instant::now();
+                }
+            }
             match event? {
                 AgentEvent::RuntimeOutcome(observed) => run.outcome = Some(observed),
                 AgentEvent::Message(message) => {
@@ -10127,6 +11044,7 @@ mod tests {
                             text,
                         ));
                     } else if message.role == rmcp::model::Role::Assistant && !text.is_empty() {
+                        run.drop_notices += usize::from(text.contains("model stream dropped"));
                         run.last_assistant_text = text;
                     }
                     for content in &message.content {
@@ -10145,6 +11063,7 @@ mod tests {
             }
         }
         run.calls = provider.calls.load(std::sync::atomic::Ordering::SeqCst);
+        run.last_request = provider.last_request.lock().unwrap().clone();
         run.failover_calls = failover_provider.map_or(0, |fallback| {
             fallback.calls.load(std::sync::atomic::Ordering::SeqCst)
         });
@@ -10512,6 +11431,148 @@ mod tests {
         Ok(())
     }
 
+    /// A stream that drops while the model is still thinking is sent again,
+    /// without a word to the user and without costing one of the two turns.
+    #[tokio::test]
+    async fn a_drop_while_thinking_is_resent_and_is_not_a_turn() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 | 2 => BudgetStep::DroppedWhileThinking,
+                3 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            2,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert_eq!(run.calls, 4, "{run:?}");
+        assert_eq!(run.drop_notices, 0, "{run:?}");
+        // Only the countdown of the 2-turn cap, after the first real turn.
+        assert_eq!(run.notices.len(), 1, "{run:?}");
+        assert_eq!(run.notices[0].0, 3, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        Ok(())
+    }
+
+    /// One request goes out at most three times, whatever the re-sends were
+    /// for; then the user is told once and the reply ends.
+    #[tokio::test]
+    #[serial_test::serial(provider_wait_status)]
+    async fn a_request_that_keeps_dropping_is_sent_three_times_and_ends() -> anyhow::Result<()> {
+        let only_thinking: fn(usize) -> BudgetStep = |_| BudgetStep::DroppedWhileThinking;
+        let refused_then_thinking: fn(usize) -> BudgetStep = |n| match n {
+            1 | 2 => BudgetStep::RateLimitedInBand,
+            _ => BudgetStep::DroppedWhileThinking,
+        };
+        for script in [only_thinking, refused_then_thinking] {
+            let work = tempfile::tempdir()?;
+            let run = run_budget_fixture(script, 10, None, work.path()).await?;
+            assert_eq!(run.calls, 3, "{run:?}");
+            assert_eq!(run.drop_notices, 1, "{run:?}");
+            assert!(run.notices.is_empty(), "no Continue: {run:?}");
+            assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        }
+        Ok(())
+    }
+
+    /// Three empty answers earn a "Continue". The re-sends they used up are not
+    /// missing when the next request drops.
+    #[tokio::test]
+    async fn a_drop_after_empty_answers_is_resent_too() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1..=3 => BudgetStep::ReasoningOnly,
+                _ => BudgetStep::DroppedWhileThinking,
+            },
+            10,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert_eq!(run.calls, 6, "{run:?}");
+        assert_eq!(run.drop_notices, 1, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        Ok(())
+    }
+
+    /// The stand-in gets its three sends too, although its time runs out during
+    /// them. Then the reply ends, instead of going back and starting over.
+    #[tokio::test]
+    #[serial_test::serial(provider_wait_status)]
+    async fn a_request_that_drops_on_two_models_ends() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture_with_failover(
+            |_| BudgetStep::DroppedAtOnce,
+            Some(|_| BudgetStep::DroppedWhileThinking),
+            10,
+            None,
+            work.path(),
+            None,
+            false,
+        )
+        .await?;
+        assert_eq!((run.calls, run.failover_calls), (3, 3), "{run:?}");
+        assert_eq!(run.drop_notices, 1, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        Ok(())
+    }
+
+    /// A person who was asked to resend is not overtaken by the loop, not even
+    /// when a guard would hold the reply.
+    #[tokio::test]
+    async fn a_drop_in_the_text_ends_a_chat_with_one_notice() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_chat_budget_fixture(|_| BudgetStep::DroppedInText, work.path()).await?;
+        assert_eq!(run.calls, 1, "{run:?}");
+        assert_eq!(run.drop_notices, 1, "{run:?}");
+        assert!(run.notices.is_empty(), "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        Ok(())
+    }
+
+    /// With nobody there the model goes on from its half answer, twice in a
+    /// row; then the run ends as a chat does.
+    #[tokio::test]
+    async fn a_drop_in_the_text_of_a_headless_run_goes_on_twice() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(|_| BudgetStep::DroppedInText, 10, None, work.path()).await?;
+        assert_eq!(run.calls, 3, "{run:?}");
+        assert_eq!(run.notices_containing("broke off").len(), 2, "{run:?}");
+        assert_eq!(run.drop_notices, 1, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        for half in ["Half an answer 1", "Half an answer 2"] {
+            assert!(run.last_request.contains(half), "{run:?}");
+        }
+        Ok(())
+    }
+
+    /// Only a whole answer starts that count again: the write does, the text
+    /// of the answers that broke off does not.
+    #[tokio::test]
+    async fn a_whole_answer_starts_the_count_of_broken_off_answers_again() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 | 3 | 4 => BudgetStep::DroppedInText,
+                2 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            10,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert_eq!(run.calls, 5, "{run:?}");
+        assert_eq!(run.notices_containing("broke off").len(), 3, "{run:?}");
+        assert_eq!(run.drop_notices, 0, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        assert_eq!(run.last_assistant_text, "Done.");
+        Ok(())
+    }
+
     #[test]
     fn exhausted_context_notice_names_only_safe_counts_and_action() {
         let detail = r#"untrusted body {"n_prompt_tokens":19460,"n_ctx":8192} secret"#;
@@ -10556,6 +11617,44 @@ mod tests {
         assert!(text.contains("max_output_tokens"), "{text}");
     }
 
+    /// The output cap has another name in each format. Under any of them the
+    /// same request would hit the same cap for the full price again.
+    #[test]
+    fn an_answer_cut_by_the_output_limit_is_never_sent_again() {
+        for reason in ["max_output_tokens", "max_tokens", "length", "MAX_TOKENS"] {
+            assert!(
+                !should_retry_empty_response(false, false, Some(reason), 0, false),
+                "{reason}"
+            );
+            assert_eq!(
+                decide_empty_turn(false, false, Some(reason), 0, false),
+                EmptyTurnDecision::Continue {
+                    prompt: EMPTY_TURN_OUTPUT_CAP_CONTINUATION
+                },
+                "{reason}"
+            );
+        }
+        // Any other reason, or none, is an empty answer: sent again.
+        for reason in [None, Some("unknown"), Some("content_filter")] {
+            assert!(
+                should_retry_empty_response(false, false, reason, 0, false),
+                "{reason:?}"
+            );
+        }
+        // Under a benchmark fence the prompt is what it was for each name.
+        for (reason, prompt) in [
+            ("max_output_tokens", EMPTY_TURN_OUTPUT_CAP_CONTINUATION),
+            ("max_tokens", EMPTY_TURN_CONTINUATION),
+            ("length", EMPTY_TURN_CONTINUATION),
+        ] {
+            assert_eq!(
+                decide_empty_turn(false, false, Some(reason), 0, true),
+                EmptyTurnDecision::Continue { prompt },
+                "{reason}"
+            );
+        }
+    }
+
     /// W2 (B0 run 2026-09-29): the provider refuses every call for billing
     /// with no fallback. The run ends at once: one call, no empty-turn
     /// "Continue", a failed outcome, and the refusal recorded for the CLI.
@@ -10585,6 +11684,7 @@ mod tests {
             None,
             work.path(),
             None,
+            false,
         )
         .await?;
         assert_eq!(run.calls, 1, "{run:?}");
@@ -10745,14 +11845,14 @@ mod tests {
     #[test]
     fn a_reasoning_only_turn_continues_the_run() {
         assert_eq!(
-            decide_empty_turn(false, false, None, 0),
+            decide_empty_turn(false, false, None, 0, false),
             EmptyTurnDecision::Continue {
                 prompt: EMPTY_TURN_CONTINUATION
             }
         );
         // Cut off by the output cap: the continuation says so.
         assert_eq!(
-            decide_empty_turn(false, false, Some("max_output_tokens"), 1),
+            decide_empty_turn(false, false, Some("max_output_tokens"), 1, false),
             EmptyTurnDecision::Continue {
                 prompt: EMPTY_TURN_OUTPUT_CAP_CONTINUATION
             }
@@ -10762,11 +11862,11 @@ mod tests {
     #[test]
     fn a_turn_with_text_or_a_tool_call_is_not_empty() {
         assert_eq!(
-            decide_empty_turn(true, false, None, 0),
+            decide_empty_turn(true, false, None, 0, false),
             EmptyTurnDecision::NotEmpty
         );
         assert_eq!(
-            decide_empty_turn(false, true, Some("max_output_tokens"), 5),
+            decide_empty_turn(false, true, Some("max_output_tokens"), 5, false),
             EmptyTurnDecision::NotEmpty
         );
     }
@@ -10780,6 +11880,7 @@ mod tests {
             false,
             Some("max_output_tokens"),
             MAX_EMPTY_TURN_CONTINUATIONS,
+            false,
         ) {
             EmptyTurnDecision::GiveUp { reason } => {
                 assert!(reason.contains("no text and no tool call"), "{reason}");
@@ -11748,5 +12849,517 @@ mod tool_inspection_history_tests {
             LoopAction::Nudge(Signal::RepeatedCall),
             "the existing second-identical-call nudge remains active"
         );
+    }
+}
+
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
+#[cfg(test)]
+mod prewarm_wiring_tests {
+    /// The prewarm must go through the spend gate: losing the call would turn an
+    /// optional, budgeted request into an unconditional one.
+    #[test]
+    fn the_prewarm_checks_the_budget_gate_and_the_gate_reads_the_session_pool() {
+        let source = include_str!("agent.rs");
+        let end = source
+            .find(concat!("#[cfg(test)]", "\nmod prewarm_wiring_tests"))
+            .unwrap();
+        let production = &source[..end];
+        assert_eq!(
+            production
+                .matches(concat!("self.prewarm_gate_", "open(session_id)"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            production
+                .matches(concat!("prewarm_budget_", "gate(&pool, session_id)"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
+#[cfg(test)]
+mod voice_borrow_tests {
+    use super::*;
+
+    fn squash(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
+    /// The failover and overflow arms must go through the voice-aware switch;
+    /// each assertion fails if one of them goes back to a saving switch.
+    #[test]
+    fn failover_and_overflow_arms_never_save_during_a_voice_turn() {
+        let source = squash(include_str!("agent.rs"));
+        let cut = source.find("modvoice_borrow_tests").unwrap();
+        let production = &source[..cut];
+        assert_eq!(
+            production
+                .matches("self.update_provider_unless_voice(")
+                .count(),
+            2
+        );
+        assert!(production.contains(
+            "ifletErr(e)=self.update_provider_unless_voice(provider,session_id).await{warn!(fallback_provider"
+        ));
+        assert!(production
+            .contains(".update_provider_unless_voice(Arc::clone(&previous),&session_config.id)"));
+        assert!(production.contains("ifself.voice_borrow_active.load(std::sync::atomic::Ordering::SeqCst){self.switch_provider_in_memory(provider).await;"));
+    }
+
+    struct NamedFixture(&'static str);
+
+    #[async_trait::async_trait]
+    impl Provider for NamedFixture {
+        fn get_name(&self) -> &str {
+            self.0
+        }
+        fn credentials_stale(&self) -> bool {
+            self.0 == "gone"
+        }
+        fn get_model_config(&self) -> crate::model::ModelConfig {
+            crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+        }
+        async fn stream(
+            &self,
+            _model_config: &crate::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> std::result::Result<crate::providers::base::MessageStream, ProviderError> {
+            Err(ProviderError::ExecutionError("fixture".into()))
+        }
+    }
+
+    fn fixture(name: &'static str) -> Arc<dyn Provider> {
+        Arc::new(NamedFixture(name))
+    }
+
+    async fn transient(agent: &Agent, original: &Arc<dyn Provider>, fallback: &Arc<dyn Provider>) {
+        *agent.transient_failover.lock().await = Some(TransientFailover {
+            original: Arc::clone(original),
+            fallback: Arc::clone(fallback),
+            fallback_target: crate::cost_router::role_map::RoleModel {
+                provider: "fb".into(),
+                model: "m".into(),
+            },
+            until: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        });
+        agent.switch_provider_in_memory(Arc::clone(fallback)).await;
+    }
+
+    async fn live_name(agent: &Agent) -> String {
+        agent.provider().await.unwrap().get_name().to_string()
+    }
+
+    async fn session_agent(
+        name: &'static str,
+    ) -> anyhow::Result<(tempfile::TempDir, Arc<SessionManager>, String, Agent)> {
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "voice borrow".into(),
+                crate::session::SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await?;
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        agent.update_provider(fixture(name), &session.id).await?;
+        Ok((directory, manager, session.id, agent))
+    }
+
+    /// "gone" is stale and cannot be built again, like a provider whose key
+    /// was removed: the turn ends with the sentence, the message is kept, and
+    /// so is the provider, which a running turn may still read.
+    #[tokio::test]
+    async fn a_turn_without_a_key_says_so_and_keeps_the_message() -> anyhow::Result<()> {
+        let (_d, manager, sid, agent) = session_agent("gone").await?;
+        let before = agent.provider().await?;
+        let config = SessionConfig {
+            id: sid.clone(),
+            schedule_id: None,
+            max_turns: None,
+            retry_config: None,
+        };
+        let message = Message::user().with_text("still here");
+        let error = agent
+            .reply(message, config.clone(), None)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("cannot be used now"), "{error}");
+        assert!(Arc::ptr_eq(&before, &agent.provider().await?));
+
+        // A command says it too, and does not use the old key.
+        let compact = Message::user().with_text("/compact");
+        let mut answer = agent.reply(compact, config, None).await?;
+        let Some(Ok(AgentEvent::Message(answer))) = answer.next().await else {
+            panic!("/compact did not answer");
+        };
+        assert!(answer.as_concat_text().contains("cannot be used now"));
+
+        let recipe = agent.create_recipe(&sid, Conversation::default()).await;
+        let error = recipe.err().unwrap();
+        assert!(error.to_string().contains("cannot be used now"), "{error}");
+
+        let saved = manager.get_session(&sid, true).await?;
+        let kept = saved.conversation.unwrap();
+        assert_eq!(kept.messages()[0].as_concat_text(), "still here");
+        Ok(())
+    }
+
+    /// (b) and "two transient failovers in one reply": whatever stand-in is
+    /// live, the chat model is back at the end and no record remains.
+    #[tokio::test]
+    async fn transient_failovers_during_a_borrow_end_on_the_chat_model() -> anyhow::Result<()> {
+        let (_d, _m, sid, agent) = session_agent("chat").await?;
+        let chat = agent.provider().await.unwrap();
+        let (voice, first, second) = (fixture("voice"), fixture("first"), fixture("second"));
+        agent.begin_voice_borrow();
+        agent.switch_provider_in_memory(Arc::clone(&voice)).await;
+        transient(&agent, &voice, &first).await;
+        // A second failover in the same reply replaces the record; the first
+        // stand-in is no longer the one recorded.
+        transient(&agent, &first, &second).await;
+        agent.end_voice_borrow(&sid, Some(Arc::clone(&chat))).await;
+        assert_eq!(live_name(&agent).await, "chat");
+        assert!(agent.transient_failover.lock().await.is_none());
+        assert!(agent.end_transient_failover(&sid, true).await.is_none());
+        assert_eq!(live_name(&agent).await, "chat");
+        Ok(())
+    }
+
+    /// A sticky failover stand-in taken during a borrow is in memory only, and
+    /// the chat model is live again afterwards, saved and live agreeing.
+    #[tokio::test]
+    async fn a_sticky_stand_in_during_a_borrow_is_not_kept() -> anyhow::Result<()> {
+        let (_d, manager, sid, agent) = session_agent("chat").await?;
+        let chat = agent.provider().await.unwrap();
+        agent.begin_voice_borrow();
+        agent.switch_provider_in_memory(fixture("voice")).await;
+        agent
+            .update_provider_unless_voice(fixture("sticky"), &sid)
+            .await?;
+        assert_eq!(live_name(&agent).await, "sticky");
+        agent.end_voice_borrow(&sid, Some(chat)).await;
+        assert_eq!(live_name(&agent).await, "chat");
+        let saved = manager.get_session(&sid, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("chat"));
+        Ok(())
+    }
+
+    /// A spoken turn with the voice route off installs nothing, and still ends
+    /// cleanly on the chat model.
+    #[tokio::test]
+    async fn a_borrow_with_no_voice_route_leaves_the_chat_alone() -> anyhow::Result<()> {
+        let (_d, _m, sid, agent) = session_agent("chat").await?;
+        let chat = agent.provider().await.unwrap();
+        agent.begin_voice_borrow();
+        agent.end_voice_borrow(&sid, Some(chat)).await;
+        assert_eq!(live_name(&agent).await, "chat");
+        assert!(!agent
+            .voice_borrow_active
+            .load(std::sync::atomic::Ordering::SeqCst));
+        Ok(())
+    }
+
+    /// A model the owner SAVES during the turn is theirs, not ours to undo.
+    #[tokio::test]
+    async fn a_model_the_owner_saves_mid_borrow_is_kept() -> anyhow::Result<()> {
+        let (_d, manager, sid, agent) = session_agent("chat").await?;
+        let chat = agent.provider().await.unwrap();
+        agent.begin_voice_borrow();
+        agent.switch_provider_in_memory(fixture("voice")).await;
+        agent.update_provider(fixture("picked"), &sid).await?;
+        agent.end_voice_borrow(&sid, Some(chat)).await;
+        assert_eq!(live_name(&agent).await, "picked");
+        let saved = manager.get_session(&sid, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("picked"));
+        Ok(())
+    }
+
+    /// (a) A transient fallback pending on the chat model is ended before the
+    /// voice turn borrows anything, so the snapshot is the chat model itself.
+    #[tokio::test]
+    async fn a_pending_fallback_is_ended_before_the_voice_snapshot() -> anyhow::Result<()> {
+        let (_d, _m, sid, agent) = session_agent("chat").await?;
+        let chat = agent.provider().await.unwrap();
+        let fallback = fixture("fallback");
+        transient(&agent, &chat, &fallback).await;
+        assert!(agent.has_transient_failover().await);
+        agent.end_transient_failover_now(&sid).await;
+        assert!(!agent.has_transient_failover().await);
+        assert_eq!(live_name(&agent).await, "chat");
+        Ok(())
+    }
+
+    /// During a borrow the saved session never records a switch; outside one
+    /// it does. (A voice turn that is NOT a borrow, e.g. an owner pick, saves.)
+    #[tokio::test]
+    async fn a_switch_is_saved_unless_a_borrow_is_active() -> anyhow::Result<()> {
+        let (_d, manager, sid, agent) = session_agent("chat").await?;
+        agent.begin_voice_borrow();
+        agent
+            .update_provider_unless_voice(fixture("fallback"), &sid)
+            .await?;
+        agent
+            .voice_borrow_active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let saved = manager.get_session(&sid, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("chat"));
+        agent
+            .update_provider_unless_voice(fixture("typed"), &sid)
+            .await?;
+        let saved = manager.get_session(&sid, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("typed"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn begin_voice_borrow_and_snapshot_sets_flag_and_end_voice_borrow_keeps_concurrent_save(
+    ) -> anyhow::Result<()> {
+        let (_d, manager, sid, agent) = session_agent("chat").await?;
+        let snap = agent.begin_voice_borrow_and_snapshot().await;
+        assert_eq!(snap.as_ref().map(|p| p.get_name()), Some("chat"));
+        assert!(agent
+            .voice_borrow_active
+            .load(std::sync::atomic::Ordering::SeqCst));
+
+        // Simulate an owner model change while the voice turn is running.
+        agent.switch_provider_in_memory(fixture("voice")).await;
+        agent.update_provider(fixture("owner-pick"), &sid).await?;
+
+        // Ending the borrow under the provider lock sees the owner's saved
+        // model and must keep it live without reverting to `chat`.
+        agent.end_voice_borrow(&sid, snap).await;
+        assert!(!agent
+            .voice_borrow_active
+            .load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(live_name(&agent).await, "owner-pick");
+        let saved = manager.get_session(&sid, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("owner-pick"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tool_inspectors_follow_only_the_owning_voice_request() -> anyhow::Result<()> {
+        use crate::events::voice_origin::{
+            request_provider, scope_non_voice, scope_voice, VoiceOrigin, VoiceTurnContext,
+        };
+        use crate::providers::base::{stream_from_single_message, MessageStream};
+        use crate::session::session_manager::TEST_SESSION_MANAGER;
+        use crate::tool_inspection::ToolInspector;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Spy(AtomicUsize);
+
+        #[async_trait::async_trait]
+        impl Provider for Spy {
+            fn get_name(&self) -> &str {
+                "local-spy"
+            }
+            fn cost_tier(&self) -> crate::session::CostTier {
+                crate::session::CostTier::LocalFree
+            }
+            fn get_model_config(&self) -> crate::model::ModelConfig {
+                crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+            }
+            async fn stream(
+                &self,
+                _: &crate::model::ModelConfig,
+                _: &str,
+                _: &str,
+                _: &[Message],
+                _: &[Tool],
+            ) -> Result<MessageStream, ProviderError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(stream_from_single_message(
+                    Message::assistant().with_text("ALLOW"),
+                    ProviderUsage::new("gpt-5.4-mini".into(), Usage::new(Some(4), Some(1), None)),
+                ))
+            }
+        }
+
+        let (dir, manager, sid, agent) = session_agent("chat").await?;
+        std::fs::write(
+            dir.path().join("adversary.md"),
+            "Review every test command.",
+        )?;
+        let chat = Arc::new(Spy::default());
+        let voice = Arc::new(Spy::default());
+        agent.switch_provider_in_memory(chat.clone()).await;
+        let owner = agent.extension_manager.get_provider();
+        let permissions = PermissionInspector::new(
+            Arc::new(PermissionManager::new(dir.path().to_path_buf())),
+            owner.clone(),
+        );
+        let adversary =
+            AdversaryInspector::with_config_dir(owner.clone(), dir.path().to_path_buf());
+        let requests = [ToolRequest {
+            id: "fixture".into(),
+            tool_call: Ok(CallToolRequestParams::new("shell")
+                .with_arguments(rmcp::object!({"command": "echo fixture"}))),
+            metadata: None,
+            tool_meta: None,
+        }];
+        let messages = [Message::user().with_text("Synthetic tool review")];
+        let ctx = Arc::new(VoiceTurnContext::for_agent(
+            &sid,
+            VoiceOrigin::resolve(Some("desktop_voice"), None),
+            owner,
+            Some(voice.clone()),
+            vec![],
+        ));
+        let inspect = || async {
+            for inspector in [&permissions as &dyn ToolInspector, &adversary] {
+                let results = inspector
+                    .inspect(&sid, &requests, &messages, GooseMode::SmartApprove)
+                    .await
+                    .unwrap();
+                assert_eq!(results.len(), 1);
+            }
+        };
+        TEST_SESSION_MANAGER
+            .scope(
+                manager,
+                scope_voice(ctx, async {
+                    inspect().await;
+                    assert_eq!(voice.0.load(Ordering::Relaxed), 2);
+                    assert_eq!(chat.0.load(Ordering::Relaxed), 0);
+                    let chat_provider: Arc<dyn Provider> = chat.clone();
+                    let helper: SharedProvider = Arc::new(Mutex::new(Some(chat_provider.clone())));
+                    assert!(Arc::ptr_eq(
+                        &request_provider(&helper, Some(&sid)).await.unwrap(),
+                        &chat_provider
+                    ));
+                    assert!(Arc::ptr_eq(
+                        &request_provider(owner, Some("other-session"))
+                            .await
+                            .unwrap(),
+                        &chat_provider
+                    ));
+                    scope_non_voice(inspect()).await;
+                    assert_eq!(chat.0.load(Ordering::Relaxed), 2);
+                    assert_eq!(voice.0.load(Ordering::Relaxed), 2);
+                }),
+            )
+            .await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn request_scoped_voice_turn_isolates_provider_and_failover_from_concurrent_typed_turn(
+    ) -> anyhow::Result<()> {
+        use crate::events::voice_origin::{
+            scope_non_voice, scope_voice, VoiceOrigin, VoiceTurnContext,
+        };
+
+        let (_d, manager, sid, agent) = session_agent("chat").await?;
+        let agent = Arc::new(agent);
+        let origin = VoiceOrigin::resolve(Some("desktop_voice"), None).with_desktop_abilities();
+        let voice_ctx = Arc::new(VoiceTurnContext::for_agent(
+            &sid,
+            origin,
+            &agent.provider,
+            Some(fixture("voice")),
+            vec![
+                ("voice_reply_style".into(), "SPOKEN_STYLE".into()),
+                ("voice_origin".into(), "VOICE_ORIGIN".into()),
+            ],
+        ));
+
+        // Even while a voice turn is active (and registered in REGISTRY for
+        // out-of-task confirm cards), a concurrent typed turn running under
+        // `scope_non_voice` sees the chat model and no voice settings, while
+        // the voice turn sees its own voice model and isolates mid-turn
+        // failover to its own request slot.
+        crate::events::voice_origin::begin(&sid, voice_ctx.origin.clone());
+        let voice_agent = Arc::clone(&agent);
+        let typed_agent = Arc::clone(&agent);
+        let voice_sid = sid.clone();
+        let typed_sid = sid.clone();
+
+        let (voice_names, typed_names) = tokio::join!(
+            scope_voice(Arc::clone(&voice_ctx), async move {
+                let initial = live_name(&voice_agent).await;
+                voice_agent
+                    .update_provider_unless_voice(fixture("voice-fallback"), &voice_sid)
+                    .await
+                    .unwrap();
+                let after_fallback = live_name(&voice_agent).await;
+                let voice_prompt = voice_agent
+                    .prepare_tools_and_prompt(&voice_sid, std::path::Path::new("."))
+                    .await
+                    .unwrap()
+                    .2
+                    .render();
+                (initial, after_fallback, voice_prompt)
+            }),
+            scope_non_voice(async move {
+                let initial = live_name(&typed_agent).await;
+                let chat_prompt = typed_agent
+                    .prepare_tools_and_prompt(&typed_sid, std::path::Path::new("."))
+                    .await
+                    .unwrap()
+                    .2
+                    .render();
+                // Owner switches model on the typed path: must NOT clobber the
+                // voice request's own slot.
+                typed_agent
+                    .update_provider(fixture("chat-upgraded"), &typed_sid)
+                    .await
+                    .unwrap();
+                let after_upgrade = live_name(&typed_agent).await;
+                (initial, after_upgrade, chat_prompt)
+            })
+        );
+        crate::events::voice_origin::end(&sid);
+
+        assert_eq!(voice_names.0, "voice");
+        assert_eq!(voice_names.1, "voice-fallback");
+        assert!(voice_names.2.contains("SPOKEN_STYLE"));
+        assert!(voice_names.2.contains("VOICE_ORIGIN"));
+        assert!(voice_names.2.contains("Model: voice-fallback/gpt-5.4-mini"));
+
+        assert_eq!(typed_names.0, "chat");
+        assert_eq!(typed_names.1, "chat-upgraded");
+        assert!(!typed_names.2.contains("SPOKEN_STYLE"));
+        assert!(!typed_names.2.contains("VOICE_ORIGIN"));
+
+        // Shared agent + SQLite carry the typed turn's upgrade, never the
+        // voice model or voice fallback.
+        assert_eq!(live_name(&agent).await, "chat-upgraded");
+        let saved = manager.get_session(&sid, false).await?;
+        assert_eq!(saved.provider_name.as_deref(), Some("chat-upgraded"));
+        assert!(agent.transient_failover.lock().await.is_none());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod device_provenance_tests {
+    use crate::conversation::message::Message;
+
+    #[test]
+    fn coalescing_a_turn_keeps_device_provenance() {
+        let mut mine = Message::user().with_text("from the phone");
+        mine.metadata.from_device = true;
+        let turn = vec![Message::user().with_text("the Mac's"), mine];
+        let (merged, _) = super::coalesce_turn_messages(turn);
+        assert_eq!(merged.len(), 1);
+        assert!(merged[0].metadata.from_device);
     }
 }

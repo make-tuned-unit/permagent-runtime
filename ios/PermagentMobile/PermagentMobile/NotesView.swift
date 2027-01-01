@@ -1,17 +1,17 @@
 // Notes + voice dictation (#2) — the killer mobile surface: jot or *speak* a
 // note to a project from your pocket. Reads/writes GET/POST
 // /api/projects/{id}/notes, and dictation records mic audio natively
-// (AVAudioRecorder → 16 kHz mono WAV) and POSTs it to
+// (`DictationRecorder` → 16 kHz mono WAV) and POSTs it to
 // /api/dictation/transcribe, appending the returned text to the note body.
 //
 // The note is saved on the hub and indexed into the Brain server-side (the POST
-// handler does that) — nothing but the pairing token lives on this device.
+// handler does that). Until then its recordings stay on this device; after that
+// nothing but the pairing token lives here.
 //
 // REQUIRES on the target (mini, at Xcode project setup): an Info.plist
 // `NSMicrophoneUsageDescription` string, or the app crashes on first mic use.
 
 import SwiftUI
-import AVFoundation
 
 // ── Wire models ──────────────────────────────────────────────────────────────
 
@@ -221,11 +221,16 @@ struct NoteComposer: View {
     let onSaved: () async -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var recorder = NoteDictationRecorder()
+    @StateObject private var recorder = DictationRecorder()
     @State private var title = ""
     @State private var text = ""          // note body — NOT named `body` (that's View.body)
     @State private var saving = false
-    @State private var transcribing = false
+    @State private var micDenied = false
+    /// The clip being transcribed, and the clips whose words are in `text`.
+    /// All stay staged until the note is saved or the owner cancels.
+    @State private var uploading: URL?
+    @State private var clips: [URL] = []
+    @State private var dismissed = false
     @State private var errorText: String?
     /// Bumped by a failed save only — shakes the form beside the red error text.
     @State private var shakeCount = 0
@@ -233,6 +238,8 @@ struct NoteComposer: View {
     private var canSave: Bool {
         !saving && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    private var transcribing: Bool { uploading != nil }
 
     var body: some View {
         NavigationStack {
@@ -293,7 +300,7 @@ struct NoteComposer: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { cancel() }
                         .foregroundStyle(ChatSurface.muted)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -307,6 +314,8 @@ struct NoteComposer: View {
             }
             .sensoryFeedback(.impact(weight: .light), trigger: recorder.isRecording)
         }
+        .onAppear { dismissed = false }
+        .onDisappear { keepUnsaved() }
     }
 
     private var dictateBar: some View {
@@ -343,7 +352,7 @@ struct NoteComposer: View {
             .buttonStyle(.pressable)
             .disabled(transcribing)
 
-            if recorder.permissionDenied {
+            if micDenied {
                 Text("Microphone access is off — enable it in Settings › Permagent to dictate.")
                     .font(.caption2)
                     .foregroundStyle(Brand.warning)
@@ -354,33 +363,88 @@ struct NoteComposer: View {
 
     private func toggleDictation() async {
         if recorder.isRecording {
-            guard let audio = recorder.stop() else { return }
-            transcribing = true
-            errorText = nil
-            do {
-                let transcript = try await APIClient.shared.transcribe(audio)
-                let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                if clean.isEmpty {
-                    errorText = "Didn't catch that — try again, a little closer to the mic."
-                } else {
-                    if !text.isEmpty && !text.hasSuffix(" ") && !text.hasSuffix("\n") { text += " " }
-                    text += clean
-                }
-            } catch APIError.badStatus(503) {
-                errorText = "No dictation model is set up on your hub yet — configure one on the desktop."
-            } catch {
-                errorText = "Transcription failed — check your hub and try again."
-            }
-            transcribing = false
-        } else {
-            await recorder.start()
+            recorder.stop()
+            return
         }
+        guard await recorder.requestPermission() == .granted else {
+            micDenied = true
+            return
+        }
+        micDenied = false
+        guard !dismissed, !recorder.isRecording else { return }
+        errorText = nil
+        recorder.onFinish = { url in handleClip(url) }
+        do {
+            try recorder.start()
+        } catch {
+            recorder.onFinish = nil
+            errorText = "Couldn't start the microphone — close other recording apps and try again."
+        }
+    }
+
+    /// Runs when the owner taps stop and when the ten-minute cap ends the take.
+    private func handleClip(_ url: URL?) {
+        guard let url else {
+            errorText = "Recording failed — nothing was captured."
+            return
+        }
+        uploading = url
+        errorText = nil
+        Task {
+            defer { uploading = nil }
+            do {
+                let wav = try Data(contentsOf: url)
+                let clean = try await APIClient.shared.transcribe(wav: wav)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else {
+                    RecordingStore.shared.retire(clipAt: url, after: .nothingHeard)
+                    errorText = "Didn't catch anything. \(CaptureText.clipKept)"
+                    return
+                }
+                guard !dismissed else {
+                    RecordingStore.shared.retire(clipAt: url, after: .screenClosed)
+                    return
+                }
+                if !text.isEmpty && !text.hasSuffix(" ") && !text.hasSuffix("\n") { text += " " }
+                text += clean
+                clips.append(url)
+            } catch {
+                RecordingStore.shared.retire(clipAt: url, after: .notTranscribed)
+                errorText = "\(MeetingUploader.describe(error)) \(CaptureText.clipKept)"
+            }
+        }
+    }
+
+    /// The one way out that throws the recordings away.
+    private func cancel() {
+        dismissed = true
+        if recorder.isRecording { recorder.cancel() }
+        retireClips(after: .discarded)
+        dismiss()
+    }
+
+    /// Every way out ends here. Save and Cancel have dealt with their clips by
+    /// then. A swipe or a rebuilt tab bar decided nothing, so what is left is kept.
+    private func keepUnsaved() {
+        dismissed = true
+        recorder.stopAndKeep()
+        retireClips(after: .screenClosed)
+    }
+
+    private func retireClips(after outcome: ClipOutcome) {
+        for clip in clips + [uploading].compactMap({ $0 }) {
+            RecordingStore.shared.retire(clipAt: clip, after: outcome)
+        }
+        clips = []
+        uploading = nil
     }
 
     private func save() {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let b = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !b.isEmpty, !saving else { return }
+        // Words that arrive while the note is on its way are not in it.
+        let spoken = clips
         saving = true
         errorText = nil
         Task {
@@ -391,86 +455,14 @@ struct NoteComposer: View {
                     body: NewNote(title: t.isEmpty ? nil : t, body: b),
                     as: ProjectNote.self
                 )
+                for clip in spoken { RecordingStore.shared.retire(clipAt: clip, after: .wordsSaved) }
+                clips.removeAll { spoken.contains($0) }
                 await onSaved()
                 dismiss()
             } catch {
                 shakeCount += 1
                 errorText = "Couldn't save the note — is your hub reachable?"
                 saving = false
-            }
-        }
-    }
-}
-
-// ── Native mic capture ───────────────────────────────────────────────────────
-// Records to a 16 kHz mono 16-bit WAV (what the local Whisper model decodes
-// cleanly — matching the daemon's note that clips are "encoded as WAV so they
-// decode on any build"). A class so AVAudioRecorder is retained for the whole
-// take; @MainActor so the @Published flags drive the composer directly.
-
-@MainActor
-final class NoteDictationRecorder: ObservableObject {
-    @Published var isRecording = false
-    @Published var permissionDenied = false
-
-    private var recorder: AVAudioRecorder?
-    private var fileURL: URL?
-
-    func start() async {
-        let granted = await Self.requestPermission()
-        guard granted else {
-            permissionDenied = true
-            return
-        }
-        permissionDenied = false
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .spokenAudio)
-            try session.setActive(true)
-
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("dictation-\(UUID().uuidString).wav")
-            let settings: [String: Any] = [
-                AVFormatIDKey: Int(kAudioFormatLinearPCM),
-                AVSampleRateKey: 16_000.0,
-                AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-            ]
-            let rec = try AVAudioRecorder(url: url, settings: settings)
-            guard rec.record() else {
-                isRecording = false
-                return
-            }
-            recorder = rec
-            fileURL = url
-            isRecording = true
-        } catch {
-            isRecording = false
-        }
-    }
-
-    /// Stops the take and returns the recorded WAV bytes (nil if nothing was
-    /// captured). Cleans up the temp file and deactivates the audio session.
-    func stop() -> Data? {
-        defer {
-            recorder = nil
-            fileURL = nil
-            isRecording = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
-        guard let recorder, let fileURL else { return nil }
-        recorder.stop()
-        let data = try? Data(contentsOf: fileURL)
-        try? FileManager.default.removeItem(at: fileURL)
-        return data
-    }
-
-    private static func requestPermission() async -> Bool {
-        await withCheckedContinuation { continuation in
-            AVAudioApplication.requestRecordPermission { granted in
-                continuation.resume(returning: granted)
             }
         }
     }

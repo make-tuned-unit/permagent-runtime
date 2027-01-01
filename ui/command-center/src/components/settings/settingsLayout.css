@@ -1,6 +1,213 @@
-.pa-settings { container-name: settings-workspace; }
-.pa-settings-picker { display: none; }
+/* Settings layout, grouped inset lists, and responsive row geometry.
+   Lives in a static imported stylesheet (never runtime <style> injection) so
+   Tauri's CSP never drops it in desktop builds. */
+.pa-settings {
+  container-name: settings-workspace;
+}
+
+.pa-settings-picker {
+  display: none;
+}
+
 @container settings-workspace (max-width: 700px) {
-  .pa-settings-rail { display: none; }
-  .pa-settings-picker { display: block; }
+  .pa-settings-rail {
+    display: none;
+  }
+  .pa-settings-picker {
+    display: block;
+  }
+}
+
+/* Reading & form measure (Apple macOS System Settings / Linear):
+   - Constrained to 740px content inside 40px horizontal gutters (820px border-box),
+     centered cleanly on wide displays so inputs never stretch across 1,600px+.
+   - Top padding aligns pane H1 optically with the floating Settings rail title
+     (under native vibrancy, rail margin-top 12px + padding-top 24px = 36px).
+   - Generous bottom breathing room (88px) keeps the last card clear of the
+     floating Chat launcher pill even before scroll clearance engages. */
+.pa-set-body {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 820px;
+  margin-inline: auto;
+  padding: 32px 40px 88px;
+}
+
+html.native-vibrancy .pa-set-body {
+  padding-top: 36px;
+}
+
+/* Typographic orphan control (Apple / Linear / Stripe): balanced headings and
+   orphan-free descriptions so no single word hangs alone on line 2. */
+.pa-set-body h1 {
+  text-wrap: balance;
+}
+
+.pa-set-body h1 + div,
+.pa-set-row-label > div:nth-child(2) {
+  text-wrap: pretty;
+}
+
+@container (max-width: 560px) {
+  .pa-set-body {
+    padding: var(--pa-space-huge, 24px) var(--pa-space-xxxl, 20px) 72px;
+  }
+}
+
+/* Apple grouped inset list: crisp 1px separators inset to the row's content
+   gutter so hairlines never notch the 20px glass slab's specular rim. */
+.pa-set-group {
+  container-type: inline-size;
+}
+
+.pa-set-group > * + * {
+  position: relative;
+}
+
+.pa-set-group > * + *::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: var(--pa-space-xxl, 16px);
+  right: var(--pa-space-xxl, 16px);
+  height: 1px;
+  background: var(--pa-set-sep);
+  pointer-events: none;
+}
+
+/* Two-column Settings row: 196px label column, 24px optical gutter, flexible
+   control column. For pure boolean toggle rows, let label + hint breathe across
+   the full width and anchor the macOS Toggle cleanly on the trailing edge. */
+.pa-set-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pa-space-huge, 24px);
+}
+
+.pa-set-row-label {
+  width: 196px;
+  flex-shrink: 0;
+  padding-top: var(--pa-space-xs, 4px);
+}
+
+.pa-set-row-control {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Toggle rows (<Toggle> wraps .pa-toggle inside an inline-flex <span>, or an
+   extra Tooltip <span> when disabledReason is set). When a Row holds only a
+   Toggle (no alert message), let the label + hint span the full width and pin
+   the macOS Toggle vertically centered at the trailing edge. */
+.pa-set-row:has(> .pa-set-row-control > :only-child > .pa-toggle:only-child),
+.pa-set-row:has(> .pa-set-row-control > :only-child > span:only-child > .pa-toggle:only-child) {
+  align-items: center;
+}
+
+.pa-set-row:has(> .pa-set-row-control > :only-child > .pa-toggle:only-child) .pa-set-row-label,
+.pa-set-row:has(> .pa-set-row-control > :only-child > span:only-child > .pa-toggle:only-child) .pa-set-row-label {
+  width: auto;
+  flex: 1;
+  padding-top: 0;
+}
+
+.pa-set-row:has(> .pa-set-row-control > :only-child > .pa-toggle:only-child) .pa-set-row-control,
+.pa-set-row:has(> .pa-set-row-control > :only-child > span:only-child > .pa-toggle:only-child) .pa-set-row-control {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* Disclosure inside a Section group carries no extra vertical margin (its
+   wrapping <Block> owns the row's symmetric padding). Standalone <Details>
+   between sections keeps generous vertical rhythm. */
+.pa-set-details {
+  margin: var(--pa-space-md, 8px) 0 var(--pa-space-huge, 24px);
+}
+
+.pa-set-group .pa-set-details {
+  margin: 0;
+}
+
+/* Persona Identity header: balanced portrait + crisp stacked fields with zero
+   double-Row padding and measure-constrained Name field. */
+.pa-set-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pa-space-huge, 24px);
+}
+
+.pa-set-identity-avatar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--pa-space-xs, 4px) var(--pa-space-md, 8px);
+}
+
+.pa-set-identity-fields {
+  flex: 1 1 280px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pa-space-xxl, 16px);
+}
+
+.pa-set-egress {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 90px 80px;
+  gap: var(--pa-space-xl, 12px);
+  align-items: center;
+}
+
+@container (max-width: 520px) {
+  .pa-set-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--pa-space-md, 8px);
+  }
+  .pa-set-row-label {
+    width: auto;
+    padding-top: 0;
+  }
+  .pa-set-row:has(> .pa-set-row-control > :only-child > .pa-toggle:only-child),
+  .pa-set-row:has(> .pa-set-row-control > :only-child > span:only-child > .pa-toggle:only-child) {
+    flex-direction: row;
+    align-items: center;
+  }
+  .pa-set-row:has(> .pa-set-row-control > :only-child > .pa-toggle:only-child) .pa-set-row-control,
+  .pa-set-row:has(> .pa-set-row-control > :only-child > span:only-child > .pa-toggle:only-child) .pa-set-row-control {
+    justify-content: flex-end;
+  }
+  .pa-set-egress {
+    grid-template-columns: 64px minmax(0, 1fr) 80px;
+    gap: var(--pa-space-md, 8px);
+  }
+  .pa-set-wide-only {
+    display: none;
+  }
+}
+
+.pa-set-row-tap {
+  cursor: pointer;
+  transition: background var(--pa-set-dur) var(--pa-set-ease);
+}
+
+.pa-set-row-tap:hover {
+  background: var(--pa-set-hover);
+}
+
+.pa-set-row-tap:active {
+  background: var(--pa-set-active);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pa-set-row-tap {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='true'] .pa-set-row-tap {
+  transition: none;
 }

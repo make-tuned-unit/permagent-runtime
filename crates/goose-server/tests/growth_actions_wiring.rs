@@ -37,6 +37,26 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
 }
 
+/// Poll the board until its review has ended, for up to a minute. The review runs
+/// on its own task, and on a loaded machine it can take far longer than usual.
+///
+/// The board is then read once more. A response that began while the review was
+/// finishing can pair the new review with the counts from before it.
+async fn board_after_review(app: &axum::Router, uri: &str) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let resp = app.clone().oneshot(req("GET", uri, None)).await.unwrap();
+        let board = body_json(resp).await;
+        let ended = board["generating"] == serde_json::Value::Bool(false);
+        if !ended && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            continue;
+        }
+        let resp = app.clone().oneshot(req("GET", uri, None)).await.unwrap();
+        return body_json(resp).await;
+    }
+}
+
 fn req(method: &str, uri: &str, body: Option<serde_json::Value>) -> Request<Body> {
     let builder = Request::builder()
         .uri(uri)
@@ -580,24 +600,11 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
 
     // The review is running (or has already finished) on a task of its own.
     // Poll the same surface the panel polls until it reports itself done.
-    let mut settled = serde_json::Value::Null;
-    for _ in 0..100 {
-        let resp = app
-            .clone()
-            .oneshot(req(
-                "GET",
-                &format!("/api/projects/{}/growth-actions", project.id),
-                None,
-            ))
-            .await
-            .unwrap();
-        settled = body_json(resp).await;
-        if settled["generating"] == serde_json::Value::Bool(false) && settled["reason"].is_string()
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    let settled = board_after_review(
+        &app,
+        &format!("/api/projects/{}/growth-actions", project.id),
+    )
+    .await;
     assert_eq!(
         settled["generating"],
         serde_json::Value::Bool(false),
@@ -841,19 +848,7 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let mut board = serde_json::Value::Null;
-    for _ in 0..300 {
-        let resp = app
-            .clone()
-            .oneshot(req("GET", &board_uri, None))
-            .await
-            .unwrap();
-        board = body_json(resp).await;
-        if board["generating"] == false && board["lastReview"].is_object() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
+    let board = board_after_review(&app, &board_uri).await;
     install_review_seams(None);
     let header = &board["lastReview"];
     assert_eq!(header["outcome"], "ok", "{board}");

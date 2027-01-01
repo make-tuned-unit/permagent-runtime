@@ -1,0 +1,470 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "id": "analytics-refresh-rate-gate",
+      "kind": "must-reach",
+      "file": "crates/goose/src/analytics_explain.rs",
+      "symbol": "DrainGate.claim",
+      "ways": [
+        "TOOL analytics_explain_change"
+      ],
+      "reason": "Interactive analytics explanation tool must gate database refreshes through DrainGate.claim."
+    },
+    {
+      "id": "config-symlink-hop-cap",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/config/base.rs",
+      "symbol": "Config.config_write_target_path",
+      "rule": "hops >= MAX_SYMLINK_HOPS → return Err",
+      "reason": "Config writes must enforce the MAX_SYMLINK_HOPS cap to prevent symlink loops or escapes."
+    },
+    {
+      "id": "daemon-auth-audit-trail",
+      "kind": "must-reach",
+      "file": "crates/goose/src/security/auth_audit.rs",
+      "symbol": "record_auth_event",
+      "ways": [
+        "POST /sessions/{id}/reply",
+        "POST /sessions/{id}/cancel",
+        "POST /reply",
+        "POST /activity/*",
+        "DELETE /api/*"
+      ],
+      "reason": "Authenticated control and deletion routes must flow through auth_audit::record_auth_event."
+    },
+    {
+      "id": "daemon-bearer-auth",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/auth.rs",
+      "symbol": "require_bearer_token",
+      "ways": [
+        "GET /api/*",
+        "POST /api/*",
+        "PUT /api/*",
+        "PATCH /api/*",
+        "DELETE /api/*",
+        "POST /reply",
+        "POST /activity/*",
+        "POST /agent/*",
+        "POST /debug/panic"
+      ],
+      "except": [
+        "GET /api/desktop/readiness",
+        "GET /api/desktop/status",
+        "GET /api/system_info",
+        "GET /api/tailnet/status",
+        "GET /api/version",
+        "POST /api/browser/act",
+        "POST /api/browser/act/{request_id}",
+        "POST /api/browser/content/read",
+        "POST /api/browser/content/{request_id}",
+        "POST /api/browser/navigate",
+        "POST /api/browser/navigate/{request_id}/complete",
+        "POST /api/browser/navigate/{request_id}/pending",
+        "POST /api/browser/snapshot/read",
+        "POST /api/browser/snapshot/{request_id}",
+        "POST /api/desktop/launch",
+        "POST /api/sessions/{session_id}/media-events"
+      ],
+      "reason": "Protected API, debug, and agent mutation routes (including POST /api/browser/history and POST /debug/panic) must stay behind require_bearer_token unless explicitly allowlisted."
+    },
+    {
+      "id": "daemon-bearer-token-extraction",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/auth.rs",
+      "symbol": "bearer_token",
+      "ways": [
+        "* /*"
+      ],
+      "except": [
+        "GET /auth/callback (*)",
+        "GET /status (crates/goose-server/src/routes/status.rs)",
+        "GET /status (crates/permagent-harvester/src/http.rs)",
+        "GET / (crates/goose/src/config/signup_openrouter/server.rs)",
+        "GET / (crates/goose/src/config/signup_tetrate/server.rs)",
+        "GET / (crates/goose/src/providers/oauth.rs)",
+        "GET /api/system_info",
+        "GET /api/tailnet/status",
+        "GET /api/version",
+        "GET /health",
+        "GET /oauth_callback",
+        "GET /system_info",
+        "GET /voice/health",
+        "POST /api/sessions/{session_id}/media-events",
+        "POST /collect/{site_key}",
+        "POST /pair/claim"
+      ],
+      "reason": "All authenticated, bridge, and WS daemon routes (including POST /debug/panic) must flow through middleware::auth::bearer_token."
+    },
+    {
+      "id": "daemon-bridge-credential-fail-closed",
+      "kind": "protect-rule",
+      "file": "crates/goose-server/src/middleware/loopback.rs",
+      "symbol": "check_credential",
+      "rule": "none_installed → return Err",
+      "reason": "Bridge credential middleware must fail closed when no per-process credential is installed."
+    },
+    {
+      "id": "daemon-bridge-credential-guard",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/loopback.rs",
+      "symbol": "require_bridge_credential",
+      "ways": [
+        "* /api/desktop/*",
+        "POST /api/browser/act",
+        "POST /api/browser/act/{request_id}",
+        "POST /api/browser/content/read",
+        "POST /api/browser/content/{request_id}",
+        "POST /api/browser/navigate",
+        "POST /api/browser/navigate/{request_id}/complete",
+        "POST /api/browser/navigate/{request_id}/pending",
+        "POST /api/browser/snapshot/read",
+        "POST /api/browser/snapshot/{request_id}"
+      ],
+      "reason": "Compensating guard for loopback bridge routes exempted from daemon-bearer-auth."
+    },
+    {
+      "id": "daemon-bridge-loopback-guard",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/loopback.rs",
+      "symbol": "require_loopback",
+      "ways": [
+        "* /api/desktop/*",
+        "POST /api/browser/act",
+        "POST /api/browser/act/{request_id}",
+        "POST /api/browser/content/read",
+        "POST /api/browser/content/{request_id}",
+        "POST /api/browser/navigate",
+        "POST /api/browser/navigate/{request_id}/complete",
+        "POST /api/browser/navigate/{request_id}/pending",
+        "POST /api/browser/snapshot/read",
+        "POST /api/browser/snapshot/{request_id}"
+      ],
+      "reason": "Compensating loopback guard for bridge routes exempted from daemon-bearer-auth."
+    },
+    {
+      "id": "daemon-http-access-log",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/access_log.rs",
+      "symbol": "http_access_log",
+      "ways": [
+        "* /*"
+      ],
+      "except": [
+        "GET /auth/callback (*)",
+        "GET / (crates/goose/src/config/signup_openrouter/server.rs)",
+        "GET / (crates/goose/src/config/signup_tetrate/server.rs)",
+        "GET / (crates/goose/src/providers/oauth.rs)",
+        "GET /health",
+        "GET /oauth_callback",
+        "GET /status (crates/permagent-harvester/src/http.rs)",
+        "GET /voice/health"
+      ],
+      "reason": "Every daemon HTTP route must remain wrapped in the outermost http_access_log middleware."
+    },
+    {
+      "id": "daemon-media-events-local-guard",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/loopback.rs",
+      "symbol": "check_direct_local_request",
+      "ways": [
+        "POST /api/sessions/{session_id}/media-events"
+      ],
+      "reason": "Private media webhook exempted from daemon-bearer-auth must remain direct-loopback checked."
+    },
+    {
+      "id": "daemon-media-events-token-guard",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/auth.rs",
+      "symbol": "validate_token_value",
+      "ways": [
+        "POST /api/sessions/{session_id}/media-events"
+      ],
+      "reason": "Private media webhook must validate its dedicated scoped relay token via constant-time validate_token_value."
+    },
+    {
+      "id": "daemon-origin-allowlist-rule",
+      "kind": "protect-rule",
+      "file": "crates/goose-server/src/middleware/origin_guard.rs",
+      "symbol": "require_allowed_origin",
+      "rule": "origin_allowed(...) → else return Err",
+      "reason": "Non-allowlisted Origin headers must fail closed with HTTP 403."
+    },
+    {
+      "id": "daemon-origin-guard",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/origin_guard.rs",
+      "symbol": "require_allowed_origin",
+      "ways": [
+        "GET /*",
+        "POST /*",
+        "PUT /*",
+        "PATCH /*",
+        "DELETE /*"
+      ],
+      "except": [
+        "POST /collect/{site_key}",
+        "GET / (crates/goose/src/config/signup_openrouter/server.rs)",
+        "GET / (crates/goose/src/config/signup_tetrate/server.rs)",
+        "GET / (crates/goose/src/providers/oauth.rs)",
+        "GET /auth/callback (*)",
+        "GET /oauth_callback",
+        "GET /health",
+        "GET /voice/health",
+        "GET /status (crates/permagent-harvester/src/http.rs)"
+      ],
+      "reason": "All daemon HTTP routes (except the site-key-scoped analytics beacon and secondary local listeners) must pass require_allowed_origin."
+    },
+    {
+      "id": "daemon-session-control-auth",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/auth.rs",
+      "symbol": "require_daemon_token_header_or_query",
+      "ways": [
+        "POST /sessions/{id}/reply",
+        "POST /sessions/{id}/cancel",
+        "POST /sessions/{id}/private-media/reply"
+      ],
+      "reason": "Session control mutations must require the long-lived daemon token and never accept stream-scoped tokens."
+    },
+    {
+      "id": "daemon-session-stream-auth",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/auth.rs",
+      "symbol": "require_token_header_or_query",
+      "ways": [
+        "GET /sessions/{id}/events"
+      ],
+      "reason": "Session SSE stream must validate either the daemon token or a stream-scoped token."
+    },
+    {
+      "id": "daemon-ws-stream-auth",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/middleware/auth.rs",
+      "symbol": "authenticate_stream_token",
+      "ways": [
+        "GET /events",
+        "GET /voice"
+      ],
+      "reason": "Both WebSocket upgrade endpoints (/events and /voice) must authenticate callers fail-closed before upgrading."
+    },
+    {
+      "id": "desktop-action-judgment-gate",
+      "kind": "must-reach",
+      "file": "crates/goose/src/agents/platform_extensions/desktop/gate.rs",
+      "symbol": "require_judged",
+      "ways": [
+        "TOOL desktop_click",
+        "TOOL desktop_type"
+      ],
+      "reason": "Desktop click and type mutations must pass desktop::gate::require_judged."
+    },
+    {
+      "id": "desktop-browser-url-guard",
+      "kind": "must-reach",
+      "file": "ui/desktop/src-tauri/src/browser.rs",
+      "symbol": "guard_browser_url",
+      "ways": [
+        "COMMAND tauri::invoke_handler (ui/desktop/src-tauri/src/main.rs)"
+      ],
+      "reason": "Desktop in-app browser commands must continue routing navigation URLs through guard_browser_url."
+    },
+    {
+      "id": "desktop-capability-flag-gate",
+      "kind": "must-reach",
+      "file": "crates/goose/src/agents/platform_extensions/desktop/mod.rs",
+      "symbol": "flag_enabled",
+      "ways": [
+        "TOOL desktop_apps",
+        "TOOL desktop_tree",
+        "TOOL desktop_open_app",
+        "TOOL desktop_click",
+        "TOOL desktop_type"
+      ],
+      "reason": "Desktop tools must re-check flag_enabled() on every invocation so stale tool lists cannot act on a disabled capability."
+    },
+    {
+      "id": "desktop-voice-authorization",
+      "kind": "must-reach",
+      "file": "crates/goose/src/events/voice_origin.rs",
+      "symbol": "authorize_execution",
+      "ways": [
+        "TOOL desktop_tree",
+        "TOOL desktop_open_app",
+        "TOOL desktop_click",
+        "TOOL desktop_type"
+      ],
+      "reason": "Desktop inspection and mutation tools must enforce voice_origin::authorize_execution."
+    },
+    {
+      "id": "goal-budget-attempt-cap",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/goal_transition.rs",
+      "symbol": "check_budget",
+      "rule": "attempt_count >= budget.attempt_cap → return",
+      "reason": "Goal transitions must enforce the per-goal attempt cap."
+    },
+    {
+      "id": "goal-budget-spend-cap",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/goal_transition.rs",
+      "symbol": "check_budget",
+      "rule": "spent >= cap → return",
+      "reason": "Goal transitions must enforce the per-goal spend cap."
+    },
+    {
+      "id": "goal-headless-dispatch-budget",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/goal_transition.rs",
+      "symbol": "check_headless_dispatch_budget",
+      "rule": "usage.dispatch_count >= limit → return Err",
+      "reason": "Headless dispatch must enforce the dispatch count budget cap."
+    },
+    {
+      "id": "goose2-tauri-ipc-origin-guard",
+      "kind": "must-reach",
+      "file": "ui/goose2/src-tauri/src/ipc_origin.rs",
+      "symbol": "guard",
+      "ways": [
+        "COMMAND tauri::invoke_handler (ui/goose2/src-tauri/src/lib.rs)"
+      ],
+      "reason": "Goose2 Tauri invoke_handler must remain wrapped in ipc_origin::guard so non-app origins cannot invoke Tauri commands."
+    },
+    {
+      "id": "harvester-http-auth-guard",
+      "kind": "must-reach",
+      "file": "crates/permagent-harvester/src/http.rs",
+      "symbol": "auth",
+      "ways": [
+        "GET /health",
+        "GET /status (crates/permagent-harvester/src/http.rs)"
+      ],
+      "reason": "Compensating auth guard for harvester HTTP endpoints exempted from daemon-origin-guard."
+    },
+    {
+      "id": "orchestrator-native-check-manifest-guard",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/agents/platform_extensions/orchestrator.rs",
+      "symbol": "guard_native_check_command",
+      "rule": "!metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES → return",
+      "reason": "Orchestrator native check command manifest reader must reject non-files and oversized manifests."
+    },
+    {
+      "id": "review-relative-path-guard",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/agents/platform_extensions/review_context.rs",
+      "symbol": "validate_relative_path",
+      "rule": "path.is_empty() || path.len() > 512 || path.chars().any(...) → return Err",
+      "reason": "Review context file paths must remain bounded and reject empty, oversized, or hostile characters."
+    },
+    {
+      "id": "ssrf-egress-guarded-get",
+      "kind": "must-reach",
+      "file": "crates/goose/src/agents/platform_extensions/browser.rs",
+      "symbol": "guarded_get",
+      "ways": [
+        "TOOL read_webpage",
+        "TOOL listen_to_audience",
+        "TOOL public_api_call"
+      ],
+      "reason": "Outbound web, feed, and public-API fetch tools must flow through browser::guarded_get (per-hop DNS pin, no proxy, private/NAT64 refusal)."
+    },
+    {
+      "id": "ssrf-redirect-cap-guard",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/agents/platform_extensions/browser.rs",
+      "symbol": "guarded_get",
+      "rule": "redirects >= MAX_REDIRECTS → return Err",
+      "reason": "guarded_get must enforce the MAX_REDIRECTS hop cap."
+    },
+    {
+      "id": "ssrf-url-credentials-guard",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/agents/platform_extensions/browser.rs",
+      "symbol": "checked_url",
+      "rule": "!url.username().is_empty() || url.password().is_some() → return Err",
+      "reason": "checked_url must refuse URLs containing embedded usernames or passwords."
+    },
+    {
+      "id": "ssrf-url-scheme-guard",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/agents/platform_extensions/browser.rs",
+      "symbol": "checked_url",
+      "rule": "!matches!(url.scheme(), ...) → return Err",
+      "reason": "checked_url must refuse non-http(s) URL schemes."
+    },
+    {
+      "id": "tauri-ipc-origin-guard",
+      "kind": "must-reach",
+      "file": "ui/desktop/src-tauri/src/ipc_origin.rs",
+      "symbol": "guard",
+      "ways": [
+        "COMMAND tauri::invoke_handler (ui/desktop/src-tauri/*)"
+      ],
+      "reason": "Desktop Tauri invoke_handler must remain wrapped in ipc_origin::guard so remote webviews cannot invoke desktop commands."
+    },
+    {
+      "id": "untrusted-tool-result-framing",
+      "kind": "must-reach",
+      "file": "crates/goose/src/security/untrusted_content.rs",
+      "symbol": "apply_untrusted_result_framing",
+      "ways": [
+        "POST /reply",
+        "GET /voice",
+        "TOOL delegate",
+        "TOOL delegate_many",
+        "TOOL send_message"
+      ],
+      "reason": "Agent reply and subagent delegation paths must frame untrusted-origin tool results as data, not instructions."
+    },
+    {
+      "id": "voice-borrow-on-turn",
+      "kind": "must-reach",
+      "file": "crates/goose/src/events/voice_origin.rs",
+      "symbol": "scope_voice",
+      "ways": [
+        "GET /voice"
+      ],
+      "reason": "Voice turns must run inside a per-request voice scope rather than mutating the shared agent or persisting voice settings over the chat model."
+    },
+    {
+      "id": "voice-borrow-respects-saved-pick",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/agents/agent.rs",
+      "symbol": "Agent.end_voice_borrow",
+      "rule": "saved_matches → enter branch",
+      "reason": "end_voice_borrow must only restore the pre-voice provider when the owner did not save a different chat model."
+    },
+    {
+      "id": "voice-gateway-guard",
+      "kind": "must-reach",
+      "file": "crates/goose-server/src/voice_gateway.rs",
+      "symbol": "gateway_guard",
+      "ways": [
+        "GET /voice",
+        "GET /voice/health"
+      ],
+      "reason": "Compensating guard for voice gateway endpoints exempted from daemon-origin-guard."
+    },
+    {
+      "id": "voice-stuck-model-heal-rule",
+      "kind": "protect-rule",
+      "file": "crates/goose/src/agents/agent.rs",
+      "symbol": "Agent.restore_provider_from_session",
+      "rule": "crate::execution::manager::stuck_on_voice_model(...) → return",
+      "reason": "restore_provider_from_session must preserve the one-shot heal for sessions stuck on a voice model pair."
+    },
+    {
+      "id": "voice-typed-turn-isolation",
+      "kind": "must-reach",
+      "file": "crates/goose/src/events/voice_origin.rs",
+      "symbol": "scope_non_voice",
+      "ways": [
+        "POST /reply",
+        "POST /sessions/{id}/reply"
+      ],
+      "reason": "Typed chat turns must bind an explicit non-voice task scope so concurrent voice turns on the same session never leak voice provider, prompt, or nav/clipboard interceptors."
+    }
+  ]
+}

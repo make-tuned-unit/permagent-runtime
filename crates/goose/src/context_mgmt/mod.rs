@@ -1,6 +1,6 @@
 use crate::conversation::message::{ActionRequiredData, MessageMetadata};
 use crate::conversation::message::{Message, MessageContent};
-use crate::conversation::{merge_consecutive_messages, Conversation};
+use crate::conversation::{fix_conversation, merge_consecutive_messages, Conversation};
 use crate::prompt_template::render_template;
 #[cfg(test)]
 use crate::providers::base::{stream_from_single_message, MessageStream};
@@ -15,7 +15,7 @@ use rmcp::model::Role;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::Arc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinSet};
 use tracing::info;
 use tracing::log::warn;
 
@@ -294,25 +294,38 @@ pub async fn compact_messages(
         provider,
         session_id,
     };
-    compact_messages_inner(session_id, conversation, manual_compact, &completer).await
+    let seen = conversation.messages();
+    compact_messages_inner(session_id, conversation, seen, manual_compact, &completer).await
 }
 
 /// Agent-owned compaction. Each physical fast/regular attempt is dispatched
 /// through `AccountedFastCompletion`; the standalone function above is kept
 /// for non-agent callers and unit fixtures that deliberately have no durable
 /// coding-task identity.
+///
+/// A turn goes on from its summary, and it works on the repaired chat: the
+/// summary is made from that one too, so a call without an answer does not get
+/// back into it. The chat the owner sees keeps every message. By hand the chat
+/// is taken as it is: the repair would drop the answer it ends with.
 pub(crate) async fn compact_messages_accounted(
     session_id: &str,
     conversation: &Conversation,
     manual_compact: bool,
     completer: &dyn AccountedFastCompletion,
 ) -> Result<(Conversation, ProviderUsage)> {
-    compact_messages_inner(session_id, conversation, manual_compact, completer).await
+    let mut seen = conversation.clone();
+    if !manual_compact {
+        (seen, _) = fix_conversation(seen);
+    }
+    let seen = seen.messages();
+    compact_messages_inner(session_id, conversation, seen, manual_compact, completer).await
 }
 
+/// `conversation` is what the chat holds, `seen` what the summary is made from.
 async fn compact_messages_inner(
     _session_id: &str,
     conversation: &Conversation,
+    seen: &[Message],
     manual_compact: bool,
     completer: &dyn AccountedFastCompletion,
 ) -> Result<(Conversation, ProviderUsage)> {
@@ -334,28 +347,10 @@ async fn compact_messages_inner(
         has_text && !has_tool_content
     };
 
-    let extract_text = |msg: &Message| -> Option<String> {
-        let text_parts: Vec<String> = msg
-            .content
-            .iter()
-            .filter_map(|c| {
-                if let MessageContent::Text(text) = c {
-                    Some(text.text.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        if text_parts.is_empty() {
-            None
-        } else {
-            Some(text_parts.join("\n"))
-        }
-    };
-
-    // Find and preserve the most recent user message for non-manual compacts
-    let (preserved_user_message, is_most_recent) = if !manual_compact {
+    // Find and preserve the most recent user message for non-manual compacts,
+    // and where it stands if it is the last thing the model saw. A notice
+    // after it is for the owner only and does not count.
+    let (preserved_user_message, most_recent_at) = if !manual_compact {
         let found_msg = messages.iter().enumerate().rev().find(|(_, msg)| {
             msg.is_agent_visible()
                 && matches!(msg.role, rmcp::model::Role::User)
@@ -363,23 +358,21 @@ async fn compact_messages_inner(
         });
 
         if let Some((idx, msg)) = found_msg {
-            let is_last = idx == messages.len() - 1;
-            (Some(msg.clone()), is_last)
+            let is_last = !messages[idx + 1..].iter().any(Message::is_agent_visible);
+            (Some(msg.clone()), is_last.then_some(idx))
         } else {
-            (None, false)
+            (None, None)
         }
     } else {
-        (None, false)
+        (None, None)
     };
-
-    let messages_to_compact = messages.as_slice();
 
     // Structurally route code/diff-bearing content AROUND the lossy summarizer:
     // only the non-code messages (logs, search output, thinking, prose) are
     // summarized. The code/diff messages are re-inserted verbatim below, so a
     // compaction can never corrupt them.
-    let code_ids = code_bearing_tool_ids(messages_to_compact);
-    let summarizable: Vec<Message> = messages_to_compact
+    let code_ids = code_bearing_tool_ids(seen);
+    let summarizable: Vec<Message> = seen
         .iter()
         .filter(|msg| !is_code_bearing_message(msg, &code_ids))
         .cloned()
@@ -393,11 +386,8 @@ async fn compact_messages_inner(
     // 3. Assistant messages to continue the conversation are also agent_visible but not user_visible
     let mut final_messages = Vec::new();
 
-    for (idx, msg) in messages_to_compact.iter().enumerate() {
-        let updated_metadata = if is_most_recent
-            && idx == messages_to_compact.len() - 1
-            && preserved_user_message.is_some()
-        {
+    for (idx, msg) in messages.iter().enumerate() {
+        let updated_metadata = if most_recent_at == Some(idx) {
             // This is the most recent message and we're preserving it by adding a fresh copy
             MessageMetadata::invisible()
         } else {
@@ -416,7 +406,7 @@ async fn compact_messages_inner(
     // original order so tool request/response pairs stay ordered. This content
     // never passed through the summarizer, so it survives byte-identical — the
     // load-bearing code-safety guarantee.
-    for msg in messages_to_compact
+    for msg in seen
         .iter()
         .filter(|msg| msg.is_agent_visible() && is_code_bearing_message(msg, &code_ids))
     {
@@ -425,7 +415,7 @@ async fn compact_messages_inner(
 
     let continuation_text = if manual_compact {
         MANUAL_COMPACT_CONTINUATION_TEXT
-    } else if is_most_recent {
+    } else if most_recent_at.is_some() {
         CONVERSATION_CONTINUATION_TEXT
     } else {
         TOOL_LOOP_CONTINUATION_TEXT
@@ -440,9 +430,11 @@ async fn compact_messages_inner(
     final_messages.extend(merged_continuation);
 
     if let Some(user_msg) = preserved_user_message {
-        if let Some(text) = extract_text(&user_msg) {
-            final_messages.push(Message::user().with_text(&text));
-        }
+        // With its pictures: nobody sees those of the original any more.
+        let mut copy = Message::user();
+        copy.content = user_msg.content;
+        copy.metadata.from_device = user_msg.metadata.from_device;
+        final_messages.push(copy);
     }
 
     Ok((
@@ -927,43 +919,48 @@ async fn summarize_tool_call_inner(
 }
 
 #[cfg(test)]
-pub fn maybe_summarize_tool_pairs(
+pub async fn maybe_summarize_tool_pairs(
     provider: Arc<dyn Provider>,
     session_id: String,
     conversation: Conversation,
     cutoff: usize,
     protect_last_n: usize,
-) -> JoinHandle<Vec<(Message, String)>> {
+) -> Result<Vec<(Message, String)>, JoinError> {
     let completer = Arc::new(OwnedDirectFastCompletion {
         provider: Arc::clone(&provider),
         session_id,
     });
     maybe_summarize_tool_pairs_inner(provider, conversation, cutoff, protect_last_n, completer)
+        .await
 }
 
-/// Background tool-pair maintenance with the same durable reservation and
-/// settlement boundary as foreground replies. The adapter owns the exact
-/// provider/session snapshot captured before the task is spawned.
-pub(crate) fn maybe_summarize_tool_pairs_accounted(
+/// Tool-pair maintenance with the same durable reservation and settlement
+/// boundary as foreground replies. The adapter owns the exact provider/session
+/// snapshot captured before the task is spawned. Dropping this ends its model
+/// calls: a turn that is stopped takes them along.
+pub(crate) async fn maybe_summarize_tool_pairs_accounted(
     provider: Arc<dyn Provider>,
     session_id: String,
     conversation: Conversation,
     cutoff: usize,
     protect_last_n: usize,
     completer: Arc<dyn AccountedFastCompletion>,
-) -> JoinHandle<Vec<(Message, String)>> {
+) -> Result<Vec<(Message, String)>, JoinError> {
     let _ = session_id;
     maybe_summarize_tool_pairs_inner(provider, conversation, cutoff, protect_last_n, completer)
+        .await
 }
 
-fn maybe_summarize_tool_pairs_inner(
+async fn maybe_summarize_tool_pairs_inner(
     provider: Arc<dyn Provider>,
     conversation: Conversation,
     cutoff: usize,
     protect_last_n: usize,
     completer: Arc<dyn AccountedFastCompletion>,
-) -> JoinHandle<Vec<(Message, String)>> {
-    tokio::spawn(async move {
+) -> Result<Vec<(Message, String)>, JoinError> {
+    // A set of one: unlike a `JoinHandle`, it aborts its task when dropped.
+    let mut task = JoinSet::new();
+    task.spawn(async move {
         if !tool_pair_summarization_enabled() || provider.manages_own_context() {
             return Vec::new();
         }
@@ -990,7 +987,8 @@ fn maybe_summarize_tool_pairs_inner(
             })
             .collect::<Vec<_>>()
             .await
-    })
+    });
+    task.join_next().await.unwrap_or_else(|| Ok(Vec::new()))
 }
 
 #[cfg(test)]
@@ -1230,6 +1228,96 @@ mod tests {
         );
     }
 
+    /// Holds a sender while its call runs, and never answers.
+    struct EndlessCompleter(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+
+    #[async_trait]
+    impl AccountedFastCompletion for EndlessCompleter {
+        async fn complete_fast(
+            &self,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage)> {
+            let _running = self.0.lock().unwrap().take();
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn the_summaries_of_a_dropped_turn_end() {
+        let conversation =
+            Conversation::new_unvalidated((0..=TOOLCALL_SUMMARIZATION_BATCH_SIZE).flat_map(|i| {
+                create_tool_pair(&format!("call_{i}"), &format!("resp_{i}"), "shell", "fine")
+            }));
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider::new(
+            Message::assistant().with_text("unused"),
+            1000,
+        ));
+        let (running, has_ended) = tokio::sync::oneshot::channel();
+        let completer = Arc::new(EndlessCompleter(std::sync::Mutex::new(Some(running))));
+        let calls = Arc::clone(&completer);
+        {
+            let mut turn = std::pin::pin!(maybe_summarize_tool_pairs_inner(
+                provider,
+                conversation,
+                0,
+                0,
+                completer
+            ));
+            while calls.0.lock().unwrap().is_some() {
+                assert!(futures::poll!(turn.as_mut()).is_pending());
+                tokio::task::yield_now().await;
+            }
+        }
+
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(10), has_ended).await;
+        assert!(ended.expect("the call was dropped").is_err());
+    }
+
+    /// The chat of a turn that goes on: a notice for the owner stands after
+    /// their message, and an old call never got its answer.
+    #[tokio::test]
+    async fn a_turn_goes_on_from_a_summary_of_the_repaired_chat() {
+        let completion = FixedSummaryCompletion {
+            response: Message::assistant().with_text("what was said"),
+            usage: Usage::new(Some(13), Some(2), Some(15)),
+        };
+        let lost_call = Ok(CallToolRequestParams::new("developer__write"));
+        let chat = Conversation::new_unvalidated(vec![
+            Message::user().with_text("before"),
+            Message::assistant().with_tool_request("lost", lost_call),
+            Message::user()
+                .with_text("Please go on.")
+                .with_image("aGk=", "image/png"),
+            Message::assistant()
+                .with_text("Another model answers.")
+                .user_only(),
+        ]);
+
+        let (compacted, _) = compact_messages_accounted("test-session", &chat, false, &completion)
+            .await
+            .unwrap();
+
+        let kept = compacted.messages();
+        for (before, after) in chat.messages().iter().zip(kept) {
+            assert_eq!(after.content, before.content);
+            assert!(!after.is_agent_visible());
+        }
+        let seen = compacted.agent_visible_messages();
+        assert!(!seen.iter().any(Message::is_tool_call), "{seen:?}");
+        assert_eq!(seen.last().unwrap().content, chat.messages()[2].content);
+        let seen: Vec<String> = seen.iter().map(Message::as_concat_text).collect();
+        assert_eq!(
+            seen,
+            [
+                "what was said",
+                CONVERSATION_CONTINUATION_TEXT,
+                "Please go on."
+            ]
+        );
+    }
+
     fn error_pair(tool_name: &str, error_text: &str) -> Conversation {
         let mut messages = create_tool_pair("call_e", "resp_e", tool_name, error_text);
         // Mark the response as an error result the way a failing tool does.
@@ -1323,6 +1411,26 @@ mod tests {
         let ok = Conversation::new_unvalidated(create_tool_pair("c", "r", "shell", "all good"));
         let msgs: Vec<&Message> = ok.messages().iter().collect();
         assert!(tool_pair_failure(&msgs).is_none());
+    }
+
+    /// The copy compaction keeps of the last message is still a device's.
+    #[tokio::test]
+    async fn compaction_keeps_device_provenance() {
+        let provider = MockProvider::new(Message::assistant().with_text("<mock summary>"), 100_000);
+        let mut mine = Message::user().with_text("from the phone");
+        mine.metadata.from_device = true;
+        let conversation =
+            Conversation::new_unvalidated(vec![mine, Message::assistant().with_text("ok")]);
+        let (compacted, _usage) =
+            compact_messages(&provider, "test-session-id", &conversation, false)
+                .await
+                .unwrap();
+        let kept = compacted
+            .messages()
+            .iter()
+            .find(|m| m.is_agent_visible() && m.as_concat_text() == "from the phone")
+            .expect("the last message is kept");
+        assert!(kept.metadata.from_device);
     }
 
     #[tokio::test]

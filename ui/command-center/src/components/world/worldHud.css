@@ -1,0 +1,8 @@
+/* World HUD keyframes (migrated from document.createElement('style') so Tauri
+   CSP never strips them). */
+@keyframes henrySpin {
+  to { transform: rotate(360deg); }
+}
+@keyframes blink {
+  50% { opacity: 0; }
+}

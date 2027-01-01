@@ -922,6 +922,32 @@ pub fn render_markdown(r: &Tier0Report) -> String {
 /// minutes rather than never.
 pub const SCENARIO_TIMEOUT_SECS: u64 = 120;
 
+/// Build the Tier-0 child command in a cleared environment so neither operator
+/// telemetry (`OTEL_*`, `LANGFUSE_*`) nor planner/provider overrides leak into
+/// an offline $0 scenario. Always passes `PATH` (scenarios invoke shell
+/// commands), preserves dynamic-loader search paths, sets `GOOSE_MODE=auto`,
+/// and applies `scenario_env` last so scenario knobs always win.
+fn tier0_command(
+    permagent_bin: &str,
+    data_root: &Path,
+    path: Option<&std::ffi::OsStr>,
+    loader_paths: Vec<(&str, std::ffi::OsString)>,
+    scenario_env: &[(&str, &str)],
+) -> std::process::Command {
+    let mut cmd = crate::seed_state::isolated_permagent_command(
+        permagent_bin,
+        data_root,
+        path,
+        true,
+        loader_paths,
+    );
+    cmd.env("GOOSE_MODE", "auto");
+    for (k, v) in scenario_env {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
 /// Run one scenario end to end against the real `permagent` binary.
 ///
 /// `work_root` gets a fresh workspace + data root per scenario, so nothing —
@@ -957,7 +983,14 @@ pub fn run_scenario(
     let err_log = log.try_clone()?;
 
     let recipe_arg = recipe.to_string_lossy().into_owned();
-    let mut cmd = std::process::Command::new(permagent_bin);
+    let path = std::env::var_os("PATH");
+    let mut cmd = tier0_command(
+        permagent_bin,
+        &data_root,
+        path.as_deref(),
+        crate::seed_state::current_loader_paths(),
+        scenario.env,
+    );
     cmd.args([
         "run",
         "--recipe",
@@ -978,19 +1011,7 @@ pub fn run_scenario(
     .current_dir(&workspace)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::from(log))
-    .stderr(std::process::Stdio::from(err_log))
-    .env("PERMAGENT_PATH_ROOT", &data_root)
-    .env("GOOSE_MODE", "auto")
-    .env("PERMAGENT_DISABLE_KEYRING", "1")
-    // A different provider for planning would be real network spend, and this
-    // tier's entire promise is that there is none.
-    .env_remove("GOOSE_PLANNER_PROVIDER")
-    .env_remove("GOOSE_PLANNER_MODEL")
-    .env_remove("OPENAI_HOST")
-    .env_remove("OPENAI_BASE_PATH");
-    for (k, v) in scenario.env {
-        cmd.env(k, v);
-    }
+    .stderr(std::process::Stdio::from(err_log));
 
     let mut error = None;
     match cmd.spawn() {
@@ -1111,7 +1132,7 @@ pub fn run_all(
 ) -> Result<Tier0Report> {
     let mut results = Vec::new();
     for s in selected {
-        eprintln!("--> tier0 {}", s.id);
+        crate::runner::safe_eprintln(&format!("--> tier0 {} with `{permagent_bin}`", s.id));
         results.push(run_scenario(s, permagent_bin, work_root)?);
     }
     Ok(Tier0Report::new(results))
@@ -1618,19 +1639,58 @@ mod tests {
         assert!(scenario("nope").is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn tier0_child_gets_cleared_environment_with_path_and_scenario_env_last() {
+        let data_root = tempfile::tempdir().unwrap();
+        let output = tier0_command(
+            "/usr/bin/env",
+            data_root.path(),
+            Some(std::ffi::OsStr::new("/usr/bin:/bin")),
+            vec![("LD_LIBRARY_PATH", "/nonexistent/lib".into())],
+            &[
+                ("PERMAGENT_AFTER_TURN_HOLD", "1"),
+                ("GOOSE_MODE", "override"),
+            ],
+        )
+        .output()
+        .unwrap();
+        let mut lines: Vec<String> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        lines.sort();
+
+        let root = data_root.path().display();
+        let expected = vec![
+            "GOOSE_MODE=override".to_string(),
+            format!("HOME={root}"),
+            "LD_LIBRARY_PATH=/nonexistent/lib".to_string(),
+            "OTEL_SDK_DISABLED=true".to_string(),
+            "PATH=/usr/bin:/bin".to_string(),
+            "PERMAGENT_AFTER_TURN_HOLD=1".to_string(),
+            "PERMAGENT_DISABLE_KEYRING=1".to_string(),
+            format!("PERMAGENT_PATH_ROOT={root}"),
+        ];
+        assert_eq!(lines, expected);
+    }
+
     /// End-to-end against the real binary. Ignored by default because it needs
-    /// `permagent` built and on PATH; it spends nothing (loopback stub only).
+    /// a built `permagent`: the one `PERMAGENT_EVAL_BIN` names, else the one in
+    /// the build folder, never the installed one on PATH. With neither it
+    /// fails and says so. It spends nothing (loopback stub only).
     ///
-    /// CI runs it as:
-    ///   cargo build -p permagent && \
-    ///   PERMAGENT_EVAL_BIN=target/debug/permagent \
+    /// Run it as:
+    ///   cargo build -p permagent-cli && \
     ///     cargo test -p permagent-eval --lib -- --ignored tier0_end_to_end
     #[test]
     #[ignore = "needs the permagent binary; run with --ignored in CI after building it"]
     fn tier0_end_to_end() {
-        let bin = std::env::var("PERMAGENT_EVAL_BIN").unwrap_or_else(|_| "permagent".to_string());
+        let bin = crate::seed_state::tests::find_permagent_bin("PERMAGENT_EVAL_BIN")
+            .unwrap_or_else(|reason| panic!("{reason}"));
         let tmp = tempfile::tempdir().unwrap();
-        let report = run_all(&scenarios(), &bin, tmp.path()).unwrap();
+        let report = run_all(&scenarios(), &bin.to_string_lossy(), tmp.path()).unwrap();
         eprintln!("{}", render_markdown(&report));
         assert_eq!(report.measured_cost_usd, 0.0);
         for s in &report.scenarios {

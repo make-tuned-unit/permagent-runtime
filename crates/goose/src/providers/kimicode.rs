@@ -388,6 +388,10 @@ impl ProviderDef for KimiCodeProvider {
 
 #[async_trait]
 impl Provider for KimiCodeProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -437,7 +441,7 @@ impl Provider for KimiCodeProvider {
             let message_stream = response_to_streaming_message(framed);
             pin!(message_stream);
             while let Some(message) = futures::StreamExt::next(&mut message_stream).await {
-                let (message, usage) = message.map_err(ProviderError::stream_decode)?;
+                let (message, usage) = message.map_err(ProviderError::from_stream_failure)?;
                 log.write(&message, usage.as_ref().map(|f| f.usage).as_ref())?;
                 yield (message, usage);
             }

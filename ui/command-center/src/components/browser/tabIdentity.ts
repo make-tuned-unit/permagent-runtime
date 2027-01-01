@@ -102,12 +102,17 @@ export interface BrowserPageLoadState {
   url: string;
   committed: boolean;
   loading: boolean;
+  // Observed by the app's native event listener, on the same monotonic
+  // clock as the webview creation request. Never read from the loaded page.
+  committedAt?: number;
+  finishedAt?: number;
 }
 
 export function updateBrowserPageLoadState(
   previous: BrowserPageLoadState | undefined,
   url: string,
   loading: boolean,
+  observedAt?: number,
 ): BrowserPageLoadState {
   if (loading) {
     return {
@@ -115,13 +120,42 @@ export function updateBrowserPageLoadState(
       url,
       committed: true,
       loading: true,
+      committedAt: observedAt,
     };
   }
+  // A redirect with a new commit starts its own generation. A mismatched
+  // finish cannot supply timings, and a duplicate cannot extend the sample.
+  const matching = previous?.url === url ? previous : undefined;
   return {
     generation: previous?.generation ?? 0,
     url,
     committed: previous?.committed ?? false,
     loading: false,
+    committedAt: matching?.committedAt,
+    finishedAt: matching?.loading ? observedAt : matching?.finishedAt,
+  };
+}
+
+export interface BrowserNavigationTiming {
+  navigation_generation: number;
+  open_to_commit_ms: number;
+  commit_to_finish_ms: number;
+}
+
+/** Called only for the finished generation accepted by browserNavigationReady. */
+export function browserNavigationTiming(
+  openedAt: number | undefined,
+  page: BrowserPageLoadState | undefined,
+): BrowserNavigationTiming | undefined {
+  if (!page?.committed || page.loading || page.generation <= 0) return;
+  const { committedAt, finishedAt } = page;
+  if (openedAt === undefined || committedAt === undefined || finishedAt === undefined
+    || ![openedAt, committedAt, finishedAt].every(Number.isFinite)
+    || openedAt < 0 || committedAt < openedAt || finishedAt < committedAt) return;
+  return {
+    navigation_generation: page.generation,
+    open_to_commit_ms: Math.floor(committedAt - openedAt),
+    commit_to_finish_ms: Math.floor(finishedAt - committedAt),
   };
 }
 

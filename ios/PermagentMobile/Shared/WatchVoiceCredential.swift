@@ -92,6 +92,7 @@ struct WatchVoiceCredential: Codable, Equatable, Sendable {
 /// The watch's conversation states, in the order the ruling names them.
 enum WatchVoicePhase: Equatable, Sendable {
     case idle
+    case paused
     case connecting
     case ready
     case listening
@@ -103,6 +104,7 @@ enum WatchVoicePhase: Equatable, Sendable {
     var label: String {
         switch self {
         case .idle: return "Ready"
+        case .paused: return "Paused"
         case .connecting: return "Connecting…"
         case .ready: return "Ready"
         case .listening: return "Listening…"

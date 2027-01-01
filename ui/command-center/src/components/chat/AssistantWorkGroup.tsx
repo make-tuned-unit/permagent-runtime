@@ -1,8 +1,9 @@
-import { useId, useState, type CSSProperties } from 'react';
+import { useId, useMemo, useState, type CSSProperties } from 'react';
 import { FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import type { ChatMessage } from '../../lib/store';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { ownerMustSee } from '../../lib/chatHold';
 import { BUBBLE_MAX_WIDTH, MessageBubble } from './MessageBubble';
 
 export type GroupedChatItem =
@@ -17,10 +18,8 @@ export function isCollapsibleWorkStep(msg: ChatMessage): boolean {
   const tools = msg.tool_calls ?? [];
   if (tools.length === 0) return false;
   // Never hide an approval prompt, an image, or a billing/error notice.
-  if (tools.some(tc => tc.awaitingApproval === true)) return false;
-  if ((msg.images?.length ?? 0) > 0) return false;
-  if (msg.notice) return false;
-  return true;
+  // `holdVisible`: a card the hold keeps on screen until the turn ends.
+  return !ownerMustSee(msg) && !msg.holdVisible;
 }
 
 /** Collapse consecutive intermediate tool-calling assistant turns into a single
@@ -139,6 +138,9 @@ export function AssistantWorkGroup({
   const [expanded, setExpanded] = useState(false);
   const label = summarizeWorkGroup(messages, active);
   const detailsId = useId();
+  // While the turn runs the note before a tool call rides `holdNote` (the row's
+  // own content is withheld); it is shown here and nowhere else.
+  const shown = useMemo(() => messages.map(m => (m.holdNote !== undefined ? { ...m, content: m.holdNote } : m)), [messages]);
 
   return (
     <div
@@ -181,8 +183,8 @@ export function AssistantWorkGroup({
             borderLeft: `2px solid ${colors.border}`,
           }}
         >
-          {messages.map(m => (
-            <MessageBubble key={m.id} message={m} entering={entering} paceLiveText={false} />
+          {shown.map(m => (
+            <MessageBubble key={m.id} message={m} entering={entering} anchor={false} />
           ))}
         </div>
       )}

@@ -28,6 +28,12 @@ export function TodoRow({ card, done, pending, error, onToggle, onOpen }: {
   const { colors } = useTheme();
   // The service's words for the owner; no owner at all is the owner's own to-do.
   const owner = !card.ownerLabel && !card.ownerEntityUuid ? 'You' : card.ownerLabel || 'You';
+  const current = !done && card.status === 'open' && !card.superseded && !card.archived &&
+    !card.ownerEntityUuid && owner === 'You';
+  const prep = current && card.ownerLabel === 'You' ? card.preparation : null;
+  const prepared = prep && typeof prep.evidence === 'string' && prep.evidence.trim() &&
+    Array.isArray(prep.steps) && prep.steps.length > 0 && prep.steps.length <= 3 &&
+    prep.steps.every(line => typeof line === 'string' && line.trim());
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.md}px 0`, borderTop: `1px solid ${colors.border}` }}>
       <span style={{ paddingTop: space.xxs }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: ${card.title}`} /></span>
@@ -44,6 +50,30 @@ export function TodoRow({ card, done, pending, error, onToggle, onOpen }: {
           <span>{owner}</span><span>{dueLabel(card.due)}</span>
           {card.superseded && <span style={{ color: colors.textDim }}>Not in the latest notes</span>}
         </div>
+        {prepared && prep && (
+          <details style={{ color: colors.text, marginTop: space.sm, fontSize: textSize.body }}>
+            <summary style={{ cursor: 'pointer', fontSize: textSize.caption, color: colors.accentText }}>
+              {prep.steps.length === 1 ? 'Review 1 suggested step' : `Review ${prep.steps.length} suggested steps`}
+            </summary>
+            <div style={{ userSelect: 'text', overflowWrap: 'anywhere', lineHeight: 1.5 }}>
+              <ol style={{ marginBlock: space.sm, paddingInlineStart: space.xl }}>
+                {prep.steps.map((line, i) => <li key={i}><bdi>{line}</bdi></li>)}
+              </ol>
+              <blockquote style={{ margin: 0, borderInlineStart: `2px solid ${colors.border}`, paddingInlineStart: space.md, color: colors.textMuted, fontSize: textSize.small }}>
+                <div style={{ fontSize: textSize.caption, marginBlockEnd: space.xxs }}>From the meeting</div>
+                <bdi>“{prep.evidence}”</bdi>
+              </blockquote>
+            </div>
+          </details>
+        )}
+        {card.draft && current && (
+          <details style={{ color: colors.text, marginTop: space.sm, fontSize: textSize.body }}>
+            <summary style={{ cursor: 'pointer', fontSize: textSize.caption, color: colors.textMuted }}>Review unsent draft</summary>
+            <p dir="auto" style={{ margin: `${space.sm}px 0 0`, userSelect: 'text', overflowWrap: 'anywhere', lineHeight: 1.5 }}>
+              {card.draft}
+            </p>
+          </details>
+        )}
         {error && <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, marginTop: space.xxs }}>{error}</div>}
       </div>
     </div>

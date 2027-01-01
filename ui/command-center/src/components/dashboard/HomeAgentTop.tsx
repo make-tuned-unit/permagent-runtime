@@ -26,7 +26,6 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { font, radius, space, surfaceMotion, tabularNums, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
-import { apiFetch, type SpendSnapshot } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { useOwner } from '../settings/useOwner';
 import { usePersona } from '../settings/useSettings';
@@ -45,6 +44,7 @@ import {
   briefingFacts, elapsedShort, firstName, greetingFor, hasBriefing, usableInsights,
   type BriefingInput,
 } from './homeBriefing';
+import { HomeHorizon } from './HomeHorizon';
 import { HomeHeroView } from './HomeHero';
 import { usePublishHeroDecision } from './heroDecision';
 import { runViewTransition } from '../../lib/viewTransition';
@@ -68,6 +68,8 @@ const enterClass = (first: boolean) => (first ? 'pa-enter' : undefined);
 export interface HomeSpend { totalUsd: number; sessions: number }
 
 export interface HomeAgentTopViewProps {
+  request?: ReactNode;
+  operations?: ReactNode;
   data: DashboardData;
   insights: DashboardInsights | null;
   watcherInsightFailed?: boolean;
@@ -171,25 +173,55 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
     && insights.fleetKpis.activeGoalCount === 0;
 
   return (
-    <section aria-label="Today" data-testid="home-agent-top" style={{ marginBottom: space.xxl }}>
-      <div data-testid="home-greeting" className={enterClass(first)} style={{
-        ...enterStyle(first, 0), marginBottom: showHero || brandNew ? space.xl : 0,
-      }}>
-        <h2 style={{
-          margin: 0, fontFamily: font.display, fontSize: textSize.display, fontWeight: 600,
-          letterSpacing: '-0.02em', lineHeight: 1.15, color: colors.text,
-        }}>
+    <section aria-label="Today" data-testid="home-agent-top" style={{ marginBottom: space.xl }}>
+      <div className="pa-home-lead" data-paired={Boolean(lead)}>
+      <div data-testid="home-greeting" className={`pa-home-mast ${enterClass(first) ?? ''}`} style={{
+        ...enterStyle(first, 0), color: colors.text,
+        '--home-wash': colors.cyanSoft, '--home-paper': colors.fillSubtle,
+      } as CSSProperties}>
+        <HomeHorizon active={data.in_flight.length > 0} stale={!!props.stale} />
+        <h2>
           {greetingFor(hour)}{name ? `, ${name}` : ''}
         </h2>
         {counts && (
           <p data-testid="home-counts" style={{
-            margin: `${space.md}px 0 0`, fontFamily: font.body, fontSize: textSize.body,
+            fontFamily: font.body, fontSize: textSize.body,
             lineHeight: 1.45, color: colors.textMuted, ...tabularNums,
-          }}>{counts}</p>
+          }}>{props.stale ? 'Last known · ' : ''}{counts}</p>
         )}
+        {!brandNew && <div className="pa-home-chat">
+          <Button colors={colors} variant="ghost" size="regular" flashSuccess={false} onClick={onChat}>
+            {`Chat with ${agentName}`}
+          </Button>
+        </div>}
       </div>
 
-      {(insights?.watcherInsight || watcherInsightFailed) && (
+      {props.request && <div className="pa-home-request">{props.request}</div>}
+
+      {showHero && lead && (
+        <div className={enterClass(first)} style={enterStyle(first, 1)}>
+          <HomeHeroView
+            lead={lead}
+            agentName={agentName}
+            evidence={props.evidence ?? null}
+            evidenceLoading={props.evidenceLoading}
+            stale={props.stale ?? false}
+            lastOkAt={props.lastOkAt ?? null}
+            now={now}
+            onReview={props.onReviewDecision ?? (() => {})}
+            onAsk={props.onAskDecision}
+            onOpenSession={onOpenSession}
+            onOpenGoal={onOpenGoal}
+          />
+        </div>
+      )}
+
+      {props.operations}
+      </div>
+
+      {(watcherLatest || watcherInvalid || watcherInsightFailed) && (
+        <details className="pa-home-fold" style={{ color: colors.textMuted }} open={watcherInsightFailed || watcherInvalid || undefined}>
+          <summary>{watcherIsToday ? 'Project insight today' : 'Watcher updates'}</summary>
         <section
           aria-label="Daily Watcher insight"
           data-testid="home-watcher-insight"
@@ -236,28 +268,12 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
             )}
           </div>
         </section>
-      )}
-
-      {showHero && lead && (
-        <div className={enterClass(first)} style={enterStyle(first, 1)}>
-          <HomeHeroView
-            lead={lead}
-            agentName={agentName}
-            evidence={props.evidence ?? null}
-            evidenceLoading={props.evidenceLoading}
-            stale={props.stale ?? false}
-            lastOkAt={props.lastOkAt ?? null}
-            now={now}
-            onReview={props.onReviewDecision ?? (() => {})}
-            onAsk={props.onAskDecision}
-            onOpenSession={onOpenSession}
-            onOpenGoal={onOpenGoal}
-          />
-        </div>
+        </details>
       )}
 
       {showHero && (also.length > 0 || (spend && spend.totalUsd > 0)) && (
-        <div className={enterClass(first)} style={{ ...enterStyle(first, 2), marginTop: space.lg }}>
+        <details className={`pa-home-fold ${enterClass(first) ?? ''}`} style={{ ...enterStyle(first, 2), marginTop: space.lg, color: colors.textMuted }}>
+          <summary>{[also.length ? `Other activity (${also.length})` : '', spend && spend.totalUsd > 0 ? 'Model spend' : ''].filter(Boolean).join(' · ')}</summary>
           {also.length > 0 && (
             <div data-testid="home-also">
               <ColumnTitle>Also</ColumnTitle>
@@ -288,7 +304,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
               Model spend to date: ${spend.totalUsd.toFixed(2)} across {spend.sessions} {spend.sessions === 1 ? 'session' : 'sessions'}
             </div>
           )}
-        </div>
+        </details>
       )}
 
       {brandNew && (
@@ -308,7 +324,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
             </p>
           </div>
           <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={onChat}>
-            Chat with {agentName}
+            {`Chat with ${agentName}`}
           </Button>
         </section>
       )}
@@ -342,7 +358,7 @@ export function useHeroEvidence(brief: DecisionBrief | null): { evidence: HeroEv
 }
 
 /** The wired block: owns the reads the view needs beyond `/api/dashboard`. */
-export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data: DashboardData; failing?: boolean; lastOkAt?: number | null }) {
+export function HomeAgentTop({ data, failing = false, lastOkAt = null, request, operations }: { data: DashboardData; failing?: boolean; lastOkAt?: number | null; request?: ReactNode; operations?: ReactNode }) {
   const { data: rawInsights, refreshError: insightsFailed, watcherUnavailable } = useDashboardInsights();
   const watcherFailed = insightsFailed || watcherUnavailable;
   const insights = usableInsights(rawInsights);
@@ -357,20 +373,6 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
   usePublishHeroDecision(decision?.id ?? null);
   const brief = useMemo(() => (decision ? { id: decision.id, goalId: decision.goal_id, projectId: decision.project_id } as DecisionBrief : null), [decision?.id, decision?.goal_id, decision?.project_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const { evidence, loading: evidenceLoading } = useHeroEvidence(brief);
-  const [spend, setSpend] = useState<HomeSpend | null>(null);
-  useEffect(() => {
-    let live = true;
-    const read = async () => {
-      try {
-        const s = await apiFetch<SpendSnapshot>('/api/governance/spend?limit=1');
-        if (live && typeof s?.runningTotalUsd === 'number') setSpend({ totalUsd: s.runningTotalUsd, sessions: s.sessionCount });
-      } catch { /* spend is optional: the line just stays out */ }
-    };
-    void read();
-    const id = setInterval(read, 60_000);
-    return () => { live = false; clearInterval(id); };
-  }, []);
-
   // Work starts / goes stale / comes back: the dashboard poll, through the
   // pure reducer. The first read is a silent baseline; an identical poll is
   // nothing. A running session has no real progress figure (the dashboard's
@@ -410,12 +412,14 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
   return (
     <>
     <HomeAgentTopView
+      request={request}
+      operations={operations}
       data={data}
       insights={insights}
       watcherInsightFailed={watcherFailed}
       ownerName={owner?.linked_person_name ?? owner?.display_name ?? null}
       agentName={agentName}
-      spend={spend}
+      spend={null}
       decision={decision}
       attentionGoals={decisions.data?.goals_needing_attention ?? null}
       pendingDecisions={decisions.data ? Math.max(

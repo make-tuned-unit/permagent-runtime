@@ -335,7 +335,12 @@ export function NotesPanel({ project }: { project: Project }) {
   const appendDictation = useCallback((text: string) => {
     setBody(prev => (prev.trim() ? `${prev.trim()} ${text}` : text));
   }, []);
-  const { state: dictation, error: dictationError, toggle: toggleDictation } = useDictation(appendDictation);
+  const {
+    state: dictation, error: dictationError, toggle: toggleDictation,
+    retry: retryDictation, discard: discardDictation,
+  } = useDictation(appendDictation);
+  // `unsent` too: the last recording has to be sent or discarded first.
+  const micDisabled = dictation === 'transcribing' || dictation === 'unsent';
 
   // #629 multi-client liveness: `project_changed` (change=notes) from another
   // device refetches this list.
@@ -454,14 +459,15 @@ export function NotesPanel({ project }: { project: Project }) {
           </Button>
           <Tooltip content={dictation === 'recording' ? 'Stop and transcribe'
                 : dictation === 'transcribing' ? 'Transcribing…'
+                : dictation === 'unsent' ? 'Try again or discard your last recording first'
                 : 'Dictate a note'}>
             {/* A tab stop only while the button is disabled (R2-L). */}
-            <span tabIndex={dictation === 'transcribing' ? 0 : -1} style={{ display: 'inline-flex' }}>
+            <span tabIndex={micDisabled ? 0 : -1} style={{ display: 'inline-flex' }}>
               <IconButton
                 colors={colors}
                 size="large"
                 onClick={toggleDictation}
-                disabled={dictation === 'transcribing'}
+                disabled={micDisabled}
                 label="Dictate a note"
                 style={{
                   '--pa-btn-bg': dictation === 'recording' ? colors.danger : rowVeil,
@@ -489,8 +495,37 @@ export function NotesPanel({ project }: { project: Project }) {
         </div>
       </div>
 
-      {(error || dictationError) && (
-        <div style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md }}>{error || dictationError}</div>
+      {error && (
+        <div style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md }}>{error}</div>
+      )}
+
+      {dictationError && (
+        <div className="pa-enter" style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md }}>{dictationError}</div>
+      )}
+
+      {dictation === 'unsent' && (
+        <div className="pa-enter" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.lg, marginBottom: space.md }}>
+          <span style={{ fontSize: textSize.micro, color: colors.textMuted }}>Your recording is kept while Notes stays open.</span>
+          {([['Try again', retryDictation], ['Discard', discardDictation]] as const).map(([label, act]) => (
+            <Button key={label} size="small"
+              hitArea={label === 'Discard' ? 'none' : 'auto'}
+              colors={colors}
+              variant="bare"
+              className="hover:underline"
+              onClick={() => { void act(); }}
+              style={{
+                '--pa-btn-fg': colors.accentText,
+                '--pa-btn-bg-hover': 'transparent',
+                '--pa-btn-pad': '0',
+                '--pa-btn-weight': 600,
+                fontFamily: font.body,
+                fontSize: textSize.micro,
+              } as CSSProperties}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
       )}
 
       {status === 'loading' && (

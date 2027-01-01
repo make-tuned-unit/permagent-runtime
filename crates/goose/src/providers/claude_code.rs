@@ -365,6 +365,10 @@ impl ClaudeCodeProvider {
     }
 
     async fn spawn_process(&self, filtered_system: &str) -> Result<CliProcess, ProviderError> {
+        // The owner's off switch reaches here too: a provider built before the tool
+        // was turned off must not start its process.
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         let mut cmd = self.build_stream_json_command();
 
         if let Some(f) = &self.mcp_config_file {
@@ -678,6 +682,8 @@ impl Provider for ClaudeCodeProvider {
         // flag with no NDJSON equivalent. The persistent process needs it at spawn,
         // but it's unavailable during model listing.
         // See: https://code.claude.com/docs/en/cli-reference#system-prompt-flags
+        crate::config::worker_probe::refuse_if_tool_turned_off(&self.command.to_string_lossy())
+            .map_err(ProviderError::ExecutionError)?;
         let mut cmd = self.build_stream_json_command();
         // permagent-dispatch: seam=claude_model_listing_probe_v1 class=excluded reason=deterministic_metadata authority=model_listing
         let mut child = cmd.spawn().map_err(|e| {
@@ -705,6 +711,12 @@ impl Provider for ClaudeCodeProvider {
         Ok(extract_model_aliases(response.ok().flatten().as_ref()))
     }
 
+    /// The program on this Mac names its models; whether it is signed in shows
+    /// only with a message.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
+    }
+
     async fn update_mode(&self, _session_id: &str, mode: GooseMode) -> Result<(), ProviderError> {
         // Mode is baked into the subprocess at spawn; claude-acp replaces
         // this provider (#7801).
@@ -728,11 +740,10 @@ impl Provider for ClaudeCodeProvider {
         confirmation: &PermissionConfirmation,
     ) -> bool {
         let mut pending = self.pending_confirmations.lock().await;
-        if let Some(tx) = pending.remove(request_id) {
-            let _ = tx.send(confirmation.clone());
-            return true;
-        }
-        false
+        // An entry can outlive its wait: then nobody takes this answer.
+        pending
+            .remove(request_id)
+            .is_some_and(|tx| tx.send(confirmation.clone()).is_ok())
     }
 
     async fn stream(
@@ -743,6 +754,10 @@ impl Provider for ClaudeCodeProvider {
         messages: &[Message],
         _tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
+        // Calls that bypass the agent's check (compaction, naming) stop here.
+        if crate::security::owner_gate::is_unproved() {
+            return Err(crate::security::owner_gate::cannot_limit());
+        }
         if super::cli_common::is_session_description_request(system) {
             let (message, usage) = super::cli_common::generate_simple_session_description(
                 &model_config.model_name,
@@ -1506,6 +1521,31 @@ mod tests {
         let response_data = extract_permission_response(&stdin_str, "stale_1");
         assert_eq!(response_data["behavior"], "deny");
     }
+
+    #[tokio::test]
+    async fn a_turned_off_claude_code_is_not_started() {
+        let provider = make_provider();
+        let refused =
+            crate::config::worker_probe::with_disabled_workers_async(&["claude_code"], async {
+                provider.spawn_process("").await
+            })
+            .await;
+        match refused {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            Err(other) => panic!("expected a refusal, got {other:?}"),
+            Ok(_) => panic!("a turned-off tool must not start"),
+        }
+        // The model-listing probe starts `claude` too, and is refused the same way.
+        let listing =
+            crate::config::worker_probe::with_disabled_workers_async(&["claude_code"], async {
+                provider.fetch_supported_models().await
+            })
+            .await;
+        match listing {
+            Err(ProviderError::ExecutionError(msg)) => assert!(msg.contains("turned off"), "{msg}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
 }
 
 /// `inventory_configured` through the real `Config::global()` path, in a
@@ -1587,5 +1627,35 @@ mod inventory_presence_tests {
             !ran.exists(),
             "the presence check must not execute the command"
         );
+    }
+}
+
+#[cfg(test)]
+mod limited_turn_tests {
+    use super::*;
+
+    /// A limited turn must not reach a CLI that runs its own tools.
+    #[tokio::test]
+    async fn a_limited_turn_never_starts_this_cli() {
+        let provider = ClaudeCodeProvider {
+            command: "/usr/bin/false".into(),
+            model: ModelConfig::new(CLAUDE_CODE_DEFAULT_MODEL).unwrap(),
+            name: "claude-code".to_string(),
+            mcp_config_file: None,
+            cli_process: tokio::sync::OnceCell::new(),
+            pending_confirmations: Default::default(),
+            initial_mode: Default::default(),
+        };
+        let model = provider.model.clone();
+        let messages = [crate::conversation::message::Message::user().with_text("hi")];
+        let gate = crate::security::owner_gate::TurnGate::new("s", "d", Vec::new());
+        let result = crate::security::owner_gate::scope(
+            Some(gate),
+            Provider::stream(&provider, &model, "s", "", &messages, &[]),
+        )
+        .await;
+        assert!(result
+            .err()
+            .is_some_and(|e| e.to_string().contains("runs its own tools")));
     }
 }

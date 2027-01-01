@@ -55,6 +55,11 @@ pub struct PromptManager {
     /// Worker key from agent.yaml (`financier`, `reviewer`, …) when this
     /// session is a specialist. `None` is the primary / Orchestrator session.
     worker_key: Option<String>,
+    /// Test-only: the inventory style every `builder()` starts with, so a test
+    /// can pin the full prose without setting the process-wide
+    /// `CAPABILITY_INVENTORY` variable (which other, parallel tests would see).
+    #[cfg(test)]
+    inventory_style_default: Option<crate::agents::self_knowledge::InventoryStyle>,
 }
 
 impl Default for PromptManager {
@@ -132,6 +137,10 @@ pub struct SystemPromptBuilder<'a, M> {
     /// Byte budget for the whole volatile suffix. `None` reads
     /// `volatile_context_max_bytes` from config (default 1536).
     volatile_max_bytes: Option<usize>,
+    /// Per-request prompt extras overlaid onto this single build without
+    /// mutating the shared `PromptManager` (used for voice prompt extras and
+    /// per-request `model_identity` so concurrent turns never bleed state).
+    request_extras: Vec<(String, String)>,
 }
 
 impl<'a> SystemPromptBuilder<'a, PromptManager> {
@@ -140,6 +149,13 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
     /// `events::voice_origin::VOICE_PROMPT_SECTION` / `VOICE_PROMPT_EXTRA_KEYS`.
     pub fn with_voice_profile(mut self, enabled: bool) -> Self {
         self.voice_profile = enabled;
+        self
+    }
+
+    /// Overlay per-request prompt extras for this build only, leaving the
+    /// shared `PromptManager` untouched.
+    pub fn with_request_extras(mut self, extras: Vec<(String, String)>) -> Self {
+        self.request_extras.extend(extras);
         self
     }
 
@@ -344,11 +360,19 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
                 MODEL_IDENTITY_RULE,
                 self.manager.current_date_timestamp
             );
-            let mut volatile = String::new();
+            let mut merged_extras: IndexMap<&str, &str> = IndexMap::new();
             for (key, extra) in &self.manager.system_prompt_extras {
-                if !VOICE_PROMPT_EXTRA_KEYS.contains(&key.as_str()) {
-                    continue;
+                if VOICE_PROMPT_EXTRA_KEYS.contains(&key.as_str()) {
+                    merged_extras.insert(key.as_str(), extra.as_str());
                 }
+            }
+            for (key, extra) in &self.request_extras {
+                if VOICE_PROMPT_EXTRA_KEYS.contains(&key.as_str()) {
+                    merged_extras.insert(key.as_str(), extra.as_str());
+                }
+            }
+            let mut volatile = String::new();
+            for (key, extra) in merged_extras {
                 let target = if extra_is_volatile(key) {
                     &mut volatile
                 } else {
@@ -461,6 +485,13 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         };
 
         let mut system_prompt_extras = self.manager.system_prompt_extras.clone();
+        for (key, extra) in self.request_extras {
+            system_prompt_extras.insert(key, extra);
+        }
+        // Voice-only extras never belong in a non-voice prompt, even if a
+        // legacy caller installed them on the shared PromptManager.
+        system_prompt_extras.shift_remove("voice_reply_style");
+        system_prompt_extras.shift_remove("voice_origin");
         // Already rendered above into its own `repo_map_block` slot — drop it
         // here so it does not also land in the `# Additional Instructions`
         // join a second time.
@@ -652,7 +683,20 @@ impl PromptManager {
             last_good_persona: std::sync::RwLock::new(None),
             persona_block_override: None,
             worker_key: None,
+            #[cfg(test)]
+            inventory_style_default: None,
         }
+    }
+
+    /// Test-only: pin the capability-inventory style for every build from this
+    /// manager, without touching the process environment.
+    #[cfg(test)]
+    pub fn with_pinned_inventory_style(
+        mut self,
+        style: crate::agents::self_knowledge::InventoryStyle,
+    ) -> Self {
+        self.inventory_style_default = Some(style);
+        self
     }
 
     #[cfg(test)]
@@ -667,6 +711,8 @@ impl PromptManager {
             last_good_persona: std::sync::RwLock::new(None),
             persona_block_override: None,
             worker_key: None,
+            #[cfg(test)]
+            inventory_style_default: None,
         }
     }
 
@@ -755,6 +801,11 @@ impl PromptManager {
         self.system_prompt_extras.shift_remove(key).is_some()
     }
 
+    /// The text of a standing prompt extra, if one is installed under `key`.
+    pub fn system_prompt_extra(&self, key: &str) -> Option<&str> {
+        self.system_prompt_extras.get(key).map(String::as_str)
+    }
+
     /// Add an additional instruction to the system prompt with a key
     /// Using the same key will replace the previous instruction
     pub fn add_system_prompt_extra(&mut self, key: String, instruction: String) {
@@ -830,8 +881,12 @@ impl PromptManager {
             declared_extensions: None,
             model_family: None,
             voice_profile: false,
+            #[cfg(test)]
+            inventory_style: self.inventory_style_default,
+            #[cfg(not(test))]
             inventory_style: None,
             volatile_max_bytes: None,
+            request_extras: Vec::new(),
         }
     }
 
@@ -984,10 +1039,10 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
 
         // Turn 1: two jobs scheduled, one unread briefing, a worker available.
         let turn1 = manager
@@ -1099,7 +1154,6 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let build_with = |first_name: &str| {
@@ -1108,7 +1162,10 @@ mod tests {
                 ..PrimaryPersona::default()
             }));
             let mut manager =
-                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+                    .with_pinned_inventory_style(
+                        crate::agents::self_knowledge::InventoryStyle::Full,
+                    );
             manager.set_persona(shared);
             manager.builder().build_parts()
         };
@@ -1142,10 +1199,10 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
         let parts = manager
             .builder()
             .with_scheduled_job_count(Some(4))
@@ -1171,11 +1228,11 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let mut manager =
-            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+                .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
         // Every real producer of a per-turn extra, keyed exactly as it registers
         // it. If one of these keys is renamed at its producer without being
         // renamed here, this test still passes — which is why each entry in
@@ -1222,9 +1279,9 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
 
         let baseline = manager
             .builder()
@@ -1277,9 +1334,9 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
 
         for family in ModelFamily::ALL {
             let overlay = family.overlay().trim_end();
@@ -1321,9 +1378,9 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
         let parts = manager
             .builder()
             .with_model_family(ModelFamily::QwenLocal)
@@ -1349,10 +1406,10 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let mut manager =
-            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+                .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
         manager.add_system_prompt_extra("recipe".into(), "OPERATOR_SAYS_THIS".into());
         let rendered = manager
             .builder()
@@ -1423,7 +1480,13 @@ mod tests {
     /// extension's own `### Instructions` block (938 bytes, about 235 tokens) that a
     /// real desktop session also carries, so true per-turn growth is about 360 tokens
     /// in the cached prefix.
-    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_100;
+    ///
+    /// Raised 24_100 -> 24_200 (2026-12-16, iCloud files): guidance in
+    /// the Response Guidelines (act on what the user already agreed to; find the
+    /// cause before proposing a delete or rebuild), 238 bytes, about 59 tokens in
+    /// every prefix. Worst case 24,125 (`qwen-local`), computed from the
+    /// committed size-table snapshot plus 238 bytes, not measured.
+    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_200;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
     /// interactive CLI, the coding harness, in-process goal workers and Summon
@@ -1455,7 +1518,12 @@ mod tests {
     /// Raised 3_900 -> 3_950 (2026-11-24, self-knowledge audit): guards render in
     /// scoped sessions too, and the new permission-mode guard plus the reworded
     /// Sovereignty guard add about 90 tokens; measured worst 3,936 (`qwen-local`).
-    const SCOPED_PREFIX_TOKEN_CEILING: usize = 3_950;
+    ///
+    /// Raised 3_950 -> 4_050 (2026-12-16, iCloud files): the same guidance
+    /// rides in the scoped prefix too, 238 bytes, about 59 tokens (worst 4,007,
+    /// `qwen-local`, computed from the committed size-table snapshot, not
+    /// measured).
+    const SCOPED_PREFIX_TOKEN_CEILING: usize = 4_050;
 
     /// The extension set `crates/goose-cli/src/recipes/builtin/permagent-coding.yaml`
     /// declares. Representative of every scoped session shape.
@@ -1475,9 +1543,9 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
 
         let declared: Option<Vec<String>> = Some(
             CODING_HARNESS_EXTENSIONS
@@ -1546,6 +1614,7 @@ mod tests {
     /// by default, and a recipe/CLI session (declared extensions) keeps its
     /// inventory byte for byte. The tests above pin `CAPABILITY_INVENTORY=full`
     /// so their snapshots stay the full-prose reference.
+    /// (They now pin it on the manager instead of the process environment.)
     #[test]
     fn the_default_prompt_carries_the_compact_inventory_and_a_declared_session_does_not_20261020() {
         let tmp_dir = tempfile::tempdir().unwrap();
@@ -1775,10 +1844,10 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
 
         let system_prompt = manager.builder().build();
 
@@ -1793,10 +1862,10 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
 
         let system_prompt = manager
             .builder()
@@ -1818,10 +1887,10 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
 
         let system_prompt = manager
             .builder()
@@ -1854,7 +1923,6 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let session_manager = Arc::new(SessionManager::new(tmp_dir.path().to_path_buf()));
         let session = session_manager
@@ -1889,7 +1957,8 @@ mod tests {
 
         extensions.sort_by(|a, b| a.name.cmp(&b.name));
 
-        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+            .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
         let system_prompt = manager
             .builder()
             .with_extensions(extensions.into_iter())
@@ -1916,11 +1985,11 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let mut manager =
-            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+                .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
         manager.add_system_prompt_extra(
             "repo_map".to_string(),
             "<repo_map>\nsrc/\n  main.rs\n</repo_map>".to_string(),
@@ -2027,12 +2096,14 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
             ("VOLATILE_CONTEXT_MAX_BYTES", None),
         ]);
         let render = |provider: &str, model: &str, command: &str, jobs: usize, briefings| {
             let mut manager =
-                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+                    .with_pinned_inventory_style(
+                        crate::agents::self_knowledge::InventoryStyle::Full,
+                    );
             manager.add_system_prompt_extra(
                 MODEL_IDENTITY_KEY.into(),
                 model_identity_line(provider, model),
@@ -2116,7 +2187,6 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
             ("VOLATILE_CONTEXT_MAX_BYTES", None),
         ]);
         // Longer than brain_ops' real 480-char top excerpt: each item must be
@@ -2131,7 +2201,10 @@ mod tests {
         );
         let render = |max: Option<usize>| {
             let mut manager =
-                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+                    .with_pinned_inventory_style(
+                        crate::agents::self_knowledge::InventoryStyle::Full,
+                    );
             manager.add_system_prompt_extra(
                 MODEL_IDENTITY_KEY.into(),
                 model_identity_line("anthropic", "claude-haiku-4-5"),
@@ -2254,11 +2327,11 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
-            ("CAPABILITY_INVENTORY", Some("full")),
             ("VOLATILE_CONTEXT_MAX_BYTES", Some("200")),
         ]);
         let mut manager =
-            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+                .with_pinned_inventory_style(crate::agents::self_knowledge::InventoryStyle::Full);
         manager.add_system_prompt_extra(
             "memory_recall".into(),
             format!(
@@ -2277,5 +2350,51 @@ mod tests {
             suffix.contains("- one") && !suffix.contains("- two"),
             "{suffix}"
         );
+    }
+
+    #[test]
+    fn request_extras_isolate_voice_prompt_from_concurrent_chat_prompt() {
+        let mut manager =
+            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap())
+                .with_pinned_inventory_style(
+                    crate::agents::self_knowledge::InventoryStyle::Compact,
+                );
+        manager.add_system_prompt_extra(
+            MODEL_IDENTITY_KEY.into(),
+            model_identity_line("anthropic", "claude-opus-5-5"),
+        );
+
+        let voice_parts = manager
+            .builder()
+            .with_voice_profile(true)
+            .with_request_extras(vec![
+                ("voice_reply_style".into(), "SPOKEN_ONLY_MARKER".into()),
+                ("voice_origin".into(), "VOICE_ORIGIN_MARKER".into()),
+                (
+                    MODEL_IDENTITY_KEY.into(),
+                    model_identity_line("anthropic", "claude-sonnet-5-5"),
+                ),
+            ])
+            .build_parts();
+        let voice_rendered = voice_parts.render();
+        assert!(voice_rendered.contains("SPOKEN_ONLY_MARKER"));
+        assert!(voice_rendered.contains("VOICE_ORIGIN_MARKER"));
+        assert!(voice_rendered.contains("Model: anthropic/claude-sonnet-5-5"));
+        assert!(!voice_rendered.contains("Model: anthropic/claude-opus-5-5"));
+
+        // Shared PromptManager was never mutated; a chat build stays pure chat.
+        let chat_rendered = manager.builder().build();
+        assert!(!chat_rendered.contains("SPOKEN_ONLY_MARKER"));
+        assert!(!chat_rendered.contains("VOICE_ORIGIN_MARKER"));
+        assert!(chat_rendered.contains("Model: anthropic/claude-opus-5-5"));
+        assert!(!chat_rendered.contains("Model: anthropic/claude-sonnet-5-5"));
+
+        // Belt-and-suspenders: even if a legacy caller writes voice extras to
+        // PromptManager, a non-voice build strips them.
+        manager.add_system_prompt_extra("voice_reply_style".into(), "LEGACY_VOICE_STYLE".into());
+        manager.add_system_prompt_extra("voice_origin".into(), "LEGACY_VOICE_ORIGIN".into());
+        let chat_after_legacy = manager.builder().build();
+        assert!(!chat_after_legacy.contains("LEGACY_VOICE_STYLE"));
+        assert!(!chat_after_legacy.contains("LEGACY_VOICE_ORIGIN"));
     }
 }

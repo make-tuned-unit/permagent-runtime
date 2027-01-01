@@ -14,55 +14,14 @@
  * Reduced motion (media query and the app's own data attribute): a 150ms fade,
  * no shake, no height travel.
  */
-import { cloneElement, useEffect, useInsertionEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { duration, ease } from '../../styles/tokens';
+import './meetingMotion.css';
+import { cloneElement, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { duration } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
-/** Shake length (ms) and distance (px) from the rules; no token exists yet. */
-const SHAKE_MS = 350;
-const SHAKE_PX = 6;
-
-/** Eight swings (four cycles) that settle at rest. */
-const swing = (n: number) => Array.from({ length: 7 }, (_, i) => `${(i + 1) * 12.5}% { transform: translateX(${(i % 2 === 0 ? -1 : 1) * n}px); }`).join(' ');
-
-const CSS = `
-@keyframes pa-mtg-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: scale(1); } }
-@keyframes pa-mtg-out { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.98); } }
-@keyframes pa-mtg-fade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes pa-mtg-shake { 0% { transform: translateX(0); } ${swing(SHAKE_PX)} 100% { transform: translateX(0); } }
-.pa-mtg-in { transform-origin: var(--pa-mtg-origin, bottom left); animation: pa-mtg-in ${duration.enter}ms ${ease.out} both; animation-delay: var(--pa-mtg-delay, 0ms); }
-.pa-mtg-out { transform-origin: var(--pa-mtg-origin, bottom left); animation: pa-mtg-out ${duration.exit}ms ${ease.in} both; }
-.pa-mtg-shake { animation: pa-mtg-shake ${SHAKE_MS}ms ${ease.out} 1; }
-.pa-mtg-fade { animation: pa-mtg-fade ${duration.base}ms ${ease.out} both; }
-.pa-mtg-fadeout { animation: pa-mtg-fade ${duration.exit}ms ${ease.in} reverse both; }
-.pa-mtg-expand { display: grid; grid-template-rows: 0fr; transition: grid-template-rows ${duration.snappy}ms ${ease.snappy}, opacity ${duration.base}ms ${ease.out}; }
-.pa-mtg-expand[data-open='true'] { grid-template-rows: 1fr; }
-.pa-mtg-expand > div { min-height: 0; overflow: hidden; padding: 3px; margin: -3px; }
-@media (prefers-reduced-motion: reduce) {
-  .pa-mtg-in, .pa-mtg-out { animation-name: pa-mtg-fade; animation-duration: ${duration.fade}ms; }
-  .pa-mtg-out { animation-direction: reverse; }
-  .pa-mtg-shake { animation: none; }
-  .pa-mtg-fade, .pa-mtg-fadeout { animation-duration: ${duration.fade}ms; }
-  .pa-mtg-expand { transition: opacity ${duration.fade}ms linear; }
-}
-:root[data-reduce-motion='true'] .pa-mtg-in, :root[data-reduce-motion='true'] .pa-mtg-out { animation-name: pa-mtg-fade; animation-duration: ${duration.fade}ms; }
-:root[data-reduce-motion='true'] .pa-mtg-out { animation-direction: reverse; }
-:root[data-reduce-motion='true'] .pa-mtg-shake { animation: none; }
-:root[data-reduce-motion='true'] .pa-mtg-fade, :root[data-reduce-motion='true'] .pa-mtg-fadeout { animation-duration: ${duration.fade}ms; }
-:root[data-reduce-motion='true'] .pa-mtg-expand { transition: opacity ${duration.fade}ms linear; }
-`;
-
-/** Puts the block in <head> once (not in the surface, so it is never read as text). */
+/** Static CSS (`meetingMotion.css`) owns the rules so Tauri's CSP never blocks
+ *  them; keep the component export so existing callers stay unchanged. */
 export function MeetingMotionStyles() {
-  // Before the first paint, so a card that is the first surface of a session
-  // never shows one frame at full opacity before its entrance starts.
-  useInsertionEffect(() => {
-    if (document.head.querySelector('style[data-meeting-motion]')) return;
-    const el = document.createElement('style');
-    el.setAttribute('data-meeting-motion', '');
-    el.textContent = CSS;
-    document.head.appendChild(el);
-  }, []);
   return null;
 }
 
@@ -89,8 +48,8 @@ export function Expand({ open, children }: { open: boolean; children: ReactNode 
   if (!present) return null;
   const inert = open ? {} : { inert: '' } as Record<string, string>;
   return (
-    <div className="pa-mtg-expand" data-open={shown} aria-hidden={open ? undefined : true} style={{ opacity: shown ? 1 : 0 }} {...inert}>
-      <div style={settled ? { overflow: 'visible' } : undefined}>{children}</div>
+    <div className="pa-expand" data-open={shown ? 'true' : 'false'} data-settled={settled ? 'true' : undefined} aria-hidden={open ? undefined : true} style={{ opacity: shown ? 1 : 0 }} {...inert}>
+      <div className="pa-expand__inner" style={settled ? { overflow: 'visible' } : undefined}>{children}</div>
     </div>
   );
 }

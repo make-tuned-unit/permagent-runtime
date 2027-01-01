@@ -39,6 +39,9 @@ const ALLOWED_GITHUB_PATH_PREFIXES: &[&str] = &[
     "/thewh1teagle/kokoro-onnx/releases/download/",
     // sherpa-onnx pretrained-model releases (wake-word KWS zipformer).
     "/k2-fsa/sherpa-onnx/releases/download/kws-models/",
+    // sherpa-onnx offline recognizers (Parakeet TDT speech-to-text). The asset
+    // is separately SHA-256 pinned at the call site.
+    "/k2-fsa/sherpa-onnx/releases/download/asr-models/",
     // sherpa-onnx publishes CAM++ under this misspelled upstream release tag.
     // Keep the exact tag pinned rather than widening trust to every release in
     // the repository. The asset itself is separately SHA-256 pinned.
@@ -1064,6 +1067,14 @@ mod tests {
     fn allows_sherpa_kws_release_path() {
         assert!(validate_download_url(
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn allows_sherpa_asr_release_path() {
+        assert!(validate_download_url(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"
         )
         .is_ok());
     }

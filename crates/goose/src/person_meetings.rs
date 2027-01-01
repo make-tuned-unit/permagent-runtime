@@ -1264,6 +1264,9 @@ function run(argv) {
         .arg("--")
         .arg(start.to_rfc3339())
         .arg(end.to_rfc3339())
+        // A read that times out must not leave osascript running behind
+        // Calendar.
+        .kill_on_drop(true)
         .output();
     let output = match tokio::time::timeout(std::time::Duration::from_secs(8), fut).await {
         Ok(Ok(out)) if out.status.success() => String::from_utf8_lossy(&out.stdout).to_string(),

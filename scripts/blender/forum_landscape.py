@@ -360,7 +360,10 @@ for material in [stone,pale,rockmat]:
 # A physical daylight sky reveals construction detail and glass in source renders.
 scene.world.use_nodes=True
 background=scene.world.node_tree.nodes.get('Background')
-sky=scene.world.node_tree.nodes.new('ShaderNodeTexSky');sky.sky_type='MULTIPLE_SCATTERING';sky.sun_elevation=.55;sky.sun_rotation=-2.4;sky.sun_disc=False
+sky=scene.world.node_tree.nodes.new('ShaderNodeTexSky')
+_sky_enums={i.identifier for i in sky.bl_rna.properties['sky_type'].enum_items}
+sky.sky_type='MULTIPLE_SCATTERING' if 'MULTIPLE_SCATTERING' in _sky_enums else 'NISHITA'
+sky.sun_elevation=.55;sky.sun_rotation=-2.4;sky.sun_disc=False
 scene.world.node_tree.links.new(sky.outputs['Color'],background.inputs['Color']);background.inputs['Strength'].default_value=.3
 # Meadow color variation follows surface coordinates, giving the landform scale.
 nodes=terrain.node_tree.nodes;links=terrain.node_tree.links

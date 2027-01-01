@@ -42,6 +42,7 @@ vi.mock('../lib/api', () => ({
 }));
 
 import {
+  WAKE_WORD_LS_KEY,
   MIC_FAULT_MESSAGE,
   MIC_SILENT_MESSAGE,
   MIC_STALL_MS,
@@ -188,6 +189,7 @@ async function armHandsFree(): Promise<MockWebSocket> {
 }
 
 beforeEach(() => {
+  localStorage.removeItem(WAKE_WORD_LS_KEY);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   MockWebSocket.instances = [];
   MockAudioContext.instances = [];
@@ -293,6 +295,122 @@ describe('useVoice — mic-input watchdog', () => {
     await advance(MIC_WATCHDOG_TICK_MS);
     expect(getUserMedia).toHaveBeenCalledTimes(2);
     expect(first.track.stop).toHaveBeenCalled();
+  });
+
+  describe('automatic capture', () => {
+    function feed(samples: Float32Array) {
+      act(() => vadProc().onaudioprocess?.({ inputBuffer: { getChannelData: () => samples } }));
+    }
+
+    it('sends both opening frames once, continues on that graph, and ends a one-word turn on silence', async () => {
+      const ws = await armHandsFree();
+      act(() => hook.current!.wakeWord.setEnabled(false));
+      const first = Float32Array.from({ length: 2048 }, (_, i) => 0.2 * Math.sin(2 * Math.PI * 200 * i / 16000));
+      const second = first.map(x => x * 0.5);
+      const expected = first.slice();
+      feed(first);
+      first.fill(0); // A Web Audio implementation can reuse the previous callback's storage.
+      expect(ws.jsonSent().some(m => m.type === 'start')).toBe(false);
+      await advance(128);
+      feed(second);
+      expect(hook.current!.state).toBe('recording');
+      expect(MockAudioContext.instances).toHaveLength(1);
+      const start = ws.sent.findIndex(m => typeof m === 'string' && JSON.parse(m).type === 'start');
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(new Float32Array(ws.sent[start + 1] as ArrayBuffer)).toEqual(expected);
+      expect(new Float32Array(ws.sent[start + 2] as ArrayBuffer)).toEqual(second);
+      for (let i = 0; i < 4; i++) {
+        await advance(128);
+        act(() => pump());
+      }
+      expect(hook.current!.state).toBe('processing');
+      expect(ws.sent.filter(x => x instanceof ArrayBuffer)).toHaveLength(6);
+      expect(ws.jsonSent().filter(m => m.type === 'stop')).toMatchObject([
+        { trigger: 'vad', end_reason: 'silence', vad_voiced_ms: 256 },
+      ]);
+      act(() => pump(VOICE));
+      expect(ws.sent.filter(x => x instanceof ArrayBuffer)).toHaveLength(6);
+    });
+
+    it('a knock cannot borrow the next onset and clipped bursts never qualify as short words', async () => {
+      const ws = await armHandsFree();
+      act(() => hook.current!.wakeWord.setEnabled(false));
+      act(() => { pump(1); pump(ROOM); pump(VOICE); });
+      expect(hook.current!.state).toBe('ready');
+      act(() => pump(1));
+      expect(hook.current!.state).toBe('recording');
+      await advance(512);
+      act(() => pump());
+      expect(ws.jsonSent().find(m => m.type === 'stop')).toMatchObject({ end_reason: 'noise_abort', client_discard: true });
+    });
+
+    it('does not open a turn or retain a word while the enabled wake model is loading or unavailable', async () => {
+      const ws = await armHandsFree();
+      act(() => { pump(VOICE); pump(VOICE); });
+      expect(hook.current!.wakeWord.notice).toMatch(/loading/i);
+      act(() => ws.frame({ type: 'wake_status', active: false, reason: 'wake phrase not encodable' }));
+      act(() => { pump(VOICE); pump(VOICE); });
+      expect(hook.current!.wakeWord.notice).toMatch(/unavailable/i);
+      expect(ws.jsonSent().some(m => m.type === 'start')).toBe(false);
+      act(() => hook.current!.wakeWord.setEnabled(false));
+      act(() => pump(VOICE));
+      expect(hook.current!.state).toBe('ready');
+      expect(hook.current!.wakeWord.notice).toBeNull();
+    });
+
+    it('ends an early speaker rejection and requires continuous quiet before another onset', async () => {
+      const ws = await armHandsFree();
+      act(() => hook.current!.wakeWord.setEnabled(false));
+      act(() => { pump(VOICE); pump(VOICE); });
+      expect(hook.current!.state).toBe('recording');
+      act(() => ws.frame({ type: 'speaker_rejected', reason: 'mismatch' }));
+      expect(hook.current!.state).toBe('ready');
+      expect(hook.current!.error).toMatch(/match/i);
+      const sent = ws.sent.length;
+      act(() => {
+        pump(VOICE); pump(VOICE);
+        pump(); pump(); pump();
+        pump(VOICE); pump(VOICE);
+        pump(); pump(); pump();
+        pump(VOICE); pump(VOICE);
+      });
+      expect(ws.sent).toHaveLength(sent);
+      expect(ws.jsonSent().some(m => m.type === 'stop')).toBe(false);
+      act(() => { pump(); pump(); pump(); pump(); pump(VOICE); pump(VOICE); });
+      expect(hook.current!.state).toBe('recording');
+      expect(ws.jsonSent().filter(m => m.type === 'start')).toHaveLength(2);
+    });
+
+    it.each(['unavailable', undefined])('recovers from a rejected submission (%s) without retrying', async reason => {
+      const ws = await armHandsFree();
+      act(() => hook.current!.wakeWord.setEnabled(false));
+      act(() => { pump(VOICE); pump(VOICE); });
+      act(() => hook.current!.stopRecording());
+      expect(hook.current!.state).toBe('processing');
+      act(() => ws.frame({ type: 'speaker_rejected', reason }));
+      expect(hook.current!.state).toBe('ready');
+      expect(hook.current!.error).toMatch(reason ? /unavailable/i : /verify/i);
+      act(() => hook.current!.startRecording());
+      expect(hook.current!.state).toBe('recording');
+      expect(ws.jsonSent().filter(m => m.type === 'stop')).toHaveLength(1);
+    });
+
+    it('resets silence on continued speech and ignores a retired monitor after hands-free is turned off', async () => {
+      const ws = await armHandsFree();
+      act(() => hook.current!.wakeWord.setEnabled(false));
+      const old = vadProc();
+      act(() => { pump(VOICE); pump(VOICE); });
+      await advance(384);
+      act(() => pump(VOICE));
+      await advance(256);
+      act(() => pump());
+      expect(hook.current!.state).toBe('recording');
+      await act(async () => { await hook.current!.setHandsFree(false); });
+      const sent = ws.sent.length;
+      act(() => old.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(2048) } }));
+      expect(ws.sent).toHaveLength(sent);
+      expect(ws.jsonSent().filter(m => m.type === 'stop')).toHaveLength(1);
+    });
   });
 
   it('closes a VAD recording whose graph went deaf instead of listening forever', async () => {

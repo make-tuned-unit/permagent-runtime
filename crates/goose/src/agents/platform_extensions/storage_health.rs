@@ -66,14 +66,19 @@ impl StorageHealthClient {
         let result = crate::storage_health::run_scan().await;
         let home =
             std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
-        let findings_dir = home.join(".permagent/automation/findings");
-        let persisted = crate::storage_health::scanner::persist_structured_findings(
-            &result.findings,
-            session_id,
-            &findings_dir,
-            &home,
-            &crate::storage_health::inuse::action::ActionProbe,
-        );
+        let session_id = session_id.to_string();
+        let (result, persisted) = tokio::task::spawn_blocking(move || {
+            let persisted = crate::storage_health::scanner::persist_structured_findings(
+                &result.findings,
+                &session_id,
+                &crate::storage_health::ledger::findings_dir(),
+                &home,
+                &crate::storage_health::inuse::action::ActionProbe,
+            );
+            (result, persisted)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
 
         // The model narrates this summary. The structured rows are already in
         // the run ledger (or, if that write failed, in the sentinel payload
@@ -119,6 +124,16 @@ impl StorageHealthClient {
                     blocked = saved.blocked,
                     rejected = saved.rejected.len(),
                 );
+                if !saved.kept.is_empty() {
+                    line.push_str(&format!(
+                        " The owner decided earlier to keep {} of the saved items: {}. They are not open; do not suggest them.",
+                        saved.kept.len(),
+                        crate::storage_health::listed(&saved.kept, 10),
+                    ));
+                }
+                if let Some(notice) = &saved.notice {
+                    line.push_str(&format!(" Tell the owner: {notice}."));
+                }
                 if saved.saved == 0 && !saved.rejected.is_empty() {
                     line.push_str(
                         " No selectable findings were saved. Report the rejection reasons. This is not an empty scan and there are no Trash targets.",

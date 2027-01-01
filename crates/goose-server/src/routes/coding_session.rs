@@ -79,15 +79,29 @@ async fn harness_run_view(
     state: &AppState,
     run: HarnessRunSnapshot,
 ) -> Result<HarnessRunView, String> {
-    // Read the live config at the same boundary as budget authorization. A
+    harness_run_view_with(
+        state,
+        run,
+        permagent::cost_router::budget::load_budget_config(),
+    )
+    .await
+}
+
+/// [`harness_run_view`] with the budget ceilings already read. A list of runs
+/// reads the live config once, not once per run: `load_budget_config` is six
+/// uncached config reads (each re-reads and re-parses the YAML file on the
+/// async worker), so the 64-run history page paid for 384 of them.
+async fn harness_run_view_with(
+    state: &AppState,
+    run: HarnessRunSnapshot,
+    budget_config: permagent::cost_router::budget::BudgetConfig,
+) -> Result<HarnessRunView, String> {
+    // The config is read at the same boundary as budget authorization. A
     // projection query error is intentionally propagated: returning a valid
     // looking run with omitted/zero budget would be a false-zero contract.
     let budget = state
         .session_manager()
-        .budget_projection(
-            &run.session_id,
-            permagent::cost_router::budget::load_budget_config(),
-        )
+        .budget_projection(&run.session_id, budget_config)
         .await
         .map_err(|error| error.to_string())?;
     let budget = usable_budget_projection(budget)?;
@@ -203,9 +217,10 @@ async fn active_harness_runs(
         .map_err(durable_read_unavailable)?;
     run_registry::hydrate_harness_runs(persisted);
     let runs = run_registry::list_active_harness_runs();
+    let budget_config = permagent::cost_router::budget::load_budget_config();
     let mut views = Vec::with_capacity(runs.len());
     for run in runs {
-        let view = harness_run_view(&state, run).await.map_err(|error| {
+        let view = harness_run_view_with(&state, run, budget_config).await.map_err(|error| {
             tracing::error!(target: "permagentd::harness", %error, "failed to project active harness run");
             StatusCode::SERVICE_UNAVAILABLE
         })?;
@@ -225,9 +240,10 @@ async fn harness_run_history(
         .list_harness_run_snapshots(true, 64)
         .await
         .map_err(durable_read_unavailable)?;
+    let budget_config = permagent::cost_router::budget::load_budget_config();
     let mut views = Vec::with_capacity(runs.len());
     for run in runs {
-        let view = harness_run_view(&state, run).await.map_err(|error| {
+        let view = harness_run_view_with(&state, run, budget_config).await.map_err(|error| {
             tracing::error!(target: "permagentd::harness", %error, "failed to project historical harness run");
             StatusCode::SERVICE_UNAVAILABLE
         })?;
@@ -424,10 +440,24 @@ async fn coding_session_summary(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
+/// Hide the credentials in what the model reads and the Brain keeps. The
+/// transcript is whatever the terminal showed, the command a line somebody typed,
+/// and the folder is part of the memory's key too.
+fn without_credentials(req: CodingSessionReq) -> CodingSessionReq {
+    use permagent::privacy::mask_recorded_credentials;
+    CodingSessionReq {
+        transcript: mask_recorded_credentials(&req.transcript),
+        cwd: req.cwd.as_deref().map(mask_recorded_credentials),
+        command: req.command.as_deref().map(mask_recorded_credentials),
+        ..req
+    }
+}
+
 async fn summarize_and_store(
     state: Arc<AppState>,
     req: CodingSessionReq,
 ) -> Result<Json<CodingSessionResp>, (StatusCode, String)> {
+    let req = without_credentials(req);
     let brain = state.brain.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
         "Brain is not available".to_string(),
@@ -707,6 +737,26 @@ mod tests {
         })
         .await
         .is_err());
+    }
+
+    #[test]
+    fn a_coding_session_is_summarized_without_its_credentials() {
+        let req = without_credentials(CodingSessionReq {
+            transcript: "$ claude\nexport API_KEY='two words'\nAll 12 tests pass.".into(),
+            cwd: Some("/w/ghp_0123456789abcdefABCD/app".into()),
+            command: Some("claude --token=abc123 fix the tests".into()),
+            duration_secs: Some(60),
+        });
+        assert_eq!(
+            req.transcript,
+            "$ claude\nexport [hidden]\nAll 12 tests pass."
+        );
+        assert_eq!(
+            req.command.as_deref(),
+            Some("claude --[hidden] fix the tests")
+        );
+        assert_eq!(req.cwd.as_deref(), Some("/w/[hidden]/app"));
+        assert_eq!(req.duration_secs, Some(60));
     }
 
     fn sample_budget() -> BudgetProjection {

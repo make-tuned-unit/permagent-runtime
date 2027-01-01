@@ -183,14 +183,9 @@ html.native-vibrancy .pa-chat-dock-header {
   background: transparent !important;
   border-bottom-color: transparent !important;
 }
-/* The composer is a control-tier surface: its fill is the existing control
-   tier (inline), its rim is the control rim token. */
+/* The field owns the rim and the focus indicator in both window modes. */
 html.native-vibrancy .pa-chat-composer {
-  margin: var(--pa-space-md);
-  background: var(--pa-glass-control-bg) !important;
-  border-radius: var(--pa-radius-xl);
-  box-shadow: var(--glass-control-rim) !important;
-  border-top-color: transparent !important;
+  padding: var(--pa-space-md);
 }
 html.native-vibrancy .pa-chat-transcript {
   margin: 0 var(--pa-space-md);
@@ -1381,8 +1376,60 @@ a[href]:active,
   transition: none !important;
 }
 
-/* Keyboard hints live beside the composer and disappear on touch screens. */
-.pa-empty-chat kbd { font: inherit; font-weight: 600; }
-@media (hover: none) and (pointer: coarse) {
-  .pa-empty-chat { visibility: hidden; }
+/* Keep the full line for writing even in a narrow dock. */
+.pa-field--group.pa-draft {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "entry entry entry" "attach voice send";
+  align-items: center;
+  gap: var(--pa-space-xs);
+  padding: var(--pa-space-sm);
+  max-width: 760px;
+  margin-inline: auto;
+}
+.pa-composer-voice { grid-area: voice; min-width: 0; }
+.pa-composer-voice > div { flex-wrap: wrap; min-width: 0; }
+.pa-composer-voice button { max-width: 100%; overflow-wrap: anywhere; }
+.pa-chat-start {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  gap: var(--pa-space-xl);
+}
+.pa-chat-start img { flex: none; }
+.pa-empty-chat {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--pa-space-md) var(--pa-space-xxl);
+}
+.pa-empty-chat kbd {
+  font: inherit;
+  font-weight: 500;
+  padding: 1px var(--pa-space-xs);
+  border: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 32%, transparent);
+  border-radius: var(--pa-radius-xs);
+}
+@media (hover: none) and (pointer: coarse), (max-height: 420px) {
+  .pa-empty-chat { display: none; }
+}
+@media (max-height: 420px) {
+  .pa-chat-start img { display: none; }
+  .pa-chat-composer { padding-block: var(--pa-space-xs); }
+}
+
+/* Floating chat launcher scroll clearance (ChatLauncher.tsx). Static rule so
+   Tauri's CSP never drops it; height arrives through --pa-launcher-clearance
+   via CSSOM (setProperty on :root). */
+[data-pa-launcher-clearance]::after {
+  content: '';
+  display: block;
+  flex: none;
+  grid-column: 1 / -1;
+  height: var(--pa-launcher-clearance, 0px);
+  pointer-events: none;
 }

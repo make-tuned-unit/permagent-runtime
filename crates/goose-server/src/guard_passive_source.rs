@@ -305,6 +305,54 @@ async fn import_project_source(
     }))
 }
 
+/// Review a configured report without importing it, altering delivery checkpoints,
+/// or issuing work. Bind approval to the report, manifests, source, root and project policy.
+pub(crate) async fn review_report(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+) -> Result<Option<(PathBuf, String, Vec<strix::Finding>)>, String> {
+    let Some(source) = get_source(pool, &project.id).await? else {
+        return Ok(None);
+    };
+    let root = Path::new(
+        project
+            .root_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .ok_or("no local project root")?,
+    )
+    .canonicalize()
+    .map_err(|_| "root unavailable")?;
+    if root != Path::new(&source.canonical_root) {
+        return Err("project root changed".into());
+    }
+    let path = report_path(&root, &source.relative_path)?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| "report unavailable")?;
+    if !meta.is_file() || meta.len() > MAX_REPORT_BYTES {
+        return Err("invalid report".into());
+    }
+    let bytes = read_bounded_report(&path).await?;
+    let findings =
+        strix::parse_passive_sarif(std::str::from_utf8(&bytes).map_err(|_| "invalid report")?)?;
+    let manifest_hashes = reviewed_manifests(&root, &findings).await?;
+    let binding = serde_json::json!([
+        manifest_hashes,
+        project.id,
+        project.name,
+        source.canonical_root,
+        source.relative_path,
+        policy_hash(&project.metadata_json),
+        sha256(&bytes)
+    ]);
+    Ok(Some((
+        root,
+        sha256(binding.to_string().as_bytes()),
+        findings,
+    )))
+}
+
 pub async fn read_bounded_report(path: &Path) -> Result<Vec<u8>, String> {
     use tokio::io::AsyncReadExt;
     let file = tokio::fs::File::open(path)
@@ -346,6 +394,71 @@ fn report_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err("report resolves outside the project root".into());
     }
     Ok(canonical)
+}
+
+/// A dependency can change without its saved report being regenerated. Bind
+/// the owner's preview to every distinct referenced file. Never log or store
+/// file contents, and never let a duplicate finding multiply disk reads.
+async fn reviewed_manifests(
+    root: &Path,
+    findings: &[strix::Finding],
+) -> Result<Vec<(String, String)>, String> {
+    let paths = findings
+        .iter()
+        .map(|f| f.location.clone().ok_or("finding has no manifest path"))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut remaining = 32 * 1024 * 1024_u64;
+        let mut hashes = Vec::with_capacity(paths.len());
+        let mut buf = [0; 16 * 1024];
+        for relative in paths {
+            let path = Path::new(&relative);
+            let invalid = "could not read a local dependency manifest";
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let mut file =
+                crate::routes::growth_source::open_file_beneath(&root, path).ok_or(invalid)?;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let mut file = {
+                let joined = root.join(path);
+                let canonical = joined.canonicalize().map_err(|_| invalid)?;
+                if !canonical.starts_with(&root) || canonical != joined {
+                    return Err(invalid.to_owned());
+                }
+                std::fs::File::open(canonical).map_err(|_| invalid)?
+            };
+            let meta = file.metadata().map_err(|_| invalid)?;
+            if !meta.is_file() || meta.len() > remaining {
+                return Err(invalid.to_owned());
+            }
+            let mut hash = Sha256::new();
+            let mut read = 0_u64;
+            loop {
+                let n = file.read(&mut buf).map_err(|_| invalid)?;
+                if n == 0 {
+                    break;
+                }
+                read += n as u64;
+                if read > meta.len() {
+                    return Err(invalid.to_owned());
+                }
+                hash.update(&buf[..n]);
+            }
+            let after = file.metadata().map_err(|_| invalid)?;
+            if read != meta.len()
+                || read != after.len()
+                || meta.modified().ok() != after.modified().ok()
+            {
+                return Err("manifest changed during review".to_owned());
+            }
+            remaining -= read;
+            hashes.push((relative, hex::encode(hash.finalize())));
+        }
+        Ok(hashes)
+    })
+    .await
+    .map_err(|_| "manifest review interrupted")?
 }
 
 fn validate_manifests(root: &Path, findings: &[strix::Finding]) -> Result<(), String> {

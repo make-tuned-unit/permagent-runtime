@@ -9,6 +9,7 @@
 
 use crate::state::AppState;
 use async_trait::async_trait;
+use permagent::agents::platform_extensions::goal_engine::NO_PROJECT_HOOKS;
 use permagent::security_autopatch as sa;
 use sa::{DiffStats, FindingInput, GateInputs, NewTestEvidence, Recheck, TestRun};
 use serde_json::{json, Value};
@@ -133,10 +134,12 @@ async fn sh(dir: &Path, cmd: &str, limit: Duration) -> Option<(bool, String)> {
     Some((out.status.success(), tail))
 }
 
+/// Without the project's hooks ([`NO_PROJECT_HOOKS`]): `dir` holds the worker's code.
 async fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = tokio::process::Command::new("git")
         .arg("-C")
         .arg(dir)
+        .args(NO_PROJECT_HOOKS)
         .args(args)
         .output()
         .await
@@ -358,8 +361,15 @@ async fn recover_goal(
         },
     )
     .await?;
+    if f.source
+        .as_deref()
+        .is_some_and(|s| s.starts_with("local-sarif:"))
+    {
+        // Repair only. This path never has an owner-selected worker.
+        return Ok(());
+    }
     if let Ok(Some(card)) = permagent::cards::get_card(pool, &card.id).await {
-        permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+        permagent::agents::platform_extensions::orchestrator::dispatch_single_ready_goal(
             pool,
             &project.id,
             &card,
@@ -535,7 +545,7 @@ async fn create_goal(
         .flatten()
     {
         // Same arbiter as every other trigger: pause, spend and column gates apply.
-        permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+        permagent::agents::platform_extensions::orchestrator::dispatch_single_ready_goal(
             pool,
             &project.id,
             &card,
@@ -780,7 +790,7 @@ async fn waiting(
     st: &mut sa::SecurityFixState,
 ) {
     // Keep nudging the one dispatch arbiter; it applies pause and spend rules.
-    permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+    permagent::agents::platform_extensions::orchestrator::dispatch_single_ready_goal(
         pool,
         &card.project_id,
         card,
@@ -966,6 +976,25 @@ async fn review(
         stop(pool, card, st, "The retry added no new commit.".into()).await;
         return;
     }
+    let review = review_input(&verdict);
+    // A missing or truncated patch needs a person. Trying the same change
+    // again cannot give the reviewer the absent source.
+    let not_shown = verdict
+        .get("independent_review")
+        .map_or(0, sa::source_files_not_shown);
+    if not_shown > 0 {
+        let files = match not_shown {
+            1 => "1 source file".to_string(),
+            n => format!("{n} source files"),
+        };
+        let reason = if review.as_ref().is_some_and(|r| r.approved) {
+            format!("The independent reviewer approved only part of the fix. {files} did not fit into the review. The fix was not offered to you.")
+        } else {
+            format!("The independent review could not cover the whole fix. It missed all or part of {files}. The fix was not offered to you.")
+        };
+        stop(pool, card, st, reason).await;
+        return;
+    }
     let project = permagent::projects::get_project(pool, &card.project_id)
         .await
         .ok()
@@ -983,7 +1012,7 @@ async fn review(
     let wt = PathBuf::from(wt);
 
     let mut inputs = GateInputs {
-        review: review_input(&verdict),
+        review,
         passive_advisory,
         ..Default::default()
     };
@@ -1056,7 +1085,12 @@ async fn review(
             st.retries += 1;
             set_stage(pool, &card.id, st, sa::Stage::Retrying).await;
             if let Ok(Some(c)) = permagent::cards::get_card(pool, &card.id).await {
-                permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(pool, &card.project_id, &c).await;
+                permagent::agents::platform_extensions::orchestrator::dispatch_single_ready_goal(
+                    pool,
+                    &card.project_id,
+                    &c,
+                )
+                .await;
             }
         }
         _ => {
@@ -1074,12 +1108,68 @@ async fn mint_ship_card(
     diff: Option<DiffStats>,
     worker: &str,
 ) {
-    if permagent::decisions::find_open_decision_for_goal(pool, &card.id, "approve_review")
-        .await
-        .ok()
-        .flatten()
-        .is_some()
+    let expected_detail = sa::ship_detail(st, report, diff, worker);
+    let expected_payload = json!({
+        "completion_check": report
+            .gates
+            .iter()
+            .map(|g| format!("{}: {}", g.name, g.detail))
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
+    let open = match permagent::decisions::list_open_decisions_for_goal(
+        pool,
+        &card.id,
+        "approve_review",
+    )
+    .await
     {
+        Ok(rows) => rows,
+        Err(e) => {
+            stop(
+                pool,
+                card,
+                st,
+                format!(
+                    "The fix passed its checks but existing review decisions could not be checked: {e}"
+                ),
+            )
+            .await;
+            return;
+        }
+    };
+    let mut kept_exact = false;
+    for existing in open {
+        let exact_match = !kept_exact
+            && existing.tier >= 2
+            && existing.headline == sa::SHIP_HEADLINE
+            && existing.project_id.as_deref() == Some(card.project_id.as_str())
+            && existing.detail == expected_detail
+            && existing.payload == expected_payload;
+        if exact_match {
+            kept_exact = true;
+            continue;
+        }
+        if let Err(e) = permagent::decisions::supersede_decision(
+            pool,
+            &existing.id,
+            "replaced stale or non-Ship review decision with Tier-2 security Ship card",
+        )
+        .await
+        {
+            stop(
+                pool,
+                card,
+                st,
+                format!(
+                    "The fix passed its checks but a non-Ship review decision could not be replaced: {e}"
+                ),
+            )
+            .await;
+            return;
+        }
+    }
+    if kept_exact {
         set_stage(pool, &card.id, st, sa::Stage::Ready).await;
         return;
     }
@@ -1090,8 +1180,8 @@ async fn mint_ship_card(
             goal_id: Some(card.id.clone()),
             project_id: Some(card.project_id.clone()),
             headline: Some(sa::SHIP_HEADLINE.to_string()),
-            detail: Some(sa::ship_detail(st, report, diff, worker)),
-            payload: json!({ "completion_check": report.gates.iter().map(|g| format!("{}: {}", g.name, g.detail)).collect::<Vec<_>>().join("; ") }),
+            detail: Some(expected_detail),
+            payload: expected_payload,
             // Not a seeded class: resolves fail-closed to tier 2, the owner alone.
             action_class: Some(sa::SHIP_ACTION_CLASS.to_string()),
             ..Default::default()
@@ -1726,6 +1816,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mint_ship_card_replaces_multiple_non_ship_and_spoofed_decisions() {
+        let pool = pool().await;
+        let p = project(&pool, "ShipReplace", Value::Null).await;
+        let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")])
+            .await
+            .created
+            .remove(0);
+        into_review(&pool, &id, "h1", true).await;
+
+        // Seed multiple stale/non-Ship open `approve_review` decisions: two
+        // Tier-1 decisions and a Tier-2 Ship-headline decision with stale detail.
+        for (headline, detail, action_class) in [
+            ("Approve review?", "tier-1 first", None),
+            ("Approve review?", "tier-1 second", None),
+            (
+                sa::SHIP_HEADLINE,
+                "stale or spoofed ship detail",
+                Some(sa::SHIP_ACTION_CLASS.to_string()),
+            ),
+        ] {
+            permagent::decisions::create_decision(
+                &pool,
+                permagent::decisions::NewDecision {
+                    kind: "approve_review".to_string(),
+                    goal_id: Some(id.clone()),
+                    project_id: Some(p.id.clone()),
+                    headline: Some(headline.to_string()),
+                    detail: Some(detail.to_string()),
+                    payload: json!({}),
+                    action_class,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(ship_cards(&pool, &id).await, 3);
+
+        let stub = Stub::good();
+        advance(&pool, &stub, &id).await;
+        let open = permagent::decisions::list_open_decisions_for_goal(&pool, &id, "approve_review")
+            .await
+            .unwrap();
+        assert_eq!(
+            open.len(),
+            1,
+            "all stale/non-Ship open decisions must be superseded"
+        );
+        assert_eq!(open[0].tier, 2);
+        assert_eq!(open[0].headline, sa::SHIP_HEADLINE);
+        assert!(
+            open[0]
+                .detail
+                .contains("Security fix ready — tests pass, independent review approved. Ship?"),
+            "detail must be the freshly generated daemon Ship detail: {}",
+            open[0].detail
+        );
+    }
+
+    #[tokio::test]
     async fn temporary_git_fixture_runs_real_tests_and_records_durable_ship_review() {
         use std::process::Command;
         fn git_at(dir: &Path, args: &[&str]) -> String {
@@ -1987,6 +2137,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_approval_of_a_part_of_the_fix_stops_it_without_a_retry() {
+        incomplete_review_stops("passed").await;
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_patch_stops_without_a_retry() {
+        incomplete_review_stops("unavailable").await;
+    }
+
+    async fn incomplete_review_stops(decision: &str) {
+        let pool = pool().await;
+        let p = project(&pool, "Part", Value::Null).await;
+        let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")])
+            .await
+            .created
+            .remove(0);
+        into_review(&pool, &id, "h1", true).await;
+        sqlx::query(
+            "UPDATE cards SET metadata_json = json_set(metadata_json, \
+             '$.dispatch_evidence.verdict.independent_review.decision', ?, \
+             '$.dispatch_evidence.verdict.independent_review.source_files_not_shown', 2) \
+             WHERE id = ?",
+        )
+        .bind(decision)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // The second pass finds the stopped stage and does nothing.
+        for _ in 0..2 {
+            advance(&pool, &Stub::good(), &id).await;
+        }
+
+        let card = permagent::cards::get_card(&pool, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let st = sa::state_of(&card.metadata_json).unwrap();
+        assert_eq!(st.stage, sa::Stage::Failed);
+        assert_eq!(st.retries, 0);
+        assert_eq!(card.metadata_json["goal_state"], "review", "not requeued");
+        assert_eq!(ship_cards(&pool, &id).await, 0);
+        assert!(!sa::gates_cleared_for(&card.metadata_json, Some("h1")));
+        assert!(st
+            .stopped_reason
+            .unwrap()
+            .contains(if decision == "passed" {
+                "2 source files did not fit into the review"
+            } else {
+                "2 source files"
+            }));
+        let told: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_briefings WHERE kind='security_fix_stopped'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(told, 1);
+    }
+
+    #[tokio::test]
     async fn a_verdict_for_another_head_is_not_used() {
         assert!(verdict_is_for_head(
             &json!({"head_commit": "h2"}),
@@ -2032,6 +2244,46 @@ mod tests {
             None => std::env::remove_var(marker),
         }
         assert_eq!(result, Some((true, "scrubbed".to_string())));
+    }
+
+    /// With `core.hooksPath` in a tracked folder the project's hooks are files the
+    /// worker can edit: the gates' checkout of the base runs none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_base_checkout_runs_no_hook_of_the_project() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let marker = dir.path().join("hook-ran");
+        let hook = repo.join(".githooks/post-checkout");
+        std::fs::create_dir_all(repo.join(".githooks")).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let plain = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        plain(&["init", "-q"]);
+        plain(&["config", "user.email", "t@t.t"]);
+        plain(&["config", "user.name", "t"]);
+        plain(&["add", "."]);
+        plain(&["commit", "-q", "-m", "base"]);
+        plain(&["config", "core.hooksPath", ".githooks"]);
+
+        let base = git(&repo, &["worktree", "add", "--detach", "../base"]).await;
+        assert!(base.is_some());
+        assert!(!marker.exists(), "the checkout ran the project's hook");
+
+        plain(&["worktree", "add", "--detach", "../plain"]);
+        assert!(marker.exists(), "sanity: a plain checkout runs the hook");
     }
 
     #[test]

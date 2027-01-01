@@ -43,7 +43,8 @@ export function WorldAppearance({ lighting, onLighting, status, failed, pending,
       </label>
       {failed && <Button size="legacy" colors={colors} flashSuccess={false} onClick={onRetry}>Retry lighting</Button>}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginTop: space.xl }}>
-        <Button size="legacy" colors={colors} flashSuccess={false} onClick={onLayout}>{compact ? 'Previous campus' : 'Compact garden'}</Button>
+        {/* The previous campus still draws the old characters, so it is no longer offered from here; only the way back is. */}
+        {!compact && <Button size="legacy" colors={colors} flashSuccess={false} onClick={onLayout}>Compact garden</Button>}
         <Button size="legacy" colors={colors} flashSuccess={false} onClick={close}>Done</Button>
       </div>
     </div>

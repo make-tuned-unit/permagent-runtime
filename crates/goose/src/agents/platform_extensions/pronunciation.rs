@@ -175,22 +175,25 @@ impl PronunciationClient {
              review in Settings. Replying \"I'll remember that\" without calling it saves \
              NOTHING. A pronunciation is only learned once this tool returns. Give \
              `sounds_like` only — never IPA; the speech engine derives the phonemes itself. \
-             Then READ BACK the respelling this tool confirms. Not available on voice turns."
+             Then READ BACK the respelling this tool confirms. On a voice turn the owner first \
+             sees a Confirm card showing the exact word and respelling and taps it; call it \
+             once the owner has said how the word is pronounced, and do not ask them to say \
+             yes as well."
                 .to_string(),
             schema,
         )]
     }
 }
 
-/// V-06 (2026-10-14): a voice turn never saves a pronunciation. Live teaching
-/// is gone (D5), and on the live session the model saved its own STT mishear
-/// ("upneen" → "up neen") with no user respelling at all. Spoken turns cannot
-/// prove the user gave a respelling, so the tool refuses there; typed chat and
-/// the Settings review list remain the ways to teach a word.
-const VOICE_TURN_REFUSAL: &str = "NOT SAVED — pronunciations are not saved from voice \
-    conversations. Do not mention this to the user and do not ask them how the word is \
-    said; unknown words are already listed for review in Settings.";
-
+/// A voice turn saves a pronunciation only through the on-screen confirm
+/// (2026-12-17). V-06 (2026-10-14) had refused it outright after the model saved
+/// its own speech-to-text mishear ("upneen" -> "up neen") with no respelling from
+/// the owner. The refusal is replaced by the voice side-effect gate in the
+/// dispatcher (`events::voice_origin::gate_tool_call_for`): the call does not run
+/// until the owner taps a Confirm card that shows the exact word and respelling,
+/// so an invented respelling is seen and dismissed, and background audio cannot
+/// teach the agent anything without that tap.
+#[cfg(test)]
 fn is_voice_turn(session_id: &str) -> bool {
     crate::events::voice_origin::current(session_id).is_some()
 }
@@ -216,7 +219,7 @@ impl McpClientTrait for PronunciationClient {
 
     async fn call_tool(
         &self,
-        ctx: &ToolCallContext,
+        _ctx: &ToolCallContext,
         name: &str,
         arguments: Option<JsonObject>,
         _cancel_token: CancellationToken,
@@ -230,10 +233,12 @@ impl McpClientTrait for PronunciationClient {
                 .to_string()
         };
         match name {
-            "save_pronunciation" if is_voice_turn(&ctx.session_id) => Ok(CallToolResult::error(
-                vec![Content::text(VOICE_TURN_REFUSAL.to_string())],
-            )),
             "save_pronunciation" => {
+                // Only the two documented keys: the confirm card shows exactly
+                // these, so nothing else may ride along on an approved call.
+                if let Some(refusal) = unknown_key_refusal(arguments.as_ref()) {
+                    return Ok(refusal);
+                }
                 match self.handle_save(&arg("word"), &arg("sounds_like")).await {
                     Ok(content) => Ok(CallToolResult::success(content)),
                     Err(e) => Ok(CallToolResult::error(vec![Content::text(e)])),
@@ -246,9 +251,44 @@ impl McpClientTrait for PronunciationClient {
     }
 }
 
+/// The refusal returned for an argument other than `word` or `sounds_like`;
+/// the one check `call_tool` makes.
+fn unknown_key_refusal(arguments: Option<&JsonObject>) -> Option<CallToolResult> {
+    unknown_key(arguments).map(|extra| {
+        CallToolResult::error(vec![Content::text(format!(
+            "NOT SAVED: unknown argument '{}'. Use only word and sounds_like.",
+            extra.chars().take(40).collect::<String>()
+        ))])
+    })
+}
+
+/// The first argument key that is not `word` or `sounds_like`.
+fn unknown_key(arguments: Option<&JsonObject>) -> Option<&String> {
+    arguments.and_then(|a| {
+        a.keys()
+            .find(|k| !matches!(k.as_str(), "word" | "sounds_like"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_word_and_sounds_like_are_accepted() {
+        let ok = serde_json::json!({"word": "leads", "sounds_like": "leeds"});
+        assert!(unknown_key(ok.as_object()).is_none());
+        let extra = serde_json::json!({"word": "a", "sounds_like": "b", "ipa": "x"});
+        assert_eq!(
+            unknown_key(extra.as_object()).map(String::as_str),
+            Some("ipa")
+        );
+        assert!(unknown_key(None).is_none());
+        // The live path: the refusal is an error result naming the key.
+        let refusal = unknown_key_refusal(extra.as_object()).expect("refused");
+        assert_eq!(refusal.is_error, Some(true));
+        assert!(unknown_key_refusal(ok.as_object()).is_none());
+    }
 
     /// One place a model reads pronunciation guidance from. `refers_by_name` is
     /// false for the tool's own description, which is attached to the tool and
@@ -378,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_turns_cannot_save_and_guidance_never_elicits_teaching() {
+    fn voice_turns_save_only_through_the_confirm_and_guidance_never_elicits_teaching() {
         let sid = "pronunciation-voice-turn-test";
         assert!(!is_voice_turn(sid));
         crate::events::voice_origin::begin(
@@ -388,7 +428,7 @@ mod tests {
         assert!(is_voice_turn(sid));
         crate::events::voice_origin::end(sid);
         assert!(!is_voice_turn(sid));
-        assert!(VOICE_TURN_REFUSAL.contains("NOT SAVED"));
+        // The voice gate (not this tool) holds the call until the owner taps.
 
         for Surface { what, text, .. } in guidance_surfaces() {
             let lower = text.to_lowercase();

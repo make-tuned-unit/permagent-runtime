@@ -399,10 +399,10 @@ export function Sidebar({ counts, status, expandedNavigation = false, onNavigate
       <div ref={railRootRef} style={{ position: 'relative', minHeight: '100%', display: 'flex',
         flexDirection: 'column', gap: space.xs, paddingBottom: space.lg }}>
       <RailActivePill railRef={railRootRef} />
-      {/* Brand row */}
+      {/* Brand row — left inset aligns optically with SidebarRow's 8px margin + 12px padding = 20px */}
       <div className="pa-rail-brand" style={{
         display: 'flex', alignItems: 'center',
-        padding: open ? '0 14px 14px' : '0 0 14px',
+        padding: open ? `0 ${space.xxxl}px ${space.xl}px` : `0 0 ${space.xl}px`,
         justifyContent: open ? 'flex-start' : 'center',
       }}>
         <Mobius size={14} state="idle" glow={0.7} />

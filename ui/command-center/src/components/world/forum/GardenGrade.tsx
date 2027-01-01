@@ -32,6 +32,7 @@ export function GardenGrade({ night }: { night: boolean }) {
     blendFunction: BlendFunction.NORMAL,
     uniforms: new Map([['twilight', new Uniform(Number(night))]]),
   }), [night]);
-  useEffect(() => () => effect.dispose(), [effect]);
+  // r3f overwrites `dispose` on a primitive with null (that is what dispose={null} means), so release through the prototype.
+  useEffect(() => () => Effect.prototype.dispose.call(effect), [effect]);
   return <primitive object={effect} dispose={null}/>;
 }

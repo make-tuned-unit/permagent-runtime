@@ -3,13 +3,12 @@ import {
   type MeshSplitActivationFrame, type MeshSplitExecutor, type MeshSplitExecutorDescription,
   type MeshSplitJob, type MeshSplitRole,
 } from './meshSplitExecutor';
+import { decodeActivation, encodeActivation } from './meshActivationCodec';
 
 function wirePin() {
   const { modelId, revision, manifestSha256 } = MESH_SPLIT_MODEL;
   return { modelId, revision, manifestSha256 };
 }
-
-const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 
 interface LocalJob {
   id: string;
@@ -28,7 +27,7 @@ function readFrame(frame: unknown, seq: number): MeshSplitActivationFrame {
     || typeof raw.bytes !== 'string' || raw.bytes.length !== count * 1536) {
     throw new Error('The local runner returned an invalid activation.');
   }
-  const bytes = Uint8Array.from(atob(raw.bytes), c => c.charCodeAt(0));
+  const bytes = decodeActivation(raw.bytes);
   if (bytes.length !== count * MESH_SPLIT_MODEL.activationBytesPerPosition) throw new Error('Incomplete activation.');
   return { sequence: seq, phase: raw.phase, positionStart: raw.positionStart, positionCount: count,
     finalPrefill: raw.finalPrefill, returnToken: raw.returnToken, dtype: 'bfloat16', hiddenSize: 576, bytes };
@@ -159,7 +158,7 @@ export class LocalMeshSplitExecutor implements MeshSplitExecutor {
       for (;;) {
         const frame = await transport.receiveActivation(signal);
         if (!frame) return { generatedTokens };
-        const response = await this.call('/jobs/' + job.jobId + '/step', { ...frame, bytes: encode(frame.bytes) }, signal);
+        const response = await this.call('/jobs/' + job.jobId + '/step', { ...frame, bytes: encodeActivation(frame.bytes) }, signal);
         if (frame.returnToken) {
           if (response.sequence !== frame.sequence || typeof response.tokenId !== 'number' || !Number.isInteger(response.tokenId)
               || response.tokenId < 0 || response.tokenId >= 49152) throw new Error('Invalid local token result.');

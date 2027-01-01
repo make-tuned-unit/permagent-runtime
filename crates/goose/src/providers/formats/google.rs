@@ -1,5 +1,6 @@
 use crate::model::ModelConfig;
 use crate::providers::base::Usage;
+use crate::providers::errors::ProviderError;
 use crate::providers::utils::{is_valid_function_name, sanitize_function_name};
 use anyhow::Result;
 use rmcp::model::{
@@ -412,16 +413,31 @@ where
         let mut last_signature: Option<String> = None;
         let stream_id = Uuid::new_v4().to_string();
         let mut incomplete_data: Option<String> = None;
+        let mut incomplete_reason: Option<String> = None;
+        // The end mark came: a `finishReason`, a blocked prompt or `[DONE]`.
+        let mut finished = false;
+        let mut failure: Option<anyhow::Error> = None;
+        // The agent runs a tool call as soon as it gets one. So the first call
+        // and all that follows wait here until the answer is finished.
+        let mut held: Vec<Message> = Vec::new();
 
         while let Some(line_result) = stream.next().await {
-            let line = line_result?;
+            let line = match line_result {
+                Ok(line) => line,
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            };
 
             if line.trim().is_empty() {
                 continue;
             }
 
-            let data_part = if line.starts_with("data: ") {
-                line.strip_prefix("data: ").unwrap()
+            // The space after the colon is optional.
+            let data = line.strip_prefix("data: ").or_else(|| line.strip_prefix("data:"));
+            let data_part = if let Some(data) = data {
+                data
             } else if line.starts_with("event:") || line.starts_with("id:") || line.starts_with("retry:") {
                 continue;
             } else if incomplete_data.is_some() {
@@ -431,6 +447,7 @@ where
             };
 
             if data_part.trim() == "[DONE]" {
+                finished = true;
                 break;
             }
 
@@ -473,7 +490,8 @@ where
                     .get("status")
                     .and_then(|s| s.as_str())
                     .unwrap_or("UNKNOWN");
-                Err(anyhow::anyhow!("Google API error ({}): {}", status, message))?;
+                failure = Some(anyhow::anyhow!("Google API error ({}): {}", status, message));
+                break;
             }
 
             counts.observe(&chunk);
@@ -481,6 +499,19 @@ where
                 if model.as_deref() != Some(version) {
                     model = Some(version.to_owned());
                 }
+            }
+
+            let finish_reason = chunk
+                .pointer("/candidates/0/finishReason")
+                .and_then(Value::as_str)
+                .filter(|reason| !reason.is_empty());
+            // A blocked prompt gets no candidate at all.
+            let block_reason = chunk
+                .pointer("/promptFeedback/blockReason")
+                .and_then(Value::as_str);
+            finished |= finish_reason.is_some() || block_reason.is_some();
+            if finish_reason == Some("MAX_TOKENS") {
+                incomplete_reason = Some("MAX_TOKENS".to_string());
             }
 
             let parts = chunk
@@ -499,16 +530,43 @@ where
                             chrono::Utc::now().timestamp(),
                             vec![content],
                         ).with_id(stream_id.clone());
-                        yield (Some(message), None);
+                        if held.is_empty() && !message.is_tool_call() {
+                            yield (Some(message), None);
+                        } else {
+                            held.push(message);
+                            // A sign of life for the caller's stall clock.
+                            yield (None, None);
+                        }
                     }
                 }
             }
         }
 
+        if failure.is_none() && !finished {
+            // A function call arrives whole in one part. So an answer that has
+            // one and then ends cleanly is complete, as Google's own command
+            // line client (`geminiChat.ts`) has it.
+            if held.is_empty() || incomplete_data.is_some() {
+                failure = Some(anyhow::Error::new(ProviderError::stream_ended_early()));
+            } else {
+                tracing::info!("the answer ended after a function call, without a finishReason");
+            }
+        }
+        if failure.is_none() {
+            for message in held {
+                yield (Some(message), None);
+            }
+        }
+
         let usage = counts.into_usage();
-        if usage.input_tokens.is_some() || usage.output_tokens.is_some() {
+        if usage.input_tokens.is_some() || usage.output_tokens.is_some() || incomplete_reason.is_some() {
             let model = model.unwrap_or_else(|| "unknown".to_owned());
-            yield (None, Some(crate::providers::base::ProviderUsage::new(model, usage)));
+            let mut usage = crate::providers::base::ProviderUsage::new(model, usage);
+            usage.incomplete_reason = incomplete_reason;
+            yield (None, Some(usage));
+        }
+        if let Some(error) = failure {
+            Err(error)?;
         }
     }
 }
@@ -781,7 +839,7 @@ mod tests {
                 "promptTokenCount": 10000, "toolUsePromptTokenCount": 500,
                 "candidatesTokenCount": 100, "thoughtsTokenCount": 1200
             }}),
-            json!({"usageMetadata": {
+            json!({"candidates": [{"finishReason": "STOP"}], "usageMetadata": {
                 "candidatesTokenCount": 300, "totalTokenCount": 12000
             }}),
         ];
@@ -1229,7 +1287,7 @@ mod tests {
         r#""parts": [{"text": " world"}]}}]}"#,
         "\n",
         r#"data: {"candidates": [{"content": {"role": "model", "#,
-        r#""parts": [{"text": "!"}]}}], "#,
+        r#""parts": [{"text": "!"}]}, "finishReason": "STOP"}], "#,
         r#""usageMetadata": {"promptTokenCount": 10, "#,
         r#""candidatesTokenCount": 3, "totalTokenCount": 13}}"#
     );
@@ -1237,7 +1295,7 @@ mod tests {
     const GOOGLE_FUNCTION_STREAM: &str = concat!(
         r#"data: {"candidates": [{"content": {"role": "model", "#,
         r#""parts": [{"functionCall": {"name": "test_tool", "#,
-        r#""args": {"param": "value"}}}]}}], "#,
+        r#""args": {"param": "value"}}}]}, "finishReason": "STOP"}], "#,
         r#""usageMetadata": {"promptTokenCount": 5, "#,
         r#""candidatesTokenCount": 2, "totalTokenCount": 7}}"#
     );
@@ -1318,13 +1376,18 @@ mod tests {
         use futures::StreamExt;
 
         async fn collect_streaming_text(raw: &str) -> (String, usize) {
-            let lines: Vec<Result<String, anyhow::Error>> =
-                raw.lines().map(|l| Ok(l.to_string())).collect();
+            let end = r#"data: {"candidates": [{"finishReason": "STOP"}]}"#;
+            let lines: Vec<Result<String, anyhow::Error>> = raw
+                .lines()
+                .chain([end])
+                .map(|l| Ok(l.to_string()))
+                .collect();
             let stream = Box::pin(futures::stream::iter(lines));
             let mut msg_stream = std::pin::pin!(response_to_streaming_message(stream));
             let mut text = String::new();
             let mut thinking = 0usize;
-            while let Some(Ok((message, _))) = msg_stream.next().await {
+            while let Some(item) = msg_stream.next().await {
+                let (message, _) = item.unwrap();
                 if let Some(msg) = message {
                     for c in &msg.content {
                         match c {

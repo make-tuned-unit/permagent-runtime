@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useGLTF } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { CylinderGeometry, Group, InstancedMesh, Mesh, MeshStandardMaterial, Object3D } from 'three';
@@ -13,6 +13,7 @@ import { HABITAT_DECOR, stationFor } from './habitatLayout';
 import { instanceGardenDecor } from './staticGardenInstances';
 import { createFoliageLod } from './gardenInstanceLod';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
+import { worldMark } from './worldMarks';
 import { GardenFerns } from './GardenFerns';
 import type { GardenDecorPlacement } from './gardenLayout';
 import { AgentCompass } from './AgentCompass';
@@ -25,16 +26,16 @@ import { tickWorldSocial } from './worldSocialTick';
 import { resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
 import { latchedWorldRig } from './heroRigInstanced';
 import { HeroRigInstanced } from './HeroRigInstancedMount';
-import { HERO_KIT_URL, agentKitUrl, applyPoseToPivots, buildHeroRobot, disposeHeroRobot, getWorldAgents, heroProportions, setHeroEyeMaterial } from './heroRobot';
+import { HERO_KIT_URL, agentKitUrl, applyPoseToPivots, buildHeroRobot, disposeHeroRobot, getWorldAgents, heroProportions, setHeroEyeMaterial, withKitAttempt } from './heroRobot';
 
 // Retain the bounded foreground flower population and all authored foliage.
 let flowerCount = 0;
 const decorPlacements = HABITAT_DECOR.filter(p => p.asset !== 'flowers' || flowerCount++ % 8 === 0);
 const craftedDecor = [
-  {asset:'table',file:'table-v1.glb',hash:'7b1136d250a1'},
-  {asset:'planter',file:'planter-v2.glb',hash:'b7f512af50ce'},
-  {asset:'instrument',file:'instrument-v1.glb',hash:'db902c9726a8'},
-  {asset:'bench',file:'bench-v1.glb',hash:'9fc2dbcc56f5'},
+  {asset:'table',file:'table-v1.glb',hash:'16f3b0596e91'},
+  {asset:'planter',file:'planter-v2.glb',hash:'2cc1122dfa67'},
+  {asset:'instrument',file:'instrument-v1.glb',hash:'987b0b741ce2'},
+  {asset:'bench',file:'bench-v1.glb',hash:'e3c6d5eca5c0'},
 ].map(asset=>({...asset,url:`${import.meta.env.BASE_URL}world/garden-crafted/${asset.file}?v=${asset.hash}`,placements:decorPlacements.filter(p=>p.asset===asset.asset)}));
 const fernPlacements=decorPlacements.filter(p=>p.asset==='fern');
 const otherPlacements = decorPlacements.filter(p => p.asset!=='fern'&&!craftedDecor.some(asset=>asset.asset===p.asset));
@@ -62,8 +63,9 @@ function CraftedGardenAsset({url,placements}:{url:string;placements:readonly Gar
   const {scene}=useGLTF(url,false,false,extendForumLoader);
   return <GardenDecorInstances scene={scene} placements={placements}/>;
 }
-export function HeroGardenDecor({night=false}:{night?:boolean}){
-  const {scene}=useGLTF(HERO_KIT_URL,false,false,extendForumLoader);
+export function HeroGardenDecor({night=false,onBuilt,attempt=0}:{night?:boolean;onBuilt?:()=>void;attempt?:number}){
+  const {scene}=useGLTF(withKitAttempt(HERO_KIT_URL,attempt),false,false,extendForumLoader);
+  useEffect(()=>{worldMark('decor');onBuilt?.();},[onBuilt]);
   return <>
     <GardenDecorInstances scene={scene} placements={otherPlacements}/>
     <GardenAssetBoundary onFailure={keepFallback} fallback={<GardenDecorInstances scene={scene} placements={fernPlacements}/>}>
@@ -77,12 +79,13 @@ export function HeroGardenDecor({night=false}:{night?:boolean}){
     })}
   </>;
 }
-function HeroRobot({contacts,id,index,state,live,authError,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{contacts:AgentContacts;id:string;index:number;state:keyof typeof STATE;live:boolean;authError:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
-  const {scene}=useGLTF(agentKitUrl(),false,false,extendForumLoader),root=useRef<Group>(null),station=stationFor(id);
+function HeroRobot({attempt,onBuilt,contacts,id,index,state,live,authError,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{attempt:number;onBuilt:(id:string)=>void;contacts:AgentContacts;id:string;index:number;state:keyof typeof STATE;live:boolean;authError:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
+  const {scene}=useGLTF(agentKitUrl(attempt),false,false,extendForumLoader),root=useRef<Group>(null),station=stationFor(id);
   const compass=useMemo(createGroundMarker,[]);
   const owned=useMemo(()=>buildHeroRobot(scene,id),[scene,id]);
   const gait=useMemo(()=>gaitGeometryFor(id,owned.limbs),[owned,id]);
   const ctl=useHeroAgentController(id,index,{selected,hovered,following:following===id,directing:directing===id,hud:state,live,authError,conversation},gait,ROSTER.length);
+  useEffect(()=>{onBuilt(id);},[owned,id,onBuilt]);
   useEffect(()=>()=>disposeHeroRobot(owned),[owned]);
   useEffect(()=>{syncAgentState({id,live,state,busy:isUserBusy(id,{following:following===id,directing:directing===id,conversation}),setEye:(l,s)=>setHeroEyeMaterial(owned,id,l,s)});
   },[owned,state,live,id,conversation,following,directing]);
@@ -101,7 +104,7 @@ function HeroRobot({contacts,id,index,state,live,authError,selected,hovered,name
     {!conversation&&(selected||hovered)&&<HabitatNameplate position={[0,2.05,0]}><b>{name}</b><span>{live?state:'Ambient presence'}</span></HabitatNameplate>}
   </group>;
 }
-export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orchestratorName='Your orchestrator',conversation=false,following=null,directing=null,socialActive=true}:{onSelect:(id:string)=>void;onHover:(id:string|null)=>void;selected?:string;hovered?:string|null;orchestratorName?:string;conversation?:boolean;following?:string|null;directing?:string|null;socialActive?:boolean}){
+export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orchestratorName='Your orchestrator',conversation=false,following=null,directing=null,socialActive=true,onBuilt,attempt=0}:{onSelect:(id:string)=>void;onHover:(id:string|null)=>void;selected?:string;hovered?:string|null;orchestratorName?:string;conversation?:boolean;following?:string|null;directing?:string|null;socialActive?:boolean;onBuilt?:()=>void;attempt?:number}){
   const states=useAgentRuntimeStates(),authError=useCommandCenter(s=>s.daemonAuthError);
   const contacts = useMemo(() => createAgentContacts(ROSTER.length), []);
   useEffect(() => () => contacts.geometry.dispose(), [contacts]);
@@ -127,6 +130,11 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
   },-2);
   useFrame(()=>{bodies.meshes.forEach((body,i)=>{const pose=getForumMotion(ROSTER[i].id);if(pose){body.position.set(pose.x,pose.y+.925,pose.z);body.updateMatrixWorld(true);}});},-1);
 
+  // Agents count as built once every robot has its body; the instanced rig (v3 only) builds its own.
+  const builtIds=useRef(new Set<string>());
+  const robotBuilt=useCallback((id:string)=>{builtIds.current.add(id);if(builtIds.current.size>=ROSTER.length){worldMark('agents');onBuilt?.();}},[onBuilt]);
+  const instancedRig=!(getWorldAgents()==='v4')&&latchedWorldRig()==='instanced';
+  useEffect(()=>{if(instancedRig){worldMark('agents');onBuilt?.();}},[instancedRig,onBuilt]);
   if(getWorldAgents()==='v4' && latchedWorldRig()==='instanced'){
     if(!(window as Window & { __worldAgentsV4RigWarned?: boolean }).__worldAgentsV4RigWarned){
       (window as Window & { __worldAgentsV4RigWarned?: boolean }).__worldAgentsV4RigWarned=true;
@@ -137,6 +145,6 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
     <mesh name="Garden foot contact" geometry={contacts.geometry} raycast={() => {}} frustumCulled={false} renderOrder={-1}>
       <shaderMaterial vertexShader={contactVertex} fragmentShader={contactFragment} transparent depthWrite={false}/>
     </mesh>
-    {ROSTER.map((a,i)=>{const state=states.find(s=>s.id===a.id);return <HeroRobot contacts={contacts} key={a.id} id={a.id} index={i} conversation={conversation} following={following} directing={directing} name={a.isHenry?orchestratorName:a.name} selected={selected===a.id} hovered={hovered===a.id} state={state?.hudState??'idle'} live={!authError&&state?.source==='daemon'} authError={!!authError} onSelect={onSelect} onHover={onHover}/>;})}</group>;
+    {ROSTER.map((a,i)=>{const state=states.find(s=>s.id===a.id);return <HeroRobot attempt={attempt} onBuilt={robotBuilt} contacts={contacts} key={a.id} id={a.id} index={i} conversation={conversation} following={following} directing={directing} name={a.isHenry?orchestratorName:a.name} selected={selected===a.id} hovered={hovered===a.id} state={state?.hudState??'idle'} live={!authError&&state?.source==='daemon'} authError={!!authError} onSelect={onSelect} onHover={onHover}/>;})}</group>;
 }
 export const getHeroPosition=getForumMotion;

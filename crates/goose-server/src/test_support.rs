@@ -34,6 +34,11 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use crate as daemon;
+
+#[path = "../tests/support/phone.rs"]
+pub(crate) mod phone;
+
 /// Process-lifetime `PERMAGENT_PATH_ROOT` shared by every AppState-building
 /// test in this binary. Owned by this `static` so the tempdir lives for the
 /// whole process and is never dropped between tests.

@@ -1,0 +1,17 @@
+{
+  "approved_action": "Run a command: git mv a.txt b.txt",
+  "approved_action_sha256": "ddeb4d3b9bf6b402c69ea4c034aff878734f558adccddbaad6ebb0612a35cb63",
+  "body_base64": "eyJhbnN3ZXIiOiJhcHByb3ZlIn0=",
+  "device_id": "device-test-0001",
+  "enrol_approval_key": "BJKqxB8U39ECDiIJ5BomcHkWvLlCBa5olNEH-lwUEs8hXRYr6eJGWtSuStMrd9J1MWXkb_Df8kYrk5u_o0FmmzU",
+  "enrol_code": "test-claim-code-0001",
+  "enrol_proof": "mQArcQK8JtW_dwUBi4_29NUn2efxILQKtQEfkQhOT8M",
+  "enrol_secret": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "hub_id": "hub-test-0001",
+  "method": "POST",
+  "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "path": "/api/decisions/example%20decision-1/answer",
+  "public_key": "BJKqxB8U39ECDiIJ5BomcHkWvLlCBa5olNEH-lwUEs8hXRYr6eJGWtSuStMrd9J1MWXkb_Df8kYrk5u_o0FmmzU",
+  "signature": "wPGuhhVJ4O55mGxLHFDQCAbTrA-PgEtJGa4_yeINTDQS6Y0e3uF19Wl6GDTW54Jw0RjrXQyBAPDg2XyjnWzyog",
+  "signed_string": "permagent-approval-v1\nhub-test-0001\ndevice-test-0001\nAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\nPOST\n/api/decisions/example%20decision-1/answer\n6a5b2d76627454a229f8d072301844b85921c68bc248b0d6c972b079690a8b05"
+}

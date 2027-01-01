@@ -4,6 +4,8 @@ import Foundation
 @MainActor
 final class WatchRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
     @Published var isRecording = false
+    @Published private(set) var interrupted = false
+    private var observers: [NSObjectProtocol] = []
     @Published var elapsed: TimeInterval = 0
     /// 0…1 mic level for the orb. Derived from dBFS, not a raw RMS.
     @Published var level: Float = 0
@@ -62,20 +64,22 @@ final class WatchRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
     #endif
 
     func start() throws {
+        interrupted = false
         #if DEBUG
         if let source = Self.injectedSource { try startInjected(source); return }
         #endif
         if recorder != nil {
             recorder?.delegate = nil
             recorder?.stop()
-            cancelMeter()
-            recorder = nil
-            isRecording = false
+            teardown()
         }
         cancelMeter()
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .default)
         try session.setActive(true)
+        defer {
+            if !isRecording { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+        }
 
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -92,7 +96,11 @@ final class WatchRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
         let rec = try AVAudioRecorder(url: file, settings: settings)
         rec.delegate = self
         rec.isMeteringEnabled = true
-        rec.record(forDuration: endpoint.maxDuration)
+        guard rec.record(forDuration: endpoint.maxDuration) else {
+            rec.delegate = nil
+            rec.deleteRecording()
+            throw CocoaError(.fileWriteUnknown)
+        }
         recorder = rec
         fileURL = file
         elapsed = 0
@@ -102,6 +110,7 @@ final class WatchRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
         silentFor = 0
         lastTick = 0
         isRecording = true
+        if endpoint == .chat { observeCapture(at: file) }
         meterTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, self.isRecording else { break }
@@ -111,18 +120,53 @@ final class WatchRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
         }
     }
 
+    private func observeCapture(at file: URL) {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification,
+                                            object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            MainActor.assumeIsolated { self?.pauseCapture(at: file) }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                            object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
+                  reason == .oldDeviceUnavailable || reason == .newDeviceAvailable else { return }
+            MainActor.assumeIsolated { self?.pauseCapture(at: file) }
+        })
+    }
+
+    private func pauseCapture(at file: URL) {
+        guard isRecording, fileURL == file else { return }
+        // A normal stop invokes onFinish and transfers the file to iPhone.
+        // Only this incomplete, unsubmitted take belongs to the recorder.
+        recorder?.delegate = nil
+        recorder?.stop()
+        recorder?.deleteRecording()
+        teardown()
+        interrupted = true
+    }
+
     func stop() { recorder?.stop() }
 
     func cancel() {
         onFinish = nil
+        recorder?.delegate = nil
         recorder?.stop()
         recorder?.deleteRecording()
         teardown()
     }
 
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        let source = recorder.url
         Task { @MainActor in
-            let url = flag ? self.fileURL : nil
+            guard self.isRecording, self.fileURL == source else { return }
+            if !flag && self.endpoint == .chat {
+                self.pauseCapture(at: source)
+                return
+            }
+            let url = flag ? source : nil
             let finish = self.onFinish
             self.teardown()
             finish?(url)
@@ -161,7 +205,10 @@ final class WatchRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
     }
 
     private func teardown() {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
         cancelMeter()
+        fileURL = nil
         recorder = nil
         isRecording = false
         level = 0

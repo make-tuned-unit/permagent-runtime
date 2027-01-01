@@ -63,6 +63,8 @@ impl Conversation {
             // Streamed OpenAI-compat reasoning arrives as one Thinking delta per
             // token (Kimi/Moonshot). Coalesce like Text so we don't persist
             // tens of thousands of tiny blocks and blow up the UI/session.
+            // A merged message holds device text if any part of it did.
+            last.metadata.from_device |= message.metadata.from_device;
             match (last.content.last_mut(), message.content.as_slice()) {
                 (Some(MessageContent::Text(ref mut last_text)), [MessageContent::Text(new)]) => {
                     last_text.text.push_str(&new.text);
@@ -455,6 +457,7 @@ pub fn merge_consecutive_messages(messages: Vec<Message>) -> (Vec<Message>, Vec<
         if let Some(last) = merged_messages.last_mut() {
             let effective = effective_role(&message);
             if effective_role(last) == effective {
+                last.metadata.from_device |= message.metadata.from_device;
                 last.content.extend(message.content);
                 issues.push(format!("Merged consecutive {} messages", effective));
                 continue;

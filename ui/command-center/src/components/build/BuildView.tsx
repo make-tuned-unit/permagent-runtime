@@ -223,7 +223,6 @@ export function BuildView() {
                       <span key={n} style={{
                         width: 26, height: 4, borderRadius: shape.mark,
                         background: n < step ? colors.success : n === step ? colors.cyan : colors.border,
-                        boxShadow: n === step ? `0 0 6px ${colors.cyanGlow}` : 'none',
                       }} />
                     );
                   })}
@@ -285,7 +284,7 @@ export function BuildView() {
       <RecentRunsPanel />
 
       {/* Terminal + Browser side by side, resizable */}
-      <div style={{ flex: 1, minHeight: 0, padding: `${space.xl}px 18px` }}>
+      <div style={{ flex: 1, minHeight: 0, padding: `${space.xl}px ${space.huge}px` }}>
         {nativePanes ? <Group
           orientation="horizontal"
           key={`${buildTerminalHidden}-${buildBrowserHidden}`}

@@ -14,11 +14,27 @@ pub struct ErrorResponse {
     pub message: String,
     #[serde(skip)]
     pub status: StatusCode,
+    /// What a client may switch on. Absent from the body when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
 }
 
 impl ErrorResponse {
+    pub(crate) fn coded(
+        status: StatusCode,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            status,
+            code: Some(code),
+        }
+    }
+
     pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self {
+            code: None,
             message: message.into(),
             status: StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -26,13 +42,23 @@ impl ErrorResponse {
 
     pub(crate) fn bad_request(message: impl Into<String>) -> Self {
         Self {
+            code: None,
             message: message.into(),
             status: StatusCode::BAD_REQUEST,
         }
     }
 
+    pub(crate) fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            code: None,
+            message: message.into(),
+            status: StatusCode::FORBIDDEN,
+        }
+    }
+
     pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self {
+            code: None,
             message: message.into(),
             status: StatusCode::NOT_FOUND,
         }
@@ -40,6 +66,7 @@ impl ErrorResponse {
 
     pub(crate) fn conflict(message: impl Into<String>) -> Self {
         Self {
+            code: None,
             message: message.into(),
             status: StatusCode::CONFLICT,
         }
@@ -47,6 +74,7 @@ impl ErrorResponse {
 
     pub(crate) fn unprocessable(message: impl Into<String>) -> Self {
         Self {
+            code: None,
             message: message.into(),
             status: StatusCode::UNPROCESSABLE_ENTITY,
         }
@@ -54,6 +82,7 @@ impl ErrorResponse {
 
     pub(crate) fn service_unavailable(message: impl Into<String>) -> Self {
         Self {
+            code: None,
             message: message.into(),
             status: StatusCode::SERVICE_UNAVAILABLE,
         }
@@ -68,11 +97,8 @@ impl IntoResponse for ErrorResponse {
             tracing::warn!(status = %self.status, message = %self.message, "client error response");
         }
 
-        let body = Json(serde_json::json!({
-            "message": self.message,
-        }));
-
-        (self.status, body).into_response()
+        // `status` is skipped, so this is `{message}`, plus `code` when set.
+        (self.status, Json(&self)).into_response()
     }
 }
 
@@ -110,7 +136,11 @@ impl From<ModelConfigError> for ErrorResponse {
 /// client's `apiFetch` `response.json()` reject with "Unknown error".
 impl From<(StatusCode, String)> for ErrorResponse {
     fn from((status, message): (StatusCode, String)) -> Self {
-        Self { message, status }
+        Self {
+            code: None,
+            message,
+            status,
+        }
     }
 }
 
@@ -118,6 +148,7 @@ impl From<StatusCode> for ErrorResponse {
     fn from(status: StatusCode) -> Self {
         let message = status.canonical_reason().unwrap_or("Unknown error");
         Self {
+            code: None,
             message: message.to_string(),
             status,
         }
@@ -162,6 +193,10 @@ impl From<ProviderError> for ErrorResponse {
             ),
         };
 
-        Self { message, status }
+        Self {
+            code: None,
+            message,
+            status,
+        }
     }
 }

@@ -25,7 +25,7 @@ When several commands do not depend on each other's output (for example reading 
 - If an existing test asserts exactly the behaviour the issue reports as wrong, that test is expected to change; do not bend the fix to keep it passing.
 - Write only inside your worktree, plus `$PERMAGENT_SCRATCH`; keep reproduction scripts and notes there, never in the repository.
 - Use the environment your task describes; install anything missing only into that environment.
-- Never push: Permagent pushes your commits itself.
+- Never push: your commits stay on your own branch, on this Mac.
 
 # Committing
 When your task has you commit to git, commit only the files you changed on purpose:

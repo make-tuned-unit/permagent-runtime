@@ -105,6 +105,10 @@ impl AgentManager {
         *self.default_provider.write().await = Some(provider);
     }
 
+    fn is_current(slot: &Option<Arc<dyn crate::providers::base::Provider>>) -> bool {
+        slot.as_ref().is_some_and(|p| !p.credentials_stale())
+    }
+
     /// Build the default provider from the persisted `GOOSE_PROVIDER` /
     /// `GOOSE_MODEL`. The provider id is used verbatim (built-in `deepseek` and
     /// a user-made `custom_deepseek` are both valid registry ids; there is no
@@ -188,7 +192,15 @@ impl AgentManager {
                     "Restoring evicted session {} (provider: {:?})",
                     session_id, session.provider_name
                 );
-                if let Err(e) = agent.restore_provider_from_session(&session).await {
+                // An earlier build saved the voice model into the chat while
+                // borrowing it for a spoken turn. Such a chat goes back to the
+                // default chat model instead of being stuck on the voice one.
+                if stuck_on_voice_model(&session) {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        "chat was saved on the voice model; using the default chat model"
+                    );
+                } else if let Err(e) = agent.restore_provider_from_session(&session).await {
                     tracing::warn!(
                         "Failed to restore provider for session {}: {}",
                         session_id,
@@ -201,15 +213,16 @@ impl AgentManager {
 
         if agent.provider().await.is_err() {
             // No boot-time default (config had no GOOSE_PROVIDER at startup, or
-            // the boot build failed): build one now from the persisted config
-            // so a fresh session never depends on a client calling
-            // /agent/update_provider first.
-            if self.default_provider.read().await.is_none() {
-                if let Some(built) = Self::build_default_from_config().await {
-                    let mut slot = self.default_provider.write().await;
-                    if slot.is_none() {
-                        *slot = Some(built);
-                    }
+            // the boot build failed), or its key was changed since: build one
+            // now from the persisted config so a fresh session never depends on
+            // a client calling /agent/update_provider first.
+            let current = Self::is_current(&*self.default_provider.read().await);
+            if !current {
+                let built = Self::build_default_from_config().await;
+                // Somebody may have set a newer one meanwhile.
+                let mut slot = self.default_provider.write().await;
+                if !Self::is_current(&slot) {
+                    *slot = built;
                 }
             }
             if let Some(provider) = &*self.default_provider.read().await {
@@ -412,6 +425,65 @@ fn default_route_from(
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty());
     Some((provider, model))
+}
+
+/// Config key holding when this build first started (unix seconds). Only chats
+/// last changed BEFORE it can have been left on the voice model by an older
+/// build, so the heal never fires for a choice made afterwards.
+const VOICE_HEAL_STAMP_KEY: &str = "voice_heal_stamp";
+
+/// True when the saved provider and model are exactly the voice route, the
+/// chat route is "the session's model" (not set), and the chat was last changed
+/// before this build's first start. Kept this narrow.
+pub fn saved_on_voice_model(
+    saved_provider: Option<&str>,
+    saved_model: Option<&str>,
+    voice: Option<(&str, &str)>,
+    chat_route_configured: bool,
+    updated_at_secs: i64,
+    stamp_secs: i64,
+) -> bool {
+    let Some((voice_provider, voice_model)) = voice else {
+        return false;
+    };
+    !chat_route_configured
+        && updated_at_secs < stamp_secs
+        && saved_provider == Some(voice_provider)
+        && saved_model == Some(voice_model)
+}
+
+/// Write the stamp now if it does not exist yet (called at daemon startup).
+pub fn record_voice_heal_stamp() {
+    voice_heal_stamp();
+}
+
+/// This build's first-start stamp: read, or written now the first time.
+fn voice_heal_stamp() -> i64 {
+    let config = crate::config::Config::global();
+    if let Ok(stamp) = config.get_param::<i64>(VOICE_HEAL_STAMP_KEY) {
+        return stamp;
+    }
+    let now = chrono::Utc::now().timestamp();
+    if config.set_param(VOICE_HEAL_STAMP_KEY, now).is_err() {
+        // Could not record it: heal nothing rather than heal every start.
+        return i64::MIN;
+    }
+    now
+}
+
+pub(crate) fn stuck_on_voice_model(session: &crate::session::Session) -> bool {
+    let voice = crate::config::voice_model_from_config();
+    let chat = crate::config::role_model_from_config(crate::config::ModelRole::Chat);
+    saved_on_voice_model(
+        session.provider_name.as_deref(),
+        session.model_config.as_ref().map(|m| m.model_name.as_str()),
+        voice
+            .as_ref()
+            .map(|(route, _)| (route.provider.as_str(), route.model.as_str())),
+        chat.route.is_some(),
+        session.updated_at.timestamp(),
+        voice_heal_stamp(),
+    )
 }
 
 #[cfg(test)]
@@ -885,5 +957,140 @@ mod tests {
             default_route_from(Some("custom_deepseek".into()), Some("".into())),
             Some(("custom_deepseek".to_string(), None))
         );
+    }
+}
+
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
+#[cfg(test)]
+mod voice_heal_tests {
+    use super::saved_on_voice_model;
+
+    #[test]
+    fn only_a_chat_saved_on_exactly_the_voice_route_with_no_chat_route_is_healed() {
+        let voice = Some(("custom_anthropic_x", "claude-sonnet-5-5"));
+        assert!(saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-sonnet-5-5"),
+            voice,
+            false,
+            0,
+            10
+        ));
+        // The owner set a chat route: leave the chat alone.
+        assert!(!saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-sonnet-5-5"),
+            voice,
+            true,
+            0,
+            10
+        ));
+        // A different model, a different provider, or no voice route.
+        assert!(!saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-opus-5-5"),
+            voice,
+            false,
+            0,
+            10
+        ));
+        assert!(!saved_on_voice_model(
+            Some("anthropic"),
+            Some("claude-sonnet-5-5"),
+            voice,
+            false,
+            0,
+            10
+        ));
+        assert!(!saved_on_voice_model(None, None, voice, false, 0, 10));
+        // Changed after this build first started: the owner's own choice.
+        assert!(!saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-sonnet-5-5"),
+            voice,
+            false,
+            10,
+            10
+        ));
+        assert!(!saved_on_voice_model(
+            Some("custom_anthropic_x"),
+            Some("claude-sonnet-5-5"),
+            None,
+            false,
+            0,
+            10
+        ));
+    }
+
+    /// The stamp is written once, then read back unchanged.
+    #[test]
+    fn the_heal_stamp_is_written_once_and_then_stable() {
+        let first = super::voice_heal_stamp();
+        assert_ne!(first, i64::MIN, "the stamp must be recorded");
+        assert_eq!(super::voice_heal_stamp(), first);
+    }
+
+    /// The daemon records the stamp at startup, before any restore.
+    #[test]
+    fn the_daemon_records_the_stamp_at_startup_before_any_restore() {
+        super::record_voice_heal_stamp();
+        let config = crate::config::Config::global();
+        assert!(config.get_param::<i64>(super::VOICE_HEAL_STAMP_KEY).is_ok());
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let startup = squash(include_str!("../../../goose-server/src/commands/agent.rs"));
+        let stamp = startup
+            .find("permagent::execution::manager::record_voice_heal_stamp();")
+            .unwrap();
+        let state = startup.find("state::AppState::new(settings.tls)").unwrap();
+        assert!(stamp < state);
+    }
+
+    /// The heal reports a change, and /agent/resume re-reads the session when
+    /// the restore reports one, so its response carries the healed model.
+    #[test]
+    fn a_healed_resume_reports_a_change_and_the_route_refetches() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let agent = squash(include_str!("../agents/agent.rs"));
+        let from = agent
+            .find("pubasyncfnrestore_provider_from_session(")
+            .unwrap();
+        let body = &agent[from..from + 2500];
+        assert!(body.contains("self.update_provider(live,&session.id).await?;returnOk(true);"));
+        let route = squash(include_str!("../../../goose-server/src/routes/agent.rs"));
+        assert!(route.contains(
+            "letsession=ifprovider_changed{state.session_manager().get_session(&payload.session_id,true)"
+        ));
+    }
+
+    /// Every caller (agent build, /agent/resume, restart) heals through
+    /// `restore_provider_from_session`, ahead of anything built from the stale
+    /// pair.
+    #[test]
+    fn the_heal_runs_inside_restore_provider_from_session() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let source = squash(include_str!("../agents/agent.rs"));
+        let from = source
+            .find("pubasyncfnrestore_provider_from_session(")
+            .unwrap();
+        let body = &source[from..from + 2500];
+        let heal = body
+            .find("crate::execution::manager::stuck_on_voice_model(session)")
+            .unwrap();
+        let build = body.find("providers::create(").unwrap_or(usize::MAX);
+        assert!(heal < build);
+        assert!(body.contains("self.update_provider(live,&session.id).await?;"));
+    }
+
+    /// The heal is wired into the agent build, through the stamped check.
+    #[test]
+    fn the_agent_build_heals_through_the_stamped_check() {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        let source = squash(include_str!("manager.rs"));
+        let cut = source.find("modvoice_heal_tests").unwrap();
+        let production = &source[..cut];
+        assert!(production.contains("ifstuck_on_voice_model(&session){"));
+        assert!(production.contains("session.updated_at.timestamp(),voice_heal_stamp(),"));
+        // Healing skips the restore from the session, never writes to it.
+        assert_eq!(production.matches("fnvoice_heal_stamp()").count(), 1);
     }
 }

@@ -8,7 +8,7 @@ use crate::providers::base::{Provider, MSG_COUNT_FOR_SESSION_NAME_GENERATION};
 use crate::recipe::Recipe;
 use crate::session::extension_data::ExtensionData;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 use rmcp::model::Role;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,7 @@ use sqlx::{Pool, Sqlite};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use tracing::info;
 use utoipa::ToSchema;
@@ -180,7 +181,34 @@ impl SessionType {
 }
 
 static SESSION_STORAGE: LazyLock<Arc<SessionStorage>> =
-    LazyLock::new(|| Arc::new(SessionStorage::new_spectral()));
+    LazyLock::new(|| Arc::new(build_global_session_storage()));
+
+fn build_global_session_storage() -> SessionStorage {
+    // The global storage resolves its database path ONCE, at first use. In this
+    // crate's test binary, first use can fall inside another test's
+    // `PERMAGENT_PATH_ROOT` window, which would put the process-wide database
+    // in that test's temp dir, deleted when the test ends ("unable to open
+    // database file" for every later test). So tests use the path captured at
+    // process start, before any test ran.
+    #[cfg(test)]
+    if let Some(db_path) = PINNED_TEST_SPECTRAL_DB.get() {
+        return SessionStorage::new_spectral_at(db_path.clone());
+    }
+    SessionStorage::new_spectral()
+}
+
+/// The spectral database path resolved at process start in this crate's test
+/// binary. Holds only a path: no pool and no runtime, so it is safe to set from
+/// a `#[ctor]`.
+#[cfg(test)]
+static PINNED_TEST_SPECTRAL_DB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Capture the global session database path under the pinned test root.
+/// Called once from the test binary's `#[ctor]`, right after the root is pinned.
+#[cfg(test)]
+pub(crate) fn pin_spectral_db_path_for_tests() {
+    let _ = PINNED_TEST_SPECTRAL_DB.set(Paths::spectral_db());
+}
 
 /// Billing tier of a provider call. Stored as TEXT in `cost_ledger.cost_tier`
 /// (no SQLite `CHECK` — validated here in Rust to avoid the widen-in-two-places
@@ -285,6 +313,9 @@ pub enum CallPurpose {
     Escalation,
     /// A coordinator turn that routes or summarises goals.
     Coordinate,
+    /// A zero-output request that only writes the provider's prompt cache so
+    /// the next voice turn reads it. Its cost is the cache-write tokens.
+    PromptPrewarm,
     /// The caller did not know. The honest default.
     #[default]
     Unknown,
@@ -308,6 +339,7 @@ impl CallPurpose {
             CallPurpose::Score => "score",
             CallPurpose::Escalation => "escalation",
             CallPurpose::Coordinate => "coordinate",
+            CallPurpose::PromptPrewarm => "prompt_prewarm",
             CallPurpose::Unknown => "unknown",
         }
     }
@@ -1209,6 +1241,12 @@ impl<'a> SessionUpdateBuilder<'a> {
 tokio::task_local! {
     pub(crate) static TEST_SESSION_MANAGER: Arc<SessionManager>;
 }
+
+/// `get_session`'s error when there is no such session, as opposed to a store
+/// that could not be read.
+#[derive(Debug, thiserror::Error)]
+#[error("Session not found")]
+pub struct SessionNotFound;
 
 pub struct SessionManager {
     storage: Arc<SessionStorage>,
@@ -2632,11 +2670,39 @@ impl SessionManager {
     }
 
     pub async fn add_message(&self, id: &str, message: &Message) -> Result<()> {
-        self.storage.add_message(id, message).await
+        self.add_messages(id, std::slice::from_ref(message)).await
     }
 
+    /// Append messages that belong together (a tool call and its answer): all
+    /// of them are stored, in this order, or none.
+    pub async fn add_messages(&self, id: &str, messages: &[Message]) -> Result<()> {
+        self.storage.add_messages(id, messages).await
+    }
+
+    /// Make `conversation` everything the chat holds, whatever it held before.
+    /// What a summary replaces goes through [`Self::replace_read_history`].
     pub async fn replace_conversation(&self, id: &str, conversation: &Conversation) -> Result<()> {
         self.storage.replace_conversation(id, conversation).await
+    }
+
+    /// The chat as stored now, and the mark of what was read. Both are of one
+    /// moment: a message stored in between would be in the history that
+    /// replaces the chat, and stand after it once more.
+    pub async fn read_history(&self, id: &str) -> Result<(HistoryMark, Conversation)> {
+        self.storage.read_history(id).await
+    }
+
+    /// Replace what [`Self::read_history`] read by `history`, and keep every
+    /// message that was stored after it, behind the new history. Returns
+    /// whether it did: if any of the rows that were read is gone (the chat was
+    /// cleared or replaced since), nothing changes.
+    pub async fn replace_read_history(
+        &self,
+        id: &str,
+        read: HistoryMark,
+        history: &Conversation,
+    ) -> Result<bool> {
+        self.storage.replace_read_history(id, read, history).await
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<Session>> {
@@ -2706,6 +2772,33 @@ impl SessionManager {
             .await
     }
 
+    /// Sessions of the default types whose `updated_at` is at or after
+    /// `since`, newest first. Answered from `idx_sessions_updated`, so it
+    /// costs in proportion to the rows returned, not to the whole table.
+    /// `with_message_counts` fills `message_count` for the returned rows only;
+    /// without it the field is 0 and no `messages` rows are touched.
+    ///
+    /// Equivalent to filtering `list_session_activity_summaries()` by
+    /// `updated_at >= since`. Callers that filter on `created_at` may also use
+    /// it: `updated_at` is only ever set to the current time after the row's
+    /// `CURRENT_TIMESTAMP` default, so it is never earlier than `created_at`.
+    pub async fn list_session_activity_since(
+        &self,
+        since: DateTime<Utc>,
+        with_message_counts: bool,
+    ) -> Result<Vec<SessionActivitySummary>> {
+        self.storage
+            .list_session_activity_since(&Self::DEFAULT_LIST_TYPES, since, with_message_counts)
+            .await
+    }
+
+    /// Number of sessions of the default types, without loading them.
+    pub async fn count_session_activity(&self) -> Result<usize> {
+        self.storage
+            .count_session_activity(&Self::DEFAULT_LIST_TYPES)
+            .await
+    }
+
     /// Delete a session and everything that exists only for it, in one
     /// transaction (see `SessionStorage::delete_session` for what each table
     /// that references a session gets). Upload files that no remaining
@@ -2716,19 +2809,21 @@ impl SessionManager {
         self.delete_session_with_uploads_root(id, &root).await
     }
 
-    /// [`Self::delete_session`] for the session route: `live` names sessions
-    /// with a running turn, kept (and detached) even when they would
-    /// otherwise go with `id`. Returns every session id deleted, `id` first.
+    /// [`Self::delete_session`] for the session route: `closed` names the
+    /// descendants that can start no turn any more. Every other one is kept
+    /// (and detached) even when it would otherwise go with `id`: it has a
+    /// running turn, or was created after the caller listed them. Returns
+    /// every session id deleted, `id` first.
     /// A live goal's worker is refused with [`SessionDeleteRefused`]; the
     /// internal [`Self::delete_session`] is not, so the goal engine can still
     /// drop the empty worker session of a preparation that failed.
     pub async fn delete_session_tree(
         &self,
         id: &str,
-        live: &HashSet<String>,
+        closed: &HashSet<String>,
     ) -> Result<Vec<String>> {
         let root = Paths::in_data_dir("uploads");
-        self.delete_session_in(id, &root, live, true).await
+        self.delete_session_in(id, &root, Some(closed), true).await
     }
 
     /// [`Self::delete_session`] with the upload root explicit, so a test can
@@ -2738,7 +2833,7 @@ impl SessionManager {
         id: &str,
         uploads_root: &Path,
     ) -> Result<()> {
-        self.delete_session_in(id, uploads_root, &HashSet::new(), false)
+        self.delete_session_in(id, uploads_root, None, false)
             .await?;
         Ok(())
     }
@@ -2747,12 +2842,12 @@ impl SessionManager {
         &self,
         id: &str,
         uploads_root: &Path,
-        live: &HashSet<String>,
+        closed: Option<&HashSet<String>>,
         refuse_live_goal_worker: bool,
     ) -> Result<Vec<String>> {
         let deleted = self
             .storage
-            .delete_session(id, live, refuse_live_goal_worker)
+            .delete_session(id, closed, refuse_live_goal_worker)
             .await?;
         remove_session_upload_files(uploads_root, &deleted.unreferenced_uploads).await;
         let pool = self.storage.pool().await?;
@@ -2885,16 +2980,10 @@ impl SessionManager {
             .await
     }
 
-    pub async fn update_message_metadata<F>(id: &str, message_id: &str, f: F) -> Result<()>
-    where
-        F: FnOnce(
-            crate::conversation::message::MessageMetadata,
-        ) -> crate::conversation::message::MessageMetadata,
-    {
-        Self::instance()
-            .storage
-            .update_message_metadata(id, message_id, f)
-            .await
+    /// Keep these messages of the chat for the owner only. All of them at
+    /// once: a tool call without its answer makes a request invalid.
+    pub async fn hide_from_model(&self, id: &str, message_ids: &[String]) -> Result<()> {
+        self.storage.hide_from_model(id, message_ids).await
     }
 }
 
@@ -2902,6 +2991,10 @@ pub struct SessionStorage {
     pool: Pool<Sqlite>,
     initialized: tokio::sync::OnceCell<()>,
     db_path: PathBuf,
+    /// A failed migration is retried on every [`Self::pool`] call, but only the
+    /// first try still sees the file as this store found it, so only that one is
+    /// copied.
+    pre_migration_copy_tried: AtomicBool,
 }
 
 pub(crate) fn role_to_string(role: &Role) -> &'static str {
@@ -3174,6 +3267,42 @@ fn session_activity_query(type_count: usize) -> String {
     )
 }
 
+/// The stored `updated_at` format: SQLite `datetime()` / `CURRENT_TIMESTAMP`,
+/// 19 characters with a space and whole seconds.
+const STORED_TIMESTAMP_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+
+/// The smallest stored timestamp text that decodes to a time `>= since`.
+/// Stored values have whole seconds, so a cutoff with a fractional part rounds
+/// up to the next second; that keeps the SQL text comparison identical to
+/// comparing decoded `DateTime`s.
+fn stored_cutoff(since: DateTime<Utc>) -> String {
+    let mut whole = since.with_nanosecond(0).unwrap_or(since);
+    if since.nanosecond() != 0 {
+        whole += chrono::Duration::seconds(1);
+    }
+    whole.format(STORED_TIMESTAMP_FORMAT).to_string()
+}
+
+fn session_activity_since_query(type_count: usize, with_message_counts: bool) -> String {
+    let placeholders = std::iter::repeat_n("?", type_count)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let count = if with_message_counts {
+        "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id)"
+    } else {
+        "0"
+    };
+    format!(
+        r#"
+        SELECT s.id, s.name, s.description, s.session_type, s.created_at, s.updated_at,
+               {count} AS message_count
+        FROM sessions s
+        WHERE s.updated_at >= ? AND +s.session_type IN ({placeholders})
+        ORDER BY s.updated_at DESC
+        "#
+    )
+}
+
 impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for SessionActivitySummary {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
         use sqlx::Row;
@@ -3270,6 +3399,14 @@ const LIST_SESSIONS_BY_SCHEDULE_ID_SQL: &str = r#"
     LIMIT ?
 "#;
 
+/// The rows of a chat that [`SessionManager::read_history`] saw: those up to
+/// `last_id`. `rows` of them; a different count means that some are gone.
+#[derive(Debug, Clone, Copy)]
+pub struct HistoryMark {
+    last_id: i64,
+    rows: i64,
+}
+
 /// What [`SessionStorage::delete_session`] removed.
 struct DeletedSessions {
     /// The deleted session ids, the requested one first.
@@ -3307,11 +3444,15 @@ impl SessionStorage {
 
     /// Create a SessionStorage pointing at the Spectral database.
     pub fn new_spectral() -> Self {
-        let db_path = Paths::spectral_db();
+        Self::new_spectral_at(Paths::spectral_db())
+    }
+
+    fn new_spectral_at(db_path: PathBuf) -> Self {
         Self {
             pool: Self::create_pool(&db_path),
             initialized: tokio::sync::OnceCell::new(),
             db_path,
+            pre_migration_copy_tried: AtomicBool::new(false),
         }
     }
 
@@ -3322,6 +3463,7 @@ impl SessionStorage {
             pool: Self::create_pool(&db_path),
             initialized: tokio::sync::OnceCell::new(),
             db_path,
+            pre_migration_copy_tried: AtomicBool::new(false),
         }
     }
 
@@ -3331,6 +3473,16 @@ impl SessionStorage {
         Ok(self.pool.clone())
     }
 
+    /// Runs before the first numbered step on an existing database. Only the
+    /// daemon also copies before opening the store; every other process has just
+    /// this. One attempt per store, whatever comes of it: after a failed step,
+    /// each `pool()` call runs the steps again.
+    fn copy_before_migration(&self, stored_version: i32) {
+        if !self.pre_migration_copy_tried.swap(true, Ordering::Relaxed) {
+            crate::backup::snapshot_before_migration(&self.db_path, stored_version);
+        }
+    }
+
     pub(crate) async fn pool(&self) -> Result<&Pool<Sqlite>> {
         self.initialized
             .get_or_try_init(|| async {
@@ -3338,6 +3490,14 @@ impl SessionStorage {
 
                 if spectral_schema::is_schema_initialized(&self.pool).await? {
                     let version = spectral_schema::verify_schema_version(&self.pool).await?;
+                    if version < spectral_schema::SPECTRAL_LADDER_VERSION {
+                        self.copy_before_migration(version);
+                        // Finish a synchronous copy, then let the daemon observe
+                        // a pending quit before the first migration statement.
+                        tokio::task::yield_now().await;
+                    }
+                    let _updating = (version < spectral_schema::SPECTRAL_LADDER_VERSION)
+                        .then(crate::start_progress::Activity::updating);
                     // Run incremental migrations
                     if version < 3 {
                         spectral_schema::migrate_v2_to_v3(&self.pool).await?;
@@ -4092,7 +4252,7 @@ impl SessionStorage {
             .bind(id)
             .fetch_optional(pool)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Session not found"))?;
+            .ok_or(SessionNotFound)?;
 
         if include_messages {
             let conv = self.get_conversation(&session.id).await?;
@@ -5770,7 +5930,14 @@ impl SessionStorage {
         })
     }
     async fn get_conversation(&self, session_id: &str) -> Result<Conversation> {
-        let pool = self.pool().await?;
+        let mut conn = self.pool().await?.acquire().await?;
+        Self::conversation_on(&mut conn, session_id).await
+    }
+
+    async fn conversation_on(
+        conn: &mut sqlx::SqliteConnection,
+        session_id: &str,
+    ) -> Result<Conversation> {
         let rows = sqlx::query_as::<_, (String, String, i64, Option<String>, Option<String>)>(
             // The messages table's row id is the append sequence. Timestamps
             // are caller-supplied and seconds-resolution; a tool response may
@@ -5779,7 +5946,7 @@ impl SessionStorage {
             "SELECT role, content_json, created_timestamp, metadata_json, message_id FROM messages WHERE session_id = ? ORDER BY id",
         )
             .bind(session_id)
-            .fetch_all(pool)
+            .fetch_all(conn)
             .await?;
 
         let mut messages = Vec::new();
@@ -5809,10 +5976,12 @@ impl SessionStorage {
         Ok(Conversation::new_unvalidated(messages))
     }
 
-    async fn add_message(&self, session_id: &str, message: &Message) -> Result<()> {
-        let pool = self.pool().await?;
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-
+    /// Append one message row; it comes after every row the chat has.
+    async fn insert_message(
+        conn: &mut sqlx::SqliteConnection,
+        session_id: &str,
+        message: &Message,
+    ) -> Result<()> {
         let metadata_json = serde_json::to_string(&message.metadata)?;
         let content_json = persistable_content_json(message)?;
 
@@ -5833,8 +6002,18 @@ impl SessionStorage {
         .bind(content_json)
         .bind(message.created)
         .bind(metadata_json)
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
+        Ok(())
+    }
+
+    /// One transaction: all of the messages are stored, in order, or none.
+    async fn add_messages(&self, session_id: &str, messages: &[Message]) -> Result<()> {
+        let pool = self.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        for message in messages {
+            Self::insert_message(&mut tx, session_id, message).await?;
+        }
 
         sqlx::query("UPDATE sessions SET updated_at = datetime('now') WHERE id = ?")
             .bind(session_id)
@@ -5858,32 +6037,72 @@ impl SessionStorage {
             .await?;
 
         for message in conversation.messages() {
-            let metadata_json = serde_json::to_string(&message.metadata)?;
-            let content_json = persistable_content_json(message)?;
-
-            let message_id = message
-                .id
-                .clone()
-                .unwrap_or_else(|| format!("msg_{}_{}", session_id, uuid::Uuid::new_v4()));
-
-            sqlx::query(
-                r#"
-            INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json)
-            VALUES (?, ?, ?, ?, ?, ?)
-        "#,
-            )
-            .bind(message_id)
-            .bind(session_id)
-            .bind(role_to_string(&message.role))
-            .bind(content_json)
-            .bind(message.created)
-            .bind(metadata_json)
-            .execute(&mut *tx)
-            .await?;
+            Self::insert_message(&mut tx, session_id, message).await?;
         }
 
         tx.commit().await?;
         Ok(())
+    }
+
+    /// In one read transaction, so that the two reads see the same rows.
+    async fn read_history(&self, session_id: &str) -> Result<(HistoryMark, Conversation)> {
+        let mut tx = self.pool().await?.begin().await?;
+        let (last_id, rows) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT COALESCE(MAX(id), 0), COUNT(*) FROM messages WHERE session_id = ?",
+        )
+        .bind(session_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let conversation = Self::conversation_on(&mut tx, session_id).await?;
+        tx.commit().await?;
+        Ok((HistoryMark { last_id, rows }, conversation))
+    }
+
+    async fn replace_read_history(
+        &self,
+        session_id: &str,
+        read: HistoryMark,
+        history: &Conversation,
+    ) -> Result<bool> {
+        let pool = self.pool().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (still_there, newest) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT COUNT(*) FILTER (WHERE id <= ?), COALESCE(MAX(id), 0)
+             FROM messages WHERE session_id = ?",
+        )
+        .bind(read.last_id)
+        .bind(session_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if still_there != read.rows {
+            return Ok(false);
+        }
+
+        for message in history.messages() {
+            Self::insert_message(&mut tx, session_id, message).await?;
+        }
+        // The row id is the order of a chat. Rows that came after the mark
+        // would stand before the new history, so they are appended to it.
+        sqlx::query(
+            "INSERT INTO messages (message_id, session_id, role, content_json, metadata_json,
+                                   tokens, created_timestamp, timestamp, created_at)
+             SELECT message_id, session_id, role, content_json, metadata_json,
+                    tokens, created_timestamp, timestamp, created_at
+             FROM messages WHERE session_id = ? AND id > ? AND id <= ? ORDER BY id",
+        )
+        .bind(session_id)
+        .bind(read.last_id)
+        .bind(newest)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM messages WHERE session_id = ? AND id <= ?")
+            .bind(session_id)
+            .bind(newest)
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub async fn replace_conversation(
@@ -6041,6 +6260,42 @@ impl SessionStorage {
         q.fetch_all(pool).await.map_err(Into::into)
     }
 
+    async fn list_session_activity_since(
+        &self,
+        types: &[SessionType],
+        since: DateTime<Utc>,
+        with_message_counts: bool,
+    ) -> Result<Vec<SessionActivitySummary>> {
+        if types.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = session_activity_since_query(types.len(), with_message_counts);
+        let mut q = sqlx::query_as::<_, SessionActivitySummary>(sqlx::AssertSqlSafe(query))
+            .bind(stored_cutoff(since));
+        for session_type in types {
+            q = q.bind(session_type.to_string());
+        }
+        let pool = self.pool().await?;
+        q.fetch_all(pool).await.map_err(Into::into)
+    }
+
+    async fn count_session_activity(&self, types: &[SessionType]) -> Result<usize> {
+        if types.is_empty() {
+            return Ok(0);
+        }
+        let placeholders = std::iter::repeat_n("?", types.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query = format!("SELECT COUNT(*) FROM sessions WHERE session_type IN ({placeholders})");
+        let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query));
+        for session_type in types {
+            q = q.bind(session_type.to_string());
+        }
+        let pool = self.pool().await?;
+        let n = q.fetch_one(pool).await?;
+        Ok(n.max(0) as usize)
+    }
+
     /// Lean LIST query: selects only the cheap scalar columns the session-list
     /// UI uses, skipping the heavy JSON blobs that the full [`Session`] query
     /// drags along (extension_data / recipe_json / user_recipe_values_json /
@@ -6151,14 +6406,14 @@ impl SessionStorage {
     /// Sessions: with `refuse_live_goal_worker`, a live goal's worker is
     /// refused (its transcript is its goal's evidence). A `sub_agent` child
     /// that is only a delegation goes with its parent, at any depth. Every
-    /// other child (a goal worker, a Council seat, one named in `keep`
-    /// because it has a running turn, or any child that is not a
-    /// `sub_agent`) is kept and detached: a parent link to a missing row
-    /// would leave its session budget tree empty.
+    /// other child (a goal worker, a Council seat, one that `closed` is given
+    /// without, or any child that is not a `sub_agent`) is kept and detached:
+    /// a parent link to a missing row would leave its session budget tree
+    /// empty.
     async fn delete_session(
         &self,
         session_id: &str,
-        keep: &HashSet<String>,
+        closed: Option<&HashSet<String>>,
         refuse_live_goal_worker: bool,
     ) -> Result<DeletedSessions> {
         let pool = self.pool().await?;
@@ -6190,7 +6445,8 @@ impl SessionStorage {
             .fetch_all(&mut *tx)
             .await?;
             for child in children {
-                if doomed.contains(&child) || keep.contains(&child) {
+                let may_go = closed.is_none_or(|closed| closed.contains(&child));
+                if doomed.contains(&child) || !may_go {
                     continue;
                 }
                 if child_session_is_kept(&mut tx, &child, council_requests, council_parents).await?
@@ -6505,45 +6761,23 @@ impl SessionStorage {
         .await
     }
 
-    async fn update_message_metadata<F>(
-        &self,
-        session_id: &str,
-        message_id: &str,
-        f: F,
-    ) -> Result<()>
-    where
-        F: FnOnce(
-            crate::conversation::message::MessageMetadata,
-        ) -> crate::conversation::message::MessageMetadata,
-    {
-        let pool = self.pool().await?;
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-
-        let current_metadata_json = sqlx::query_scalar::<_, String>(
-            "SELECT metadata_json FROM messages WHERE message_id = ? AND session_id = ?",
-        )
-        .bind(message_id)
-        .bind(session_id)
-        .fetch_one(&mut *tx)
-        .await?;
-
-        let current_metadata: crate::conversation::message::MessageMetadata =
-            serde_json::from_str(&current_metadata_json)?;
-
-        let new_metadata = f(current_metadata);
-        let metadata_json = serde_json::to_string(&new_metadata)?;
-
+    /// `agentVisible` is `MessageMetadata::agent_visible` as it is stored. Marks
+    /// that cannot be read count as the default ones, as they do for a reader of
+    /// the chat (`conversation_on`).
+    async fn hide_from_model(&self, session_id: &str, message_ids: &[String]) -> Result<()> {
         sqlx::query(
-            "UPDATE messages SET metadata_json = ? WHERE message_id = ? AND session_id = ?",
+            "UPDATE messages
+             SET metadata_json = json_set(
+                 CASE WHEN json_valid(metadata_json)
+                       AND json_extract(metadata_json, '$.userVisible') IS NOT NULL
+                      THEN metadata_json ELSE '{\"userVisible\":true}' END,
+                 '$.agentVisible', json('false'))
+             WHERE session_id = ? AND message_id IN (SELECT value FROM json_each(?))",
         )
-        .bind(metadata_json)
-        .bind(message_id)
         .bind(session_id)
-        .execute(&mut *tx)
+        .bind(serde_json::to_string(message_ids)?)
+        .execute(self.pool().await?)
         .await?;
-
-        tx.commit().await?;
-
         Ok(())
     }
 }
@@ -7236,7 +7470,8 @@ mod tests {
 
     /// Only a delegation goes with its parent, at any depth. A goal worker
     /// (by attempt or by card), a Council seat, a child that is not a
-    /// sub-agent and a child with a running turn are kept and detached.
+    /// sub-agent, a child with a running turn and one that was created after
+    /// the caller listed them are kept and detached.
     #[tokio::test]
     async fn delete_session_keeps_children_with_a_life_of_their_own() {
         let temp_dir = TempDir::new().unwrap();
@@ -7282,9 +7517,11 @@ mod tests {
         )
         .await;
 
-        let live = HashSet::from([running.clone()]);
+        let listed = sm.descendant_session_ids(&chat).await.unwrap();
+        let closed: HashSet<String> = listed.into_iter().filter(|id| *id != running).collect();
+        let created_after = fixture_session(&sm, dir, parent, SessionType::SubAgent).await;
         let deleted = sm
-            .delete_session_in(&chat, &uploads, &live, true)
+            .delete_session_in(&chat, &uploads, Some(&closed), true)
             .await
             .unwrap();
 
@@ -7301,6 +7538,7 @@ mod tests {
             &card_worker,
             &council_seat,
             &running,
+            &created_after,
         ] {
             assert_eq!(count_rows(&pool, DETACHED_SESSION, kept).await, 1, "{kept}");
         }
@@ -7325,7 +7563,9 @@ mod tests {
         insert_goal_attempt(&pool, &worker, "started").await;
 
         assert!(sm.session_delete_refusal(&worker).await.unwrap().is_some());
-        let result = sm.delete_session_in(&worker, &uploads, &none, true).await;
+        let result = sm
+            .delete_session_in(&worker, &uploads, Some(&none), true)
+            .await;
         let error = result.unwrap_err();
         assert!(
             error.downcast_ref::<SessionDeleteRefused>().is_some(),
@@ -7341,7 +7581,9 @@ mod tests {
         )
         .await;
         assert!(sm.session_delete_refusal(&worker).await.unwrap().is_none());
-        let result = sm.delete_session_in(&worker, &uploads, &none, true).await;
+        let result = sm
+            .delete_session_in(&worker, &uploads, Some(&none), true)
+            .await;
         result.unwrap();
         assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 0);
 
@@ -7410,7 +7652,9 @@ mod tests {
         assert_ne!(after, prep);
         assert!(id_parts(&after) > id_parts(&prep), "{after} after {prep}");
         assert!(sm.session_delete_refusal(&after).await.unwrap().is_none());
-        let result = sm.delete_session_in(&after, &uploads, &none, true).await;
+        let result = sm
+            .delete_session_in(&after, &uploads, Some(&none), true)
+            .await;
         assert_eq!(result.unwrap(), [after]);
     }
 
@@ -8158,6 +8402,174 @@ mod tests {
         );
     }
 
+    async fn chat_with(sm: &SessionManager, dir: &Path, texts: &[&str]) -> String {
+        let id = fixture_session(sm, dir, None, SessionType::User).await;
+        for text in texts {
+            let message = Message::user().with_text(*text);
+            sm.add_message(&id, &message).await.unwrap();
+        }
+        id
+    }
+
+    async fn texts_of(sm: &SessionManager, id: &str) -> Vec<String> {
+        let (_, chat) = sm.read_history(id).await.unwrap();
+        chat.messages()
+            .iter()
+            .map(Message::as_concat_text)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn messages_that_belong_together_are_stored_whole_or_not_at_all() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = chat_with(&sm, temp_dir.path(), &["before"]).await;
+        let pool = sm.pool_clone().await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER refuse_the_second BEFORE INSERT ON messages
+             WHEN NEW.content_json LIKE '%refused%'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let pair = |second: &str| {
+            [
+                Message::assistant().with_text("the call"),
+                Message::user().with_text(second),
+            ]
+        };
+        assert!(sm.add_messages(&id, &pair("refused")).await.is_err());
+        assert_eq!(texts_of(&sm, &id).await, ["before"]);
+
+        sm.add_messages(&id, &pair("its answer")).await.unwrap();
+        assert_eq!(
+            texts_of(&sm, &id).await,
+            ["before", "the call", "its answer"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_summary_keeps_the_messages_that_came_after_its_reading() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = chat_with(&sm, temp_dir.path(), &["one", "two"]).await;
+        let other = chat_with(&sm, temp_dir.path(), &["another chat"]).await;
+        let summary = Conversation::new_unvalidated(vec![Message::user().with_text("summary")]);
+
+        let (read, conversation) = sm.read_history(&id).await.unwrap();
+        assert_eq!(conversation.messages().len(), 2);
+        for late in ["three", "four"] {
+            let message = Message::user().with_text(late);
+            sm.add_message(&id, &message).await.unwrap();
+        }
+        assert!(sm.replace_read_history(&id, read, &summary).await.unwrap());
+
+        assert_eq!(texts_of(&sm, &id).await, ["summary", "three", "four"]);
+        assert_eq!(texts_of(&sm, &other).await, ["another chat"]);
+    }
+
+    /// One that is in the chat but not in the mark would be summarized and
+    /// kept, so it would stand twice.
+    #[tokio::test]
+    async fn the_mark_and_the_chat_are_read_at_one_moment() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = chat_with(&sm, temp_dir.path(), &["one"]).await;
+        let writes = std::cell::Cell::new(true);
+        let writer = async {
+            for n in 0..200 {
+                let message = Message::user().with_text(n.to_string());
+                sm.add_message(&id, &message).await.unwrap();
+            }
+            writes.set(false);
+        };
+        let reader = async {
+            while writes.get() {
+                let (read, chat) = sm.read_history(&id).await.unwrap();
+                assert_eq!(read.rows, chat.messages().len() as i64);
+            }
+        };
+        tokio::join!(writer, reader);
+    }
+
+    #[tokio::test]
+    async fn a_hidden_pair_stays_for_the_owner_and_keeps_its_marks() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = fixture_session(&sm, temp_dir.path(), None, SessionType::User).await;
+        for text in ["call", "answer", "later"] {
+            let mut message = Message::user().with_text(text).with_id(text);
+            message.metadata.from_device = true;
+            sm.add_message(&id, &message).await.unwrap();
+        }
+
+        let pair = ["call", "answer"].map(str::to_string);
+        sm.hide_from_model(&id, &pair).await.unwrap();
+
+        let (_, chat) = sm.read_history(&id).await.unwrap();
+        let marks: Vec<(bool, bool)> = chat
+            .messages()
+            .iter()
+            .map(|m| (m.is_user_visible(), m.is_agent_visible()))
+            .collect();
+        assert_eq!(marks, [(true, false), (true, false), (true, true)]);
+        assert!(chat.messages().iter().all(|m| m.metadata.from_device));
+    }
+
+    /// Rows without marks that can be read: the column may be empty.
+    #[tokio::test]
+    async fn a_message_without_marks_can_be_hidden() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = fixture_session(&sm, temp_dir.path(), None, SessionType::User).await;
+        let pool = sm.pool_clone().await.unwrap();
+        for (text, marks) in [("none", None), ("blank", Some("")), ("old", Some("{}"))] {
+            let message = Message::user().with_text(text).with_id(text);
+            sm.add_message(&id, &message).await.unwrap();
+            sqlx::query("UPDATE messages SET metadata_json = ? WHERE message_id = ?")
+                .bind(marks)
+                .bind(text)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let all = ["none", "blank", "old"].map(str::to_string);
+        sm.hide_from_model(&id, &all).await.unwrap();
+
+        let (_, chat) = sm.read_history(&id).await.unwrap();
+        for message in chat.messages() {
+            assert!(message.is_user_visible(), "{message:?}");
+            assert!(!message.is_agent_visible(), "{message:?}");
+        }
+    }
+
+    /// What the summary has read was cleared meanwhile: it may not come back,
+    /// and what was written since stays.
+    #[tokio::test]
+    async fn a_summary_of_a_cleared_chat_changes_nothing() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let id = chat_with(&sm, temp_dir.path(), &["one", "two"]).await;
+        let summary = Conversation::new_unvalidated(vec![Message::user().with_text("summary")]);
+        let (read, _) = sm.read_history(&id).await.unwrap();
+
+        let cleared = Conversation::default();
+        sm.replace_conversation(&id, &cleared).await.unwrap();
+        assert!(!sm.replace_read_history(&id, read, &summary).await.unwrap());
+        assert!(texts_of(&sm, &id).await.is_empty());
+
+        // As many rows as before, but not the same ones.
+        for later in ["new one", "new two"] {
+            let message = Message::user().with_text(later);
+            sm.add_message(&id, &message).await.unwrap();
+        }
+        assert!(!sm.replace_read_history(&id, read, &summary).await.unwrap());
+        assert_eq!(texts_of(&sm, &id).await, ["new one", "new two"]);
+    }
+
     #[tokio::test]
     async fn test_export_import_roundtrip() {
         const DESCRIPTION: &str = "Original session";
@@ -8539,6 +8951,351 @@ mod tests {
         );
     }
 
+    async fn activity_test_session(
+        sm: &SessionManager,
+        session_type: SessionType,
+        updated_at: &str,
+        messages: usize,
+    ) -> String {
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                format!("{session_type:?} {updated_at}"),
+                session_type,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        for _ in 0..messages {
+            sm.add_message(
+                &session.id,
+                &Message {
+                    id: None,
+                    role: Role::User,
+                    created: chrono::Utc::now().timestamp_millis(),
+                    content: vec![MessageContent::text("hi")],
+                    metadata: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // add_message stamps updated_at with now, so pin the fixture time last.
+        let pool = sm.storage.pool().await.unwrap();
+        sqlx::query("UPDATE sessions SET updated_at = ? WHERE id = ?")
+            .bind(updated_at)
+            .bind(&session.id)
+            .execute(pool)
+            .await
+            .unwrap();
+        session.id
+    }
+
+    fn parse_stored(text: &str) -> DateTime<Utc> {
+        chrono::NaiveDateTime::parse_from_str(text, STORED_TIMESTAMP_FORMAT)
+            .unwrap()
+            .and_utc()
+    }
+
+    #[tokio::test]
+    async fn test_activity_since_matches_filtering_full_list() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        // Stored format: 19 chars, space, whole seconds.
+        let edge = "2026-12-17 10:00:00";
+        let times = [
+            "2026-12-17 09:59:59",
+            "2026-12-17 10:00:00",
+            "2026-12-17 10:00:01",
+            "2026-12-17 10:05:00",
+            "2026-12-16 23:59:59",
+        ];
+        let types = [
+            SessionType::User,
+            SessionType::Scheduled,
+            SessionType::SubAgent,
+            SessionType::Acp,
+        ];
+        let mut n = 0;
+        for t in times {
+            for ty in types {
+                activity_test_session(&sm, ty, t, [0, 1, 3][n % 3]).await;
+                n += 1;
+            }
+        }
+        let all = sm.list_session_activity_summaries().await.unwrap();
+        assert_eq!(all.len(), times.len() * 2, "default types only");
+        // The fixture must really carry the pinned times and varied counts,
+        // or the comparison below would prove nothing.
+        for t in times {
+            assert!(
+                all.iter().any(|s| s.updated_at == parse_stored(t)),
+                "fixture lost its pinned updated_at {t}"
+            );
+        }
+        let counts: std::collections::BTreeSet<_> = all.iter().map(|s| s.message_count).collect();
+        assert!(counts.len() >= 2, "message counts must vary: {counts:?}");
+        assert!(
+            sm.list_session_activity_since(parse_stored(edge), false)
+                .await
+                .unwrap()
+                .len()
+                < all.len(),
+            "a window must exclude something"
+        );
+        let cutoffs = [
+            parse_stored(edge),
+            parse_stored(edge) + chrono::Duration::milliseconds(1),
+            parse_stored(edge) - chrono::Duration::milliseconds(1),
+            parse_stored(edge) + chrono::Duration::seconds(1),
+            parse_stored("2026-12-18 00:00:00"),
+            parse_stored("2026-12-01 00:00:00"),
+        ];
+        for since in cutoffs {
+            let expected: Vec<_> = all.iter().filter(|s| s.updated_at >= since).collect();
+            let got = sm.list_session_activity_since(since, true).await.unwrap();
+            let mut got_ids: Vec<_> = got.iter().map(|s| s.id.clone()).collect();
+            let mut want_ids: Vec<_> = expected.iter().map(|s| s.id.clone()).collect();
+            got_ids.sort();
+            want_ids.sort();
+            assert_eq!(got_ids, want_ids, "ids for {since}");
+            assert!(
+                got.windows(2).all(|w| w[0].updated_at >= w[1].updated_at),
+                "newest first for {since}"
+            );
+            for row in &got {
+                let full = all.iter().find(|s| s.id == row.id).unwrap();
+                assert_eq!(row.name, full.name);
+                assert_eq!(row.session_type, full.session_type);
+                assert_eq!(row.created_at, full.created_at);
+                assert_eq!(row.updated_at, full.updated_at);
+                assert_eq!(row.message_count, full.message_count);
+            }
+            let bare = sm.list_session_activity_since(since, false).await.unwrap();
+            assert_eq!(bare.len(), got.len());
+            assert!(bare.iter().all(|s| s.message_count == 0));
+        }
+        let at_edge = sm
+            .list_session_activity_since(parse_stored(edge), false)
+            .await
+            .unwrap();
+        assert!(at_edge.iter().any(|s| s.name.ends_with(edge)));
+        let past_edge = sm
+            .list_session_activity_since(
+                parse_stored(edge) + chrono::Duration::milliseconds(1),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(!past_edge.iter().any(|s| s.name.ends_with(edge)));
+        assert_eq!(sm.count_session_activity().await.unwrap(), all.len());
+    }
+
+    #[tokio::test]
+    async fn test_activity_since_query_searches_updated_index() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let pool = sm.storage.pool().await.unwrap();
+        let plan_sql = format!(
+            "EXPLAIN QUERY PLAN {}",
+            session_activity_since_query(2, true)
+        );
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(plan_sql))
+            .bind("2026-12-17 10:00:00")
+            .bind("user")
+            .bind("scheduled")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        let details = rows
+            .iter()
+            .map(|(_, _, _, detail)| detail.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        eprintln!("EXPLAIN activity-since: {details}");
+        assert!(
+            details.contains("SEARCH") && details.contains("USING INDEX idx_sessions_updated"),
+            "expected an idx_sessions_updated search: {details}"
+        );
+        assert!(
+            !details.contains("SCAN s") && !details.contains("SCAN sessions"),
+            "must not scan sessions: {details}"
+        );
+        assert!(
+            !details.contains("TEMP B-TREE"),
+            "newest-first must come from the index, no sort: {details}"
+        );
+    }
+
+    /// Four dashboard callers fetch by `updated_at` but filter on `created_at`,
+    /// which is only equivalent while no write leaves `updated_at < created_at`.
+    #[tokio::test]
+    async fn test_production_writes_keep_updated_at_at_or_after_created_at() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                "Original".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        sm.add_message(
+            &session.id,
+            &Message {
+                id: None,
+                role: Role::User,
+                created: chrono::Utc::now().timestamp_millis(),
+                content: vec![MessageContent::text("hello")],
+                metadata: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+        let copy = sm
+            .copy_session(&session.id, "Copy".to_string())
+            .await
+            .unwrap();
+        let exported = sm.export_session(&session.id).await.unwrap();
+        let imported = sm.import_session(&exported, None).await.unwrap();
+        let all = sm.list_session_activity_summaries().await.unwrap();
+        for id in [&session.id, &copy.id, &imported.id] {
+            let row = all.iter().find(|s| &s.id == id).expect("listed");
+            assert!(
+                row.updated_at >= row.created_at,
+                "{id}: updated_at {} before created_at {}",
+                row.updated_at,
+                row.created_at
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_keeps_device_provenance() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                "Original".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let mut mine = Message::user().with_text("from the phone");
+        mine.metadata.from_device = true;
+        sm.add_message(&session.id, &mine).await.unwrap();
+        let copy = sm
+            .copy_session(&session.id, "Copy".to_string())
+            .await
+            .unwrap();
+        let copy = sm.get_session(&copy.id, true).await.unwrap();
+        assert!(
+            copy.conversation.unwrap().messages()[0]
+                .metadata
+                .from_device
+        );
+    }
+
+    #[tokio::test]
+    async fn test_activity_since_still_works_without_the_updated_index() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let old = activity_test_session(&sm, SessionType::User, "2026-12-17 09:00:00", 1).await;
+        let new =
+            activity_test_session(&sm, SessionType::Scheduled, "2026-12-17 10:00:00", 1).await;
+        let pool = sm.storage.pool().await.unwrap();
+        sqlx::query("DROP INDEX idx_sessions_updated")
+            .execute(pool)
+            .await
+            .unwrap();
+        let got = sm
+            .list_session_activity_since(parse_stored("2026-12-17 09:30:00"), true)
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, new);
+        assert_eq!(got[0].message_count, 1);
+        let all = sm
+            .list_session_activity_since(parse_stored("2026-12-17 00:00:00"), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec![new.as_str(), old.as_str()]
+        );
+    }
+
+    /// Before/after timing on 5,000 sessions and 100,000 messages. Run with
+    /// `cargo test -p permagent --lib bench_activity_since -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn bench_activity_since_vs_full_list() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let pool = sm.storage.pool().await.unwrap();
+        let now = Utc::now();
+        let mut tx = pool.begin().await.unwrap();
+        for i in 0..5000 {
+            let id = format!("bench-{i}");
+            let ty = if i % 2 == 0 { "user" } else { "scheduled" };
+            let age = if i < 3 { 30 } else { 600 + i as i64 * 60 };
+            let at = (now - chrono::Duration::seconds(age))
+                .format(STORED_TIMESTAMP_FORMAT)
+                .to_string();
+            sqlx::query(
+                "INSERT INTO sessions (id, name, working_dir, session_type, created_at, updated_at) VALUES (?, ?, '/tmp', ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(format!("bench {i}"))
+            .bind(ty)
+            .bind(&at)
+            .bind(&at)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            for m in 0..20 {
+                sqlx::query(
+                    "INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp) VALUES (?, ?, 'user', '[]', 0)",
+                )
+                .bind(format!("{id}-{m}"))
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+        }
+        tx.commit().await.unwrap();
+
+        let two_min_ago = now - chrono::Duration::seconds(120);
+        let runs = 20;
+        let t = std::time::Instant::now();
+        let mut before_len = 0;
+        for _ in 0..runs {
+            let all = sm.list_session_activity_summaries().await.unwrap();
+            before_len = all.iter().filter(|s| s.updated_at >= two_min_ago).count();
+        }
+        let before = t.elapsed() / runs;
+        let t = std::time::Instant::now();
+        let mut after_len = 0;
+        for _ in 0..runs {
+            after_len = sm
+                .list_session_activity_since(two_min_ago, false)
+                .await
+                .unwrap()
+                .len();
+        }
+        let after = t.elapsed() / runs;
+        eprintln!(
+            "BENCH 5000 sessions / 100000 messages: full list + filter {before:?} per call, indexed {after:?} per call ({before_len} vs {after_len} active rows)"
+        );
+        assert_eq!(before_len, after_len);
+        assert_eq!(after_len, 3);
+    }
+
     #[tokio::test]
     async fn test_activity_summary_uses_rich_summary_name_fallback() {
         let temp_dir = TempDir::new().unwrap();
@@ -8676,6 +9433,7 @@ mod tests {
                     agent_visible: true,
                     user_turn_start: false,
                     owner_typed: false,
+                    from_device: false,
                 },
             },
         )
@@ -12979,6 +13737,232 @@ mod schedule_fire_claims_boot_tests {
 }
 
 #[cfg(test)]
+mod pre_migration_snapshot_tests {
+    use super::*;
+    use crate::backup::{list_snapshot_info, snapshot_if_stale, DbTarget, SnapshotMode};
+    use crate::session::spectral_schema::{SPECTRAL_LADDER_VERSION, SPECTRAL_SCHEMA_VERSION};
+
+    /// Create a current database in `data_dir`, then make it look like v55.
+    async fn v55_database(data_dir: &Path) {
+        let manager = SessionManager::new(data_dir.to_path_buf());
+        let pool = manager.pool_clone().await.unwrap();
+        for statement in [
+            "DROP TABLE schedule_fire_claims",
+            "DELETE FROM schema_version",
+            "INSERT INTO schema_version (version) VALUES (55)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+    }
+
+    async fn open(data_dir: &Path) -> Result<i32> {
+        let manager = SessionManager::new(data_dir.to_path_buf());
+        let pool = manager.pool_clone().await?;
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await?;
+        pool.close().await;
+        Ok(version)
+    }
+
+    /// Make the v56 step fail: an index holds the name of the table it creates.
+    async fn block_v56(data_dir: &Path) {
+        let pool = SessionStorage::create_pool(&data_dir.join("permagent.db"));
+        sqlx::query("CREATE INDEX schedule_fire_claims ON schema_version(version)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    /// The copies in `dir`, without the `-shm`/`-wal` files SQLite leaves there.
+    fn copies(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "db"))
+            .collect()
+    }
+
+    fn assert_is_v55_copy(path: &Path) {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let expected = format!("-premigration-0001-v55-to-v{SPECTRAL_LADDER_VERSION}.db");
+        assert!(name.ends_with(&expected), "{name}");
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let version: i32 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 55);
+        let claims: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'schedule_fire_claims'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(claims, 0);
+    }
+
+    #[tokio::test]
+    async fn old_database_is_copied_under_its_own_root_before_migrating() {
+        let root = tempfile::tempdir().unwrap();
+        let global = tempfile::tempdir().unwrap();
+        let global_str = global.path().display().to_string();
+        let _env = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(global_str.as_str()))]);
+        let data_dir = root.path().join("spectral");
+        v55_database(&data_dir).await;
+
+        assert_eq!(open(&data_dir).await.unwrap(), SPECTRAL_LADDER_VERSION);
+
+        let found = copies(&root.path().join("backups/spectral"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_is_v55_copy(&found[0]);
+        assert!(!global.path().join("backups").exists());
+    }
+
+    #[tokio::test]
+    async fn a_folder_not_named_spectral_keeps_its_copy_inside_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        v55_database(dir.path()).await;
+
+        open(dir.path()).await.unwrap();
+
+        let found = copies(&dir.path().join("backups"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_is_v55_copy(&found[0]);
+    }
+
+    #[tokio::test]
+    async fn brand_new_database_is_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path()).await.unwrap();
+        assert!(!dir.path().join("backups").exists());
+    }
+
+    /// Also pins [`SPECTRAL_LADDER_VERSION`] to the top of the ladder: a new
+    /// database is stamped with the base version, so its second open runs every
+    /// step (and is copied once).
+    #[tokio::test]
+    async fn current_database_is_not_copied_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        open(dir.path()).await.unwrap();
+        assert_eq!(open(dir.path()).await.unwrap(), SPECTRAL_LADDER_VERSION);
+        assert_eq!(copies(&backups).len(), 1);
+        // Or the recent copy would hide a second attempt.
+        std::fs::remove_dir_all(&backups).unwrap();
+
+        open(dir.path()).await.unwrap();
+
+        assert!(!backups.exists());
+    }
+
+    #[tokio::test]
+    async fn failed_copy_does_not_stop_the_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        v55_database(dir.path()).await;
+        // A file where the folder must go.
+        std::fs::write(dir.path().join("backups"), b"").unwrap();
+
+        assert_eq!(open(dir.path()).await.unwrap(), SPECTRAL_LADDER_VERSION);
+    }
+
+    /// A failed step runs again on every `pool()` call; the copy does not.
+    #[tokio::test]
+    async fn a_failed_copy_is_tried_once_per_store() {
+        let dir = tempfile::tempdir().unwrap();
+        v55_database(dir.path()).await;
+        block_v56(dir.path()).await;
+        let backups = dir.path().join("backups");
+        std::fs::write(&backups, b"").unwrap();
+        let manager = SessionManager::new(dir.path().to_path_buf());
+
+        assert!(manager.pool_clone().await.is_err());
+        std::fs::remove_file(&backups).unwrap();
+        assert!(manager.pool_clone().await.is_err());
+
+        assert!(!backups.exists());
+    }
+
+    #[tokio::test]
+    async fn repeated_failed_migrations_leave_only_the_first_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        v55_database(dir.path()).await;
+        block_v56(dir.path()).await;
+        let backups = dir.path().join("backups");
+
+        assert!(open(dir.path()).await.is_err());
+        let first = copies(&backups);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_is_v55_copy(&first[0]);
+        for _ in 0..4 {
+            assert!(open(dir.path()).await.is_err());
+        }
+
+        assert_eq!(copies(&backups), first);
+    }
+
+    #[tokio::test]
+    async fn a_recent_daily_does_not_stop_the_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("spectral");
+        v55_database(&data_dir).await;
+        let backups = root.path().join("backups/spectral");
+        std::fs::create_dir_all(&backups).unwrap();
+        let daily = backups.join(format!(
+            "permagent-{}-daily.db",
+            (Utc::now() - chrono::Duration::hours(1)).format("%Y%m%dT%H%M%SZ")
+        ));
+        std::fs::write(&daily, b"made up").unwrap();
+
+        open(&data_dir).await.unwrap();
+
+        let (dailies, others): (Vec<_>, Vec<_>) =
+            copies(&backups).into_iter().partition(|p| *p == daily);
+        assert_eq!(dailies.len(), 1);
+        assert_eq!(others.len(), 1, "{others:?}");
+        assert_is_v55_copy(&others[0]);
+    }
+
+    /// The first process of a fresh install runs at the base version, so its
+    /// backups are pre-migration copies, which the list does not show. The next
+    /// start reuses one of them.
+    #[tokio::test]
+    async fn a_new_database_is_backed_up_as_a_pre_migration_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("spectral");
+        assert_eq!(open(&data_dir).await.unwrap(), SPECTRAL_SCHEMA_VERSION);
+        let backup_root = root.path().join("backups");
+
+        let taken = snapshot_if_stale(
+            &data_dir.join("permagent.db"),
+            &backup_root,
+            DbTarget::Spectral,
+            SnapshotMode::Compacted,
+        );
+
+        assert!(taken.unwrap());
+        let found = copies(&backup_root.join("spectral"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        let name = found[0].file_name().unwrap().to_string_lossy();
+        let expected = format!(
+            "-premigration-0001-v{SPECTRAL_SCHEMA_VERSION}-to-v{SPECTRAL_LADDER_VERSION}.db"
+        );
+        assert!(name.ends_with(&expected), "{name}");
+        assert!(list_snapshot_info(&backup_root, DbTarget::Spectral).is_empty());
+
+        open(&data_dir).await.unwrap();
+        assert_eq!(copies(&backup_root.join("spectral")), found);
+    }
+}
+
+#[cfg(test)]
 mod decision_journal_boot_tests {
     use super::*;
 
@@ -13430,5 +14414,31 @@ mod fresh_profile_briefings_tests {
             Some("No coding worker is available; enable one and it will retry.")
         );
         assert_eq!(row.ref_id.as_deref(), Some("synthetic-project"));
+    }
+}
+
+#[cfg(test)]
+mod global_storage_pin_tests {
+    use super::build_global_session_storage;
+
+    /// The process-wide session database must live under the root pinned at
+    /// process start, even when the first use happens inside another test's
+    /// `PERMAGENT_PATH_ROOT` window (which is deleted when that test ends).
+    #[tokio::test]
+    async fn global_storage_ignores_a_path_root_window_open_at_first_use() {
+        let window = tempfile::tempdir().unwrap();
+        let window_root = window.path().display().to_string();
+        let _guard = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(window_root.as_str()))]);
+
+        let storage = build_global_session_storage();
+
+        assert!(
+            storage
+                .db_path
+                .starts_with(crate::config::base::test_config_root()),
+            "global storage opened at {} instead of the pinned test root",
+            storage.db_path.display()
+        );
+        assert!(!storage.db_path.starts_with(window.path()));
     }
 }

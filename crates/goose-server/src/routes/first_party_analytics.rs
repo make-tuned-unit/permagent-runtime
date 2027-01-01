@@ -219,7 +219,11 @@ pub async fn persist_drain_state(
         Some(current) => current,
         None => config.clone(),
     };
-    write_config(pool, base, &merged)
+    // Not `write_config`: a drain pass changes only the drain fields, which
+    // are read live on every stats request. Dropping the cached aggregates
+    // here threw away the boot prewarm, and the first view then waited for a
+    // full recompute. (A pass that ingests rows marks the cache stale instead.)
+    write_config_quiet(pool, base, &merged)
         .await
         .map(|_| ())
         .map_err(|c| format!("metadata write failed: {c}"))
@@ -286,7 +290,7 @@ struct SetDrainRequest {
     drain_url: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DayCount {
     day: String,
@@ -294,16 +298,20 @@ struct DayCount {
     visitors: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NamedCount {
     name: String,
     count: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FirstPartyStats {
+    /// When these figures were computed (RFC 3339). A repeat view inside the
+    /// cache window returns the original computation, so a client can show how
+    /// old the numbers are.
+    computed_at: String,
     enabled: bool,
     receiving: bool,
     period_days: u32,
@@ -332,7 +340,14 @@ struct FirstPartyStats {
     /// `None` exactly when `signed_up_users` is `None`.
     signup_event_name: Option<String>,
     /// Events in the last 5 minutes — the "live" indicator.
-    events_last_5m: i64,
+    /// `None` when the live read failed: unknown, never a stale or zero count.
+    events_last_5m: Option<i64>,
+    /// True when an older computation was served while a newer one runs; the
+    /// aggregates will move, and the panel says so and asks again.
+    refreshing: bool,
+    /// When the last background refresh failed (RFC 3339), set only while an
+    /// older computation is being served because of it.
+    refresh_error: Option<String>,
     /// How many rows the bot filter removed from every figure above. Surfaced
     /// so a filtered number is never mistaken for a quiet day.
     bots_excluded: i64,
@@ -387,7 +402,7 @@ struct FirstPartyStats {
 }
 
 /// See [`FirstPartyStats::period`].
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PeriodMeta {
     /// RFC-3339 UTC instant the current window starts (inclusive).
@@ -400,7 +415,7 @@ struct PeriodMeta {
 }
 
 /// See [`FirstPartyStats::previous_period`].
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PreviousPeriod {
     pageviews: i64,
@@ -881,14 +896,17 @@ fn base_from_headers(headers: &HeaderMap) -> Option<String> {
         .map(|h| format!("http://{h}"))
 }
 
-async fn has_any_events(pool: &Pool<Sqlite>, project_id: &str) -> bool {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM analytics_events WHERE project_id = ?1 LIMIT 1",
+async fn has_any_events<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+    project_id: &str,
+) -> bool {
+    // EXISTS stops at the first row; `count(*)` walked every row of the project.
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM analytics_events WHERE project_id = ?1)",
     )
     .bind(project_id)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
-    .map(|n| n > 0)
     .unwrap_or(false)
 }
 
@@ -922,12 +940,22 @@ pub(crate) fn period_and_previous_window(
 /// period was quiet" (a real, countable zero). Bot rows are excluded on the
 /// same `includeBots` toggle as every other figure this route returns.
 async fn previous_period_stats(
-    pool: &Pool<Sqlite>,
+    conn: &mut sqlx::SqliteConnection,
     project_id: &str,
-    previous_start: chrono::DateTime<chrono::Utc>,
-    previous_end: chrono::DateTime<chrono::Utc>,
+    days: u32,
     including_bots: bool,
-) -> Option<PreviousPeriod> {
+) -> Result<Option<PreviousPeriod>, sqlx::Error> {
+    // Both windows are in whole-date terms: `created_at >= datetime('now', '-N
+    // days')` compared as text takes every row on the boundary date (a `T`
+    // sorts above the space `datetime()` writes), and `created_at <
+    // datetime('now', '-N days')` leaves that date out. The previous window is
+    // therefore exactly the N dates before the current window's first date.
+    // The current window also holds today so far, so against N whole dates it
+    // is a little longer, by today's elapsed fraction of a day; that bias
+    // (up to 1/N) is the same one the current window's own day-granular bound
+    // has always had, and is accepted rather than mixing instant bounds in.
+    let current_from = format!("-{days} days");
+    let previous_from = format!("-{} days", u64::from(days) * 2);
     // Fixed fragment chosen from two literals, never user input — same
     // pattern as `bot_filter` throughout this file.
     let bot_filter = if including_bots {
@@ -935,35 +963,46 @@ async fn previous_period_stats(
     } else {
         " AND is_bot = 0"
     };
-    let has_prior_history: bool = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) FROM analytics_events
-          WHERE project_id = ?1 AND created_at < ?2{bot_filter} LIMIT 1"
+    // EXISTS, not `count(*)`: only "is there any row before the window" is
+    // used, and counting walked every older row of the project.
+    let has_prior_history: bool = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM analytics_events
+          WHERE project_id = ?1 AND created_at < datetime('now', ?2){bot_filter})"
     )))
     .bind(project_id)
-    .bind(previous_end.to_rfc3339())
-    .fetch_one(pool)
-    .await
-    .map(|n| n > 0)
-    .unwrap_or(false);
+    .bind(&current_from)
+    .fetch_one(&mut *conn)
+    .await?;
     if !has_prior_history {
-        return None;
+        return Ok(None);
     }
 
     let (pageviews, device_signatures): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT coalesce(sum(kind = 'pageview'), 0),
                 count(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_hash END)
            FROM analytics_events
-          WHERE project_id = ?1 AND created_at >= ?2 AND created_at < ?3{bot_filter}"
+          WHERE project_id = ?1
+            AND created_at >= datetime('now', ?2) AND created_at < datetime('now', ?3){bot_filter}"
     )))
     .bind(project_id)
-    .bind(previous_start.to_rfc3339())
-    .bind(previous_end.to_rfc3339())
-    .fetch_one(pool)
-    .await
-    .unwrap_or((0, 0));
-    Some(PreviousPeriod {
+    .bind(&previous_from)
+    .bind(&current_from)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Some(PreviousPeriod {
         pageviews,
         device_signatures,
+    }))
+}
+
+/// A read inside the cached computation that must not be swallowed: a failed
+/// sub-query made a zero or an empty list look like an answer, and the whole
+/// result was then cached as a success. The computation fails instead, and
+/// nothing is stored.
+fn strict<T>(read: Result<T, sqlx::Error>, what: &str) -> Result<T, StatusCode> {
+    read.map_err(|e| {
+        tracing::warn!("first-party analytics {what} failed: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
     })
 }
 
@@ -1194,6 +1233,18 @@ async fn write_config(
     project: Project,
     config: &FirstPartyConfig,
 ) -> Result<Project, StatusCode> {
+    let id = project.id.clone();
+    let written = write_config_quiet(pool, project, config).await?;
+    invalidate_stats_cache(&id);
+    Ok(written)
+}
+
+/// [`write_config`] without dropping the project's cached stats.
+async fn write_config_quiet(
+    pool: &Pool<Sqlite>,
+    project: Project,
+    config: &FirstPartyConfig,
+) -> Result<Project, StatusCode> {
     let mut metadata = if project.metadata_json.is_object() {
         project.metadata_json.clone()
     } else {
@@ -1204,7 +1255,7 @@ async fn write_config(
         serde_json::to_value(config).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     );
     let id = project.id.clone();
-    Ok(projects::update_project(
+    let written = projects::update_project(
         pool,
         &id,
         UpdateProject {
@@ -1214,7 +1265,8 @@ async fn write_config(
     )
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .unwrap_or(project))
+    .unwrap_or(project);
+    Ok(written)
 }
 
 /// `POST …/analytics/first_party/options` — the per-site snippet opt-ins
@@ -1299,6 +1351,7 @@ async fn enable_first_party(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .unwrap_or(project);
+    invalidate_stats_cache(&updated.id);
 
     let receiving = has_any_events(&pool, &updated.id).await;
     let secret = stored_drain_secret(&updated.id);
@@ -1318,6 +1371,10 @@ struct StatsQuery {
     /// traffic on an SEO-heavy site otherwise dominates every figure.
     #[serde(default)]
     include_bots: Option<bool>,
+    /// `1` / `true`: compute now, joining a computation already running, and
+    /// never answer from an older one (the Refresh button).
+    #[serde(default)]
+    fresh: Option<String>,
 }
 
 /// Query for `/analytics/first_party/funnel`.
@@ -1374,7 +1431,8 @@ async fn first_party_step_options(
     Path(project_id): Path<String>,
     Query(q): Query<StepOptionsQuery>,
 ) -> Result<Json<StepOptions>, StatusCode> {
-    let (pool, _project) = project_and_pool(&state, &project_id).await?;
+    let (pool, project) = project_and_pool(&state, &project_id).await?;
+    let resolved_id = project.id.as_str();
     let days = q.days.unwrap_or(30).clamp(1, 365);
     let since = format!("-{days} days");
     let including_bots = q.include_bots.unwrap_or(false);
@@ -1419,7 +1477,7 @@ async fn first_party_step_options(
                AND created_at >= datetime('now', ?2){bot_filter}
              GROUP BY name ORDER BY count(*) DESC LIMIT 200"
         ),
-        &project_id,
+        resolved_id,
         &since,
     )
     .await;
@@ -1431,7 +1489,7 @@ async fn first_party_step_options(
                AND created_at >= datetime('now', ?2){bot_filter}
              GROUP BY path ORDER BY count(*) DESC LIMIT 200"
         ),
-        &project_id,
+        resolved_id,
         &since,
     )
     .await;
@@ -1456,7 +1514,8 @@ async fn first_party_funnel(
     Path(project_id): Path<String>,
     Query(q): Query<FunnelQuery>,
 ) -> Result<Json<funnel::Funnel>, StatusCode> {
-    let (pool, _project) = project_and_pool(&state, &project_id).await?;
+    let (pool, project) = project_and_pool(&state, &project_id).await?;
+    let resolved_id = project.id.as_str();
 
     let steps: Vec<funnel::Step> = q.steps.split(',').filter_map(funnel::Step::parse).collect();
     if steps.is_empty() || steps.len() > 8 {
@@ -1491,7 +1550,7 @@ async fn first_party_funnel(
             i64,
         ),
     >(sql)
-    .bind(&project_id)
+    .bind(resolved_id)
     .bind(&since)
     .fetch_all(&pool)
     .await
@@ -1500,7 +1559,7 @@ async fn first_party_funnel(
     // First-touch source/medium per session — same map as Traffic sources —
     // so funnels can slice by traffic source for every drained project.
     let traffic =
-        attribution::rollup_traffic_sources(&pool, &project_id, &since, include_bots).await;
+        attribution::rollup_traffic_sources(&pool, resolved_id, &since, include_bots).await;
     let allowed = attribution::sessions_matching(
         &traffic.by_session,
         q.source.as_deref(),
@@ -1564,24 +1623,700 @@ async fn first_party_funnel(
     Ok(Json(funnel::compute(&steps, &touches, excluded, identity)))
 }
 
+/// Events a project received in the last five minutes.
+///
+/// `created_at` is stored as RFC 3339 text (`2026-12-17T08:00:00.000Z`, or
+/// `…+00:00`, with a `T`), while SQLite's `datetime()` writes a space. Compared
+/// as text, `'T'` sorts above `' '`, so every row from earlier the same UTC day
+/// counted as "in the last 5 minutes". The raw-column bound below is a
+/// superset that the `(project_id, created_at)` index can range over: a bare
+/// date sorts below every timestamp on that date, whichever separator (`T` or
+/// the space the drain stores verbatim from a relay) the row uses, and 14 hours
+/// of margin covers any UTC offset. The exact test is on the parsed instant.
+const EVENTS_LAST_5M_SQL: &str = "SELECT count(*) FROM analytics_events
+     WHERE project_id = ?1
+       AND created_at >= date('now', '-5 minutes', '-14 hours')
+       AND julianday(created_at) >= julianday('now', '-5 minutes')";
+
+async fn count_events_last_5m(conn: &mut sqlx::SqliteConnection, project_id: &str) -> Option<i64> {
+    sqlx::query_scalar(EVENTS_LAST_5M_SQL)
+        .bind(project_id)
+        .fetch_one(conn)
+        .await
+        .ok()
+}
+
+/// Put the figures that must never be old onto a (possibly cached) result:
+/// the live counter, whether the collector is receiving, and the drain state
+/// from the project as it is now. Each is one indexed read or a field of the
+/// project already loaded; none touches the window the aggregates scan.
+async fn overlay_live_fields(pool: &Pool<Sqlite>, project: &Project, stats: &mut FirstPartyStats) {
+    let config = config_from_project(project);
+    stats.enabled = config.is_some();
+    stats.last_drain_at = config.as_ref().and_then(|c| c.last_drain_at.clone());
+    stats.drain_lag_events = config.as_ref().and_then(drain_lag_events);
+    match pool.acquire().await {
+        Ok(mut conn) => {
+            stats.events_last_5m = count_events_last_5m(&mut conn, &project.id).await;
+            stats.receiving = stats.pageviews > 0 || has_any_events(&mut *conn, &project.id).await;
+        }
+        // Not read: unknown, rather than the cached count presented as live.
+        Err(_) => stats.events_last_5m = None,
+    }
+}
+
+/// The per-request window table (see `app_views::materialize_analytics_window`).
+const WINDOW: &str = app_views::ANALYTICS_WINDOW_TABLE;
+
 async fn first_party_stats(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
     Query(q): Query<StatsQuery>,
 ) -> Result<Json<FirstPartyStats>, StatusCode> {
     let (pool, project) = project_and_pool(&state, &project_id).await?;
+    let days = q.days.unwrap_or(30).clamp(1, 365);
+    let including_bots = q.include_bots.unwrap_or(false);
+    let key = (project.id.clone(), days, including_bots);
+    let fresh = matches!(q.fresh.as_deref(), Some("1" | "true"));
+    let live_pool = pool.clone();
+    let live_project = project.clone();
+    // Overlapping requests for the same figures share one computation, and a
+    // repeat view inside the cache window costs nothing: the aggregate reads a
+    // million-row window, and on a busy daemon the UI's own retries used to
+    // stack dozens of them (see `SingleFlight`).
+    //
+    // The aggregates may be served from an earlier computation (and say so in
+    // `refreshing`); what is live is read on every request.
+    let failure_key = key.clone();
+    let (mut stats, refreshing) = if fresh {
+        // The Refresh button: computed now, never from the cache, and never
+        // by joining a run that began before the latest drain marked it stale.
+        let stats = STATS_FLIGHT
+            .get_or_compute_current(key, move || {
+                compute_first_party_stats(pool, project, days, including_bots)
+            })
+            .await?;
+        (stats, false)
+    } else {
+        STATS_FLIGHT
+            .get_or_compute_marked(key, stats_cache_ttl(), stats_max_stale(), move || {
+                compute_first_party_stats(pool, project, days, including_bots)
+            })
+            .await?
+    };
+    overlay_live_fields(&live_pool, &live_project, &mut stats).await;
+    stats.refreshing = refreshing;
+    stats.refresh_error = if refreshing {
+        STATS_FLIGHT.last_refresh_failure(&failure_key)
+    } else {
+        None
+    };
+    Ok(Json(stats))
+}
+
+/// Compute the Analytics tab's default figures ahead of the first view, so the
+/// first open after a restart is served from the cache.
+pub async fn prewarm_stats(pool: Pool<Sqlite>, project: Project, days: u32, including_bots: bool) {
+    let key = (project.id.clone(), days, including_bots);
+    let _ = STATS_FLIGHT
+        .get_or_compute_marked(key, stats_cache_ttl(), stats_max_stale(), move || {
+            compute_first_party_stats(pool, project, days, including_bots)
+        })
+        .await;
+}
+
+/// How long a computed stats result is served as current. The figures are daily
+/// aggregates over days of traffic; the live ones (events in the last 5
+/// minutes, receiving, drain state) are read on every request, and a drain
+/// pass marks the result stale sooner (see `mark_stats_stale`). `computedAt`
+/// states the age. Zero under test so each test reads its own fresh rows (the
+/// single-flight behaviour is tested directly).
+fn stats_cache_ttl() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some((ttl, _)) = *test_windows().lock().unwrap_or_else(|e| e.into_inner()) {
+        return ttl;
+    }
+    if cfg!(test) {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_secs(10 * 60)
+    }
+}
+
+/// How old a computed result may be and still be served at once while a
+/// refresh runs behind it. The stats read costs seconds on a project holding
+/// a million rows; the figures are daily aggregates and `computedAt` states
+/// the age, so showing the last result immediately beats a spinner.
+fn stats_max_stale() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some((_, max_stale)) = *test_windows().lock().unwrap_or_else(|e| e.into_inner()) {
+        return max_stale;
+    }
+    if cfg!(test) {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_secs(6 * 60 * 60)
+    }
+}
+
+/// Test-only override of the two windows above, so the stale path the
+/// handler takes in production can be exercised. Tests that set it are
+/// `#[serial]` and clear it afterwards.
+#[cfg(test)]
+fn test_windows() -> &'static std::sync::Mutex<Option<(std::time::Duration, std::time::Duration)>> {
+    static WINDOWS: std::sync::Mutex<Option<(std::time::Duration, std::time::Duration)>> =
+        std::sync::Mutex::new(None);
+    &WINDOWS
+}
+
+/// Longest one stats computation may run before the callers waiting on it get
+/// an error (and a later request starts afresh).
+const STATS_COMPUTE_LIMIT: std::time::Duration = app_views::ANALYTICS_READ_LIMIT;
+
+type StatsKey = (String, u32, bool);
+
+/// Bounded with the other readers of the events table (`observe_app`, the
+/// growth diagnosis) through one shared semaphore.
+static STATS_FLIGHT: std::sync::LazyLock<SingleFlight<StatsKey, FirstPartyStats, StatusCode>> =
+    std::sync::LazyLock::new(|| {
+        SingleFlight::new(
+            app_views::analytics_read_permits().clone(),
+            STATS_COMPUTE_LIMIT,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    });
+
+/// Drop every cached stats result for a project (its configuration or site
+/// changed, so `enabled`, `receiving`, the drain fields and the site host may
+/// all differ).
+pub fn invalidate_stats_cache(project_id: &str) {
+    STATS_FLIGHT.invalidate(|key| key.0 == project_id);
+}
+
+/// New analytics rows arrived for a project (a drain pass): keep its cached
+/// aggregates but have the next view refresh them behind the old figures.
+pub fn mark_stats_stale(project_id: &str) {
+    STATS_FLIGHT.mark_stale(|key| key.0 == project_id);
+}
+
+/// Analytics rows were deleted (the retention prune): keep every cached result
+/// but have each refreshed on its next view.
+pub fn mark_all_stats_stale() {
+    STATS_FLIGHT.mark_stale(|_| true);
+}
+
+/// Single-flight computation with a short result cache, keyed by `K`.
+///
+/// * Concurrent callers for one key share one computation and its outcome,
+///   an error included: waiters do not each recompute in turn. An error is
+///   never kept, so a caller arriving afterwards computes afresh.
+/// * The computation runs in its own task, so a caller that goes away (client
+///   disconnect) neither cancels it for the others nor starts another. A panic
+///   or the time limit turns into `on_failure` for the waiters.
+/// * Only successes are cached, and a computation that began before an
+///   `invalidate` does not store its (older) result. The epoch check, the
+///   store and `invalidate` share one lock per key.
+/// * Computations across all keys hold one permit from `permits`.
+struct SingleFlight<K, V, E> {
+    slots: std::sync::Mutex<std::collections::HashMap<K, SharedSlot<V, E>>>,
+    permits: Arc<tokio::sync::Semaphore>,
+    limit: std::time::Duration,
+    on_failure: E,
+}
+
+type Outcome<V, E> = Option<Result<V, E>>;
+type SharedSlot<V, E> = Arc<std::sync::Mutex<Slot<V, E>>>;
+
+/// A computation in progress. Callers join it only while it belongs to the
+/// slot's current epoch: after an `invalidate` (new events were pulled, the
+/// project changed) it may be reading older data.
+struct Running<V, E> {
+    run: u64,
+    epoch: u64,
+    /// The slot's `marks` when this run began: a run that began before the
+    /// latest `mark_stale` may have read rows from before the drain.
+    marks: u64,
+    rx: tokio::sync::watch::Receiver<Outcome<V, E>>,
+}
+
+struct Slot<V, E> {
+    /// When the cached value was READ (the run's start), the value, and the
+    /// slot's `marks` as that read began.
+    cached: Option<(std::time::Instant, V, u64)>,
+    /// Bumped by `mark_stale`: a value read before it is still served (and
+    /// refreshed) but no longer counts as fresh.
+    marks: u64,
+    /// When the last run failed (and the wall-clock time, for the response),
+    /// until one succeeds. A stale value is not refreshed again for
+    /// [`REFRESH_RETRY_AFTER`] after a failure.
+    failed: Option<(std::time::Instant, String)>,
+    running: Option<Running<V, E>>,
+    epoch: u64,
+    next_run: u64,
+}
+
+/// After a failed refresh, how long a stale value is served before another
+/// background refresh is tried.
+const REFRESH_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Slots kept before idle ones (nothing running, cache expired) are pruned.
+const SLOT_PRUNE_ABOVE: usize = 64;
+
+impl<K, V, E> SingleFlight<K, V, E>
+where
+    K: std::hash::Hash + Eq + Clone + Send + 'static,
+    V: Clone + Send + Sync + 'static,
+    E: Clone + Send + Sync + 'static,
+{
+    fn new(
+        permits: Arc<tokio::sync::Semaphore>,
+        limit: std::time::Duration,
+        on_failure: E,
+    ) -> Self {
+        Self {
+            slots: std::sync::Mutex::new(std::collections::HashMap::new()),
+            permits,
+            limit,
+            on_failure,
+        }
+    }
+
+    #[cfg(test)]
+    async fn get_or_compute<F, Fut>(
+        &self,
+        key: K,
+        ttl: std::time::Duration,
+        compute: F,
+    ) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
+        self.get_or_compute_stale(key, ttl, ttl, compute).await
+    }
+
+    /// [`Self::get_or_compute`], but a cached value older than `ttl` and
+    /// younger than `max_stale` is returned at once while one run refreshes it
+    /// in the background (shared by every caller that arrives meanwhile). A
+    /// value past `max_stale`, or none, is computed with the caller waiting.
+    /// `invalidate` still drops the value outright: what it covers (project
+    /// configuration, deleted rows) must not be served from before the change.
+    #[cfg(test)]
+    async fn get_or_compute_stale<F, Fut>(
+        &self,
+        key: K,
+        ttl: std::time::Duration,
+        max_stale: std::time::Duration,
+        compute: F,
+    ) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
+        self.get_or_compute_marked(key, ttl, max_stale, compute)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    /// [`Self::get_or_compute_stale`], also saying whether the value returned
+    /// is an older one served while a refresh runs (`true`).
+    async fn get_or_compute_marked<F, Fut>(
+        &self,
+        key: K,
+        ttl: std::time::Duration,
+        max_stale: std::time::Duration,
+        compute: F,
+    ) -> Result<(V, bool), E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
+        self.lookup(key, ttl, max_stale, false, compute).await
+    }
+
+    /// A value computed now: never the cache, and never a run that began
+    /// before the latest `mark_stale` or `invalidate` (the Refresh button).
+    async fn get_or_compute_current<F, Fut>(&self, key: K, compute: F) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
+        self.lookup(
+            key,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            true,
+            compute,
+        )
+        .await
+        .map(|(value, _)| value)
+    }
+
+    /// When the last background refresh of `key` failed (RFC 3339), if it did
+    /// and none has succeeded since.
+    fn last_refresh_failure(&self, key: &K) -> Option<String> {
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = slots.get(key)?;
+        let st = slot.lock().unwrap_or_else(|e| e.into_inner());
+        st.failed.as_ref().map(|(_, at)| at.clone())
+    }
+
+    async fn lookup<F, Fut>(
+        &self,
+        key: K,
+        ttl: std::time::Duration,
+        max_stale: std::time::Duration,
+        current_only: bool,
+        compute: F,
+    ) -> Result<(V, bool), E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
+        let slot = {
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            if slots.len() > SLOT_PRUNE_ABOVE {
+                // The cache's own windows (the same under every caller), so a
+                // `fresh=1` request passing zero cannot evict other projects'
+                // values, and a value past max-stale is not kept for nothing.
+                let keep = stats_cache_ttl().max(stats_max_stale());
+                slots.retain(|_, slot| {
+                    let st = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    st.running.is_some()
+                        || st
+                            .cached
+                            .as_ref()
+                            .is_some_and(|(at, _, _)| at.elapsed() < keep)
+                });
+            }
+            slots
+                .entry(key)
+                .or_insert_with(|| {
+                    Arc::new(std::sync::Mutex::new(Slot {
+                        cached: None,
+                        marks: 0,
+                        failed: None,
+                        running: None,
+                        epoch: 0,
+                        next_run: 0,
+                    }))
+                })
+                .clone()
+        };
+
+        let (mut rx, run_marks) = {
+            let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stale = None;
+            if let Some((at, v, marks)) = &st.cached {
+                let age = at.elapsed();
+                if age < ttl && *marks == st.marks {
+                    return Ok((v.clone(), false));
+                }
+                if age < max_stale {
+                    stale = Some(v.clone());
+                }
+            }
+            // A stale value is not refreshed again right after a refresh failed.
+            let backing_off = stale.is_some()
+                && st
+                    .failed
+                    .as_ref()
+                    .is_some_and(|(at, _)| at.elapsed() < REFRESH_RETRY_AFTER);
+            if backing_off {
+                if let Some(v) = stale {
+                    return Ok((v, true));
+                }
+            }
+            let run_marks;
+            let rx = match &st.running {
+                Some(r) if r.epoch == st.epoch && (!current_only || r.marks == st.marks) => {
+                    run_marks = r.marks;
+                    r.rx.clone()
+                }
+                _ => {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    let run = st.next_run;
+                    st.next_run += 1;
+                    let epoch = st.epoch;
+                    let marks = st.marks;
+                    run_marks = marks;
+                    st.running = Some(Running {
+                        run,
+                        epoch,
+                        marks,
+                        rx: rx.clone(),
+                    });
+                    let (permits, limit, on_failure) =
+                        (self.permits.clone(), self.limit, self.on_failure.clone());
+                    let slot = slot.clone();
+                    tokio::spawn(async move {
+                        let deadline = tokio::time::Instant::now() + limit;
+                        let outcome = Self::run_once(
+                            &slot,
+                            run,
+                            epoch,
+                            permits,
+                            deadline,
+                            &on_failure,
+                            compute,
+                        )
+                        .await;
+                        let _ = tx.send(Some(outcome));
+                    });
+                    rx
+                }
+            };
+            if let Some(v) = stale {
+                return Ok((v, true));
+            }
+            (rx, run_marks)
+        };
+        let outcome = rx.wait_for(|o| o.is_some()).await.map(|o| o.clone());
+        match outcome {
+            // A run that began before the latest mark may have read rows from
+            // before it (whoever started it): its result is not current, and
+            // the caller must be told so it asks again.
+            Ok(Some(result)) => {
+                let marks_now = slot.lock().unwrap_or_else(|e| e.into_inner()).marks;
+                result.map(|v| (v, run_marks != marks_now))
+            }
+            _ => Err(self.on_failure.clone()),
+        }
+    }
+
+    /// One run: wait for a permit, compute, store, clear `running`. The limit
+    /// covers the wait for the permit as well as the work, and the permit is
+    /// kept until the work has actually ended, even after a timeout.
+    async fn run_once<F, Fut>(
+        slot: &SharedSlot<V, E>,
+        run: u64,
+        epoch: u64,
+        permits: Arc<tokio::sync::Semaphore>,
+        deadline: tokio::time::Instant,
+        on_failure: &E,
+        compute: F,
+    ) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<V, E>> + Send + 'static,
+    {
+        let finish = |outcome: &Result<V, E>, read_at: Option<(std::time::Instant, u64)>| {
+            let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            match (outcome, read_at) {
+                (Ok(v), Some((at, marks))) => {
+                    // An older run finishing after a newer one must not put
+                    // older data back.
+                    let older = st.cached.as_ref().is_some_and(|(_, _, m)| *m > marks);
+                    if st.epoch == epoch && !older {
+                        st.cached = Some((at, v.clone(), marks));
+                        st.failed = None;
+                    }
+                }
+                (Err(_), _) if st.epoch == epoch => {
+                    st.failed = Some((std::time::Instant::now(), chrono::Utc::now().to_rfc3339()));
+                }
+                _ => {}
+            }
+            // Only the run that is still current clears the marker; a newer
+            // run (started after an invalidate) keeps its own.
+            if st.running.as_ref().is_some_and(|r| r.run == run) {
+                st.running = None;
+            }
+        };
+        let permit = match tokio::time::timeout_at(deadline, permits.acquire_owned()).await {
+            Ok(Ok(permit)) => permit,
+            _ => {
+                let outcome = Err(on_failure.clone());
+                finish(&outcome, None);
+                return outcome;
+            }
+        };
+        // Superseded while queued: the newer run answers for this one, so
+        // repeated invalidations never pile up work behind the permits.
+        let newer = {
+            let st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if st.epoch != epoch {
+                st.running
+                    .as_ref()
+                    .filter(|r| r.run != run)
+                    .map(|r| r.rx.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(mut newer) = newer {
+            drop(permit);
+            let outcome =
+                match tokio::time::timeout_at(deadline, newer.wait_for(|o| o.is_some())).await {
+                    Ok(Ok(o)) => o.clone().unwrap_or_else(|| Err(on_failure.clone())),
+                    _ => Err(on_failure.clone()),
+                };
+            finish(&outcome, None);
+            return outcome;
+        }
+        let read_at = (
+            std::time::Instant::now(),
+            slot.lock().unwrap_or_else(|e| e.into_inner()).marks,
+        );
+        let work = tokio::spawn(compute());
+        let abort = work.abort_handle();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let joined = work.await;
+            // The permit is released only now: after a timeout the work is
+            // aborted, and a new run may not overlap its database statement.
+            drop(permit);
+            let _ = done_tx.send(joined);
+        });
+        let outcome = match tokio::time::timeout_at(deadline, done_rx).await {
+            Ok(Ok(Ok(result))) => result,
+            Ok(_) => Err(on_failure.clone()),
+            Err(_) => {
+                abort.abort();
+                Err(on_failure.clone())
+            }
+        };
+        finish(&outcome, Some(read_at));
+        outcome
+    }
+
+    /// Keep what is cached for matching keys but count it as out of date: the
+    /// next caller still gets it at once, and starts a refresh.
+    fn mark_stale(&self, matches: impl Fn(&K) -> bool) {
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, slot) in slots.iter().filter(|(k, _)| matches(k)) {
+            slot.lock().unwrap_or_else(|e| e.into_inner()).marks += 1;
+        }
+    }
+
+    fn invalidate(&self, matches: impl Fn(&K) -> bool) {
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, slot) in slots.iter().filter(|(k, _)| matches(k)) {
+            let mut st = slot.lock().unwrap_or_else(|e| e.into_inner());
+            st.epoch += 1;
+            st.cached = None;
+            st.failed = None;
+            // A run in progress began before this change: callers from now on
+            // start their own (see `Running`).
+        }
+    }
+}
+
+/// The computation behind one stats response: copy the window into a
+/// transaction-local table once, read every figure from it.
+async fn compute_first_party_stats(
+    pool: Pool<Sqlite>,
+    project: Project,
+    days: u32,
+    including_bots: bool,
+) -> Result<FirstPartyStats, StatusCode> {
+    // A transaction that is never committed: the window table lives only inside
+    // it, so rolling back (explicitly below, or by dropping the future if the
+    // client disconnects) removes the table and no pooled connection can
+    // carry one. It also gives every figure one consistent read snapshot.
+    let read_at = chrono::Utc::now().to_rfc3339();
+    let mut times = StageTimes::new();
+    let mut tx = pool.begin().await.map_err(|e| {
+        tracing::warn!("first-party analytics could not open a read transaction: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    app_views::materialize_analytics_window(
+        &mut tx,
+        &project.id,
+        AnalyticsWindow::days(days),
+        including_bots,
+        app_views::AnalyticsWindowColumns {
+            event_detail: true,
+            properties_for_events: &[
+                attribution::SESSION_ATTRIBUTION_EVENT,
+                attribution::ANSWER_ENGINE_VISIT_EVENT,
+            ],
+        },
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!("first-party analytics window failed: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    times.mark("window_copy");
+    let stats = first_party_stats_on_window(&mut tx, project, days, including_bots, &mut times)
+        .await
+        .map(|Json(mut stats)| {
+            // When the data was read, not when the work ended.
+            stats.computed_at = read_at;
+            stats
+        });
+    if let Err(e) = tx.rollback().await {
+        tracing::warn!("first-party analytics could not end its read transaction: {e}");
+    }
+    times.log_if_slow(days);
+    stats
+}
+
+/// Wall time of each stage of one stats computation, in milliseconds, logged
+/// (numbers and the window length only) when the computation is slow.
+struct StageTimes {
+    last: std::time::Instant,
+    marks: Vec<(&'static str, u128)>,
+}
+
+impl StageTimes {
+    fn new() -> Self {
+        Self {
+            last: std::time::Instant::now(),
+            marks: Vec::new(),
+        }
+    }
+
+    /// Close the stage that ran since the previous mark.
+    fn mark(&mut self, stage: &'static str) {
+        self.marks.push((stage, self.last.elapsed().as_millis()));
+        self.last = std::time::Instant::now();
+    }
+
+    fn log_if_slow(&self, days: u32) {
+        let total: u128 = self.marks.iter().map(|(_, ms)| ms).sum();
+        if total > 2000 {
+            let stages = self
+                .marks
+                .iter()
+                .map(|(name, ms)| format!("{name}={ms}ms"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            tracing::info!(
+                target: "first_party_stats",
+                "slow stats computation: days={days} total={total}ms {stages}"
+            );
+        }
+    }
+}
+
+const IDENTITY_EVER: &str = "SELECT coalesce(name, '(unnamed)') AS event_name,
+            count(DISTINCT json_extract(properties, '$.user_id')) AS users
+     FROM analytics_events {INDEX}
+     WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0
+       AND json_extract(properties, '$.user_id') IS NOT NULL
+     GROUP BY event_name
+     ORDER BY users DESC, event_name ASC
+     LIMIT 1";
+
+async fn first_party_stats_on_window(
+    conn: &mut sqlx::SqliteConnection,
+    project: Project,
+    days: u32,
+    including_bots: bool,
+    times: &mut StageTimes,
+) -> Result<Json<FirstPartyStats>, StatusCode> {
     let config = config_from_project(&project);
     let enabled = config.is_some();
-    let days = q.days.unwrap_or(30).clamp(1, 365);
     let since = format!("-{days} days");
     let now = chrono::Utc::now();
-    let ((period_start, _period_end), (previous_start, previous_end)) =
-        period_and_previous_window(now, days);
+    let ((period_start, _period_end), _previous) = period_and_previous_window(now, days);
 
     // Bots are excluded from EVERY figure by default. On a site with 50
     // prerendered SEO pages, crawler traffic is a large share of all requests
     // and counting it makes the numbers noise. `?includeBots=true` opts back in.
-    let including_bots = q.include_bots.unwrap_or(false);
+    // (`including_bots` arrives decoded from that query parameter.)
     // Interpolated, not bound: it is a fixed fragment chosen from two literals,
     // never user input.
     let bot_filter = if including_bots {
@@ -1592,8 +2327,8 @@ async fn first_party_stats(
 
     // Shared with `observe_app`: the Grow UI and Henry must use one definition
     // of visitors, pageviews, bot filtering, top paths, and campaigns.
-    let shared = app_views::analytics_summary(
-        &pool,
+    let shared = app_views::analytics_summary_on_window(
+        &mut *conn,
         &project.id,
         AnalyticsWindow::days(days),
         including_bots,
@@ -1607,6 +2342,7 @@ async fn first_party_stats(
     let bots_excluded = shared.bot_events;
     let pageviews = shared.pageviews;
     let device_signatures = shared.unique_visitors;
+    times.mark("aggregates");
 
     // ── Sessions (v40) ──
     // visitor_hash rotates daily, so none of this is computable without a
@@ -1614,24 +2350,22 @@ async fn first_party_stats(
     // counted, rather than being invented as one-page sessions.
     // `bot_filter` is a fixed fragment chosen from two literals above; no
     // external data reaches this SQL text.
-    let (sessions, session_pageviews, bounced): (i64, i64, i64) =
+    let sessions_read: Result<(i64, i64, i64), sqlx::Error> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT count(*), coalesce(sum(views), 0), coalesce(sum(views = 1), 0) FROM (
            SELECT session_id, count(*) AS views
-           FROM analytics_events
-           WHERE project_id = ?1 AND kind = 'pageview' AND session_id IS NOT NULL
-             AND created_at >= datetime('now', ?2){bot_filter}
+           FROM {WINDOW}
+           WHERE kind = 'pageview' AND session_id IS NOT NULL{bot_filter}
            GROUP BY session_id
          )"
         )))
-        .bind(&project.id)
-        .bind(&since)
-        .fetch_one(&pool)
-        .await
-        .unwrap_or((0, 0, 0));
+        .fetch_one(&mut *conn)
+        .await;
+    let (sessions, session_pageviews, bounced) = strict(sessions_read, "sessions")?;
     let bounce_rate = (sessions > 0).then(|| bounced as f64 / sessions as f64);
     let pages_per_session = (sessions > 0).then(|| session_pageviews as f64 / sessions as f64);
 
+    times.mark("sessions");
     // ── Signed-up users (identity, not devices) ──
     // The one truthful people-count this pipeline can produce: distinct
     // `user_id` values the SITE attaches to its own events. `visitor_hash`,
@@ -1649,20 +2383,27 @@ async fn first_party_stats(
     // Step 1: does this site report identity AT ALL (any time, not just this
     // window)? This is what separates "no identity instrumented" (None) from
     // "instrumented, nobody signed up in the window" (a real Some(0)).
-    let identity_ever: Option<(String, i64)> = sqlx::query_as(
-        "SELECT coalesce(name, '(unnamed)') AS event_name,
-                count(DISTINCT json_extract(properties, '$.user_id')) AS users
-         FROM analytics_events
-         WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0
-           AND json_extract(properties, '$.user_id') IS NOT NULL
-         GROUP BY event_name
-         ORDER BY users DESC, event_name ASC
-         LIMIT 1",
-    )
-    .bind(&project.id)
-    .fetch_optional(&pool)
-    .await
-    .unwrap_or(None);
+    // Read through the partial index when it exists (see
+    // `idx_analytics_events_identity`); the plain form is the same query for a
+    // database that has not had the index created yet.
+    let identity_ever: Option<(String, i64)> = {
+        let indexed = sqlx::query_as(sqlx::AssertSqlSafe(
+            IDENTITY_EVER.replace("{INDEX}", "INDEXED BY idx_analytics_events_identity"),
+        ))
+        .bind(&project.id)
+        .fetch_optional(&mut *conn)
+        .await;
+        match indexed {
+            Ok(row) => row,
+            Err(_) => strict(
+                sqlx::query_as(sqlx::AssertSqlSafe(IDENTITY_EVER.replace("{INDEX}", "")))
+                    .bind(&project.id)
+                    .fetch_optional(&mut *conn)
+                    .await,
+                "identity",
+            )?,
+        }
+    };
 
     let (signed_up_users, signup_event_name) = match identity_ever {
         None => (None, None),
@@ -1670,7 +2411,7 @@ async fn first_party_stats(
             // Step 2: distinct people in THIS window, across every event that
             // carries a user_id — one person who fires two events, or the same
             // event twice, counts once.
-            let users: i64 = sqlx::query_scalar(
+            let users_read: Result<i64, sqlx::Error> = sqlx::query_scalar(
                 "SELECT count(DISTINCT json_extract(properties, '$.user_id'))
                  FROM analytics_events
                  WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0
@@ -1679,14 +2420,14 @@ async fn first_party_stats(
             )
             .bind(&project.id)
             .bind(&since)
-            .fetch_one(&pool)
-            .await
-            .unwrap_or(0);
+            .fetch_one(&mut *conn)
+            .await;
+            let users = strict(users_read, "signed-up users")?;
 
             // Step 3: name the source event — the one carrying the most
             // distinct user_ids in the window, falling back to the all-time
             // winner so an empty window still names what it would have counted.
-            let windowed_name: Option<String> = sqlx::query_scalar(
+            let windowed_read: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
                 "SELECT coalesce(name, '(unnamed)') AS event_name
                  FROM analytics_events
                  WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0
@@ -1699,36 +2440,26 @@ async fn first_party_stats(
             )
             .bind(&project.id)
             .bind(&since)
-            .fetch_optional(&pool)
-            .await
-            .unwrap_or(None);
+            .fetch_optional(&mut *conn)
+            .await;
+            let windowed_name = strict(windowed_read, "signup event")?;
 
             (Some(users), Some(windowed_name.unwrap_or(ever_name)))
         }
     };
 
-    let events_last_5m: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM analytics_events
-         WHERE project_id = ?1 AND created_at >= datetime('now', '-5 minutes')",
-    )
-    .bind(&project.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap_or(0);
+    times.mark("identity");
+    let events_last_5m = count_events_last_5m(&mut *conn, &project.id).await;
 
-    let by_day: Vec<DayCount> =
-        sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(format!(
-            "SELECT date(created_at), count(*), count(DISTINCT visitor_hash)
-         FROM analytics_events
-         WHERE project_id = ?1 AND kind = 'pageview'
-           AND created_at >= datetime('now', ?2){bot_filter}
+    let by_day_read = sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(format!(
+        "SELECT date(created_at), count(*), count(DISTINCT visitor_hash)
+         FROM {WINDOW}
+         WHERE kind = 'pageview'{bot_filter}
          GROUP BY date(created_at) ORDER BY date(created_at)"
-        )))
-        .bind(&project.id)
-        .bind(&since)
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default()
+    )))
+    .fetch_all(&mut *conn)
+    .await;
+    let by_day: Vec<DayCount> = strict(by_day_read, "daily series")?
         .into_iter()
         .map(|(day, pageviews, visitors)| DayCount {
             day,
@@ -1757,17 +2488,17 @@ async fn first_party_stats(
     // deep links from one site are one source, not a hundred. Existing rows
     // may predate write-time normalization, so display links are sanitized
     // again below before they reach Grow.
-    let referrer_rows = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
-        "SELECT referrer, count(*) FROM analytics_events
-         WHERE project_id = ?1 AND kind = 'pageview' AND referrer IS NOT NULL
-           AND referrer <> '' AND created_at >= datetime('now', ?2){bot_filter}
+    let referrer_rows = strict(
+        sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
+            "SELECT referrer, count(*) FROM {WINDOW}
+         WHERE kind = 'pageview' AND referrer IS NOT NULL
+           AND referrer <> ''{bot_filter}
          GROUP BY referrer ORDER BY count(*) DESC LIMIT 200"
-    )))
-    .bind(&project.id)
-    .bind(&since)
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
+        )))
+        .fetch_all(&mut *conn)
+        .await,
+        "referrers",
+    )?;
 
     // Self-referrals are internal navigation, not a traffic source. On an SPA
     // document.referrer still holds the ORIGINAL external referrer after a
@@ -1817,8 +2548,11 @@ async fn first_party_stats(
     // Traffic sources: first-touch source/medium per session. Prefer
     // session_attribution; fall back to the first pageview (referrer +
     // utm_source/utm_medium). Never require utm_*.
-    let traffic =
-        attribution::rollup_traffic_sources(&pool, &project.id, &since, including_bots).await;
+    times.mark("lists");
+    let traffic = strict(
+        attribution::rollup_traffic_sources_on_window(&mut *conn, including_bots).await,
+        "traffic sources",
+    )?;
     let top_sources: Vec<NamedCount> = traffic
         .top_sources
         .into_iter()
@@ -1838,44 +2572,39 @@ async fn first_party_stats(
 
     // Entry pages: the first pageview of each session. Feeds the funnel view
     // and answers "where do people land?".
-    let top_entry_pages = named(
+    let top_entry_pages = named(strict(
         sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT path, count(*) FROM (
                SELECT session_id, path,
                       row_number() OVER (PARTITION BY session_id ORDER BY id) AS rn
-               FROM analytics_events
-               WHERE project_id = ?1 AND kind = 'pageview' AND session_id IS NOT NULL
-                 AND created_at >= datetime('now', ?2){bot_filter}
+               FROM {WINDOW}
+               WHERE kind = 'pageview' AND session_id IS NOT NULL{bot_filter}
              ) WHERE rn = 1
              GROUP BY path ORDER BY count(*) DESC LIMIT 10"
         )))
-        .bind(&project.id)
-        .bind(&since)
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default(),
-    );
+        .fetch_all(&mut *conn)
+        .await,
+        "entry pages",
+    )?);
 
     // The site's own events. Snippet v3's telemetry (one engagement and one
     // web_vitals event per page) would otherwise fill the whole list; Grow's
     // diagnosis reads it instead.
     let telemetry = telemetry_names_sql();
-    let top_events = named(
+    let top_events = named(strict(
         sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
-            "SELECT coalesce(name, '(unnamed)'), count(*) FROM analytics_events
-             WHERE project_id = ?1 AND kind = 'event'
-               AND coalesce(name, '') NOT IN ({telemetry})
-               AND created_at >= datetime('now', ?2){bot_filter}
+            "SELECT coalesce(name, '(unnamed)'), count(*) FROM {WINDOW}
+             WHERE kind = 'event'
+               AND coalesce(name, '') NOT IN ({telemetry}){bot_filter}
              GROUP BY name ORDER BY count(*) DESC LIMIT 10"
         )))
-        .bind(&project.id)
-        .bind(&since)
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default(),
-    );
+        .fetch_all(&mut *conn)
+        .await,
+        "events",
+    )?);
 
-    let receiving = pageviews > 0 || has_any_events(&pool, &project.id).await;
+    times.mark("attribution_and_tops");
+    let receiving = pageviews > 0 || has_any_events(&mut *conn, &project.id).await;
     // Drain health rides with the figures it dates: the poller has captured
     // `relay_latest_id` since v41 but never surfaced it, so a healthy cursor
     // and a growing backlog looked identical from the UI.
@@ -1886,20 +2615,19 @@ async fn first_party_stats(
     // the same `analytics_events` table with the window shifted back by its
     // own length — never a second, differently-shaped query, and never
     // fabricated when there is nothing to shift back into.
-    let previous_period = previous_period_stats(
-        &pool,
-        &project.id,
-        previous_start,
-        previous_end,
-        including_bots,
-    )
-    .await;
+    times.mark("receiving");
+    let previous_period = strict(
+        previous_period_stats(&mut *conn, &project.id, days, including_bots).await,
+        "previous period",
+    )?;
+    times.mark("previous_period");
     let period = PeriodMeta {
         start: period_start.to_rfc3339(),
         end: now.to_rfc3339(),
         days,
     };
     Ok(Json(FirstPartyStats {
+        computed_at: chrono::Utc::now().to_rfc3339(),
         enabled,
         receiving,
         period_days: days,
@@ -1908,6 +2636,8 @@ async fn first_party_stats(
         signed_up_users,
         signup_event_name,
         events_last_5m,
+        refreshing: false,
+        refresh_error: None,
         bots_excluded,
         including_bots,
         last_drain_at,
@@ -3454,6 +4184,436 @@ mod tests {
         assert_eq!(stats["drainLagEvents"], serde_json::json!(null));
     }
 
+    /// REGRESSION. `events_last_5m` compared the stored `…T…Z` text against
+    /// `datetime('now', '-5 minutes')` (which has a space), so every row from
+    /// earlier the same UTC day counted as "in the last 5 minutes".
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn events_last_5m_counts_only_the_last_five_minutes() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, _collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-live-5m").await;
+        let now = chrono::Utc::now();
+        let at = |ago: chrono::Duration, offset_style: bool| {
+            let t = now - ago;
+            if offset_style {
+                t.format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
+            } else {
+                t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+            }
+        };
+        let rows = [
+            // 3 minutes old, in both RFC 3339 styles: two of the three that count.
+            at(chrono::Duration::minutes(3), false),
+            at(chrono::Duration::minutes(3), true),
+            // The drain stores a relay's time verbatim, space and all.
+            (now - chrono::Duration::minutes(3))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+            // 10 minutes old: the row that, unlike the 2-hour ones (the
+            // previous date between 00:00 and 02:00 UTC), is on today's date
+            // at every hour the test can run, so it catches a text compare.
+            at(chrono::Duration::minutes(10), false),
+            at(chrono::Duration::minutes(10), true),
+            // 2 hours old and yesterday: must not.
+            at(chrono::Duration::hours(2), false),
+            at(chrono::Duration::hours(2), true),
+            at(chrono::Duration::hours(26), false),
+            at(chrono::Duration::hours(26), true),
+        ];
+        for created_at in &rows {
+            sqlx::query(
+                "INSERT INTO analytics_events (project_id, kind, path, is_bot, created_at)
+                 VALUES (?1, 'pageview', '/', 0, ?2)",
+            )
+            .bind(&project.id)
+            .bind(created_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(count_events_last_5m(&mut conn, &project.id).await, Some(3));
+        drop(conn);
+
+        // And the endpoint reports the same, with the live fields on it.
+        let (status, stats) = request(
+            &app,
+            "GET",
+            &format!("/api/projects/{}/analytics/first_party/stats", project.id),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stats["eventsLast5m"], serde_json::json!(3));
+        assert_eq!(stats["refreshing"], serde_json::json!(false));
+        assert_eq!(stats["receiving"], serde_json::json!(true));
+        // `fresh=1` computes now and answers the same.
+        let (status, fresh) = request(
+            &app,
+            "GET",
+            &format!(
+                "/api/projects/{}/analytics/first_party/stats?fresh=1",
+                project.id
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fresh["eventsLast5m"], serde_json::json!(3));
+        assert_eq!(fresh["refreshing"], serde_json::json!(false));
+    }
+
+    /// Sets the test-only cache windows and clears them when dropped, so a
+    /// failing assertion cannot leave them set for the next test.
+    struct WindowsOverride;
+    impl WindowsOverride {
+        fn set(ttl: Duration, max_stale: Duration) -> Self {
+            *test_windows().lock().unwrap_or_else(|e| e.into_inner()) = Some((ttl, max_stale));
+            Self
+        }
+        fn none() -> Self {
+            *test_windows().lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Self
+        }
+    }
+    impl Drop for WindowsOverride {
+        fn drop(&mut self) {
+            *test_windows().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    async fn insert_recent_pageviews(pool: &Pool<Sqlite>, project_id: &str, n: usize) {
+        for i in 0..n {
+            sqlx::query(
+                "INSERT INTO analytics_events
+                   (project_id, kind, path, is_bot, visitor_hash, session_id, created_at)
+                 VALUES (?1, 'pageview', '/', 0, ?2, ?3, ?4)",
+            )
+            .bind(project_id)
+            .bind(format!("v{i}"))
+            .bind(format!("s{i}"))
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn stats_json(app: &Router, project_id: &str, query: &str) -> serde_json::Value {
+        let (status, stats) = request(
+            app,
+            "GET",
+            &format!("/api/projects/{project_id}/analytics/first_party/stats{query}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        stats
+    }
+
+    /// Wait until the stats endpoint reports `pageviews` (a background refresh
+    /// landed), without the call that checks it starting a refresh of its own
+    /// that is not needed.
+    async fn wait_for_pageviews(
+        app: &Router,
+        project_id: &str,
+        pageviews: i64,
+        and_current: bool,
+    ) -> serde_json::Value {
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let stats = stats_json(app, project_id, "").await;
+            if stats["pageviews"] == serde_json::json!(pageviews)
+                && (!and_current || stats["refreshing"] == false)
+            {
+                return stats;
+            }
+        }
+        panic!("the background refresh never landed");
+    }
+
+    /// The stale path the handler takes in production: an older computation is
+    /// served at once and says so, the live figures are read per request, and
+    /// the refresh lands behind it. `?fresh=1` never answers stale.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_stale_result_is_served_as_refreshing_with_live_fields_read_now() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, _collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-stale-served").await;
+        let _windows = WindowsOverride::set(Duration::ZERO, Duration::from_secs(3600));
+        insert_recent_pageviews(&pool, &project.id, 4).await;
+
+        let first = stats_json(&app, &project.id, "").await;
+        assert_eq!(first["pageviews"], serde_json::json!(4));
+        assert_eq!(first["refreshing"], serde_json::json!(false));
+
+        insert_recent_pageviews(&pool, &project.id, 3).await;
+        let second = stats_json(&app, &project.id, "").await;
+        assert_eq!(second["refreshing"], serde_json::json!(true));
+        assert_eq!(
+            second["pageviews"],
+            serde_json::json!(4),
+            "the aggregates are the older computation"
+        );
+        assert_eq!(
+            second["eventsLast5m"],
+            serde_json::json!(7),
+            "the live counter is read on this request"
+        );
+        assert_eq!(second["refreshError"], serde_json::json!(null));
+
+        let landed = wait_for_pageviews(&app, &project.id, 7, false).await;
+        assert_eq!(landed["pageviews"], serde_json::json!(7));
+
+        insert_recent_pageviews(&pool, &project.id, 2).await;
+        let fresh = stats_json(&app, &project.id, "?fresh=1").await;
+        assert_eq!(fresh["pageviews"], serde_json::json!(9));
+        assert_eq!(fresh["refreshing"], serde_json::json!(false));
+    }
+
+    /// A drain pass writes its cursor and time through `persist_drain_state`;
+    /// that must not drop the cached aggregates (it threw away the boot
+    /// prewarm). Only a pass that ingests rows marks them stale, and the old
+    /// value is then served while one refresh runs.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_drain_keeps_the_cached_stats_and_marks_them_stale_only_when_it_ingests() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, _collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-drain-keeps-cache").await;
+        let mut config = lag_config(Some("1"), Some("1"));
+        config.drain_url = Some("https://example.org/api/permagent-analytics/drain".into());
+        write_config(&pool, project.clone(), &config).await.unwrap();
+        let _windows =
+            WindowsOverride::set(Duration::from_secs(3600), Duration::from_secs(6 * 3600));
+        insert_recent_pageviews(&pool, &project.id, 4).await;
+
+        let warmed = stats_json(&app, &project.id, "").await;
+        assert_eq!(warmed["pageviews"], serde_json::json!(4));
+
+        // The boot drain: rows arrive, the pass records its progress.
+        insert_recent_pageviews(&pool, &project.id, 3).await;
+        config.last_drain_at = Some("2026-12-17T08:00:00Z".into());
+        persist_drain_state(&pool, &project, &config).await.unwrap();
+        let after_persist = stats_json(&app, &project.id, "").await;
+        assert_eq!(after_persist["refreshing"], serde_json::json!(false));
+        assert_eq!(
+            after_persist["pageviews"],
+            serde_json::json!(4),
+            "persisting the drain state did not drop the cached aggregates"
+        );
+        assert_eq!(
+            after_persist["lastDrainAt"],
+            serde_json::json!("2026-12-17T08:00:00Z"),
+            "the drain fields are live"
+        );
+
+        // The pass ingested rows: stale but served, refreshed behind it.
+        mark_stats_stale(&project.id);
+        let stale = stats_json(&app, &project.id, "").await;
+        assert_eq!(stale["refreshing"], serde_json::json!(true));
+        assert_eq!(stale["pageviews"], serde_json::json!(4));
+        let refreshed = wait_for_pageviews(&app, &project.id, 7, true).await;
+        assert_eq!(refreshed["refreshing"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn a_failed_sub_query_fails_the_computation_instead_of_becoming_an_answer() {
+        assert_eq!(strict(Ok::<_, sqlx::Error>(5), "x"), Ok(5));
+        assert_eq!(
+            strict(Err::<i64, _>(sqlx::Error::PoolTimedOut), "x"),
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_caller_never_joins_a_run_that_began_before_the_latest_mark() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        // A slow run starts, then a drain marks the slot stale.
+        let slow = {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute_marked("k", hour, hour, counted(&runs, 200, 1))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        flight.mark_stale(|k| *k == "k");
+        // The Refresh button must not wait on the run that read before the
+        // drain: it starts its own.
+        let current = flight
+            .get_or_compute_current("k", counted(&runs, 1, 2))
+            .await;
+        assert_eq!(current, Ok(2));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        // It began before the mark, so even its own caller is told it is not current.
+        assert_eq!(slow.await.unwrap(), Ok((1, true)));
+        // The older run finishing last did not put its older data back.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let held = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 3))
+            .await;
+        assert_eq!(held, Ok((2, false)));
+    }
+
+    #[tokio::test]
+    async fn joining_a_run_that_began_before_a_mark_is_reported_as_refreshing() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        // Cold: the prewarm starts, then the boot drain marks the slot.
+        let prewarm = {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute_marked("k", hour, hour, counted(&runs, 200, 1))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        flight.mark_stale(|k| *k == "k");
+        // The owner opens the tab and joins the older run: its answer is not
+        // current, so it must say so (the page polls on it).
+        let joined = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 2))
+            .await;
+        assert_eq!(joined, Ok((1, true)));
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "it joined, it did not start a run"
+        );
+        assert_eq!(prewarm.await.unwrap(), Ok((1, true)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_is_reported_and_not_retried_at_once() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 1))
+            .await
+            .unwrap();
+        flight.mark_stale(|k| *k == "k");
+        let failing = |runs: &Arc<AtomicUsize>| {
+            let runs = runs.clone();
+            move || async move {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Err::<u32, &'static str>("boom")
+            }
+        };
+        let served = flight
+            .get_or_compute_marked("k", hour, hour, failing(&runs))
+            .await;
+        assert_eq!(served, Ok((1, true)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(flight.last_refresh_failure(&"k").is_some());
+        let again = flight
+            .get_or_compute_marked("k", hour, hour, failing(&runs))
+            .await;
+        assert_eq!(again, Ok((1, true)), "the old value keeps being served");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            2,
+            "the first value plus one failed refresh; the call right after it started no other"
+        );
+    }
+
+    /// The live reads must be index ranges, not scans of the project's rows.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_live_reads_use_an_index_range() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (_app, _collect_app, pool, _state) = test_app().await;
+        for sql in [
+            EVENTS_LAST_5M_SQL,
+            "SELECT EXISTS(SELECT 1 FROM analytics_events WHERE project_id = ?1)",
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                    .bind("p")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            let text = plan
+                .iter()
+                .map(|r| r.3.as_str())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            println!("{sql}\n  -> {text}");
+            assert!(
+                text.contains("USING INDEX") || text.contains("USING COVERING INDEX"),
+                "expected an index search, got: {text}"
+            );
+            assert!(!text.contains("SCAN analytics_events"), "full scan: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn marked_and_stale_results_are_reported_as_refreshing_and_fresh_never_is() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        let first = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 1))
+            .await;
+        assert_eq!(first, Ok((1, false)));
+        let again = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 2))
+            .await;
+        assert_eq!(again, Ok((1, false)), "inside the window it is current");
+        // A drain pass marks it: the value is kept, served as refreshing, and
+        // refreshed once behind the answer.
+        flight.mark_stale(|k| *k == "k");
+        let marked = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 100, 3))
+            .await;
+        assert_eq!(marked, Ok((1, true)));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let after = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 4))
+            .await;
+        assert_eq!(after, Ok((3, false)));
+        // `fresh=1`: no window at all, so it waits for a computation.
+        let forced = flight
+            .get_or_compute_marked("k", Duration::ZERO, Duration::ZERO, counted(&runs, 1, 5))
+            .await;
+        assert_eq!(forced, Ok((5, false)));
+        // A deletion drops the value outright rather than serving it stale.
+        flight.invalidate(|k| *k == "k");
+        let dropped = flight
+            .get_or_compute_marked("k", hour, hour, counted(&runs, 1, 6))
+            .await;
+        assert_eq!(dropped, Ok((6, false)));
+    }
+
     /// The Refresh button's wiring. It POSTs to this route with `{}` — no
     /// `drainUrl` — meaning "leave the target alone, just go and pull". That
     /// distinction is the whole test: the field used to be Option<String>
@@ -4313,5 +5473,657 @@ mod tests {
             );
         }
         stale
+    }
+
+    /// The stats read copies its window into a connection-private table once
+    /// and reads every figure from it. Pin the figures on seeded rows that
+    /// include bots, sessionless rows, telemetry events and a project with no
+    /// identity, for both bot settings, and prove no window table is left on
+    /// a pooled connection afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn stats_window_figures_hold_for_bots_null_sessions_and_no_identity() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, _collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-window-figures").await;
+        // (kind, path, name, visitor, session, bot, referrer, days ago)
+        type SeedRow = (
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+            &'static str,
+            Option<&'static str>,
+            i64,
+            Option<&'static str>,
+            i64,
+        );
+        let rows: Vec<SeedRow> = vec![
+            (
+                "pageview",
+                "/",
+                None,
+                "v1",
+                Some("s1"),
+                0,
+                Some("https://news.example/a"),
+                1,
+            ),
+            ("pageview", "/pricing", None, "v1", Some("s1"), 0, None, 1),
+            (
+                "pageview",
+                "/",
+                None,
+                "v2",
+                Some("s2"),
+                0,
+                Some("https://news.example/b"),
+                1,
+            ),
+            ("pageview", "/x", None, "v3", None, 0, None, 1),
+            (
+                "pageview",
+                "/bot",
+                None,
+                "vb",
+                Some("sb"),
+                1,
+                Some("https://crawl.example"),
+                1,
+            ),
+            ("event", "/", Some("signup"), "v1", Some("s1"), 0, None, 1),
+            (
+                "event",
+                "/",
+                Some("engagement"),
+                "v1",
+                Some("s1"),
+                0,
+                None,
+                1,
+            ),
+            ("event", "/", Some("signup"), "vb", Some("sb"), 1, None, 1),
+            ("pageview", "/older", None, "v4", Some("s4"), 0, None, 20),
+        ];
+        for (kind, path, name, visitor, session, bot, referrer, days_ago) in rows {
+            sqlx::query(
+                "INSERT INTO analytics_events
+                    (project_id, kind, path, name, visitor_hash, session_id, is_bot, referrer,
+                     created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))",
+            )
+            .bind(&project.id)
+            .bind(kind)
+            .bind(path)
+            .bind(name)
+            .bind(visitor)
+            .bind(session)
+            .bind(bot)
+            .bind(referrer)
+            .bind(format!("-{days_ago} days"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let stats_uri = |bots: bool| {
+            format!(
+                "/api/projects/{}/analytics/first_party/stats?days=7&include_bots={bots}",
+                project.id
+            )
+        };
+
+        let (status, human) = request(&app, "GET", &stats_uri(false), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(human["pageviews"], serde_json::json!(4), "{human}");
+        assert_eq!(human["deviceSignatures"], serde_json::json!(3));
+        assert_eq!(human["botsExcluded"], serde_json::json!(2));
+        assert_eq!(
+            human["sessions"],
+            serde_json::json!(2),
+            "null sessions are not sessions"
+        );
+        assert_eq!(human["bounceRate"], serde_json::json!(0.5));
+        assert_eq!(human["pagesPerSession"], serde_json::json!(1.5));
+        assert_eq!(human["topEntryPages"][0]["name"], serde_json::json!("/"));
+        assert_eq!(human["topEntryPages"][0]["count"], serde_json::json!(2));
+        assert_eq!(
+            human["topEvents"],
+            serde_json::json!([{"name": "signup", "count": 1}])
+        );
+        assert_eq!(human["signedUpUsers"], serde_json::json!(null));
+        assert_eq!(
+            human["topReferrers"][0]["name"],
+            serde_json::json!("news.example")
+        );
+        assert_eq!(human["topReferrers"][0]["count"], serde_json::json!(2));
+        assert_eq!(human["byDay"].as_array().unwrap().len(), 1);
+        assert_eq!(human["byDay"][0]["pageviews"], serde_json::json!(4));
+        // The only older row is 20 days old: before the prior 7..14-day
+        // window. History exists, so the prior period is a real zero, not null.
+        assert_eq!(
+            human["previousPeriod"],
+            serde_json::json!({ "pageviews": 0, "deviceSignatures": 0 })
+        );
+
+        let (status, with_bots) = request(&app, "GET", &stats_uri(true), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(with_bots["pageviews"], serde_json::json!(5), "{with_bots}");
+        assert_eq!(with_bots["sessions"], serde_json::json!(3));
+        assert_eq!(
+            with_bots["topEvents"],
+            serde_json::json!([{"name": "signup", "count": 2}])
+        );
+
+        // Hold every connection the pool will give us: none carries a window
+        // table.
+        let mut held = Vec::new();
+        while let Some(conn) = pool.try_acquire() {
+            held.push(conn);
+            if held.len() >= 8 {
+                break;
+            }
+        }
+        assert!(!held.is_empty());
+        for conn in &mut held {
+            let left: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM sqlite_temp_master WHERE name = 'analytics_window'",
+            )
+            .fetch_one(&mut **conn)
+            .await
+            .unwrap();
+            assert_eq!(
+                left, 0,
+                "a stats read must not leave its window table behind"
+            );
+        }
+    }
+
+    /// Times the stats computation on the synthetic database that
+    /// `permagent growth::pooled::tests::synthetic_volume_bench` builds at
+    /// `$PMG_BENCH_DB`, then the same request served stale.
+    #[tokio::test]
+    #[ignore]
+    async fn synthetic_volume_stats_bench() {
+        use sqlx::sqlite::SqliteConnectOptions;
+        let path = std::env::var("PMG_BENCH_DB").expect("set PMG_BENCH_DB");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .unwrap();
+        let id: String = sqlx::query_scalar("SELECT id FROM projects WHERE name = 'Bench busy'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let project = projects::get_project_by_id_or_slug(&pool, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let t = std::time::Instant::now();
+        let stats = compute_first_party_stats(pool.clone(), project.clone(), 30, false)
+            .await
+            .unwrap();
+        println!(
+            "stats cold compute: {:.2?} (pageviews {})",
+            t.elapsed(),
+            stats.pageviews
+        );
+        let flight = SingleFlight::<u32, FirstPartyStats, StatusCode>::new(
+            Arc::new(tokio::sync::Semaphore::new(2)),
+            Duration::from_secs(600),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+        let hour = Duration::from_secs(3600);
+        let (p2, pr2) = (pool.clone(), project.clone());
+        let t = std::time::Instant::now();
+        flight
+            .get_or_compute_stale(1, hour, hour, move || {
+                compute_first_party_stats(p2, pr2, 30, false)
+            })
+            .await
+            .unwrap();
+        println!("flight first call: {:.2?}", t.elapsed());
+        let (p3, pr3) = (pool.clone(), project.clone());
+        let t = std::time::Instant::now();
+        flight
+            .get_or_compute_stale(1, Duration::ZERO, hour, move || {
+                compute_first_party_stats(p3, pr3, 30, false)
+            })
+            .await
+            .unwrap();
+        println!("expired result served stale: {:.2?}", t.elapsed());
+        // Let the background refresh finish before the pool drops.
+        tokio::time::sleep(Duration::from_secs(120)).await;
+    }
+
+    // ── SingleFlight ────────────────────────────────────────────────────────
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    fn flight(permits: usize) -> SingleFlight<&'static str, u32, &'static str> {
+        SingleFlight::new(
+            Arc::new(tokio::sync::Semaphore::new(permits)),
+            Duration::from_secs(30),
+            "failed",
+        )
+    }
+
+    fn counted(
+        runs: &Arc<AtomicUsize>,
+        millis: u64,
+        value: u32,
+    ) -> impl FnOnce() -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<u32, &'static str>> + Send>,
+    > + Send
+           + 'static {
+        let runs = runs.clone();
+        move || {
+            Box::pin(async move {
+                runs.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(millis)).await;
+                Ok(value)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_identical_requests_run_one_computation() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut callers = Vec::new();
+        for _ in 0..8 {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            callers.push(tokio::spawn(async move {
+                flight
+                    .get_or_compute("k", Duration::ZERO, counted(&runs, 100, 7))
+                    .await
+            }));
+        }
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), Ok(7));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_expired_result_is_served_at_once_and_refreshed_once_in_the_background() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let hour = Duration::from_secs(3600);
+        let first = flight
+            .get_or_compute_stale("k", hour, hour, counted(&runs, 1, 1))
+            .await;
+        assert_eq!(first, Ok(1));
+        // Expired (ttl zero) but inside the stale allowance: the old value
+        // comes back without waiting for the 150 ms refresh, however many ask.
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            let got = flight
+                .get_or_compute_stale("k", Duration::ZERO, hour, counted(&runs, 150, 2))
+                .await;
+            assert_eq!(got, Ok(1));
+        }
+        assert!(started.elapsed() < Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "one refresh, shared");
+        let after = flight
+            .get_or_compute_stale("k", hour, hour, counted(&runs, 1, 3))
+            .await;
+        assert_eq!(after, Ok(2));
+        // An invalidation drops the value rather than serving it stale.
+        flight.invalidate(|k| *k == "k");
+        let fresh = flight
+            .get_or_compute_stale("k", Duration::ZERO, hour, counted(&runs, 1, 4))
+            .await;
+        assert_eq!(fresh, Ok(4));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_caller_neither_cancels_nor_repeats_the_computation() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let first = {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute("k", Duration::ZERO, counted(&runs, 200, 9))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let second = {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute("k", Duration::ZERO, counted(&runs, 200, 9))
+                    .await
+            })
+        };
+        // The client behind the first request goes away mid-computation.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        first.abort();
+        assert_eq!(
+            second.await.unwrap(),
+            Ok(9),
+            "the waiter is not left hanging"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_error_is_not_cached_and_does_not_poison_the_next_call() {
+        let flight = flight(2);
+        let failed = flight
+            .get_or_compute("k", Duration::from_secs(60), || async {
+                Err::<u32, _>("boom")
+            })
+            .await;
+        assert_eq!(failed, Err("boom"));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ok = flight
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 3))
+            .await;
+        assert_eq!(ok, Ok(3));
+        // A success is served again inside the TTL, then dropped on invalidate.
+        let again = flight
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 4))
+            .await;
+        assert_eq!(again, Ok(3));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        flight.invalidate(|k| *k == "k");
+        let fresh = flight
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 5))
+            .await;
+        assert_eq!(fresh, Ok(5));
+    }
+
+    #[tokio::test]
+    async fn a_result_computed_across_an_invalidation_is_not_stored() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let slow = {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute("k", Duration::from_secs(60), counted(&runs, 150, 1))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        flight.invalidate(|_| true);
+        assert_eq!(slow.await.unwrap(), Ok(1));
+        let next = flight
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 2))
+            .await;
+        assert_eq!(next, Ok(2), "the pre-invalidation result was not kept");
+    }
+
+    #[tokio::test]
+    async fn distinct_computations_are_bounded() {
+        let flight = Arc::new(SingleFlight::<u32, u32, &'static str>::new(
+            Arc::new(tokio::sync::Semaphore::new(2)),
+            Duration::from_secs(30),
+            "failed",
+        ));
+        let live = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut callers = Vec::new();
+        for key in 0..6u32 {
+            let (flight, live, peak) = (flight.clone(), live.clone(), peak.clone());
+            callers.push(tokio::spawn(async move {
+                flight
+                    .get_or_compute(key, Duration::ZERO, move || async move {
+                        let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        live.fetch_sub(1, Ordering::SeqCst);
+                        Ok::<u32, &'static str>(key)
+                    })
+                    .await
+            }));
+        }
+        for caller in callers {
+            assert!(caller.await.unwrap().is_ok());
+        }
+        assert!(
+            peak.load(Ordering::SeqCst) <= 2,
+            "peak {}",
+            peak.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test]
+    async fn waiters_share_the_leaders_error_and_later_callers_start_afresh() {
+        let flight = Arc::new(flight(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut callers = Vec::new();
+        for _ in 0..5 {
+            let (flight, runs) = (flight.clone(), runs.clone());
+            callers.push(tokio::spawn(async move {
+                flight
+                    .get_or_compute("k", Duration::from_secs(60), move || async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        Err::<u32, _>("boom")
+                    })
+                    .await
+            }));
+        }
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), Err("boom"));
+        }
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "one failure, not one per waiter"
+        );
+        let later = flight
+            .get_or_compute("k", Duration::from_secs(60), counted(&runs, 1, 8))
+            .await;
+        assert_eq!(later, Ok(8), "the error was not served to a later caller");
+    }
+
+    #[tokio::test]
+    async fn a_computation_that_never_finishes_times_out_for_its_waiters() {
+        let flight = SingleFlight::<&'static str, u32, &'static str>::new(
+            Arc::new(tokio::sync::Semaphore::new(1)),
+            Duration::from_millis(150),
+            "timed out",
+        );
+        let result = flight
+            .get_or_compute("k", Duration::ZERO, || async {
+                std::future::pending::<Result<u32, &'static str>>().await
+            })
+            .await;
+        assert_eq!(result, Err("timed out"));
+        // The slot is free again: the next call computes.
+        let next = flight
+            .get_or_compute("k", Duration::ZERO, || async { Ok(4) })
+            .await;
+        assert_eq!(next, Ok(4));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn idle_slots_are_pruned() {
+        let _windows = WindowsOverride::none();
+        let flight = flight(2);
+        for n in 0..(SLOT_PRUNE_ABOVE + 20) {
+            let key: &'static str = Box::leak(format!("k{n}").into_boxed_str());
+            let _ = flight
+                .get_or_compute(key, Duration::ZERO, || async { Ok(1) })
+                .await;
+        }
+        let slots = flight.slots.lock().unwrap().len();
+        assert!(slots <= SLOT_PRUNE_ABOVE + 1, "{slots} slots kept");
+    }
+
+    #[tokio::test]
+    async fn the_indexed_identity_query_is_accepted_and_agrees_with_the_plain_one() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::apply_analytics_events_schema(&pool)
+            .await
+            .unwrap();
+        // Before the background build the named index does not exist: the
+        // INDEXED BY form must fail (so the handler falls back) ...
+        let indexed_sql =
+            IDENTITY_EVER.replace("{INDEX}", "INDEXED BY idx_analytics_events_identity");
+        let plain_sql = IDENTITY_EVER.replace("{INDEX}", "");
+        let run = |sql: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql))
+                    .bind("p1")
+                    .fetch_optional(&pool)
+                    .await
+            }
+        };
+        assert!(run(indexed_sql.clone()).await.is_err());
+        permagent::session::spectral_schema::ensure_analytics_identity_index(&pool)
+            .await
+            .unwrap();
+        for (n, user) in [("signup", "u1"), ("signup", "u2"), ("login", "u1")] {
+            sqlx::query(
+                "INSERT INTO analytics_events (project_id, kind, path, name, is_bot, properties)
+                 VALUES ('p1', 'event', '/', ?1, 0, json_object('user_id', ?2))",
+            )
+            .bind(n)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // ... and once built it is accepted and gives the plain query's answer.
+        let with_index = run(indexed_sql).await.unwrap();
+        assert_eq!(with_index, run(plain_sql).await.unwrap());
+        assert_eq!(with_index, Some(("signup".to_string(), 2)));
+    }
+
+    #[tokio::test]
+    async fn a_call_after_an_invalidate_does_not_join_the_older_run() {
+        let flight = Arc::new(flight(2));
+        let old = {
+            let flight = flight.clone();
+            tokio::spawn(async move {
+                flight
+                    .get_or_compute("k", Duration::from_secs(60), || async {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        Ok(1)
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        // New events arrived: anything started before this is out of date.
+        flight.invalidate(|_| true);
+        let started = std::time::Instant::now();
+        let fresh = flight
+            .get_or_compute("k", Duration::from_secs(60), || async { Ok(2) })
+            .await;
+        assert_eq!(
+            fresh,
+            Ok(2),
+            "the forced reload computes against the new data"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "it did not wait for the first run"
+        );
+        assert_eq!(
+            old.await.unwrap(),
+            Ok(1),
+            "the first caller still gets its own answer"
+        );
+        // The older run finishing later neither cached over nor cleared the new one.
+        let again = flight
+            .get_or_compute("k", Duration::from_secs(60), || async { Ok(3) })
+            .await;
+        assert_eq!(again, Ok(2));
+    }
+
+    #[tokio::test]
+    async fn repeated_invalidations_do_not_stack_runs_beyond_the_permits() {
+        let flight = Arc::new(flight(1));
+        let live = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut callers = Vec::new();
+        for _ in 0..6 {
+            let (f, live, peak, runs) = (flight.clone(), live.clone(), peak.clone(), runs.clone());
+            callers.push(tokio::spawn(async move {
+                let result = f
+                    .get_or_compute("k", Duration::ZERO, move || async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        live.fetch_sub(1, Ordering::SeqCst);
+                        Ok::<u32, &'static str>(7)
+                    })
+                    .await;
+                result
+            }));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            flight.invalidate(|_| true);
+        }
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), Ok(7));
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 1, "one permit, one at a time");
+        assert!(
+            runs.load(Ordering::SeqCst) <= 2,
+            "superseded queued runs forward to the newest instead of computing: {}",
+            runs.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_permit_is_kept_until_timed_out_work_has_stopped() {
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let quick = SingleFlight::<&'static str, u32, &'static str>::new(
+            permits.clone(),
+            Duration::from_millis(100),
+            "timed out",
+        );
+        let patient = SingleFlight::<&'static str, u32, &'static str>::new(
+            permits,
+            Duration::from_secs(5),
+            "timed out",
+        );
+        let live = Arc::new(AtomicUsize::new(0));
+        let overlapped = Arc::new(AtomicUsize::new(0));
+        let probe = |live: Arc<AtomicUsize>, overlapped: Arc<AtomicUsize>| async move {
+            if live.fetch_add(1, Ordering::SeqCst) > 0 {
+                overlapped.fetch_add(1, Ordering::SeqCst);
+            }
+            // Work that cannot be interrupted: it keeps running past the limit.
+            std::thread::sleep(Duration::from_millis(300));
+            live.fetch_sub(1, Ordering::SeqCst);
+            Ok::<u32, &'static str>(1)
+        };
+        let (l1, o1) = (live.clone(), overlapped.clone());
+        let first = quick
+            .get_or_compute("a", Duration::ZERO, move || probe(l1, o1))
+            .await;
+        assert_eq!(first, Err("timed out"));
+        let (l2, o2) = (live.clone(), overlapped.clone());
+        let second = patient
+            .get_or_compute("b", Duration::ZERO, move || probe(l2, o2))
+            .await;
+        assert_eq!(second, Ok(1));
+        assert_eq!(
+            overlapped.load(Ordering::SeqCst),
+            0,
+            "the new run waited for the timed-out one to stop"
+        );
     }
 }

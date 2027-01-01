@@ -6,6 +6,8 @@
 
 pub mod classify;
 pub mod inuse;
+pub mod kept;
+pub mod ledger;
 pub mod safety;
 pub mod scanner;
 pub mod size;
@@ -15,6 +17,16 @@ use scanner::{CategoryStats, ScanContext, ScanFinding, ScanResult};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// The first names of a list, and how many more there are.
+pub fn listed(names: &[String], most: usize) -> String {
+    let shown = names.iter().take(most).map(String::as_str);
+    let shown = shown.collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(most) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
 
 /// Run a full storage scan across all categories.
 /// Emits progress events on the event bus for each category.
@@ -53,7 +65,6 @@ pub async fn run_scan_with(ctx: Arc<ScanContext>) -> ScanResult {
     .unwrap_or_default();
     counter = dev.1;
     emit_category_complete("Dev Caches", &dev.0, &run_id);
-    record_category(&mut categories, "dev_cache", &dev.0);
     all_findings.extend(dev.0);
 
     // Category 2: App caches
@@ -69,7 +80,6 @@ pub async fn run_scan_with(ctx: Arc<ScanContext>) -> ScanResult {
     .unwrap_or_default();
     counter = app.1;
     emit_category_complete("App Caches", &app.0, &run_id);
-    record_category(&mut categories, "app_cache", &app.0);
     all_findings.extend(app.0);
 
     // Category 3: Xcode DerivedData
@@ -85,7 +95,6 @@ pub async fn run_scan_with(ctx: Arc<ScanContext>) -> ScanResult {
     .unwrap_or_default();
     counter = xcode.1;
     emit_category_complete("Build Artifacts", &xcode.0, &run_id);
-    record_category(&mut categories, "build_artifact", &xcode.0);
     all_findings.extend(xcode.0);
 
     // Category 4: Stale downloads
@@ -101,7 +110,6 @@ pub async fn run_scan_with(ctx: Arc<ScanContext>) -> ScanResult {
     .unwrap_or_default();
     counter = stale.1;
     emit_category_complete("Old Downloads", &stale.0, &run_id);
-    record_category(&mut categories, "stale_file", &stale.0);
     all_findings.extend(stale.0);
 
     // Category 5: Large user files
@@ -117,9 +125,20 @@ pub async fn run_scan_with(ctx: Arc<ScanContext>) -> ScanResult {
     .unwrap_or_default();
     let _ = counter; // suppress unused warning
     emit_category_complete("Large User Files", &large.0, &run_id);
-    record_category(&mut categories, "large_file", &large.0);
     all_findings.extend(large.0);
 
+    // Merged before anything is counted or stored: the numbers and the list
+    // must describe the same rows.
+    let all_findings = scanner::one_row_per_path(all_findings);
+    for key in [
+        "dev_cache",
+        "app_cache",
+        "build_artifact",
+        "stale_file",
+        "large_file",
+    ] {
+        record_category(&mut categories, key, &all_findings);
+    }
     let total_bytes: u64 = all_findings.iter().map(|f| f.size_bytes).sum();
 
     // Emit scan complete
@@ -162,12 +181,15 @@ fn emit_category_complete(label: &str, findings: &[ScanFinding], run_id: &str) {
 }
 
 fn record_category(map: &mut HashMap<String, CategoryStats>, key: &str, findings: &[ScanFinding]) {
-    let total: u64 = findings.iter().map(|f| f.size_bytes).sum();
+    let sizes = findings
+        .iter()
+        .filter(|f| f.finding_type == key)
+        .map(|f| f.size_bytes);
     map.insert(
         key.to_string(),
         CategoryStats {
-            count: findings.len() as u64,
-            total_bytes: total,
+            count: sizes.clone().count() as u64,
+            total_bytes: sizes.sum(),
         },
     );
 }

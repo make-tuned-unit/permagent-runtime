@@ -202,6 +202,11 @@ impl Provider for AppleFoundationModelsProvider {
         true
     }
 
+    /// It has no tools at all: `stream` refuses any.
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     async fn stream(
         &self,
         model_config: &ModelConfig,

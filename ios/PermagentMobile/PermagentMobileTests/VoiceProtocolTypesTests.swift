@@ -34,6 +34,8 @@ final class VoiceProtocolTypesTests: XCTestCase {
     }
 
     func testCapturePolicyUsesTriggerScopedCaps() {
+        XCTAssertEqual(VoiceCapturePolicy.maxTurnMS(trigger: .vad), 45_000)
+        XCTAssertEqual(VoiceCapturePolicy.maxTurnMS(trigger: .userTap), 60_000)
         XCTAssertEqual(
             VoiceCapturePolicy.maxTurnMS(trigger: .vad),
             VoiceCapturePolicy.automaticMaxTurnMS
@@ -50,6 +52,27 @@ final class VoiceProtocolTypesTests: XCTestCase {
             VoiceCapturePolicy.maxTurnMS(trigger: nil),
             VoiceCapturePolicy.userMaxTurnMS
         )
+    }
+
+    func testOnlyAutomaticCaptureGetsTheLeadIn() {
+        let frames = [Data([1]), Data([2])]
+        XCTAssertTrue(VoiceCapturePolicy.leadIn(frames, trigger: .userTap).isEmpty)
+        XCTAssertTrue(VoiceCapturePolicy.leadIn(frames, trigger: .unknown).isEmpty)
+        XCTAssertEqual(VoiceCapturePolicy.leadIn(frames, trigger: .vad), frames)
+        XCTAssertEqual(VoiceCapturePolicy.leadIn(frames, trigger: .barge), frames)
+    }
+
+    func testQueuedManualAudioNeverIncludesSamplesFromBeforeThePress() {
+        let frame = [Float(1), 2, 3, 4].withUnsafeBytes { Data($0) }
+        func send(_ timestamp: TimeInterval) -> Data {
+            VoiceCapturePolicy.manualFrame(frame, capturedAt: timestamp, pressedAt: 1, sampleRate: 8)
+        }
+        XCTAssertTrue(send(0.5).isEmpty)
+        XCTAssertTrue(send(.nan).isEmpty)
+        XCTAssertEqual(send(0.75), Data(frame.suffix(8)))
+        XCTAssertEqual(send(0.74), Data(frame.suffix(4)))
+        XCTAssertEqual(send(1), frame)
+        XCTAssertEqual(send(1.1), frame)
     }
 
     func testFeedbackStartDispositionRejectsLateOrMismatchedTurns() {

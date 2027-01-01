@@ -6,7 +6,7 @@ import { extendForumLoader } from './forumGltf';
 import { instanceGardenDecor } from './staticGardenInstances';
 import { ARCHIVE_DECOR } from './habitatLayout';
 
-const assets=[{name:'bookcase',hash:'8671cc46e284'},{name:'column',hash:'cc763e099a6d'}];
+const assets=[{name:'bookcase',hash:'db9346520674'},{name:'column',hash:'aa13c81a3614'}];
 function LibraryModel({name,hash}:{name:string;hash:string}){
   const {scene}=useGLTF(`${import.meta.env.BASE_URL}world/garden-crafted/${name}-v1.glb?v=${hash}`,false,false,extendForumLoader);
   const owned=useMemo(()=>instanceGardenDecor(scene,ARCHIVE_DECOR.filter(p=>p.asset===name)),[scene,name]);

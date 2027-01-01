@@ -13,7 +13,7 @@ struct VoiceHelloInput: Codable, Equatable {
 }
 
 struct VoiceHelloMessage: Codable, Equatable {
-    let type = "hello"
+    var type = "hello"
     let protocol_version: Int
     let client: String?
     let app_version: String?
@@ -64,7 +64,7 @@ func voiceEndReasonForEnrollmentAction(_ action: VoiceEnrollmentControlAction) -
 }
 
 struct VoiceStartMessage: Codable, Equatable {
-    let type = "start"
+    var type = "start"
     let sample_rate: Int
     let turn_id: String?
     let trigger: VoiceTurnTrigger?
@@ -72,7 +72,7 @@ struct VoiceStartMessage: Codable, Equatable {
 }
 
 struct VoiceStopMessage: Codable, Equatable {
-    let type = "stop"
+    var type = "stop"
     let turn_id: String?
     let audio_revision: Int?
     let trigger: VoiceTurnTrigger?
@@ -156,30 +156,30 @@ enum VoiceTurnOutcomeReason: String, Codable, Equatable {
 }
 
 struct VoiceTurnOutcomeMessage: Codable, Equatable {
-    let type = "turn_outcome"
+    var type = "turn_outcome"
     let outcome: VoiceTurnOutcome
     let reason: VoiceTurnOutcomeReason
 }
 
 struct VoiceFeedbackStartMessage: Codable, Equatable {
-    let type = "feedback_start"
+    var type = "feedback_start"
     let turn_id: String?
 }
 
 struct VoiceFeedbackEndMessage: Codable, Equatable {
-    let type = "feedback_end"
+    var type = "feedback_end"
     let turn_id: String?
     let sample_rate: Int?
     let cancelled: Bool?
 }
 
 struct VoiceFeedbackCancelMessage: Codable, Equatable {
-    let type = "feedback_cancel"
+    var type = "feedback_cancel"
     let turn_id: String?
 }
 
 struct VoiceIdleMessage: Codable, Equatable {
-    let type = "idle"
+    var type = "idle"
 }
 
 enum VoiceServerWireMessage: Codable, Equatable {
@@ -227,9 +227,28 @@ enum VoiceServerWireMessage: Codable, Equatable {
 }
 
 enum VoiceCapturePolicy {
-    static let automaticMaxTurnMS: Double = 15_000
+    static let automaticMaxTurnMS: Double = 45_000
     static let userMaxTurnMS: Double = 60_000
     static let automaticRearmQuietMS: Double = 500
+
+    static func leadIn(_ frames: [Data], trigger: VoiceTurnTrigger) -> [Data] {
+        switch trigger {
+        case .vad, .barge: frames
+        case .userTap, .unknown: []
+        }
+    }
+
+    /// A tap callback can be queued on the main actor across a button press.
+    /// Keep only complete Float32 samples captured at or after the press.
+    static func manualFrame(_ data: Data, capturedAt: TimeInterval,
+                            pressedAt: TimeInterval, sampleRate: Int) -> Data {
+        guard sampleRate > 0, capturedAt.isFinite, pressedAt.isFinite else { return Data() }
+        guard capturedAt < pressedAt else { return data }
+        let skip = ((pressedAt - capturedAt) * Double(sampleRate)).rounded(.up)
+        let stride = MemoryLayout<Float>.stride
+        guard skip < Double(data.count / stride) else { return Data() }
+        return Data(data.dropFirst(Int(skip) * stride))
+    }
 
     static func maxTurnMS(trigger: VoiceTurnTrigger?) -> Double {
         switch trigger {

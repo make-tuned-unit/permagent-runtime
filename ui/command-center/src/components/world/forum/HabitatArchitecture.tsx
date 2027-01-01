@@ -1,14 +1,23 @@
 import { ForumBuildScope } from './ForumBuildScope';
 import { useForumBuild } from './useForumBuild';
-import { Suspense, useEffect, useLayoutEffect } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import { useForumTexture as useTexture } from './useForumTexture';
-import { BoxGeometry, DoubleSide, Mesh, MeshStandardMaterial, LatheGeometry, RingGeometry, SphereGeometry, Vector2, type Texture } from 'three';
+import { BoxGeometry, ClampToEdgeWrapping, DoubleSide, LinearFilter, Mesh, MeshStandardMaterial, LatheGeometry, NoColorSpace, RingGeometry, SphereGeometry, TextureLoader, Vector2, type Texture } from 'three';
+import {
+  attachHabitatLightmapShader,
+  createHabitatLightmapUniforms,
+  disposeHabitatLightmapUniforms,
+  habitatLightmapUrls,
+  loadHabitatLightmapManifest,
+  type HabitatLightmapManifest,
+} from './bakedLightmaps';
 import { OBSERVATORY_BENCHES, OBSERVATORY_BRIDGE, OBSERVATORY_PAD, OBSERVATORY_PLINTH, OBSERVATORY_WING_HEIGHT, onObservatoryBridgeOpening, observatoryGuardSegments } from './habitatObservatoryWing';
 import { buildObservatoryTelescope } from './habitatObservatoryTelescope';
 import { observatoryPadPerimeter, observatoryWingHullGeometry, terraceHullGeometry, terracePerimeter, terraceSurfaceGeometry } from './habitatTerrace';
 import { CraftedLibrary } from './CraftedLibrary';
 import { CraftedDesks } from './CraftedDesks';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
+import { worldMark } from './worldMarks';
 import { DetailBuilder, finishDetails, material as makeMaterial } from './habitatGeometry';
 import { COMMONS_SURFACE_Y, HABITAT_BEDS, HABITAT_STATIONS, habitatElevation, habitatHeight, type Point3 } from './habitatLayout';
 import { WATER_COURT } from './habitatWaterFlow';
@@ -28,18 +37,76 @@ function SurfaceMaps({built}:{built:Architecture | null}){
   return null;
 }
 
-export function HabitatArchitecture({onReady}:{onReady?:()=>void}){
-  const built=useForumBuild('buildHabitatArchitecture',()=>buildHabitatArchitecture(),[],disposeBuilt);
-  useEffect(()=>{if(built)onReady?.();},[built,onReady]);
+type HabitatLightmapBundle = {
+  manifest: HabitatLightmapManifest;
+  day: Texture;
+  night: Texture;
+  ao: Texture;
+};
+
+function HabitatBakedLightmaps({ built, night }: { built: Architecture | null; night: boolean }) {
+  const [bundle, setBundle] = useState<HabitatLightmapBundle | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    let owned: HabitatLightmapBundle | null = null;
+    const loader = new TextureLoader();
+    const load = (url: string) =>
+      new Promise<Texture>((resolve, reject) => loader.load(url, resolve, undefined, reject));
+    void loadHabitatLightmapManifest(import.meta.env.BASE_URL).then(async manifest => {
+      if (cancelled || !manifest) return;
+      const urls = habitatLightmapUrls(import.meta.env.BASE_URL, manifest);
+      try {
+        const [day, nightTex, ao] = await Promise.all([load(urls.day), load(urls.night), load(urls.ao)]);
+        for (const tex of [day, nightTex, ao]) {
+          tex.colorSpace = NoColorSpace;
+          tex.wrapS = ClampToEdgeWrapping;
+          tex.wrapT = ClampToEdgeWrapping;
+          tex.minFilter = LinearFilter;
+          tex.magFilter = LinearFilter;
+          tex.generateMipmaps = false;
+          tex.needsUpdate = true;
+        }
+        if (cancelled) {
+          day.dispose(); nightTex.dispose(); ao.dispose();
+          return;
+        }
+        owned = { manifest, day, night: nightTex, ao };
+        setBundle(owned);
+      } catch {
+        // Optional Cycles lightmap bake absent or failed; keep unbaked baseline.
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (owned) {
+        owned.day.dispose();
+        owned.night.dispose();
+        owned.ao.dispose();
+      }
+    };
+  }, []);
+  useEffect(() => {
+    built?.applyLightmaps?.(bundle, night);
+  }, [built, bundle, night]);
+  return null;
+}
+
+export function HabitatArchitecture({ onReady, night = false }: { onReady?: () => void; night?: boolean }) {
+  const built = useForumBuild('buildHabitatArchitecture', () => buildHabitatArchitecture(), [], disposeBuilt);
+  useEffect(() => { if (built) { worldMark('architecture'); onReady?.(); } }, [built, onReady]);
   return <>
-    <GardenAssetBoundary onFailure={()=>{}}>
-      <Suspense fallback={null}><SurfaceMaps built={built}/></Suspense>
+    <GardenAssetBoundary onFailure={() => {}}>
+      <Suspense fallback={null}><SurfaceMaps built={built} /></Suspense>
     </GardenAssetBoundary>
-    {built && <><primitive object={built.group} dispose={null}/><CraftedLibrary/><CraftedDesks/></>}
+    <GardenAssetBoundary onFailure={() => {}}>
+      <HabitatBakedLightmaps built={built} night={night} />
+    </GardenAssetBoundary>
+    {built && <><primitive object={built.group} dispose={null} /><CraftedLibrary /><CraftedDesks /></>}
   </>;
 }
 
 function disposeBuilt(built: Architecture) {
+    built.disposeLightmaps?.();
     const materials=new Set(built.materials);
     built.telescope.traverse(o=>{if(o instanceof Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])materials.add(m as MeshStandardMaterial);});
     finishDetails(built.group);materials.forEach(m=>m.dispose());
@@ -75,6 +142,37 @@ export function* buildHabitatArchitecture() {
       surface.customProgramCacheKey=()=>`habitat-surface-v2-${start}-${scale}`;
     }
     yield; fitCourtPaving(paving);
+    const lmUniforms = createHabitatLightmapUniforms();
+    scope.defer(() => disposeHabitatLightmapUniforms(lmUniforms));
+    for (const [mat, giScale] of [
+      [stone, 1.0],
+      [paving, 1.0],
+      [edge, 0.95],
+      [wood, 0.9],
+      [bronze, 0.45],
+      [dark, 0.7],
+      [soil, 0.8],
+      [cloth, 1.0],
+    ] as const) {
+      attachHabitatLightmapShader(mat, lmUniforms, giScale);
+    }
+    const applyLightmaps = (bundle: HabitatLightmapBundle | null, night: boolean) => {
+      if (!bundle) {
+        lmUniforms.uHabitatGiMap.value = lmUniforms._fallback;
+        lmUniforms.uHabitatAoMap.value = lmUniforms._fallback;
+        lmUniforms.uHabitatGiStrength.value = 0;
+        lmUniforms.uHabitatAoStrength.value = 0;
+        return;
+      }
+      const { minX, maxX, minZ, maxZ } = bundle.manifest.bounds;
+      lmUniforms.uHabitatLmBounds.value.set(minX, minZ, maxX - minX, maxZ - minZ);
+      lmUniforms.uHabitatGiMap.value = night ? bundle.night : bundle.day;
+      lmUniforms.uHabitatAoMap.value = bundle.ao;
+      lmUniforms.uHabitatGiHdrScale.value = bundle.manifest.hdrScale;
+      lmUniforms.uHabitatGiStrength.value = night ? bundle.manifest.nightIntensity : bundle.manifest.dayIntensity;
+      lmUniforms.uHabitatAoStrength.value = bundle.manifest.aoIntensity;
+    };
+    const disposeLightmaps = () => disposeHabitatLightmapUniforms(lmUniforms);
     // The shared loader owns all textures. Only change the program variant
     // once, after all three surfaces have a complete triplet.
     const applyMaps = (maps: Texture[]) => {
@@ -376,7 +474,7 @@ export function* buildHabitatArchitecture() {
       replaced.add(o.material as MeshStandardMaterial);o.material=stone;
     }});yield; replaced.forEach(m=>m.dispose());
     yield; group.add(telescope);
-    completed=true; return {group,materials:[stone,paving,edge,wood,bronze,dark,wetBed,soil,cloth,glass,glow,domeGlass],applyMaps,telescope};
+    completed=true; return {group,materials:[stone,paving,edge,wood,bronze,dark,wetBed,soil,cloth,glass,glow,domeGlass],applyMaps,applyLightmaps,disposeLightmaps,telescope};
 
   } finally {if(!completed)scope.dispose();}
 }

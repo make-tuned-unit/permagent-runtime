@@ -185,12 +185,21 @@ impl ProviderDef for OpenRouterProvider {
 
 #[async_trait]
 impl Provider for OpenRouterProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
 
     fn get_model_config(&self) -> ModelConfig {
         self.model.clone()
+    }
+
+    /// Anybody can read this list, with or without a key.
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        self.fetch_supported_models().await.map(|_| None)
     }
 
     /// Fetch supported models from OpenRouter API (only models with tool support)
@@ -206,6 +215,7 @@ impl Provider for OpenRouterProvider {
                     e
                 ))
             })?;
+        let response = handle_status_openai_compat(response).await?;
 
         let json: serde_json::Value = response.json().await.map_err(|e| {
             ProviderError::RequestFailed(format!(

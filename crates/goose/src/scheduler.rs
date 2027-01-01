@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, FixedOffset, Local, Utc};
 use futures::future::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio_cron_scheduler::{job::JobId, Job, JobScheduler as TokioJobScheduler};
 use tokio_util::sync::CancellationToken;
 
@@ -120,6 +120,57 @@ pub fn get_default_scheduled_recipes_dir() -> Result<PathBuf, SchedulerError> {
     let recipes_dir = data_dir.join("scheduled_recipes");
     fs::create_dir_all(&recipes_dir).map_err(SchedulerError::StorageError)?;
     Ok(recipes_dir)
+}
+
+/// Write `content` to a new file in the scheduled recipes folder: `<id>.<extension>`
+/// or, when that name is taken, the first free one of `<id>.2.<extension>`,
+/// `<id>.3.<extension>` and so on.
+///
+/// A file that is already there is never touched, even if no job seems to use it:
+/// a job runs whatever its file says at that moment, so writing over it changes an
+/// automation that its owner has approved. Its name does not tell whose it is. An
+/// id may end in a number itself, and on a volume that ignores case the jobs
+/// `Morning-Brief` and `morning-brief` would share a file. So `source`, not the id,
+/// says where a job's recipe is. For the same reason the file of one of `jobs`
+/// that is missing leaves its name taken.
+pub(crate) fn write_new_recipe_file(
+    id: &str,
+    extension: &str,
+    content: &[u8],
+    jobs: &[ScheduledJob],
+) -> Result<PathBuf, SchedulerError> {
+    let dir = get_default_scheduled_recipes_dir()?;
+    let is_listed = |path: &Path| {
+        let path = path.to_string_lossy();
+        jobs.iter()
+            .any(|job| job.source.eq_ignore_ascii_case(&path))
+    };
+    let mut path = dir.join(format!("{id}.{extension}"));
+    let mut number = 1;
+    let mut file = loop {
+        // `create_new` checks and takes the name in one step.
+        let opened = if is_listed(&path) {
+            Err(io::ErrorKind::AlreadyExists.into())
+        } else {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+        };
+        match opened {
+            Ok(file) => break file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                number += 1;
+                path = dir.join(format!("{id}.{number}.{extension}"));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    if let Err(error) = io::Write::write_all(&mut file, content) {
+        let _ = fs::remove_file(&path);
+        return Err(error.into());
+    }
+    Ok(path)
 }
 
 #[derive(Debug)]
@@ -315,6 +366,12 @@ pub struct ScheduledJob {
     /// Catch-up starts here after resume; failure history keeps its real dates.
     #[serde(default)]
     pub resumed_at: Option<DateTime<Utc>>,
+    /// True for a one-time job whose time has passed without a success: its run
+    /// was cut off, failed or was stopped, or the job was paused at that time. It
+    /// stays listed but is never armed again, until it succeeds when run by hand,
+    /// gets a new time, or is deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// Reliability + kind constants. Retry backoff is exponential and capped so a
@@ -874,6 +931,33 @@ fn owner_is_alive(_pid: i64) -> bool {
     false
 }
 
+/// When this computer started, on the wall clock that gave `now`. The system
+/// hands out process numbers anew after a restart, so a number written down
+/// before this instant says nothing about the process that has it today.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn boot_time(now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    // Both count from the start and go on during sleep. A clock that stops
+    // during sleep would put the start too late and disown living runs.
+    #[cfg(target_os = "macos")]
+    const SINCE_BOOT: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    #[cfg(target_os = "linux")]
+    const SINCE_BOOT: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    let mut up = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_gettime(SINCE_BOOT, &mut up) } != 0 {
+        return None;
+    }
+    let up = Duration::try_seconds(up.tv_sec)? + Duration::nanoseconds(up.tv_nsec);
+    now.checked_sub_signed(up)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn boot_time(_now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    None
+}
+
 /// Serialize the liveness read and manual row insertion with a write lock.
 /// A plain SELECT followed by INSERT lets two manual requests both pass. The
 /// first (no-op) write acquires SQLite's reserved lock before taking a snapshot.
@@ -991,17 +1075,138 @@ fn missed_fire_at(job: &ScheduledJob) -> Option<DateTime<Utc>> {
     }
 }
 
+/// Whether a one-time job's time has been used. A manual run that ended before
+/// that time does not use it. The timer works in whole seconds and may be
+/// slightly early.
+fn one_time_fired(job: &ScheduledJob) -> bool {
+    job.at
+        .zip(job.last_run)
+        .is_some_and(|(at, ran)| ran.signed_duration_since(at) >= Duration::seconds(-2))
+}
+
+/// Whether a job may fire by itself.
+#[derive(Debug, PartialEq, Eq)]
+enum Arming {
+    Arm,
+    /// List it without a timer: only a person can say whether a run that was cut
+    /// off, failed or was stopped should be repeated, or one that a pause kept
+    /// from starting be made up for.
+    Hold,
+    /// A one-time job that has run and should be gone; only the save of its
+    /// removal is missing. Its time has passed, so arming it would run it again
+    /// at once.
+    Drop,
+}
+
+/// The one answer for start-up, the disk sync, a timer that fires and the end of
+/// a run: a job that one of them keeps from firing must not be fired by another.
+fn arming(job: &ScheduledJob) -> Arming {
+    if job.held && job.at.is_some() {
+        Arming::Hold
+    } else if one_time_fired(job) {
+        Arming::Drop
+    } else {
+        Arming::Arm
+    }
+}
+
+/// Whether two rows of a job have the same time. A timer fires only for the time
+/// it was made for, and the job can have got another one since. Six cron fields
+/// can say the same as five: the loader of another process rewrites them. The
+/// zone of a one-time job does not count, because it does not move the instant
+/// and the job keeps its timer when it changes.
+fn same_time(a: &ScheduledJob, b: &ScheduledJob) -> bool {
+    let cron = |job: &ScheduledJob| {
+        normalize_cron_to_6field(&job.cron).unwrap_or_else(|| job.cron.clone())
+    };
+    a.at == b.at
+        && a.every_seconds == b.every_seconds
+        && cron(a) == cron(b)
+        && (a.at.is_some() || a.tz == b.tz)
+}
+
+/// The start time of a new run, later than that of every run before it in this
+/// process, also when the clock was set back. It is how a run is told from the
+/// other runs of its job (`current_run`).
+fn next_run_start() -> DateTime<Utc> {
+    static LAST: std::sync::Mutex<DateTime<Utc>> = std::sync::Mutex::new(DateTime::<Utc>::MIN_UTC);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *last = Utc::now().max(*last + Duration::microseconds(1));
+    *last
+}
+
+/// The job's row, while the run that began at `started` is its current run. A run
+/// writes to its job only through this, and Stop clears only the run it was
+/// pressed for. A run can come back late: Stop gave up on it and the job got a
+/// new time or a new run, or the job was deleted and made again under its id.
+fn current_run<'a>(
+    jobs: &'a mut JobsMap,
+    id: &str,
+    started: Option<DateTime<Utc>>,
+) -> Option<&'a mut ScheduledJob> {
+    jobs.get_mut(id)
+        .map(|(_, job)| job)
+        .filter(|job| job.currently_running && job.process_start_time == started)
+}
+
+/// The end of a run: takes its cancel token out and returns the row for its
+/// outcome, or `None` if the job has moved on (`current_run`). Call it under the
+/// lock that records the outcome, so that Stop never finds the job marked running
+/// without a token.
+async fn end_run<'a>(
+    jobs: &'a mut JobsMap,
+    running_tasks: &Mutex<RunningTasksMap>,
+    id: &str,
+    started: Option<DateTime<Utc>>,
+) -> Option<&'a mut ScheduledJob> {
+    if current_run(jobs, id, started).is_none() {
+        tracing::info!(job = %id, "A run ended after its job had moved on; the job stays as it is");
+        // A newer run has put its own token in the place of this run's.
+        if jobs.get(id).is_some_and(|(_, job)| job.currently_running) {
+            return None;
+        }
+    }
+    running_tasks.lock().await.remove(id);
+    current_run(jobs, id, started)
+}
+
+/// The end of a run, started by hand or by the timer, for a one-time job with no
+/// fire of its own left: it was held, or its time has come (`last_run` must be
+/// set already). If the run succeeded, the job leaves the list. After any other
+/// end, a run that the user stopped included (that can end `Ok`), it is held.
+/// Every other job stays as it is.
+///
+/// Call it under the lock that records the outcome: once that is released, the
+/// timer or another start can come in.
+fn settle_one_time_job(jobs: &mut JobsMap, id: &str, succeeded: bool, stopped: bool) {
+    let Some((_, job)) = jobs.get_mut(id) else {
+        return;
+    };
+    if arming(job) == Arming::Arm {
+        return;
+    }
+    if succeeded && !stopped {
+        jobs.remove(id);
+    } else {
+        // The timer id stays: that timer may still be to come, and a new time has
+        // to remove it.
+        job.held = true;
+    }
+}
+
 /// When this job will next fire, for display ("next run Mon 10:00 AM").
-/// `None` while paused or running, for a spent one-time job, or when the
+/// `None` while paused, running or held, for a spent one-time job, or when the
 /// schedule will not parse. Interval jobs count from the later of the last run
 /// and the last resume, which is what the armed interval does; cron is searched
 /// in the job's armed clock, the same way `missed_fire_at` searches it.
 pub fn next_fire_at(job: &ScheduledJob, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    if job.paused || job.currently_running {
+    if job.paused || job.currently_running || job.held {
         return None;
     }
     if let Some(at) = job.at {
-        return (job.last_run.is_none() && at > now).then_some(at);
+        return (!one_time_fired(job) && at > now).then_some(at);
     }
     if let Some(secs) = job.every_seconds {
         let from = job.last_run.into_iter().chain(job.resumed_at).max()?;
@@ -1031,9 +1236,9 @@ fn is_run_missed(job: &ScheduledJob, now: DateTime<Utc>) -> bool {
     if job.paused {
         return false;
     }
-    // One-time: due once `at` has passed and it never ran.
+    // One-time: due once `at` has passed and no run has used it.
     if let Some(at) = job.at {
-        return job.last_run.is_none() && at <= now;
+        return !one_time_fired(job) && at <= now;
     }
     // Interval: a fire was due if a full interval elapsed since the last run.
     if let Some(secs) = job.every_seconds {
@@ -1111,12 +1316,22 @@ fn refresh_schedule_state(storage_path: &Path, jobs: &mut JobsMap) {
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
     for stored in disk {
-        if let Some((_, live)) = jobs.get_mut(&stored.id) {
-            if !live.currently_running && newer_schedule_state(&stored, live) {
-                *live = stored;
+        if let Some(entry) = jobs.get_mut(&stored.id) {
+            if !entry.1.currently_running && newer_schedule_state(&stored, &entry.1) {
+                take_over(entry, stored);
             }
         }
     }
+}
+
+/// Replace a listed row by the file's. If another process gave the job a new time,
+/// its timer here will not fire any more (`same_time`), and `sync_from_storage`
+/// has to make one for that time.
+fn take_over(entry: &mut (JobId, ScheduledJob), stored: ScheduledJob) {
+    if !same_time(&entry.1, &stored) {
+        entry.0 = UNARMED;
+    }
+    entry.1 = stored;
 }
 
 fn write_locked_jobs_to_disk(
@@ -1174,6 +1389,74 @@ fn record_failed_fire(job: &mut ScheduledJob, result: &anyhow::Result<String>) {
             session_id: job.current_session_id.clone(),
             error: error.to_string(),
         });
+    }
+}
+
+/// `last_error` of a run the app stopped in the middle of: text for people. Only
+/// `status_before_fire` reads it back; a one-time job is kept because of `held`,
+/// whatever this says.
+const INTERRUPTED_RUN_ERROR: &str = "interrupted: the app stopped while this run was in progress. \
+     Check what it already did before you run it again.";
+
+/// Job-map id of a listed job without a timer: it may not fire by itself
+/// (`Arming::Hold`), or its timer is still to be made (`sync_from_storage`). The
+/// cron library never hands out the nil id, and removing an unknown id is a no-op.
+const UNARMED: JobId = uuid::Uuid::nil();
+
+/// Hold a one-time job whose run was cut off, or whose pause ends, if its time has
+/// come. The next start would otherwise take it for finished, or run it at once.
+/// A run by hand that was cut off before that time leaves it to come. Never set
+/// back to false here: being cut off once more does not release a held job, not
+/// even after the clock was set back.
+fn hold_if_time_has_come(job: &mut ScheduledJob, now: DateTime<Utc>) {
+    job.held |= job.at.is_some_and(|at| at <= now);
+}
+
+/// End a run from outside: it died, or it does not react to Stop.
+fn clear_run(job: &mut ScheduledJob, now: DateTime<Utc>, error: &str) {
+    hold_if_time_has_come(job, now);
+    job.currently_running = false;
+    job.current_session_id = None;
+    job.process_start_time = None;
+    job.last_status = Some(ScheduleRunStatus::Error);
+    job.last_error = Some(error.to_string());
+}
+
+/// Record that a run was cut off: its process ended with the job still marked
+/// running. `Error` is a status every reader already shows with `last_error`; a
+/// new value would make an older build reject the whole schedule file.
+///
+/// This is not a failed fire: the failure streak, the failed-run evidence, the
+/// run count and the pause stay as they were, so it can never trip the breaker.
+fn mark_interrupted(job: &mut ScheduledJob, now: DateTime<Utc>) {
+    // A cron fire stamps `last_run` when it starts, a manual run only when it
+    // ends. Without its start here, a Run Now cut off after a resume would read
+    // as the failure from BEFORE the resume, which readers show as history.
+    // Not for a one-time job (`last_run` decides whether its time is used), nor
+    // for a catch-up or a job that was overdue when the run began (the missed
+    // occurrence may still be made up for at start-up).
+    let was_overdue = job
+        .process_start_time
+        .is_some_and(|started| is_run_missed(job, started));
+    if job.at.is_none() && !job.last_run_was_catch_up && !was_overdue {
+        job.last_run = job.last_run.max(job.process_start_time);
+    }
+    clear_run(job, now, INTERRUPTED_RUN_ERROR);
+}
+
+fn was_interrupted(job: &ScheduledJob) -> bool {
+    job.last_status == Some(ScheduleRunStatus::Error)
+        && job.last_error.as_deref() == Some(INTERRUPTED_RUN_ERROR)
+}
+
+/// The status `should_escalate_failure` compares against. An interruption is
+/// stored as `Error` but is not the first failure of a streak, so it must not
+/// silence the escalation of the first real one.
+fn status_before_fire(job: &ScheduledJob) -> Option<ScheduleRunStatus> {
+    if was_interrupted(job) && job.consecutive_failures == 0 {
+        None
+    } else {
+        job.last_status
     }
 }
 
@@ -1585,10 +1868,11 @@ impl Scheduler {
             agent_config: Arc::new(tokio::sync::RwLock::new(None)),
         });
 
-        arc_self
-            .sweep_claims_at_startup(load_mode, Utc::now(), owner_is_alive)
+        let now = Utc::now();
+        let live_runs = arc_self
+            .sweep_claims_at_startup(load_mode, now, boot_time(now), owner_is_alive)
             .await;
-        arc_self.load_jobs_from_storage(load_mode).await;
+        arc_self.load_jobs_from_storage(load_mode, &live_runs).await;
         if let Err(error) = arc_self.reconcile_pause_decisions().await {
             tracing::warn!(%error, "pause delivery remains pending at startup");
         }
@@ -1603,28 +1887,49 @@ impl Scheduler {
         Ok(arc_self)
     }
 
+    /// Retire the claims of runs that died with their process. Returns the jobs
+    /// that still have a run in a living one: `new` also serves a Terminal command
+    /// while the app is in the middle of a run. Empty when the store fails, since
+    /// a run wrongly reported as interrupted is seen, a job wrongly left out of
+    /// the list is not.
     async fn sweep_claims_at_startup(
         &self,
         mode: StorageLoadMode,
         now: DateTime<Utc>,
+        booted: Option<DateTime<Utc>>,
         alive: fn(i64) -> bool,
-    ) {
+    ) -> HashSet<String> {
         if mode == StorageLoadMode::NoReconcile {
-            return;
+            return HashSet::new();
         }
-        let result: anyhow::Result<()> = async {
+        let result: anyhow::Result<HashSet<String>> = async {
             let pool = self.session_manager.pool_clone().await?;
-            let rows = sqlx::query_as::<_, (String, String, i64, String)>(
-                "SELECT job_id, fire_key, owner_pid, owner_token FROM schedule_fire_claims
-                 WHERE finished_at IS NULL AND started_at IS NOT NULL",
+            // No owner outlives a restart of the computer. Record that instead of
+            // skipping these rows here: every probe reads the number, and it may
+            // belong to an unrelated process by now.
+            if let Some(booted) = booted {
+                sqlx::query(
+                    "UPDATE schedule_fire_claims SET owner_pid = 0
+                     WHERE finished_at IS NULL AND julianday(claimed_at) < julianday(?)",
+                )
+                .bind(booted.to_rfc3339())
+                .execute(&pool)
+                .await?;
+            }
+            let rows = sqlx::query_as::<_, (String, String, i64, String, bool)>(
+                "SELECT job_id, fire_key, owner_pid, owner_token, started_at IS NOT NULL
+                 FROM schedule_fire_claims WHERE finished_at IS NULL",
             )
             .fetch_all(&pool)
             .await?;
             let owner = claim_owner();
+            let mut live_runs = HashSet::new();
             // A started run cannot safely resume; retire it to unblock run-now.
             // Leave unstarted dead-owner claims available for guarded takeover.
-            for (job_id, fire_key, pid, token) in rows {
-                if (pid == owner.pid && token != owner.token) || !alive(pid) {
+            for (job_id, fire_key, pid, token, started) in rows {
+                if token == owner.token || (pid != owner.pid && alive(pid)) {
+                    live_runs.insert(job_id);
+                } else if started {
                     let result = sqlx::query(
                         "UPDATE schedule_fire_claims SET finished_at = ?
                          WHERE job_id = ? AND fire_key = ? AND owner_token = ?
@@ -1643,12 +1948,13 @@ impl Scheduler {
                     }
                 }
             }
-            Ok(())
+            Ok(live_runs)
         }
         .await;
-        if let Err(error) = result {
+        result.unwrap_or_else(|error| {
             tracing::warn!(%error, "Claim startup sweep failed; continuing startup");
-        }
+            HashSet::new()
+        })
     }
 
     pub async fn new(
@@ -1692,9 +1998,6 @@ impl Scheduler {
         let persona_arc = self.persona.clone();
         let agent_config_arc = self.agent_config.clone();
         let session_manager_arc = self.session_manager.clone();
-        // One-shots delete themselves after they fire (see the closure tail), so
-        // they never re-run on the next restart.
-        let is_one_shot = job.at.is_some();
 
         // The fired task body — kind-agnostic. Built once, moved into whichever
         // constructor the kind selects below (match arms are mutually exclusive,
@@ -1708,7 +2011,7 @@ impl Scheduler {
             let task_job_id = job_for_task.id.clone();
             let current_jobs_arc = jobs_arc.clone();
             let local_storage_path = storage_path.clone();
-            let job_to_execute = job_for_task.clone();
+            let mut job_to_execute = job_for_task.clone();
             let running_tasks = running_tasks_arc.clone();
             let active_claims = active_claims_arc.clone();
             let brain_for_task = brain_arc.clone();
@@ -1717,13 +2020,28 @@ impl Scheduler {
             let session_manager_for_task = session_manager_arc.clone();
 
             Box::pin(async move {
-                // `None` = the job was removed; `Some(n)` = paused after `n`
-                // consecutive failures. A paused fire used to return with no
-                // trace at all, so an auto-paused job just went quiet.
+                // `None` = the job was removed, or its timer may not run it any
+                // more; `Some(n)` = paused after `n` consecutive failures. A
+                // paused fire used to return with no trace at all, so an
+                // auto-paused job just went quiet.
                 let skip = {
                     let mut jobs_guard = current_jobs_arc.lock().await;
                     refresh_schedule_state(&local_storage_path, &mut jobs_guard);
                     match jobs_guard.get(&task_job_id) {
+                        // A timer can be late: since it was armed, a run by hand
+                        // may have used up the job's time, or the job may have got
+                        // another time, or been made again under its id.
+                        Some((_, j))
+                            if arming(j) != Arming::Arm || !same_time(j, &job_to_execute) =>
+                        {
+                            tracing::info!(
+                                job_id = %task_job_id,
+                                "Scheduled job '{}' skipped this fire: it is held, or the \
+                                 time of this timer is already used or no longer the job's",
+                                task_job_id
+                            );
+                            Some(None)
+                        }
                         Some((_, j)) if !j.paused => None,
                         Some((_, j)) => Some(Some(j.consecutive_failures)),
                         None => Some(None),
@@ -1760,28 +2078,45 @@ impl Scheduler {
                 // `running_tasks` (making the first unkillable) and the first to
                 // finish clears `currently_running` while the second still runs.
                 // Also snapshot the status the PREVIOUS fire left (to dedup
-                // failure escalations to one per streak) at the moment we claim.
+                // failure escalations to one per streak) at the moment we claim,
+                // and register the cancel token before the lock is released, as
+                // `run_now_inner` does: Stop takes a job that is marked running
+                // without a token for a dead run.
+                let cancel_token = CancellationToken::new();
+                let started = Some(next_run_start());
                 let prior_status = {
                     let mut jobs_guard = current_jobs_arc.lock().await;
                     match jobs_guard.get_mut(&task_job_id) {
-                        Some((_, job)) if !job.currently_running && !job.paused => {
+                        // Every check once more: since the look above, a run by
+                        // hand can have ended, or the job can have got a new time.
+                        Some((_, job))
+                            if !job.currently_running
+                                && !job.paused
+                                && arming(job) == Arming::Arm
+                                && same_time(job, &job_to_execute) =>
+                        {
                             if let Some(claim) = &fire_claim {
                                 active_claims
                                     .lock()
                                     .await
                                     .insert(task_job_id.clone(), claim.clone());
                             }
-                            let prior = job.last_status;
+                            let prior = status_before_fire(job);
                             job.last_run = Some(current_time);
                             // A fire at the job's own scheduled instant clears
                             // the catch-up mark: the record must never keep
                             // calling an on-time run a recovery.
                             job.last_run_was_catch_up = false;
                             job.currently_running = true;
-                            job.process_start_time = Some(current_time);
+                            job.process_start_time = started;
+                            running_tasks
+                                .lock()
+                                .await
+                                .insert(task_job_id.clone(), cancel_token.clone());
                             Some(prior)
                         }
-                        // already running, or removed between the checks → don't claim
+                        // already running, or removed, used up or changed between
+                        // the checks → don't claim
                         _ => None,
                     }
                 };
@@ -1791,11 +2126,12 @@ impl Scheduler {
                     }
                     tracing::info!(
                         "Scheduled job '{}' skipped this tick: a prior run is still in flight \
-                         (or the job was unscheduled)",
+                         (or the job was unscheduled, or its time was used or changed meanwhile)",
                         task_job_id
                     );
                     return;
                 };
+                job_to_execute.process_start_time = started;
 
                 if let Err(e) = persist_jobs(&local_storage_path, &current_jobs_arc).await {
                     tracing::error!("Failed to persist job status: {}", e);
@@ -1806,12 +2142,6 @@ impl Scheduler {
                 // history is showing. Without this the tab would wait out its
                 // 60s backstop poll for the most interesting event it has.
                 crate::events::emit(crate::events::schedule_changed(&task_job_id, "run_started"));
-
-                let cancel_token = CancellationToken::new();
-                {
-                    let mut tasks = running_tasks.lock().await;
-                    tasks.insert(task_job_id.clone(), cancel_token.clone());
-                }
 
                 // Emit job started activity event
                 crate::events::activity::emit_activity(
@@ -1873,8 +2203,9 @@ impl Scheduler {
                         Ok(session_id) => break Ok(session_id),
                         Err(e) => {
                             let max_retries = {
-                                let g = current_jobs_arc.lock().await;
-                                g.get(&task_job_id).map(|(_, j)| j.max_retries).unwrap_or(0)
+                                let mut g = current_jobs_arc.lock().await;
+                                current_run(&mut g, &task_job_id, started)
+                                    .map_or(0, |j| j.max_retries)
                             };
                             // A typed `RuntimeOutcome::Failed` is never retried. It
                             // is one bit: a spend refusal before the wire and an
@@ -1889,7 +2220,7 @@ impl Scheduler {
                                 attempt += 1;
                                 {
                                     let mut g = current_jobs_arc.lock().await;
-                                    if let Some((_, j)) = g.get_mut(&task_job_id) {
+                                    if let Some(j) = current_run(&mut g, &task_job_id, started) {
                                         j.retry_count = attempt;
                                         j.last_status = Some(ScheduleRunStatus::Error);
                                         j.last_error = Some(e.to_string());
@@ -1903,18 +2234,17 @@ impl Scheduler {
                                     "scheduled job failed (attempt {}/{}), retrying in {:?}: {}",
                                     attempt, max_retries, backoff, e
                                 );
-                                tokio::time::sleep(backoff).await;
-                                continue;
+                                // Stop ends the wait too, and with it the run.
+                                tokio::select! {
+                                    biased;
+                                    () = cancel_token.cancelled() => {}
+                                    () = tokio::time::sleep(backoff) => continue,
+                                }
                             }
                             break Err(e);
                         }
                     }
                 };
-
-                {
-                    let mut tasks = running_tasks.lock().await;
-                    tasks.remove(&task_job_id);
-                }
 
                 crate::events::emit(crate::events::schedule_changed(
                     &task_job_id,
@@ -1926,7 +2256,9 @@ impl Scheduler {
                 let mut auto_paused_now = false;
                 let (max_retries, retry_spent) = {
                     let mut jobs_guard = current_jobs_arc.lock().await;
-                    if let Some((_, job)) = jobs_guard.get_mut(&task_job_id) {
+                    if let Some(job) =
+                        end_run(&mut jobs_guard, &running_tasks, &task_job_id, started).await
+                    {
                         record_failed_fire(job, &final_result);
                         job.currently_running = false;
                         job.current_session_id = None;
@@ -1964,19 +2296,20 @@ impl Scheduler {
                                 }
                             }
                         }
-                        (job.max_retries, job.retry_count)
+                        let retries = (job.max_retries, job.retry_count);
+                        settle_one_time_job(
+                            &mut jobs_guard,
+                            &task_job_id,
+                            final_result.is_ok(),
+                            cancel_token.is_cancelled(),
+                        );
+                        retries
                     } else {
                         (0, 0)
                     }
                 };
                 record_scheduler_health(&session_manager_for_task, health_outcome, auto_paused_now)
                     .await;
-
-                // One-shot jobs are done the moment they fire — remove so they
-                // never re-run on restart (the durable "fire exactly once").
-                if is_one_shot {
-                    current_jobs_arc.lock().await.remove(&task_job_id);
-                }
 
                 if let Err(error) =
                     stage_pause_jobs(&session_manager_for_task, &current_jobs_arc).await
@@ -2119,14 +2452,16 @@ impl Scheduler {
         // here, so exactly-one-of cron/at/every and interval bounds are enforced
         // once. Existing cron-only callers pass validation unchanged.
         validate_schedule_spec(&original_job_spec).map_err(SchedulerError::InvalidScheduleSpec)?;
-        {
+        let jobs: Vec<ScheduledJob> = {
             let jobs_guard = self.jobs.lock().await;
             if jobs_guard.contains_key(&original_job_spec.id) {
                 return Err(SchedulerError::JobIdExists(original_job_spec.id.clone()));
             }
-        }
+            jobs_guard.values().map(|(_, job)| job.clone()).collect()
+        };
 
         let mut stored_job = original_job_spec;
+        let mut copy = None;
         if make_copy {
             let original_recipe_path = Path::new(&stored_job.source);
             if !original_recipe_path.is_file() {
@@ -2136,21 +2471,33 @@ impl Scheduler {
                 )));
             }
 
-            let scheduled_recipes_dir = get_default_scheduled_recipes_dir()?;
             let original_extension = original_recipe_path
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .unwrap_or("yaml");
-
-            let destination_filename = format!("{}.{}", stored_job.id, original_extension);
-            let destination_recipe_path = scheduled_recipes_dir.join(destination_filename);
-
-            fs::copy(original_recipe_path, &destination_recipe_path)?;
-            stored_job.source = destination_recipe_path.to_string_lossy().into_owned();
+            let recipe = fs::read(original_recipe_path)?;
+            let copy_path =
+                write_new_recipe_file(&stored_job.id, original_extension, &recipe, &jobs)?;
+            // A recipe that only its owner may read stays that way.
+            if let Ok(original) = fs::metadata(original_recipe_path) {
+                let _ = fs::set_permissions(&copy_path, original.permissions());
+            }
+            stored_job.source = copy_path.to_string_lossy().into_owned();
             stored_job.current_session_id = None;
             stored_job.process_start_time = None;
+            copy = Some(copy_path);
         }
 
+        let added = self.register_job(stored_job).await;
+        if let (Err(_), Some(copy)) = (&added, copy) {
+            let _ = fs::remove_file(copy);
+        }
+        added
+    }
+
+    /// The second half of `add_scheduled_job`: give the job its timer, list it and
+    /// save the list. If one of them fails, nothing of the job stays.
+    async fn register_job(&self, stored_job: ScheduledJob) -> Result<(), SchedulerError> {
         let cron_task = self.create_job_task(stored_job.clone())?;
 
         let job_uuid = self
@@ -2160,15 +2507,38 @@ impl Scheduler {
             .map_err(|e| SchedulerError::SchedulerInternalError(e.to_string()))?;
 
         let job_id = stored_job.id.clone();
-        {
+        let save = |jobs: &JobsMap| {
+            let list: Vec<ScheduledJob> = jobs.values().map(|(_, j)| j.clone()).collect();
+            write_jobs_to_disk(&self.storage_path, &list)
+        };
+        let listed = {
             // Insert AND persist under a single lock hold so the new job reaches
             // disk before the lock is released. Otherwise sync_from_storage could
             // acquire the lock in the gap, see the job in memory but not on disk,
             // and delete it (issue #924).
             let mut jobs_guard = self.jobs.lock().await;
-            jobs_guard.insert(stored_job.id.clone(), (job_uuid, stored_job));
-            let list: Vec<ScheduledJob> = jobs_guard.values().map(|(_, j)| j.clone()).collect();
-            write_jobs_to_disk(&self.storage_path, &list)?;
+            if jobs_guard.contains_key(&job_id) {
+                // Somebody took the id since `add_scheduled_job` looked.
+                Err(SchedulerError::JobIdExists(job_id.clone()))
+            } else {
+                jobs_guard.insert(job_id.clone(), (job_uuid, stored_job));
+                let saved = save(&jobs_guard);
+                if saved.is_err() {
+                    jobs_guard.remove(&job_id);
+                    // As in `save_or_undo`: the file may have been replaced already.
+                    if let Err(error) = save(&jobs_guard) {
+                        tracing::warn!(job = %job_id, %error, "Failed to persist the undone job; the next save writes it");
+                    }
+                }
+                saved
+            }
+        };
+        if let Err(refused) = listed {
+            // This timer and no other: the id may be another caller's job by now.
+            if let Err(error) = self.tokio_scheduler.remove(&job_uuid).await {
+                tracing::warn!(job = %job_id, %error, "Failed to remove the timer of a refused job");
+            }
+            return Err(refused);
         }
 
         // #1090 pattern: the announcement belongs to the writer, not the caller.
@@ -2249,7 +2619,13 @@ impl Scheduler {
         id
     }
 
-    async fn load_jobs_from_storage(self: &Arc<Self>, mode: StorageLoadMode) {
+    /// `live_runs` are the jobs that a living process is running now, from
+    /// `sweep_claims_at_startup`.
+    async fn load_jobs_from_storage(
+        self: &Arc<Self>,
+        mode: StorageLoadMode,
+        live_runs: &HashSet<String>,
+    ) {
         if !self.storage_path.exists() {
             return;
         }
@@ -2317,6 +2693,70 @@ impl Scheduler {
                     );
                 }
             }
+            // Startup reconciliation (durability F2): a job persisted with
+            // `currently_running = true` was left mid-run by a prior process that
+            // died or half-died, or is running in another process right now. It
+            // is not running in this one, and there is no other reset path, so the
+            // flag would otherwise wedge Librarian/Steward/etc. forever. Clear it
+            // so the job can fire again, and record a run that was cut off.
+            let marked_running =
+                mode == StorageLoadMode::ReconcileAndCatchUp && job_to_load.currently_running;
+            let interrupted = marked_running && !live_runs.contains(&job_to_load.id);
+            if interrupted {
+                tracing::warn!(
+                    target: "durability",
+                    "Reconciling stale currently_running=true for job '{}' left by a prior process; marking the run interrupted",
+                    job_to_load.id
+                );
+                mark_interrupted(&mut job_to_load, Utc::now());
+                reconciled = true;
+            } else if marked_running {
+                reconciled = true;
+                // A one-time job whose time has come is over after this run, and the
+                // process that runs it takes it off the list. Listed here as well,
+                // it would come back with the next save from this process.
+                if job_to_load.at.is_some_and(|at| at <= Utc::now()) {
+                    tracing::info!(
+                        "One-time job '{}' is running in another process; not loading it",
+                        job_to_load.id
+                    );
+                    continue;
+                }
+                job_to_load.currently_running = false;
+                job_to_load.current_session_id = None;
+                job_to_load.process_start_time = None;
+            }
+
+            match arming(&job_to_load) {
+                Arming::Arm => {}
+                // The time of this one-shot `at` job passed without a success, so
+                // the job must not vanish, also when its recipe file is missing:
+                // Run Now then says so. Nor may it fire the recipe by itself.
+                Arming::Hold => {
+                    let mut jobs_guard = self.jobs.lock().await;
+                    jobs_guard.insert(job_to_load.id.clone(), (UNARMED, job_to_load));
+                    continue;
+                }
+                // A one-shot `at` job that already fired and is not marked running
+                // finished; only its self-delete was lost. Re-arming it would fire
+                // the recipe a SECOND time — is_run_missed() is false for an
+                // already-fired `at`, and the re-arm below clamps a past `at` to a
+                // zero delay. Drop it: it already ran exactly once. `reconciled`
+                // persists the cleaned list below so it does not resurface on the
+                // next boot.
+                Arming::Drop if mode == StorageLoadMode::ReconcileAndCatchUp => {
+                    tracing::warn!(
+                        target: "durability",
+                        "One-shot job '{}' already fired before a prior process exited; \
+                         dropping it instead of re-firing",
+                        job_to_load.id
+                    );
+                    reconciled = true;
+                    continue;
+                }
+                // Inspection lists the file as it is, and nothing fires there.
+                Arming::Drop => {}
+            }
             if job_to_load.pause_episode.is_none() && !Path::new(&job_to_load.source).exists() {
                 tracing::warn!(
                     "Recipe file {} not found, skipping job '{}'",
@@ -2324,45 +2764,6 @@ impl Scheduler {
                     job_to_load.id
                 );
                 continue;
-            }
-
-            // A one-shot `at` job that already fired (last_run set) but is still
-            // in storage was interrupted after firing but before its self-delete
-            // (which only runs on a clean completion). Re-arming it would fire the
-            // recipe a SECOND time — is_run_missed() is false for an already-fired
-            // `at`, and the re-arm below clamps a past `at` to a zero delay. Drop
-            // it: it already ran exactly once. `reconciled` persists the cleaned
-            // list below so it does not resurface on the next boot.
-            if mode == StorageLoadMode::ReconcileAndCatchUp
-                && job_to_load.at.is_some()
-                && job_to_load.last_run.is_some()
-            {
-                tracing::warn!(
-                    target: "durability",
-                    "One-shot job '{}' already fired before a prior process exited; \
-                     dropping it instead of re-firing",
-                    job_to_load.id
-                );
-                reconciled = true;
-                continue;
-            }
-
-            // Startup reconciliation (durability F2): a job persisted with
-            // `currently_running = true` was left mid-run by a prior process that
-            // died or half-died. At load time nothing is actually running, so the
-            // flag is definitionally stale — and there is no other reset path, so
-            // it would otherwise wedge Librarian/Steward/etc. forever. Clear it so
-            // the job can fire again.
-            if mode == StorageLoadMode::ReconcileAndCatchUp && job_to_load.currently_running {
-                tracing::warn!(
-                    target: "durability",
-                    "Reconciling stale currently_running=true for job '{}' left by a prior process; resetting so it can run again",
-                    job_to_load.id
-                );
-                job_to_load.currently_running = false;
-                job_to_load.current_session_id = None;
-                job_to_load.process_start_time = None;
-                reconciled = true;
             }
 
             // Normalized in memory in BOTH modes. `create_job_task` converts a
@@ -2388,7 +2789,7 @@ impl Scheduler {
             // catch-up for every missed sub-daily tick is a wake-storm, and it
             // would run before brain/persona are wired. One-shot jobs
             // self-catch-up: they re-arm below with a zero delay and fire once
-            // immediately, then delete themselves.
+            // immediately.
             //
             // The one exception (D20) is a cron whose period is longer than a
             // day. Detection alone is the wrong tool there: applying a
@@ -2422,7 +2823,11 @@ impl Scheduler {
                             "Job '{}' missed a scheduled run during downtime; marking Missed",
                             job_to_load.id
                         );
-                        job_to_load.last_status = Some(ScheduleRunStatus::Missed);
+                        // An interruption found in this same load is what the user
+                        // has not been told yet, and `Missed` would hide its text.
+                        if !interrupted {
+                            job_to_load.last_status = Some(ScheduleRunStatus::Missed);
+                        }
                         reconciled = true;
                     }
                     // Catch-up changes no status until its durable claim wins.
@@ -2570,6 +2975,24 @@ impl Scheduler {
                     tracing::warn!("Scheduled job '{}' paused at load: {}", job.id, violation);
                 }
             }
+            match arming(&job) {
+                // The file is behind: this process has just dropped the job and the
+                // save is still to come, or failed. Or another process is running
+                // it. Added back, a finished job would be listed again, and the
+                // next start could take it for one that was cut off. The mark
+                // counts by itself, because a run by hand saves no `last_run`
+                // before it ends.
+                _ if job.at.is_some() && job.currently_running => continue,
+                Arming::Drop => continue,
+                Arming::Hold => {
+                    self.jobs
+                        .lock()
+                        .await
+                        .insert(job.id.clone(), (UNARMED, job));
+                    continue;
+                }
+                Arming::Arm => {}
+            }
             if job.pause_episode.is_none() && !Path::new(&job.source).exists() {
                 tracing::warn!(
                     "Skipping sync of job '{}': recipe file not found at {}",
@@ -2603,6 +3026,28 @@ impl Scheduler {
             let _ = self.tokio_scheduler.remove(&uuid).await;
             self.jobs.lock().await.remove(&id);
         }
+
+        // The jobs that should have a timer and have none: another process gave
+        // them a new time (`take_over`), or the timer for a new time could not be
+        // added.
+        let jobs_to_arm: Vec<ScheduledJob> = {
+            let mut jobs_guard = self.jobs.lock().await;
+            refresh_schedule_state(&self.storage_path, &mut jobs_guard);
+            jobs_guard
+                .values()
+                .filter(|(uuid, job)| *uuid == UNARMED && arming(job) == Arming::Arm)
+                .map(|(_, job)| job.clone())
+                .collect()
+        };
+        for job in jobs_to_arm {
+            let armed = match self.create_job_task(job.clone()) {
+                Ok(task) => self.arm(&job, task).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = armed {
+                tracing::error!(job = %job.id, %error, "Failed to arm a job during sync");
+            }
+        }
     }
 
     pub async fn reconcile_pause_decisions(&self) -> Result<(), SchedulerError> {
@@ -2611,7 +3056,6 @@ impl Scheduler {
 
     pub async fn list_scheduled_jobs(&self) -> Vec<ScheduledJob> {
         self.sync_from_storage().await;
-        refresh_schedule_state(&self.storage_path, &mut *self.jobs.lock().await);
         if let Err(error) = self.reconcile_pause_decisions().await {
             tracing::warn!(%error, "pause delivery remains pending");
         }
@@ -2755,10 +3199,12 @@ impl Scheduler {
         claim: Option<&FireClaim>,
         catch_up: bool,
     ) -> Result<String, SchedulerError> {
+        let cancel_token = CancellationToken::new();
+        let started = Some(next_run_start());
         let job_to_run = {
             let mut jobs_guard = self.jobs.lock().await;
             refresh_schedule_state(&self.storage_path, &mut jobs_guard);
-            match jobs_guard.get_mut(sched_id) {
+            let (before, job_to_run) = match jobs_guard.get_mut(sched_id) {
                 Some((_, job)) => {
                     // Approval gate backstop: run_now used to fire an
                     // approval-pending job directly, bypassing the paused
@@ -2786,28 +3232,39 @@ impl Scheduler {
                             sched_id
                         )));
                     }
+                    // A catch-up waits before it starts, and the job can have got a
+                    // one-time date meanwhile. That date has its own timer, or it
+                    // is up to a person.
+                    if catch_up && (job.held || job.at.is_some()) {
+                        return Err(SchedulerError::AnyhowError(anyhow!(
+                            "Job '{}' is no longer the recurring job that missed its run",
+                            sched_id
+                        )));
+                    }
                     if let Some(claim) = claim {
                         self.active_claims
                             .lock()
                             .await
                             .insert(sched_id.to_string(), claim.clone());
                     }
+                    let before = job.clone();
                     job.last_run_was_catch_up = catch_up;
                     job.currently_running = true;
-                    job.process_start_time = Some(Utc::now());
-                    job.clone()
+                    job.process_start_time = started;
+                    (before, job.clone())
                 }
                 None => return Err(SchedulerError::JobNotFound(sched_id.to_string())),
-            }
+            };
+            self.save_or_undo(&mut jobs_guard, sched_id, before)?;
+            // Before the jobs lock is released, so Stop never finds a job that is
+            // marked running without a token to cancel. Always in this order: no
+            // path may take the jobs lock while it holds `running_tasks`.
+            self.running_tasks
+                .lock()
+                .await
+                .insert(sched_id.to_string(), cancel_token.clone());
+            job_to_run
         };
-
-        persist_jobs(&self.storage_path, &self.jobs).await?;
-
-        let cancel_token = CancellationToken::new();
-        {
-            let mut tasks = self.running_tasks.lock().await;
-            tasks.insert(sched_id.to_string(), cancel_token.clone());
-        }
 
         // Emit job started activity event
         crate::events::activity::emit_activity(crate::events::activity::automation_job_started(
@@ -2858,11 +3315,6 @@ impl Scheduler {
             Err(anyhow!("job '{}' panicked: {}", sched_id, msg))
         });
 
-        {
-            let mut tasks = self.running_tasks.lock().await;
-            tasks.remove(sched_id);
-        }
-
         crate::events::emit(crate::events::schedule_changed(sched_id, "run_finished"));
 
         let duration_ms = job_start_instant.elapsed().as_millis() as u64;
@@ -2871,7 +3323,9 @@ impl Scheduler {
         let mut auto_paused_now = false;
         {
             let mut jobs_guard = self.jobs.lock().await;
-            if let Some((_, job)) = jobs_guard.get_mut(sched_id) {
+            if let Some(job) =
+                end_run(&mut jobs_guard, &self.running_tasks, sched_id, started).await
+            {
                 record_failed_fire(job, &result);
                 job.currently_running = false;
                 job.current_session_id = None;
@@ -2916,6 +3370,12 @@ impl Scheduler {
                         }
                     }
                 }
+                settle_one_time_job(
+                    &mut jobs_guard,
+                    sched_id,
+                    result.is_ok(),
+                    cancel_token.is_cancelled(),
+                );
             }
         }
 
@@ -3026,11 +3486,10 @@ impl Scheduler {
                 "cannot resume a running job"
             )));
         }
-        if candidate.at.is_some_and(|at| at <= Utc::now()) {
-            return Err(SchedulerError::InvalidScheduleSpec(
-                "one-time schedule needs a future occurrence".to_string(),
-            ));
-        }
+        // A one-time job whose time has come stays in the list for Run Now or a new
+        // time. A refusal would leave only Delete, as Run Now refuses a job that is
+        // auto-paused or not approved yet.
+        hold_if_time_has_come(&mut candidate, Utc::now());
         if let Some(episode) = &mut candidate.pause_episode {
             let authority = RESUME_AUTHORITY.try_with(Clone::clone).map_err(|_| {
                 SchedulerError::AnyhowError(anyhow!(
@@ -3067,8 +3526,8 @@ impl Scheduler {
             })
             .collect();
         write_locked_jobs_to_disk(&self.storage_path, &list)?;
-        if let Some((_, job)) = jobs.get_mut(sched_id) {
-            *job = candidate;
+        if let Some(entry) = jobs.get_mut(sched_id) {
+            take_over(entry, candidate);
         }
         drop(jobs);
         crate::events::emit(crate::events::schedule_changed(sched_id, "unpaused"));
@@ -3080,62 +3539,41 @@ impl Scheduler {
         sched_id: &str,
         new_cron: String,
     ) -> Result<(), SchedulerError> {
-        let (old_uuid, updated_job) = {
-            let mut jobs_guard = self.jobs.lock().await;
-            match jobs_guard.get_mut(sched_id) {
-                Some((uuid, job)) => {
-                    if job.currently_running {
-                        return Err(SchedulerError::AnyhowError(anyhow!(
-                            "Cannot update running schedule '{}'",
-                            sched_id
-                        )));
-                    }
-                    if new_cron == job.cron {
-                        return Ok(());
-                    }
-                    // Validate a candidate, not the stored job: a rejected cron
-                    // must leave the job exactly as it was, still armed on its
-                    // legal schedule.
-                    let mut candidate = job.clone();
-                    candidate.cron = new_cron;
-                    validate_schedule_spec(&candidate)
-                        .map_err(SchedulerError::InvalidScheduleSpec)?;
-                    *job = candidate.clone();
-                    (*uuid, candidate)
+        let mut jobs_guard = self.jobs.lock().await;
+        // The file can hold a newer row, for example after a run in the Terminal.
+        // The save would keep that row and lose the new time.
+        refresh_schedule_state(&self.storage_path, &mut jobs_guard);
+        let candidate = match jobs_guard.get(sched_id) {
+            Some((_, job)) => {
+                if job.currently_running {
+                    return Err(SchedulerError::AnyhowError(anyhow!(
+                        "Cannot update running schedule '{}'",
+                        sched_id
+                    )));
                 }
-                None => return Err(SchedulerError::JobNotFound(sched_id.to_string())),
+                if new_cron == job.cron {
+                    return Ok(());
+                }
+                // Validate a candidate, not the stored job: a rejected cron
+                // must leave the job exactly as it was, still armed on its
+                // legal schedule.
+                let mut candidate = job.clone();
+                candidate.cron = new_cron;
+                validate_schedule_spec(&candidate).map_err(SchedulerError::InvalidScheduleSpec)?;
+                candidate
             }
+            None => return Err(SchedulerError::JobNotFound(sched_id.to_string())),
         };
-
-        self.tokio_scheduler
-            .remove(&old_uuid)
-            .await
-            .map_err(|e| SchedulerError::SchedulerInternalError(e.to_string()))?;
-
-        let cron_task = self.create_job_task(updated_job)?;
-        let new_uuid = self
-            .tokio_scheduler
-            .add(cron_task)
-            .await
-            .map_err(|e| SchedulerError::SchedulerInternalError(e.to_string()))?;
-
-        {
-            let mut jobs_guard = self.jobs.lock().await;
-            if let Some((uuid, _)) = jobs_guard.get_mut(sched_id) {
-                *uuid = new_uuid;
-            }
-        }
-
-        persist_jobs(&self.storage_path, &self.jobs).await?;
-        crate::events::emit(crate::events::schedule_changed(sched_id, "updated"));
-        Ok(())
+        let task = self.create_job_task(candidate.clone())?;
+        self.reschedule(jobs_guard, candidate, Some(task)).await
     }
 
     /// Generalized reschedule: change a job's KIND (cron / one-time / interval)
     /// and/or timezone, then re-arm. Sibling to `update_schedule` (which stays
     /// cron-only for back-compat). Setting one kind clears the others so the
     /// exactly-one invariant holds; `validate_schedule_spec` re-checks it. A
-    /// currently-running job cannot be rescheduled.
+    /// currently-running job cannot be rescheduled. A new time releases a held
+    /// job.
     pub async fn update_schedule_spec(
         &self,
         sched_id: &str,
@@ -3144,64 +3582,156 @@ impl Scheduler {
         every_seconds: Option<u64>,
         tz: Option<String>,
     ) -> Result<(), SchedulerError> {
-        let (old_uuid, updated_job) = {
-            let mut jobs_guard = self.jobs.lock().await;
-            match jobs_guard.get_mut(sched_id) {
-                Some((uuid, job)) => {
-                    if job.currently_running {
-                        return Err(SchedulerError::AnyhowError(anyhow!(
-                            "Cannot update running schedule '{}'",
-                            sched_id
-                        )));
-                    }
-                    // Apply exactly one kind, clearing the others.
-                    if let Some(c) = cron {
-                        job.cron = c;
-                        job.at = None;
-                        job.every_seconds = None;
-                    } else if let Some(a) = at {
-                        job.at = Some(a);
-                        job.cron = String::new();
-                        job.every_seconds = None;
-                    } else if let Some(s) = every_seconds {
-                        job.every_seconds = Some(s);
-                        job.cron = String::new();
-                        job.at = None;
-                    }
-                    // tz is independent of kind (applies to cron/at evaluation).
-                    if tz.is_some() {
-                        job.tz = tz;
-                    }
-                    (*uuid, job.clone())
+        let new_time = cron.is_some() || at.is_some() || every_seconds.is_some();
+        let mut jobs_guard = self.jobs.lock().await;
+        // As in `update_schedule`: start from the newer row.
+        refresh_schedule_state(&self.storage_path, &mut jobs_guard);
+        let (candidate, task) = match jobs_guard.get(sched_id) {
+            Some((_, job)) => {
+                if job.currently_running {
+                    return Err(SchedulerError::AnyhowError(anyhow!(
+                        "Cannot update running schedule '{}'",
+                        sched_id
+                    )));
                 }
-                None => return Err(SchedulerError::JobNotFound(sched_id.to_string())),
+                // A candidate, as in `update_schedule`: whatever is refused
+                // below must leave the job exactly as it was, still armed on
+                // its legal schedule.
+                let mut candidate = job.clone();
+                // Apply exactly one kind, clearing the others.
+                if let Some(c) = cron {
+                    candidate.cron = c;
+                    candidate.at = None;
+                    candidate.every_seconds = None;
+                } else if let Some(a) = at {
+                    // The timer would fire a past instant at once.
+                    if a <= Utc::now() {
+                        return Err(SchedulerError::InvalidScheduleSpec(
+                            "one-time schedule needs a future occurrence".to_string(),
+                        ));
+                    }
+                    candidate.at = Some(a);
+                    candidate.cron = String::new();
+                    candidate.every_seconds = None;
+                } else if let Some(s) = every_seconds {
+                    candidate.every_seconds = Some(s);
+                    candidate.cron = String::new();
+                    candidate.at = None;
+                }
+                // tz is independent of kind (applies to cron/at evaluation).
+                if tz.is_some() {
+                    candidate.tz = tz;
+                }
+                validate_schedule_spec(&candidate).map_err(SchedulerError::InvalidScheduleSpec)?;
+                if new_time {
+                    candidate.held = false;
+                    // After the clock was set back, the last run can lie after
+                    // the new instant, which would then count as used.
+                    if one_time_fired(&candidate) {
+                        candidate.last_run = None;
+                    }
+                }
+                // A zone does not move the instant of a one-time job, so
+                // without a new time its timer stays as it is. Arming it again
+                // would fire a held job, or one whose instant has passed, at
+                // once.
+                let task = if new_time || candidate.at.is_none() {
+                    Some(self.create_job_task(candidate.clone())?)
+                } else {
+                    None
+                };
+                (candidate, task)
+            }
+            None => return Err(SchedulerError::JobNotFound(sched_id.to_string())),
+        };
+        self.reschedule(jobs_guard, candidate, task).await
+    }
+
+    /// Give a job its new row and, with `task`, a new timer. The file comes first:
+    /// if the save fails, the job keeps its old row and its old timer.
+    async fn reschedule(
+        &self,
+        mut jobs: MutexGuard<'_, JobsMap>,
+        candidate: ScheduledJob,
+        task: Option<Job>,
+    ) -> Result<(), SchedulerError> {
+        let id = candidate.id.clone();
+        let (old_uuid, before) = match jobs.get_mut(&id) {
+            Some((uuid, job)) => (*uuid, std::mem::replace(job, candidate.clone())),
+            None => return Err(SchedulerError::JobNotFound(id)),
+        };
+        self.save_or_undo(&mut jobs, &id, before)?;
+        let armed = match task {
+            Some(task) => {
+                if let Some((uuid, _)) = jobs.get_mut(&id) {
+                    *uuid = UNARMED;
+                }
+                drop(jobs);
+                // The old timer can fire no other time than its own (`same_time`),
+                // so one that cannot be removed does no harm.
+                if let Err(error) = self.tokio_scheduler.remove(&old_uuid).await {
+                    tracing::warn!(job = %id, %error, "Failed to remove the old timer of a job");
+                }
+                self.arm(&candidate, task).await
+            }
+            None => {
+                drop(jobs);
+                Ok(())
             }
         };
+        crate::events::emit(crate::events::schedule_changed(&id, "updated"));
+        armed
+    }
 
-        validate_schedule_spec(&updated_job).map_err(SchedulerError::InvalidScheduleSpec)?;
-
-        self.tokio_scheduler
-            .remove(&old_uuid)
-            .await
-            .map_err(|e| SchedulerError::SchedulerInternalError(e.to_string()))?;
-
-        let task = self.create_job_task(updated_job)?;
+    /// Give a job that has no timer (`UNARMED`) this one. The cron library is
+    /// called without the jobs lock, so the job can change or be armed meanwhile;
+    /// then the timer is taken out again.
+    async fn arm(&self, job: &ScheduledJob, task: Job) -> Result<(), SchedulerError> {
         let new_uuid = self
             .tokio_scheduler
             .add(task)
             .await
             .map_err(|e| SchedulerError::SchedulerInternalError(e.to_string()))?;
-
-        {
-            let mut jobs_guard = self.jobs.lock().await;
-            if let Some((uuid, _)) = jobs_guard.get_mut(sched_id) {
+        let armed = match self.jobs.lock().await.get_mut(&job.id) {
+            Some((uuid, current)) if *uuid == UNARMED && same_time(current, job) => {
                 *uuid = new_uuid;
+                true
             }
+            _ => false,
+        };
+        if !armed {
+            let _ = self.tokio_scheduler.remove(&new_uuid).await;
         }
-
-        persist_jobs(&self.storage_path, &self.jobs).await?;
-        crate::events::emit(crate::events::schedule_changed(sched_id, "updated"));
         Ok(())
+    }
+
+    /// Save the jobs. If that fails, put this job's row back as it was `before`
+    /// the change. Call it under the lock that made the change: no other task has
+    /// seen it then, so taking it back cannot touch another run.
+    fn save_or_undo(
+        &self,
+        jobs: &mut JobsMap,
+        id: &str,
+        before: ScheduledJob,
+    ) -> Result<(), SchedulerError> {
+        let save = |jobs: &JobsMap| {
+            let list: Vec<ScheduledJob> = jobs.values().map(|(_, j)| j.clone()).collect();
+            write_jobs_to_disk(&self.storage_path, &list)
+        };
+        let Err(error) = save(jobs) else {
+            return Ok(());
+        };
+        if let Some((_, job)) = jobs.get_mut(id) {
+            *job = before;
+        }
+        // The failed save may still have replaced the file (the folder sync comes
+        // after the rename), and a restart would then read a change that was
+        // refused, or report a run that never started as interrupted. If this one
+        // fails too, memory is right and the next save of any job writes it.
+        if let Err(error) = save(jobs) {
+            tracing::warn!(job = %id, %error, "Failed to persist the undone change; the next save writes it");
+        }
+        Err(error)
     }
 
     /// How long a cancelled run gets to observe its token and clean up before
@@ -3213,9 +3743,11 @@ impl Scheduler {
     const KILL_FORCE_CLEAR_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
     pub async fn kill_running_job(&self, sched_id: &str) -> Result<(), SchedulerError> {
-        {
-            let jobs_guard = self.jobs.lock().await;
-            match jobs_guard.get(sched_id) {
+        // The run, its claim and its token are read under one lock: right after
+        // it, this run can end and the job's next one begin.
+        let (stopping, stopping_claim, cancelled_live_token) = {
+            let mut jobs_guard = self.jobs.lock().await;
+            let job = match jobs_guard.get_mut(sched_id) {
                 Some((_, job)) if !job.currently_running => {
                     return Err(SchedulerError::AnyhowError(anyhow!(
                         "Schedule '{}' is not running",
@@ -3223,44 +3755,34 @@ impl Scheduler {
                     )));
                 }
                 None => return Err(SchedulerError::JobNotFound(sched_id.to_string())),
-                _ => {}
-            }
-        }
-
-        let stopping_claim = self.active_claims.lock().await.get(sched_id).cloned();
-        let cancelled_live_token = {
-            let tasks = self.running_tasks.lock().await;
-            match tasks.get(sched_id) {
-                Some(token) => {
-                    token.cancel();
-                    true
+                Some((_, job)) => job,
+            };
+            let stopping = job.process_start_time;
+            let claim = self.active_claims.lock().await.get(sched_id).cloned();
+            let token = self.running_tasks.lock().await.get(sched_id).cloned();
+            match &token {
+                Some(token) => token.cancel(),
+                // `currently_running` with no cancel token means the run is DEAD
+                // — it died without reaching its cleanup (e.g. a process restart
+                // mid-run before boot reconciliation existed). Every start
+                // registers its token under the lock that sets the mark, and
+                // every end takes it out under the lock that clears it. Returning
+                // Ok while clearing nothing left the schedule wedged as "running"
+                // forever, with Stop and Delete both bouncing off it. Clear the
+                // run state here so Stop always means stopped.
+                None => {
+                    tracing::warn!(
+                        "Stop requested for schedule '{}' but no live run exists — clearing \
+                         wedged running state",
+                        sched_id
+                    );
+                    clear_run(job, Utc::now(), "run died without cleanup; cleared by Stop");
                 }
-                None => false,
             }
+            (stopping, claim, token.is_some())
         };
 
-        // `currently_running` with no cancel token means the run is DEAD — it
-        // died without reaching its cleanup (e.g. a process restart mid-run
-        // before boot reconciliation existed). Returning Ok while clearing
-        // nothing left the schedule wedged as "running" forever, with Stop and
-        // Delete both bouncing off it. Clear the run state here so Stop always
-        // means stopped; a live run's own teardown path is untouched.
         if !cancelled_live_token {
-            tracing::warn!(
-                "Stop requested for schedule '{}' but no live run exists — clearing wedged \
-                 running state",
-                sched_id
-            );
-            {
-                let mut jobs_guard = self.jobs.lock().await;
-                if let Some((_, job)) = jobs_guard.get_mut(sched_id) {
-                    job.currently_running = false;
-                    job.current_session_id = None;
-                    job.process_start_time = None;
-                    job.last_status = Some(ScheduleRunStatus::Error);
-                    job.last_error = Some("run died without cleanup; cleared by Stop".to_string());
-                }
-            }
             if let Some(claim) = &stopping_claim {
                 claim.finish().await;
             }
@@ -3272,53 +3794,36 @@ impl Scheduler {
             // 2026-08-06 after 40 stalled minutes — never does, and Stop
             // reported success while the schedule stayed "running" forever.
             // Watchdog: after a grace period, force-clear so Stop always
-            // converges to stopped. If the zombie ever wakes, its own teardown
-            // re-clears idempotently (the small overwrite window for a
-            // freshly-started next run is the same one slow teardowns always
-            // had — see the claim guard in create_job_task).
+            // converges to stopped. If the zombie ever wakes, its own end leaves
+            // the job alone (`end_run`).
             let jobs = self.jobs.clone();
             let tasks = self.running_tasks.clone();
             let storage_path = self.storage_path.clone();
             let id = sched_id.to_string();
-            // Identity of the run being stopped. Without it the watchdog clears
-            // whatever is running when it fires — including a DIFFERENT, healthy
-            // run started during the grace window (a cron fire, or the user
-            // pressing Run now). Killing that one and recording "ignored
-            // cancellation" would be a lie about the wrong run.
-            let stopping = {
-                let g = self.jobs.lock().await;
-                g.get(sched_id).and_then(|(_, j)| j.process_start_time)
-            };
             tokio::spawn(async move {
                 tokio::time::sleep(Self::KILL_FORCE_CLEAR_GRACE).await;
-                let still_running = {
-                    let g = jobs.lock().await;
-                    match g.get(&id) {
-                        // Ours to clear only if the SAME run is still in flight.
-                        Some((_, j)) => j.currently_running && j.process_start_time == stopping,
-                        None => false,
-                    }
-                };
-                if !still_running {
-                    return;
-                }
-                tracing::warn!(
-                    "schedule '{}' did not observe cancellation within {:?} — force-clearing \
-                     the wedged run",
-                    id,
-                    Self::KILL_FORCE_CLEAR_GRACE
-                );
-                tasks.lock().await.remove(&id);
                 {
                     let mut g = jobs.lock().await;
-                    if let Some((_, job)) = g.get_mut(&id) {
-                        job.currently_running = false;
-                        job.current_session_id = None;
-                        job.process_start_time = None;
-                        job.last_status = Some(ScheduleRunStatus::Error);
-                        job.last_error =
-                            Some("run ignored cancellation; force-cleared by Stop".to_string());
-                    }
+                    // Ours to clear only if the SAME run is still in flight. A
+                    // DIFFERENT, healthy one can have started during the grace
+                    // window (a cron fire, or the user pressing Run now). Killing
+                    // that one and recording "ignored cancellation" would be a lie
+                    // about the wrong run.
+                    let Some(job) = current_run(&mut g, &id, stopping) else {
+                        return;
+                    };
+                    tracing::warn!(
+                        "schedule '{}' did not observe cancellation within {:?} — \
+                         force-clearing the wedged run",
+                        id,
+                        Self::KILL_FORCE_CLEAR_GRACE
+                    );
+                    clear_run(
+                        job,
+                        Utc::now(),
+                        "run ignored cancellation; force-cleared by Stop",
+                    );
+                    tasks.lock().await.remove(&id);
                 }
                 if let Some(claim) = &stopping_claim {
                     claim.finish().await;
@@ -3649,7 +4154,8 @@ async fn execute_job(
     let native_model_review = if job.source.is_empty() {
         false
     } else {
-        let content = fs::read_to_string(&job.source)?;
+        let content = fs::read_to_string(&job.source)
+            .map_err(|error| anyhow!("the recipe file of this job cannot be read: {error}"))?;
         let recipe: serde_json::Value = serde_yaml::from_str(&content)?;
         recipe.get("native_tool").and_then(|v| v.as_str()) == Some("scan_model_review")
             && recipe
@@ -3674,14 +4180,16 @@ async fn execute_job(
     if let Some((id, name)) = announce {
         crate::events::emit(crate::events::agent_state_changed(id, name, "working"));
     }
-    let result = crate::providers::inflight::background(execute_job_inner(
-        job,
-        jobs,
-        job_id,
-        cancel_token,
-        brain,
-        persona,
-        agent_config,
+    let result = crate::events::voice_origin::scope_non_voice(Box::pin(
+        crate::providers::inflight::background(execute_job_inner(
+            job,
+            jobs,
+            job_id,
+            cancel_token,
+            brain,
+            persona,
+            agent_config,
+        )),
     ))
     .await;
     if let Some((id, name)) = announce {
@@ -3858,7 +4366,7 @@ async fn execute_job_inner(
     agent.update_provider(agent_provider, &session.id).await?;
 
     let mut jobs_guard = jobs.lock().await;
-    if let Some((_, job_def)) = jobs_guard.get_mut(job_id.as_str()) {
+    if let Some(job_def) = current_run(&mut jobs_guard, &job_id, job.process_start_time) {
         job_def.current_session_id = Some(session.id.clone());
     }
     drop(jobs_guard);
@@ -4140,19 +4648,23 @@ async fn execute_job_inner(
             .collect::<Vec<_>>()
             .join("\n");
         let tool_texts = scan_storage_tool_texts(&conversation);
-        let saved = std::env::var("HOME")
-            .map_err(anyhow::Error::from)
-            .and_then(|home| {
-                let home = std::path::PathBuf::from(home);
+        let run_id = session.id.clone();
+        let saved = match std::env::var("HOME") {
+            Ok(home) => tokio::task::spawn_blocking(move || {
                 crate::storage_health::scanner::save_declared_storage_report(
                     &full_output,
                     &tool_texts,
-                    &session.id,
-                    &crate::config::paths::Paths::in_state_dir("automation/findings"),
-                    &home,
+                    &run_id,
+                    &crate::storage_health::ledger::findings_dir(),
+                    std::path::Path::new(&home),
                     &crate::storage_health::inuse::action::ActionProbe,
                 )
-            });
+            })
+            .await
+            .map_err(anyhow::Error::from)
+            .flatten(),
+            Err(error) => Err(error.into()),
+        };
         if let Err(error) = saved {
             tracing::warn!(target: "permagentd::automation", %error, "Findings report was not saved");
             return Err(anyhow!(
@@ -4176,18 +4688,21 @@ async fn execute_job_inner(
                     .trim();
                 match serde_json::from_str::<Vec<serde_json::Value>>(json_str) {
                     Ok(findings) => {
-                        let findings_dir =
-                            crate::config::paths::Paths::in_state_dir("automation/findings");
-                        let _ = std::fs::create_dir_all(&findings_dir);
-                        let findings_path = findings_dir.join(format!("{}.json", session.id));
                         let findings_data = serde_json::json!({
                             "run_id": session.id,
                             "findings": findings,
                         });
-                        let _ = std::fs::write(
-                            &findings_path,
-                            serde_json::to_string_pretty(&findings_data).unwrap_or_default(),
-                        );
+                        let run_id = session.id.clone();
+                        let saved = tokio::task::spawn_blocking(move || {
+                            use crate::storage_health::ledger::{findings_dir, save_unverified};
+                            save_unverified(&findings_dir(), &run_id, &findings_data)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .flatten();
+                        if let Err(error) = saved {
+                            tracing::warn!(target: "permagentd::automation", %error, "Extracted findings were not saved");
+                        }
                         tracing::info!(
                             target: "permagentd::automation",
                             "Extracted {} findings from scheduled job {} (session {})",
@@ -4657,7 +5172,7 @@ mod tests {
         assert!(scheduled_model_route(&parse("settings: {goose_model: '  '}")).is_err());
     }
 
-    fn create_test_recipe(dir: &Path, name: &str) -> PathBuf {
+    pub(super) fn create_test_recipe(dir: &Path, name: &str) -> PathBuf {
         let recipe_path = dir.join(format!("{}.yaml", name));
         fs::write(&recipe_path, "prompt: test\n").unwrap();
         recipe_path
@@ -6166,6 +6681,280 @@ prompt: 'sweep [{{ dev_roots }}]'
         assert!(!live_jobs[0].currently_running);
     }
 
+    pub(super) fn stored_jobs(storage_path: &Path) -> Vec<ScheduledJob> {
+        serde_json::from_slice(&fs::read(storage_path).unwrap()).unwrap()
+    }
+
+    /// The daemon's load path (reconcile and catch up) without a live cron.
+    pub(super) async fn reload(dir: &Path) -> Arc<Scheduler> {
+        Scheduler::build(
+            dir.join("schedule.json"),
+            Arc::new(SessionManager::new(dir.to_path_buf())),
+            StorageLoadMode::ReconcileAndCatchUp,
+            false,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A one-time job as the file holds it while its fire is in progress.
+    pub(super) fn running_one_time_job(source: &Path) -> ScheduledJob {
+        let fired_at = Utc::now() - chrono::Duration::hours(1);
+        ScheduledJob {
+            id: "one_time".to_string(),
+            source: source.to_string_lossy().to_string(),
+            at: Some(fired_at),
+            last_run: Some(fired_at),
+            currently_running: true,
+            current_session_id: Some("stale-session".to_string()),
+            process_start_time: Some(fired_at),
+            ..Default::default()
+        }
+    }
+
+    /// The run a restart cut off used to leave the result of the run BEFORE it
+    /// on the job. It must say so, and must not count as a failed fire: this job
+    /// is one failure short of the auto-pause.
+    #[tokio::test]
+    async fn restart_mid_run_marks_a_recurring_job_interrupted_without_counting_a_failure() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(temp_dir.path(), &[]);
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "cut_off");
+        // Daily, cut off two days ago: ticks also passed during the downtime, and
+        // the `Missed` mark for those must not hide the interruption.
+        let started = Utc::now() - chrono::Duration::days(2);
+        let job = ScheduledJob {
+            id: "cut_off".to_string(),
+            source: recipe_path.to_string_lossy().to_string(),
+            cron: "0 0 3 * * *".to_string(),
+            tz: Some("UTC".to_string()),
+            last_run: Some(started),
+            currently_running: true,
+            current_session_id: Some("stale-session".to_string()),
+            process_start_time: Some(started),
+            run_count: 7,
+            last_status: Some(ScheduleRunStatus::Error),
+            last_error: Some("provider returned 503".to_string()),
+            consecutive_failures: AUTO_PAUSE_AFTER_CONSECUTIVE_FAILURES - 1,
+            ..Default::default()
+        };
+        assert!(is_run_missed(&job, Utc::now()));
+        fs::write(&storage_path, serde_json::to_vec_pretty(&[job]).unwrap()).unwrap();
+
+        let scheduler = reload(temp_dir.path()).await;
+        for jobs in [
+            scheduler.list_scheduled_jobs().await,
+            stored_jobs(&storage_path),
+        ] {
+            assert_eq!(jobs.len(), 1);
+            let job = &jobs[0];
+            assert!(!job.currently_running);
+            assert!(job.current_session_id.is_none());
+            assert!(job.process_start_time.is_none());
+            assert_eq!(job.last_status, Some(ScheduleRunStatus::Error));
+            assert_eq!(job.last_error.as_deref(), Some(INTERRUPTED_RUN_ERROR));
+            assert_eq!(job.last_run, Some(started));
+            assert_eq!(
+                job.consecutive_failures,
+                AUTO_PAUSE_AFTER_CONSECUTIVE_FAILURES - 1
+            );
+            assert_eq!(job.run_count, 7);
+            assert!(job.failed_runs.is_empty());
+            assert!(job.pause_episode.is_none());
+            assert!(!job.paused);
+        }
+    }
+
+    #[test]
+    fn an_interruption_moves_last_run_only_where_a_start_means_a_run() {
+        // Due at 03:00, so at none of these times.
+        let earlier = ts("2026-01-01T04:00:00Z");
+        let started = ts("2026-01-01T06:00:00Z");
+        let now = ts("2026-01-01T07:00:00Z");
+        let recurring = ScheduledJob {
+            cron: "0 0 3 * * *".to_string(),
+            tz: Some("UTC".to_string()),
+            last_run: Some(earlier),
+            currently_running: true,
+            process_start_time: Some(started),
+            ..Default::default()
+        };
+        // A manual run cut off after a resume must not read as the old failure.
+        let mut manual = recurring.clone();
+        mark_interrupted(&mut manual, now);
+        assert_eq!(manual.last_run, Some(started));
+        // A catch-up keeps the occurrence it may still have to take over.
+        let mut catch_up = ScheduledJob {
+            last_run_was_catch_up: true,
+            ..recurring
+        };
+        mark_interrupted(&mut catch_up, now);
+        assert_eq!(catch_up.last_run, Some(earlier));
+        // Run Now on a one-time job before its instant: its own fire is still due.
+        let mut one_time = ScheduledJob {
+            at: Some(now + chrono::Duration::hours(1)),
+            currently_running: true,
+            process_start_time: Some(started),
+            ..Default::default()
+        };
+        mark_interrupted(&mut one_time, now);
+        assert_eq!(one_time.last_run, None);
+        assert!(was_interrupted(&one_time) && !one_time.held);
+    }
+
+    #[test]
+    fn an_interruption_does_not_silence_the_first_real_failure() {
+        let mut job = ScheduledJob {
+            max_retries: 1,
+            last_status: Some(ScheduleRunStatus::Ok),
+            currently_running: true,
+            ..Default::default()
+        };
+        mark_interrupted(&mut job, Utc::now());
+        assert!(should_escalate_failure(
+            job.max_retries,
+            status_before_fire(&job)
+        ));
+        // Inside a streak that has already escalated, it still counts as one.
+        job.consecutive_failures = 1;
+        assert!(!should_escalate_failure(
+            job.max_retries,
+            status_before_fire(&job)
+        ));
+    }
+
+    /// A one-time job cut off mid-run used to be dropped as "already ran exactly
+    /// once". It must stay listed over every restart, and never fire by itself.
+    #[tokio::test]
+    async fn restart_mid_run_keeps_a_one_time_job_listed_and_unarmed() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(temp_dir.path(), &[]);
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "one_time");
+        let job = running_one_time_job(&recipe_path);
+        let fired_at = job.last_run;
+        fs::write(&storage_path, serde_json::to_vec_pretty(&[job]).unwrap()).unwrap();
+
+        for load in 1..=2 {
+            let session_manager = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+            // The live constructor: an armed `at` in the past fires at once.
+            let scheduler = Scheduler::new(storage_path.clone(), session_manager)
+                .await
+                .unwrap();
+            // Fixed wait only on a negative: a longer one cannot turn a true
+            // negative into a failure.
+            sleep(Duration::from_millis(1500)).await;
+            for jobs in [
+                scheduler.list_scheduled_jobs().await,
+                stored_jobs(&storage_path),
+            ] {
+                assert_eq!(jobs.len(), 1, "load {load}: the job must stay listed");
+                let job = &jobs[0];
+                assert!(!job.currently_running, "load {load}");
+                assert_eq!(job.last_status, Some(ScheduleRunStatus::Error));
+                assert_eq!(job.last_error.as_deref(), Some(INTERRUPTED_RUN_ERROR));
+                assert_eq!(job.last_run, fired_at, "load {load}: it must not fire");
+                assert_eq!(job.run_count, 0, "load {load}: it must not fire");
+                assert_eq!(job.consecutive_failures, 0);
+            }
+            assert_eq!(
+                scheduler.jobs.lock().await.get("one_time").unwrap().0,
+                UNARMED
+            );
+        }
+
+        // Delete works although the cron library never knew the job.
+        let scheduler = reload(temp_dir.path()).await;
+        scheduler
+            .remove_scheduled_job("one_time", false)
+            .await
+            .unwrap();
+        assert!(stored_jobs(&storage_path).is_empty());
+    }
+
+    #[tokio::test]
+    async fn restart_drops_a_one_time_job_that_finished_before_its_self_delete() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(temp_dir.path(), &[]);
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "one_time");
+        // One that worked, and one that failed under a build that still deleted
+        // failed jobs: `held` decides, not the status.
+        let finished = ScheduledJob {
+            currently_running: false,
+            current_session_id: None,
+            process_start_time: None,
+            run_count: 1,
+            last_status: Some(ScheduleRunStatus::Ok),
+            ..running_one_time_job(&recipe_path)
+        };
+        let failed = ScheduledJob {
+            id: "one_time_failed".to_string(),
+            last_status: Some(ScheduleRunStatus::Error),
+            last_error: Some("provider returned 503".to_string()),
+            ..finished.clone()
+        };
+        fs::write(
+            &storage_path,
+            serde_json::to_vec_pretty(&[finished, failed]).unwrap(),
+        )
+        .unwrap();
+
+        let scheduler = reload(temp_dir.path()).await;
+        assert!(scheduler.list_scheduled_jobs().await.is_empty());
+        assert!(stored_jobs(&storage_path).is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_now_on_a_kept_one_time_job_removes_it_once_it_succeeds() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(temp_dir.path(), &[]);
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "one_time");
+        let job = running_one_time_job(&recipe_path);
+        fs::write(&storage_path, serde_json::to_vec_pretty(&[job]).unwrap()).unwrap();
+        let scheduler = reload(temp_dir.path()).await;
+
+        // The fixture recipe has no title, so it fails before any provider work.
+        // The job stays, with the real error, for another try.
+        assert!(scheduler.run_now("one_time").await.is_err());
+        let jobs = scheduler.list_scheduled_jobs().await;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].run_count, 1);
+        assert_ne!(jobs[0].last_error.as_deref(), Some(INTERRUPTED_RUN_ERROR));
+
+        // An empty recipe path is a run that succeeds at once, without a provider
+        // (as in `fire_claim_tests`).
+        scheduler
+            .jobs
+            .lock()
+            .await
+            .get_mut("one_time")
+            .unwrap()
+            .1
+            .source = String::new();
+        assert_eq!(scheduler.run_now("one_time").await.unwrap(), "one_time");
+        assert!(scheduler.jobs.lock().await.is_empty());
+        assert!(stored_jobs(&storage_path).is_empty());
+        assert!(scheduler.list_scheduled_jobs().await.is_empty());
+    }
+
+    /// The window at the end of a one-time run: memory has dropped the job, the
+    /// file still says it is running. A list call there (the desktop makes one on
+    /// `run_finished`) must not add it back.
+    #[tokio::test]
+    async fn listing_does_not_bring_back_a_one_time_job_that_just_finished() {
+        let temp_dir = tempdir().unwrap();
+        let _guard = isolated_env(temp_dir.path(), &[]);
+        let storage_path = temp_dir.path().join("schedule.json");
+        let recipe_path = create_test_recipe(temp_dir.path(), "one_time");
+        let scheduler = reload(temp_dir.path()).await;
+        let job = running_one_time_job(&recipe_path);
+        fs::write(&storage_path, serde_json::to_vec_pretty(&[job]).unwrap()).unwrap();
+        assert!(scheduler.list_scheduled_jobs().await.is_empty());
+    }
+
     /// D11, on the real cron path: a fire of a worker-persona job must put an
     /// `agent_state_changed` frame on the bus, or the World View has nothing to
     /// render no matter how long the run takes. The run itself fails here (no
@@ -6418,6 +7207,7 @@ prompt: 'sweep [{{ dev_roots }}]'
 
 #[cfg(test)]
 mod fire_claim_tests {
+    use super::tests::{create_test_recipe, reload, running_one_time_job, stored_jobs};
     use super::*;
 
     fn instant(text: &str) -> DateTime<Utc> {
@@ -6861,6 +7651,95 @@ mod fire_claim_tests {
         assert_eq!(manual, 2, "two deliberate presses are two requests");
     }
 
+    /// A manual start whose first save fails returned the error with the job
+    /// still marked running: every retry and every cron tick was then refused.
+    #[tokio::test]
+    async fn failed_first_save_of_a_manual_run_leaves_the_job_startable() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let mut job = weekly_job("failed-start");
+        // The start overwrites this one too, so it has to come back.
+        job.last_run_was_catch_up = true;
+        install_job(&scheduler, job.clone()).await;
+        let before = snapshot(&scheduler, &job.id).await;
+        // A directory at the temporary-file path deterministically rejects writes.
+        let tmp = scheduler.storage_path.with_file_name("schedule.json.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(scheduler
+            .run_now_with_liveness(&job.id, Utc::now(), |_| false)
+            .await
+            .is_err());
+        assert!(
+            !scheduler
+                .jobs
+                .lock()
+                .await
+                .get(&job.id)
+                .unwrap()
+                .1
+                .currently_running
+        );
+        assert_eq!(snapshot(&scheduler, &job.id).await, before);
+        assert!(scheduler.running_tasks.lock().await.is_empty());
+        assert!(scheduler.active_claims.lock().await.is_empty());
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        let unfinished: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM schedule_fire_claims WHERE finished_at IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unfinished, 0);
+        fs::remove_dir(&tmp).unwrap();
+        assert_eq!(
+            scheduler
+                .run_now_with_liveness(&job.id, Utc::now(), |_| false)
+                .await
+                .unwrap(),
+            job.id
+        );
+        let stored: Vec<ScheduledJob> =
+            serde_json::from_slice(&fs::read(&scheduler.storage_path).unwrap()).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert!(!stored[0].currently_running);
+        assert_eq!(stored[0].run_count, 1);
+    }
+
+    /// The same failure on both users of `run_now_inner`, seen from the cron
+    /// path: the next tick runs instead of being skipped as "already running".
+    #[tokio::test]
+    async fn a_cron_tick_runs_after_a_failed_manual_or_catch_up_start() {
+        for catch_up in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let job = weekly_job("tick-after-failed-start");
+            install_job(&scheduler, job.clone()).await;
+            let claim = if catch_up {
+                scheduler.claim_catch_up(&job).await.unwrap()
+            } else {
+                None
+            };
+            let tmp = scheduler.storage_path.with_file_name("schedule.json.tmp");
+            fs::create_dir(&tmp).unwrap();
+            assert!(scheduler
+                .run_claimed(&job.id, claim, catch_up)
+                .await
+                .is_err());
+            fs::remove_dir(&tmp).unwrap();
+            // A week after the occurrence the catch-up claimed, so this tick has a
+            // fire key of its own. The callback is called directly: no clock.
+            let due = instant("2026-09-28T12:00:00Z");
+            scheduler.task_for_job(job.clone())(due).await;
+            let jobs = scheduler.jobs.lock().await;
+            let result = &jobs.get(&job.id).unwrap().1;
+            assert_eq!(result.run_count, 1, "catch_up={catch_up}");
+            assert_eq!(result.last_run, Some(due));
+            assert_eq!(result.last_status, Some(ScheduleRunStatus::Ok));
+            assert!(!result.currently_running);
+            assert!(!result.last_run_was_catch_up);
+        }
+    }
+
     #[tokio::test]
     async fn retry_is_a_continuation_of_one_claim_and_failure_finishes_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -7276,7 +8155,12 @@ mod fire_claim_tests {
         .await
         .unwrap();
         daemon
-            .sweep_claims_at_startup(StorageLoadMode::ReconcileAndCatchUp, Utc::now(), |_| true)
+            .sweep_claims_at_startup(
+                StorageLoadMode::ReconcileAndCatchUp,
+                Utc::now(),
+                None,
+                |_| true,
+            )
             .await;
         let live: bool = sqlx::query_scalar(
             "SELECT finished_at IS NULL FROM schedule_fire_claims WHERE fire_key = 'live'",
@@ -8853,5 +9737,1238 @@ mod fire_claim_tests {
         assert!(logs.contains("consecutive_failures=3"), "{logs}");
         let jobs = scheduler.jobs.lock().await;
         assert!(jobs.get(&job.id).unwrap().1.last_run == job.last_run);
+    }
+
+    /// An empty recipe path is a run that succeeds at once, without a provider.
+    /// The loader skips such a job unless it is held, so set a real path again
+    /// before a reload.
+    async fn set_source(scheduler: &Scheduler, id: &str, source: &str) {
+        scheduler.jobs.lock().await.get_mut(id).unwrap().1.source = source.to_string();
+    }
+
+    /// The job is listed and held, in memory and in the file, and has no timer.
+    async fn assert_held(scheduler: &Scheduler, id: &str) {
+        let jobs = scheduler.jobs.lock().await;
+        let (uuid, live) = jobs.get(id).expect("the job must stay listed");
+        assert_eq!(*uuid, UNARMED);
+        assert_eq!(next_fire_at(live, Utc::now()), None);
+        let stored = stored_jobs(&scheduler.storage_path);
+        let stored = stored.iter().find(|job| job.id == id).unwrap();
+        for job in [live, stored] {
+            assert!(job.held && !job.currently_running);
+        }
+    }
+
+    /// The job is listed with a timer, and will next run at `at`. The id alone does
+    /// not prove a timer (`install_job` invents one), so the cron library is asked.
+    async fn assert_armed_for(scheduler: &Scheduler, id: &str, at: DateTime<Utc>) {
+        let timer = {
+            let jobs = scheduler.jobs.lock().await;
+            let (timer, job) = jobs.get(id).expect("the job must stay listed");
+            assert_eq!(next_fire_at(job, Utc::now()), Some(at));
+            *timer
+        };
+        let mut timers = scheduler.tokio_scheduler.clone();
+        assert!(timers.next_tick_for_job(timer).await.unwrap().is_some());
+    }
+
+    /// Every fire and every run by hand writes one claim before it runs.
+    async fn claim_count(scheduler: &Scheduler) -> i64 {
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        sqlx::query_scalar("SELECT COUNT(*) FROM schedule_fire_claims")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    }
+
+    async fn unfinished_claims(scheduler: &Scheduler) -> i64 {
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        sqlx::query_scalar("SELECT COUNT(*) FROM schedule_fire_claims WHERE finished_at IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    }
+
+    /// Start a run by hand and return once the job is marked running. A test that
+    /// holds `brain` decides when the run goes on.
+    async fn start_run_now(
+        scheduler: &Arc<Scheduler>,
+        id: &'static str,
+    ) -> tokio::task::JoinHandle<Result<String, SchedulerError>> {
+        let run = tokio::spawn({
+            let scheduler = scheduler.clone();
+            async move { scheduler.run_now(id).await }
+        });
+        until_running(scheduler, id).await;
+        run
+    }
+
+    /// The same for a run by hand or by the job's timer, without its result.
+    async fn start_run(
+        scheduler: &Arc<Scheduler>,
+        id: &'static str,
+        by_hand: bool,
+    ) -> tokio::task::JoinHandle<()> {
+        let job = scheduler.jobs.lock().await[id].1.clone();
+        let run = tokio::spawn({
+            let scheduler = scheduler.clone();
+            async move {
+                if by_hand {
+                    let _ = scheduler.run_now(id).await;
+                } else {
+                    scheduler.task_for_job(job)(Utc::now()).await;
+                }
+            }
+        });
+        until_running(scheduler, id).await;
+        run
+    }
+
+    async fn until_running(scheduler: &Scheduler, id: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !scheduler.running_tasks.lock().await.contains_key(id) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Stop the run of the only job in the file, and return once Stop has given up
+    /// on it and saved that. The job must have had no error before.
+    async fn stop_until_it_gives_up(scheduler: &Scheduler, id: &str) {
+        scheduler.kill_running_job(id).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while stored_jobs(&scheduler.storage_path)[0].last_error.is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// What `build` does with the file and the claims when the daemon starts, with
+    /// a boot time and an owner probe of the test's choice.
+    async fn start_up(
+        scheduler: &Arc<Scheduler>,
+        booted: Option<DateTime<Utc>>,
+        alive: fn(i64) -> bool,
+    ) {
+        let mode = StorageLoadMode::ReconcileAndCatchUp;
+        let live_runs = scheduler
+            .sweep_claims_at_startup(mode, Utc::now(), booted, alive)
+            .await;
+        scheduler.load_jobs_from_storage(mode, &live_runs).await;
+    }
+
+    /// The claim of a run in progress, written by a process that is not this one.
+    async fn insert_foreign_run(pool: &sqlx::SqlitePool, job: &str, claimed: DateTime<Utc>) {
+        insert_competitor(pool, job, "foreign").await;
+        sqlx::query(
+            "UPDATE schedule_fire_claims SET owner_pid = ?, claimed_at = ?, started_at = ?
+             WHERE job_id = ? AND fire_key = 'foreign'",
+        )
+        .bind(claim_owner().pid + 1)
+        .bind(claimed.to_rfc3339())
+        .bind(claimed.to_rfc3339())
+        .bind(job)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn a_one_time_job_is_spent_by_a_run_at_its_time_not_by_an_earlier_one() {
+        let at = instant("2026-09-21T12:00:00Z");
+        let ran = |milliseconds: i64| ScheduledJob {
+            at: Some(at),
+            last_run: Some(at + Duration::milliseconds(milliseconds)),
+            ..Default::default()
+        };
+        // The timer works in whole seconds, so its fire can come just under two
+        // seconds early.
+        assert_eq!(arming(&ran(-1_999)), Arming::Drop);
+        assert!(!is_run_missed(&ran(-1_999), at));
+        // Run by hand a minute before: the job's own fire is still due.
+        assert_eq!(arming(&ran(-60_000)), Arming::Arm);
+        assert!(is_run_missed(&ran(-60_000), at));
+
+        // Being cut off again does not release a held job, even with the clock set
+        // back to before its time.
+        let mut held = ScheduledJob {
+            held: true,
+            currently_running: true,
+            ..ran(0)
+        };
+        mark_interrupted(&mut held, at - Duration::hours(1));
+        assert_eq!(arming(&held), Arming::Hold);
+    }
+
+    /// Start-up drops a finished one-time job, but the save after that fails, so
+    /// its row stays in the file. The disk sync must not arm what start-up dropped:
+    /// its time has passed, so it would run a second time at once.
+    #[tokio::test]
+    async fn a_finished_one_time_job_stays_dropped_when_the_start_up_save_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage_path = dir.path().join("schedule.json");
+        let finished = ScheduledJob {
+            currently_running: false,
+            ..running_one_time_job(&create_test_recipe(dir.path(), "one_time"))
+        };
+        fs::write(&storage_path, serde_json::to_vec(&[finished]).unwrap()).unwrap();
+        // A directory at the temporary-file path deterministically rejects writes.
+        fs::create_dir(storage_path.with_file_name("schedule.json.tmp")).unwrap();
+        // The live constructor: a job armed here would really fire.
+        let scheduler = Scheduler::new(
+            storage_path.clone(),
+            Arc::new(SessionManager::new(dir.path().to_path_buf())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored_jobs(&storage_path).len(), 1, "the save must fail");
+        assert!(scheduler.list_scheduled_jobs().await.is_empty());
+        // Fixed wait only on a negative: a longer one cannot turn a true negative
+        // into a failure.
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(scheduler.list_scheduled_jobs().await.is_empty());
+        assert_eq!(claim_count(&scheduler).await, 0);
+    }
+
+    #[tokio::test]
+    async fn the_disk_sync_lists_a_held_job_unarmed_and_never_adds_a_spent_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let held_and_running = ScheduledJob {
+            id: "held-and-running".to_string(),
+            held: true,
+            ..running_one_time_job(&create_test_recipe(dir.path(), "one_time"))
+        };
+        let held = ScheduledJob {
+            id: "held".to_string(),
+            currently_running: false,
+            ..held_and_running.clone()
+        };
+        let finished = ScheduledJob {
+            id: "finished".to_string(),
+            held: false,
+            ..held.clone()
+        };
+        // What the file shows of a run by hand that began before the job's time,
+        // until the save after that run has taken the job out.
+        let run_by_hand = ScheduledJob {
+            id: "run-by-hand".to_string(),
+            held: false,
+            last_run: None,
+            ..held_and_running.clone()
+        };
+        fs::write(
+            &scheduler.storage_path,
+            serde_json::to_vec(&[held_and_running, held, finished, run_by_hand]).unwrap(),
+        )
+        .unwrap();
+        let listed = scheduler.list_scheduled_jobs().await;
+        let ids: Vec<&str> = listed.iter().map(|job| job.id.as_str()).collect();
+        assert_eq!(ids, ["held"]);
+        assert_held(&scheduler, "held").await;
+    }
+
+    #[tokio::test]
+    async fn a_held_job_stays_until_a_run_by_hand_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage_path = dir.path().join("schedule.json");
+        let job = running_one_time_job(&create_test_recipe(dir.path(), "one_time"));
+        let recipe = job.source.clone();
+        fs::write(&storage_path, serde_json::to_vec(&[job]).unwrap()).unwrap();
+        let scheduler = reload(dir.path()).await;
+        assert_held(&scheduler, "one_time").await;
+
+        // The fixture recipe has no title, so it fails before any provider work.
+        assert!(scheduler.run_now("one_time").await.is_err());
+        assert_held(&scheduler, "one_time").await;
+        let scheduler = reload(dir.path()).await;
+        assert_held(&scheduler, "one_time").await;
+
+        // A stopped run can still end `Ok`. This one waits for the brain until Stop
+        // has reached it, and then succeeds.
+        set_source(&scheduler, "one_time", "").await;
+        let brain = scheduler.brain.write().await;
+        let run = start_run_now(&scheduler, "one_time").await;
+        // The run works on its own copy, so this only changes what is saved.
+        set_source(&scheduler, "one_time", &recipe).await;
+        scheduler.kill_running_job("one_time").await.unwrap();
+        drop(brain);
+        assert_eq!(run.await.unwrap().unwrap(), "one_time");
+        assert_held(&scheduler, "one_time").await;
+        let scheduler = reload(dir.path()).await;
+        assert_held(&scheduler, "one_time").await;
+
+        set_source(&scheduler, "one_time", "").await;
+        assert_eq!(scheduler.run_now("one_time").await.unwrap(), "one_time");
+        assert!(scheduler.jobs.lock().await.is_empty());
+        assert!(stored_jobs(&storage_path).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_time_arms_a_held_job_and_a_new_zone_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage_path = dir.path().join("schedule.json");
+        let job = running_one_time_job(&create_test_recipe(dir.path(), "one_time"));
+        fs::write(&storage_path, serde_json::to_vec(&[job]).unwrap()).unwrap();
+        let scheduler = reload(dir.path()).await;
+
+        scheduler
+            .update_schedule_spec("one_time", None, None, None, Some("UTC".to_string()))
+            .await
+            .unwrap();
+        assert_held(&scheduler, "one_time").await;
+        assert_eq!(stored_jobs(&storage_path)[0].tz.as_deref(), Some("UTC"));
+        let scheduler = reload(dir.path()).await;
+        assert_held(&scheduler, "one_time").await;
+
+        let at = Utc::now() + Duration::hours(1);
+        scheduler
+            .update_schedule_spec("one_time", None, Some(at), None, None)
+            .await
+            .unwrap();
+        for scheduler in [scheduler, reload(dir.path()).await] {
+            assert_armed_for(&scheduler, "one_time", at).await;
+        }
+    }
+
+    /// What a job did under its old schedule is history. It must not make a new
+    /// one-time instant look used, or the next start drops the job unrun.
+    #[tokio::test]
+    async fn a_recurring_job_that_has_run_can_become_a_one_time_job() {
+        let at = Utc::now() + Duration::hours(1);
+        let earlier = Some(Utc::now() - Duration::hours(1));
+        // A run after the new instant: the clock was set back since.
+        let later = Some(at + Duration::hours(1));
+        for (last_run, kept) in [(earlier, earlier), (later, None)] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let recipe = create_test_recipe(dir.path(), "changed");
+            let job = ScheduledJob {
+                source: recipe.to_string_lossy().into_owned(),
+                last_run,
+                ..weekly_job("changed")
+            };
+            install_job(&scheduler, job).await;
+            scheduler
+                .update_schedule_spec("changed", None, Some(at), None, None)
+                .await
+                .unwrap();
+            for scheduler in [scheduler, reload(dir.path()).await] {
+                assert_armed_for(&scheduler, "changed", at).await;
+                let jobs = scheduler.jobs.lock().await;
+                assert_eq!(jobs.get("changed").unwrap().1.last_run, kept);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_new_time_leaves_the_job_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = weekly_job("refused");
+        install_job(&scheduler, job.clone()).await;
+        let before = snapshot(&scheduler, &job.id).await;
+        let timer = scheduler.jobs.lock().await.get(&job.id).unwrap().0;
+        let past = Utc::now() - Duration::minutes(1);
+        for (cron, at, every_seconds, reason) in [
+            (None, Some(past), None, "needs a future occurrence"),
+            (None, None, Some(0), "out of bounds"),
+            (Some("no cron".to_string()), None, None, "Invalid cron"),
+        ] {
+            let error = scheduler
+                .update_schedule_spec(&job.id, cron, at, every_seconds, None)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(snapshot(&scheduler, &job.id).await, before);
+            assert_eq!(scheduler.jobs.lock().await.get(&job.id).unwrap().0, timer);
+            // The next save, of any job, writes what is in memory.
+            persist_jobs(&scheduler.storage_path, &scheduler.jobs)
+                .await
+                .unwrap();
+            let stored = stored_jobs(&scheduler.storage_path);
+            assert_eq!(serde_json::to_value(&stored[0]).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn run_now_before_its_time_leaves_a_one_time_job_armed() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let at = Utc::now() + Duration::hours(1);
+        let job = ScheduledJob {
+            id: "early".to_string(),
+            at: Some(at),
+            ..Default::default()
+        };
+        install_job(&scheduler, job).await;
+        assert_eq!(scheduler.run_now("early").await.unwrap(), "early");
+        let recipe = create_test_recipe(dir.path(), "early");
+        set_source(&scheduler, "early", &recipe.to_string_lossy()).await;
+        persist_jobs(&scheduler.storage_path, &scheduler.jobs)
+            .await
+            .unwrap();
+        let reloaded = reload(dir.path()).await;
+        assert_armed_for(&reloaded, "early", at).await;
+        for scheduler in [scheduler, reloaded] {
+            let jobs = scheduler.jobs.lock().await;
+            let job = &jobs.get("early").unwrap().1;
+            assert_eq!(next_fire_at(job, Utc::now()), Some(at));
+            assert_eq!(job.run_count, 1);
+        }
+    }
+
+    /// Started by hand before its time and cut off after it. The time passed while
+    /// the job was running, so firing it now could repeat what the run did.
+    #[tokio::test]
+    async fn a_manual_run_that_was_cut_off_after_the_jobs_time_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = ScheduledJob {
+            last_run: None,
+            process_start_time: Some(Utc::now() - Duration::hours(2)),
+            ..running_one_time_job(&create_test_recipe(dir.path(), "one_time"))
+        };
+        fs::write(
+            dir.path().join("schedule.json"),
+            serde_json::to_vec(&[job]).unwrap(),
+        )
+        .unwrap();
+        assert_held(reload(dir.path()).await.as_ref(), "one_time").await;
+    }
+
+    /// A Terminal command builds a second scheduler on the same file, perhaps while
+    /// the app is in the middle of a run.
+    #[tokio::test]
+    async fn only_a_run_without_a_living_owner_counts_as_cut_off() {
+        for owner_lives in [true, false] {
+            let alive: fn(i64) -> bool = if owner_lives { |_| true } else { |_| false };
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let one_time = running_one_time_job(&create_test_recipe(dir.path(), "one_time"));
+            let recurring = ScheduledJob {
+                id: "recurring".to_string(),
+                at: None,
+                every_seconds: Some(3600),
+                last_run: Some(Utc::now()),
+                last_status: Some(ScheduleRunStatus::Ok),
+                ..one_time.clone()
+            };
+            fs::write(
+                &scheduler.storage_path,
+                serde_json::to_vec(&[one_time, recurring]).unwrap(),
+            )
+            .unwrap();
+            let pool = scheduler.session_manager.pool_clone().await.unwrap();
+            for id in ["one_time", "recurring"] {
+                insert_foreign_run(&pool, id, Utc::now()).await;
+            }
+
+            start_up(&scheduler, None, alive).await;
+
+            let unfinished: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM schedule_fire_claims WHERE finished_at IS NULL",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if owner_lives {
+                assert_eq!(unfinished, 2);
+                assert!(!scheduler.jobs.lock().await.contains_key("one_time"));
+            } else {
+                assert_eq!(unfinished, 0);
+                assert_held(&scheduler, "one_time").await;
+            }
+            let jobs = scheduler.jobs.lock().await;
+            let recurring = &jobs.get("recurring").unwrap().1;
+            assert!(!recurring.currently_running);
+            assert!(recurring.process_start_time.is_none());
+            assert_eq!(was_interrupted(recurring), !owner_lives);
+            assert_eq!(recurring.last_error.is_some(), !owner_lives);
+        }
+    }
+
+    /// The restart of the computer that cut a run off also handed out its process
+    /// number again. That number must neither block the job nor hide it.
+    #[tokio::test]
+    async fn a_claim_from_before_the_computer_started_has_no_owner() {
+        // Every number is in use; only 0 stands for no process.
+        let alive: fn(i64) -> bool = |pid| pid > 0;
+        let booted = Utc::now() - Duration::minutes(30);
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let cut_off = running_one_time_job(&create_test_recipe(dir.path(), "one_time"));
+        let live = ScheduledJob {
+            id: "live".to_string(),
+            ..cut_off.clone()
+        };
+        // Claimed before the restart but not started: left for a takeover.
+        let unstarted = ScheduledJob {
+            id: "unstarted".to_string(),
+            at: None,
+            every_seconds: Some(3600),
+            last_run: Some(Utc::now()),
+            currently_running: false,
+            ..cut_off.clone()
+        };
+        fs::write(
+            &scheduler.storage_path,
+            serde_json::to_vec(&[cut_off, live, unstarted]).unwrap(),
+        )
+        .unwrap();
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        insert_foreign_run(&pool, "one_time", booted - Duration::minutes(1)).await;
+        insert_foreign_run(&pool, "live", booted + Duration::minutes(1)).await;
+        insert_foreign_run(&pool, "unstarted", booted - Duration::minutes(1)).await;
+        sqlx::query("UPDATE schedule_fire_claims SET started_at = NULL WHERE job_id = 'unstarted'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        start_up(&scheduler, Some(booted), alive).await;
+
+        let unfinished: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT job_id, owner_pid FROM schedule_fire_claims
+             WHERE finished_at IS NULL ORDER BY job_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            unfinished,
+            vec![
+                ("live".to_string(), claim_owner().pid + 1),
+                ("unstarted".to_string(), 0)
+            ]
+        );
+        assert!(!scheduler.jobs.lock().await.contains_key("live"));
+        assert_held(&scheduler, "one_time").await;
+        for id in ["one_time", "unstarted"] {
+            set_source(&scheduler, id, "").await;
+            assert_eq!(
+                scheduler
+                    .run_now_with_liveness(id, Utc::now(), alive)
+                    .await
+                    .unwrap(),
+                id
+            );
+        }
+    }
+
+    /// Run Now shortly before a one-time job's time, still going when that time
+    /// comes, and then a timer that is late. The run has used the job's time: after
+    /// a success nothing is left to do, after a failure only a person can say.
+    #[tokio::test]
+    async fn a_run_by_hand_that_spans_the_jobs_time_uses_it_up() {
+        for succeeds in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let recipe = create_test_recipe(dir.path(), "one_time");
+            let job = ScheduledJob {
+                id: "one_time".to_string(),
+                // The fixture recipe has no title, so it fails before any provider
+                // work.
+                source: if succeeds {
+                    String::new()
+                } else {
+                    recipe.to_string_lossy().into_owned()
+                },
+                at: Some(Utc::now() + Duration::hours(1)),
+                ..Default::default()
+            };
+            install_job(&scheduler, job).await;
+
+            let brain = scheduler.brain.write().await;
+            let run = start_run_now(&scheduler, "one_time").await;
+            // The job's time comes during the run: moved to now instead of waited for.
+            let at = Utc::now();
+            let job = {
+                let mut jobs = scheduler.jobs.lock().await;
+                let (_, job) = jobs.get_mut("one_time").unwrap();
+                job.at = Some(at);
+                job.clone()
+            };
+            assert!(job.process_start_time.is_some_and(|started| started < at));
+            drop(brain);
+            assert_eq!(run.await.unwrap().is_ok(), succeeds);
+            scheduler.task_for_job(job)(Utc::now()).await;
+
+            assert_eq!(claim_count(&scheduler).await, 1, "only the run by hand");
+            if succeeds {
+                assert!(scheduler.jobs.lock().await.is_empty());
+                assert!(stored_jobs(&scheduler.storage_path).is_empty());
+            } else {
+                let live = snapshot(&scheduler, "one_time").await;
+                assert_eq!(live["held"], true);
+                assert_eq!(live["run_count"], 1);
+                assert_held(reload(dir.path()).await.as_ref(), "one_time").await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_timer_leaves_a_held_or_used_up_job_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let at = Some(Utc::now());
+        for (id, held, last_run) in [("held", true, None), ("used-up", false, at)] {
+            // An empty recipe path: a run would succeed at once and remove the job.
+            let job = ScheduledJob {
+                id: id.to_string(),
+                at,
+                held,
+                last_run,
+                ..Default::default()
+            };
+            install_job(&scheduler, job.clone()).await;
+            let before = snapshot(&scheduler, id).await;
+            let disk_before = fs::read(&scheduler.storage_path).unwrap();
+            scheduler.task_for_job(job)(Utc::now()).await;
+            assert_eq!(snapshot(&scheduler, id).await, before);
+            assert_eq!(fs::read(&scheduler.storage_path).unwrap(), disk_before);
+        }
+        assert_eq!(claim_count(&scheduler).await, 0);
+    }
+
+    /// The timer fires while a run by hand is still going, and that run fails while
+    /// the timer writes its claim, after its first look at the job. The owner can
+    /// even have set a new time by the second look.
+    #[tokio::test]
+    async fn a_run_by_hand_that_fails_while_the_timer_claims_still_holds_the_job() {
+        for new_time in [None, Some(Utc::now() + Duration::hours(1))] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let job = ScheduledJob {
+                id: "one_time".to_string(),
+                at: Some(Utc::now()),
+                currently_running: true,
+                ..Default::default()
+            };
+            install_job(&scheduler, job.clone()).await;
+
+            // This lock serves its waiters in order, so the end of the run comes
+            // between the two looks that the timer takes at the job.
+            let jobs = scheduler.jobs.lock().await;
+            let mut timer = scheduler.task_for_job(job)(Utc::now());
+            assert!(futures::poll!(&mut timer).is_pending());
+            let mut end_of_run = std::pin::pin!(async {
+                let mut jobs = scheduler.jobs.lock().await;
+                let (_, job) = jobs.get_mut("one_time").unwrap();
+                job.currently_running = false;
+                match new_time {
+                    Some(at) => job.at = Some(at),
+                    None => job.held = true,
+                }
+            });
+            assert!(futures::poll!(end_of_run.as_mut()).is_pending());
+            drop(jobs);
+            tokio::join!(timer, end_of_run);
+
+            let live = scheduler.jobs.lock().await["one_time"].1.clone();
+            assert_eq!(live.held, new_time.is_none());
+            assert_eq!(live.run_count, 0);
+            assert!(!live.currently_running);
+            // The timer had its claim by the second look and gave it back.
+            assert_eq!(claim_count(&scheduler).await, 1);
+            assert_eq!(unfinished_claims(&scheduler).await, 0);
+            assert_eq!(scheduler.run_now("one_time").await.unwrap(), "one_time");
+        }
+    }
+
+    /// A one-time job whose fire failed stays listed with its error, or the owner
+    /// would never learn of it. After a success nothing is left to do.
+    #[tokio::test]
+    async fn a_one_time_job_leaves_the_list_only_when_its_fire_succeeds() {
+        for succeeds in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let recipe = create_test_recipe(dir.path(), "one_time");
+            let job = ScheduledJob {
+                id: "one_time".to_string(),
+                // The fixture recipe has no title, so it fails before any provider
+                // work.
+                source: if succeeds {
+                    String::new()
+                } else {
+                    recipe.to_string_lossy().into_owned()
+                },
+                at: Some(Utc::now()),
+                ..Default::default()
+            };
+            install_job(&scheduler, job.clone()).await;
+            scheduler.task_for_job(job)(Utc::now()).await;
+
+            assert_eq!(claim_count(&scheduler).await, 1, "the fire must have run");
+            if succeeds {
+                assert!(scheduler.jobs.lock().await.is_empty());
+                assert!(stored_jobs(&scheduler.storage_path).is_empty());
+                continue;
+            }
+            let reloaded = reload(dir.path()).await;
+            assert_held(&reloaded, "one_time").await;
+            for scheduler in [scheduler, reloaded] {
+                let listed = scheduler.list_scheduled_jobs().await;
+                assert_eq!(listed.len(), 1);
+                let job = &listed[0];
+                assert!(job.held);
+                assert_eq!(job.last_status, Some(ScheduleRunStatus::Error));
+                assert_eq!(job.failed_runs.len(), 1);
+                assert_eq!(job.last_error.as_ref(), Some(&job.failed_runs[0].error));
+            }
+        }
+    }
+
+    /// Stop takes a job that is marked running without a cancel token for a dead
+    /// run: it clears the job and finishes its claim, and the fire can then not
+    /// start. A run that Stop did reach can end `Ok`, but it is not a success: the
+    /// one-time job stays, held.
+    #[tokio::test]
+    async fn stop_reaches_a_fire_from_the_moment_it_is_marked_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = ScheduledJob {
+            id: "one_time".to_string(),
+            at: Some(Utc::now()),
+            ..Default::default()
+        };
+        install_job(&scheduler, job.clone()).await;
+
+        // Just before the fire marks the job it needs this lock, and by then it
+        // holds the jobs lock. So Stop can be the first to get the jobs lock after
+        // the mark. The brain keeps the run from ending before Stop is done.
+        let claims = scheduler.active_claims.lock().await;
+        let brain = scheduler.brain.write().await;
+        let fire = tokio::spawn(scheduler.task_for_job(job)(Utc::now()));
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while scheduler.jobs.try_lock().is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut stop = std::pin::pin!(scheduler.kill_running_job("one_time"));
+        assert!(futures::poll!(stop.as_mut()).is_pending());
+        drop(claims);
+        stop.await.unwrap();
+
+        assert!(scheduler.running_tasks.lock().await["one_time"].is_cancelled());
+        let live = snapshot(&scheduler, "one_time").await;
+        assert_eq!(live["currently_running"], true, "taken for a dead run");
+
+        // The run works on its own copy, so this only changes what is saved.
+        let recipe = create_test_recipe(dir.path(), "one_time");
+        set_source(&scheduler, "one_time", &recipe.to_string_lossy()).await;
+        drop(brain);
+        fire.await.unwrap();
+        let live = snapshot(&scheduler, "one_time").await;
+        assert_eq!(live["held"], true);
+        assert_held(reload(dir.path()).await.as_ref(), "one_time").await;
+    }
+
+    /// A run ignores Stop until Stop gives up on it. If the app restarts then, the
+    /// job must still be listed. If the owner gives it a new time instead, the old
+    /// run must leave the job alone, whether it ends before that time or after it.
+    #[tokio::test]
+    async fn a_run_that_ignores_stop_costs_neither_the_job_nor_its_new_time() {
+        for new_time_has_come in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let job = ScheduledJob {
+                id: "one_time".to_string(),
+                at: Some(Utc::now()),
+                ..Default::default()
+            };
+            install_job(&scheduler, job).await;
+
+            // The run waits for the brain and does not look at its token meanwhile.
+            let brain = scheduler.brain.write().await;
+            let fire = start_run(&scheduler, "one_time", false).await;
+            // The run works on its own copy, so this only changes what is saved.
+            let recipe = create_test_recipe(dir.path(), "one_time");
+            set_source(&scheduler, "one_time", &recipe.to_string_lossy()).await;
+            stop_until_it_gives_up(&scheduler, "one_time").await;
+            assert_held(reload(dir.path()).await.as_ref(), "one_time").await;
+
+            let at = Utc::now() + Duration::hours(1);
+            scheduler
+                .update_schedule_spec("one_time", None, Some(at), None, None)
+                .await
+                .unwrap();
+            assert_armed_for(&scheduler, "one_time", at).await;
+            if new_time_has_come {
+                // Instead of waiting for it.
+                let mut jobs = scheduler.jobs.lock().await;
+                jobs.get_mut("one_time").unwrap().1.at = Some(Utc::now());
+            }
+            let before = snapshot(&scheduler, "one_time").await;
+            drop(brain);
+            fire.await.unwrap();
+            assert_eq!(snapshot(&scheduler, "one_time").await, before);
+            if !new_time_has_come {
+                assert_armed_for(&scheduler, "one_time", at).await;
+            }
+        }
+    }
+
+    /// After a run in the Terminal the file has a newer row than the app has in
+    /// memory. A save keeps that row, so a new time must start from it.
+    #[tokio::test]
+    async fn a_new_time_survives_a_newer_row_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = scheduler_at(dir.path()).await;
+        let recipe = create_test_recipe(dir.path(), "one_time");
+        let one_time = ScheduledJob {
+            id: "one_time".to_string(),
+            source: recipe.to_string_lossy().into_owned(),
+            // So close that a run that ends now has used it.
+            at: Some(Utc::now() + Duration::seconds(1)),
+            ..Default::default()
+        };
+        let weekly = ScheduledJob {
+            source: one_time.source.clone(),
+            ..weekly_job("weekly")
+        };
+        install_job(&app, one_time).await;
+        install_job(&app, weekly).await;
+        let stored = |id: &str| {
+            let jobs = stored_jobs(&app.storage_path);
+            jobs.into_iter().find(|job| job.id == id).unwrap()
+        };
+
+        // The fixture recipe has no title, so it fails before any provider work.
+        let terminal = scheduler_at(dir.path()).await;
+        for id in ["one_time", "weekly"] {
+            assert!(terminal.run_now(id).await.is_err());
+        }
+        assert!(stored("one_time").held);
+
+        let at = Utc::now() + Duration::hours(1);
+        app.update_schedule_spec("one_time", None, Some(at), None, None)
+            .await
+            .unwrap();
+        assert_armed_for(&app, "one_time", at).await;
+        let row = stored("one_time");
+        assert_eq!((row.at, row.held, row.run_count), (Some(at), false, 1));
+
+        let cron = "0 0 11 * * 1";
+        app.update_schedule("weekly", cron.to_string())
+            .await
+            .unwrap();
+        let row = stored("weekly");
+        assert_eq!((row.cron.as_str(), row.run_count), (cron, 1));
+    }
+
+    #[test]
+    fn two_runs_never_have_the_same_start_time() {
+        let starts: Vec<_> = (0..1000).map(|_| next_run_start()).collect();
+        assert!(starts.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    /// Stop gives up on a run, the job starts its next one, and then the old run
+    /// comes back. It must neither end the new run nor take its cancel token.
+    #[tokio::test]
+    async fn an_old_run_that_comes_back_leaves_the_next_run_alone() {
+        for by_hand in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            install_job(&scheduler, weekly_job("overtaken")).await;
+            let brain = scheduler.brain.write().await;
+            let old = start_run(&scheduler, "overtaken", by_hand).await;
+            stop_until_it_gives_up(&scheduler, "overtaken").await;
+            // This lock serves its waiters in order: the old run, this test, the new
+            // run. So the old run ends while the new one is in progress.
+            let mut next = std::pin::pin!(scheduler.brain.write());
+            assert!(futures::poll!(next.as_mut()).is_pending());
+            let new = start_run_now(&scheduler, "overtaken").await;
+            let before = snapshot(&scheduler, "overtaken").await;
+            assert_eq!(before["currently_running"], true);
+            drop(brain);
+            old.await.unwrap();
+            assert_eq!(snapshot(&scheduler, "overtaken").await, before);
+            assert!(!scheduler.running_tasks.lock().await["overtaken"].is_cancelled());
+
+            drop(next.await);
+            assert_eq!(new.await.unwrap().unwrap(), "overtaken");
+            let live = snapshot(&scheduler, "overtaken").await;
+            assert_eq!(live["currently_running"], false);
+            assert_eq!(live["run_count"], 1);
+            assert!(scheduler.running_tasks.lock().await.is_empty());
+        }
+    }
+
+    /// A job is deleted during its run and made again under the same id. The run
+    /// fails then, and that is no failure of the new job.
+    #[tokio::test]
+    async fn a_run_of_a_deleted_job_leaves_a_new_job_of_the_same_name_alone() {
+        for by_hand in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let missing = dir.path().join("missing.yaml");
+            let job = ScheduledJob {
+                source: missing.to_string_lossy().into_owned(),
+                max_retries: 1,
+                ..weekly_job("made-again")
+            };
+            install_job(&scheduler, job.clone()).await;
+            let brain = scheduler.brain.write().await;
+            let run = start_run(&scheduler, "made-again", by_hand).await;
+            scheduler
+                .remove_scheduled_job("made-again", false)
+                .await
+                .unwrap();
+            install_job(&scheduler, job).await;
+            let before = snapshot(&scheduler, "made-again").await;
+            drop(brain);
+            run.await.unwrap();
+            assert_eq!(snapshot(&scheduler, "made-again").await, before);
+            assert!(scheduler.running_tasks.lock().await.is_empty());
+        }
+    }
+
+    /// A timer can outlive the time it was made for: another process changed that
+    /// time, or the job was deleted and made again.
+    #[tokio::test]
+    async fn a_timer_fires_a_job_only_for_the_time_it_was_made_for() {
+        let now = Utc::now();
+        let weekly = weekly_job("changed");
+        let cron = |cron: &str| ScheduledJob {
+            cron: cron.to_string(),
+            ..weekly.clone()
+        };
+        let interval = |seconds: u64| ScheduledJob {
+            id: "changed".to_string(),
+            every_seconds: Some(seconds),
+            ..Default::default()
+        };
+        let once = |at: DateTime<Utc>, tz: Option<&str>| ScheduledJob {
+            id: "changed".to_string(),
+            at: Some(at),
+            tz: tz.map(str::to_string),
+            ..Default::default()
+        };
+        let other_zone = ScheduledJob {
+            tz: Some("UTC".to_string()),
+            ..weekly.clone()
+        };
+        for (made_for, row, fires) in [
+            (weekly.clone(), cron("0 0 11 * * 1"), false),
+            (weekly.clone(), other_zone, false),
+            (weekly.clone(), once(now, None), false),
+            (interval(3600), interval(7200), false),
+            (once(now, None), once(now + Duration::hours(1), None), false),
+            // The same time, written in another way.
+            (cron("0 10 * * 1"), weekly.clone(), true),
+            (once(now, None), once(now, Some("UTC")), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            install_job(&scheduler, row).await;
+            let before = snapshot(&scheduler, "changed").await;
+            scheduler.task_for_job(made_for)(Utc::now()).await;
+            assert_eq!(claim_count(&scheduler).await, i64::from(fires));
+            if !fires {
+                assert_eq!(snapshot(&scheduler, "changed").await, before);
+            }
+        }
+    }
+
+    /// Another process gave the job a new time and has run it since, so this one
+    /// takes its row over. The old timer does not fire the job any more, and
+    /// without a new one nothing would.
+    #[tokio::test]
+    async fn a_new_time_from_another_process_is_armed_by_the_disk_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = scheduler_at(dir.path()).await;
+        let recipe = create_test_recipe(dir.path(), "changed");
+        let job = ScheduledJob {
+            source: recipe.to_string_lossy().into_owned(),
+            ..weekly_job("changed")
+        };
+        install_job(&app, job.clone()).await;
+        let at = Utc::now() + Duration::hours(1);
+        let stored = ScheduledJob {
+            cron: String::new(),
+            at: Some(at),
+            last_run: Some(Utc::now() - Duration::hours(1)),
+            run_count: 1,
+            ..job.clone()
+        };
+        fs::write(&app.storage_path, serde_json::to_vec(&[stored]).unwrap()).unwrap();
+
+        app.task_for_job(job)(Utc::now()).await;
+        assert_eq!(claim_count(&app).await, 0);
+        app.list_scheduled_jobs().await;
+        assert_armed_for(&app, "changed", at).await;
+    }
+
+    /// A catch-up waits before it runs. The job can have got a one-time date by
+    /// then, and can even be held already.
+    #[tokio::test]
+    async fn a_catch_up_does_not_run_a_job_that_is_no_longer_recurring() {
+        for held in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let job = weekly_job("changed");
+            install_job(&scheduler, job.clone()).await;
+            let claim = scheduler.claim_catch_up(&job).await.unwrap();
+            let one_time = ScheduledJob {
+                cron: String::new(),
+                at: Some(Utc::now() + Duration::hours(if held { -1 } else { 1 })),
+                held,
+                ..job
+            };
+            install_job(&scheduler, one_time).await;
+            let before = snapshot(&scheduler, "changed").await;
+            let error = scheduler
+                .run_claimed("changed", claim, true)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("no longer the recurring job"), "{error}");
+            assert_eq!(snapshot(&scheduler, "changed").await, before);
+            assert_eq!(unfinished_claims(&scheduler).await, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_time_that_cannot_be_saved_leaves_the_old_one_armed() {
+        let dir = tempfile::tempdir().unwrap();
+        let recipe = create_test_recipe(dir.path(), "kept");
+        let job = ScheduledJob {
+            source: recipe.to_string_lossy().into_owned(),
+            last_run: Some(Utc::now()),
+            ..weekly_job("kept")
+        };
+        let storage_path = dir.path().join("schedule.json");
+        fs::write(&storage_path, serde_json::to_vec(&[job]).unwrap()).unwrap();
+        let scheduler = reload(dir.path()).await;
+        let before = snapshot(&scheduler, "kept").await;
+        let disk_before = fs::read(&storage_path).unwrap();
+        let timer = scheduler.jobs.lock().await["kept"].0;
+        let mut timers = scheduler.tokio_scheduler.clone();
+
+        // A directory at the temporary-file path deterministically rejects writes.
+        let tmp = storage_path.with_file_name("schedule.json.tmp");
+        fs::create_dir(&tmp).unwrap();
+        let cron = "0 0 11 * * 1".to_string();
+        assert!(scheduler
+            .update_schedule("kept", cron.clone())
+            .await
+            .is_err());
+        let at = Utc::now() + Duration::hours(1);
+        assert!(scheduler
+            .update_schedule_spec("kept", None, Some(at), None, None)
+            .await
+            .is_err());
+        assert_eq!(snapshot(&scheduler, "kept").await, before);
+        assert_eq!(fs::read(&storage_path).unwrap(), disk_before);
+        assert_eq!(scheduler.jobs.lock().await["kept"].0, timer);
+        assert!(timers.next_tick_for_job(timer).await.unwrap().is_some());
+
+        fs::remove_dir(&tmp).unwrap();
+        scheduler.update_schedule("kept", cron).await.unwrap();
+        assert!(timers.next_tick_for_job(timer).await.unwrap().is_none());
+        let new_timer = scheduler.jobs.lock().await["kept"].0;
+        assert!(timers.next_tick_for_job(new_timer).await.unwrap().is_some());
+    }
+
+    /// The fire of a one-time job fails and then two runs by hand, and the third
+    /// failure pauses the job. Its time has passed, so there is nothing to arm. The
+    /// answer from the inbox must end the pause all the same: Run Now refuses the
+    /// job until then, and only Delete would be left.
+    #[tokio::test]
+    async fn resume_frees_a_one_time_job_whose_time_has_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        // The fixture recipe has no title, so it fails before any provider work.
+        let recipe = create_test_recipe(dir.path(), "one_time");
+        let job = ScheduledJob {
+            id: "one_time".to_string(),
+            source: recipe.to_string_lossy().into_owned(),
+            at: Some(Utc::now()),
+            ..Default::default()
+        };
+        install_job(&scheduler, job.clone()).await;
+        scheduler.task_for_job(job)(Utc::now()).await;
+        let scheduler = reload(dir.path()).await;
+        for _ in 0..2 {
+            assert!(scheduler.run_now("one_time").await.is_err());
+        }
+        let paused = scheduler.jobs.lock().await["one_time"].1.clone();
+        assert!(paused.paused && paused.held);
+        let episode = paused.pause_episode.unwrap();
+
+        let pool = scheduler.session_manager.pool_clone().await.unwrap();
+        scheduled_job_resume(
+            scheduler.as_ref(),
+            &pool,
+            "one_time",
+            &episode.id,
+            SchedulePauseAnswer {
+                decision_id: &episode.decision_id,
+                answer: "approve",
+                acted_by: crate::decisions::ACTOR_JESSE,
+                principal: "master",
+                from_automate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let decision = crate::decisions::get_decision(&pool, &episode.decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.status, "answered");
+        let reloaded = reload(dir.path()).await;
+        for scheduler in [&scheduler, &reloaded] {
+            assert_held(scheduler, "one_time").await;
+            let live = scheduler.jobs.lock().await["one_time"].1.clone();
+            assert!(!live.paused);
+            assert!(live.pause_episode.unwrap().effect.is_some());
+        }
+        set_source(&scheduler, "one_time", "").await;
+        assert_eq!(scheduler.run_now("one_time").await.unwrap(), "one_time");
+        assert!(stored_jobs(&scheduler.storage_path).is_empty());
+    }
+
+    #[tokio::test]
+    async fn resume_holds_a_one_time_job_whose_time_went_by_during_the_pause() {
+        for requires_approval in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let scheduler = scheduler_at(dir.path()).await;
+            let recipe = create_test_recipe(dir.path(), "one_time");
+            let job = ScheduledJob {
+                id: "one_time".to_string(),
+                source: recipe.to_string_lossy().into_owned(),
+                at: Some(Utc::now()),
+                paused: true,
+                requires_approval,
+                ..Default::default()
+            };
+            install_job(&scheduler, job.clone()).await;
+            scheduler.unpause_schedule("one_time").await.unwrap();
+            // The job's own timer can come a little late.
+            scheduler.task_for_job(job)(Utc::now()).await;
+            assert_eq!(claim_count(&scheduler).await, 0);
+            let live = scheduler.jobs.lock().await["one_time"].1.clone();
+            assert!(live.held && !live.paused && !live.requires_approval);
+            assert_held(reload(dir.path()).await.as_ref(), "one_time").await;
+
+            set_source(&scheduler, "one_time", "").await;
+            assert_eq!(scheduler.run_now("one_time").await.unwrap(), "one_time");
+            assert!(stored_jobs(&scheduler.storage_path).is_empty());
+        }
+    }
+
+    /// Without its recipe file a job is not loaded, and the next save takes it out
+    /// of the file. For a held job that would hide a run that never succeeded.
+    #[tokio::test]
+    async fn a_held_job_stays_listed_when_its_recipe_file_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let recipe = dir.path().join("missing.yaml");
+        // Held only since this start-up has found its run cut off.
+        let cut_off = running_one_time_job(&recipe);
+        let held = ScheduledJob {
+            id: "held".to_string(),
+            held: true,
+            currently_running: false,
+            ..cut_off.clone()
+        };
+        let recurring = ScheduledJob {
+            source: held.source.clone(),
+            last_run: Some(Utc::now()),
+            ..weekly_job("recurring")
+        };
+        let jobs = serde_json::to_vec(&[cut_off, held.clone(), recurring.clone()]).unwrap();
+        fs::write(dir.path().join("schedule.json"), jobs).unwrap();
+        let scheduler = reload(dir.path()).await;
+        for id in ["one_time", "held"] {
+            assert_held(&scheduler, id).await;
+        }
+        assert!(!scheduler.jobs.lock().await.contains_key("recurring"));
+        let error = scheduler.run_now("held").await.unwrap_err().to_string();
+        assert!(error.contains("recipe file"), "{error}");
+
+        // The same for a file that another process writes later.
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let jobs = serde_json::to_vec(&[held, recurring]).unwrap();
+        fs::write(&scheduler.storage_path, jobs).unwrap();
+        assert_eq!(scheduler.list_scheduled_jobs().await.len(), 1);
+        assert_held(&scheduler, "held").await;
+    }
+
+    #[tokio::test]
+    async fn stop_ends_the_wait_before_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        // A missing local recipe fails before any provider/network work.
+        let recipe = dir.path().join("missing.yaml");
+        let job = ScheduledJob {
+            source: recipe.to_string_lossy().into_owned(),
+            max_retries: 1,
+            ..weekly_job("waiting")
+        };
+        install_job(&scheduler, job).await;
+        let fire = start_run(&scheduler, "waiting", false).await;
+        // The wait begins right after the first failure is recorded.
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while scheduler.jobs.lock().await["waiting"].1.retry_count == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        scheduler.kill_running_job("waiting").await.unwrap();
+        tokio::time::timeout(retry_backoff(1) / 2, fire)
+            .await
+            .expect("Stop must end the wait")
+            .unwrap();
+        let live = scheduler.jobs.lock().await["waiting"].1.clone();
+        assert!(!live.currently_running);
+        assert_eq!((live.run_count, live.retry_count), (1, 1));
+        assert_eq!(live.last_error.as_ref(), Some(&live.failed_runs[0].error));
+    }
+
+    /// A weekly job is overdue and its catch-up waits. The owner presses Run Now,
+    /// and the app dies during that run: the next start must still catch up.
+    #[test]
+    fn a_run_by_hand_that_was_cut_off_does_not_use_up_a_missed_occurrence() {
+        let due = instant("2026-09-21T12:00:00Z");
+        for (started, was_overdue) in [
+            (due - Duration::hours(1), false),
+            (due + Duration::hours(1), true),
+        ] {
+            let mut job = ScheduledJob {
+                currently_running: true,
+                process_start_time: Some(started),
+                ..weekly_job("overdue")
+            };
+            let before = job.last_run;
+            mark_interrupted(&mut job, due + Duration::hours(2));
+            assert!(was_interrupted(&job));
+            let expected = if was_overdue { before } else { Some(started) };
+            assert_eq!(job.last_run, expected);
+            assert_eq!(missed_fire_at(&job), Some(due));
+        }
+    }
+
+    /// The job is marked running, but its run died without a trace of its token.
+    /// Without the hold the next start would take the job for finished.
+    #[tokio::test]
+    async fn stop_holds_a_one_time_job_whose_run_is_dead() {
+        let dir = tempfile::tempdir().unwrap();
+        let scheduler = scheduler_at(dir.path()).await;
+        let job = running_one_time_job(&create_test_recipe(dir.path(), "one_time"));
+        install_job(&scheduler, job).await;
+        scheduler.kill_running_job("one_time").await.unwrap();
+        let live = scheduler.jobs.lock().await["one_time"].1.clone();
+        assert!(live.held && !live.currently_running);
+        assert_eq!(live.last_status, Some(ScheduleRunStatus::Error));
+        assert_held(reload(dir.path()).await.as_ref(), "one_time").await;
     }
 }

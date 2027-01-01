@@ -479,6 +479,10 @@ impl ProviderDef for LocalInferenceProvider {
 
 #[async_trait]
 impl Provider for LocalInferenceProvider {
+    fn tool_calls_gated(&self) -> bool {
+        true
+    }
+
     fn get_name(&self) -> &str {
         &self.name
     }
@@ -509,6 +513,10 @@ impl Provider for LocalInferenceProvider {
         }
 
         Ok(all_models)
+    }
+
+    async fn fetch_account_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
+        Ok(None)
     }
 
     async fn stream(

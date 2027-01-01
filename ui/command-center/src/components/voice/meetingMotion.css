@@ -1,0 +1,61 @@
+/* Meeting surface motion rules (migrated out of runtime <style> injection so
+   Tauri CSP never blocks them). Uses bridged CSS variables so tokens stay in sync. */
+@keyframes pa-mtg-in {
+  from { opacity: 0; transform: scale(var(--pa-enter-scale, 0.97)); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes pa-mtg-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(var(--pa-exit-scale, 0.98)); }
+}
+@keyframes pa-mtg-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pa-mtg-shake {
+  0% { transform: translateX(0); }
+  12.5% { transform: translateX(calc(-1 * var(--pa-shake-px, 6px))); }
+  25% { transform: translateX(var(--pa-shake-px, 6px)); }
+  37.5% { transform: translateX(calc(-1 * var(--pa-shake-px, 6px))); }
+  50% { transform: translateX(var(--pa-shake-px, 6px)); }
+  62.5% { transform: translateX(calc(-1 * var(--pa-shake-px, 6px))); }
+  75% { transform: translateX(var(--pa-shake-px, 6px)); }
+  87.5% { transform: translateX(calc(-1 * var(--pa-shake-px, 6px))); }
+  100% { transform: translateX(0); }
+}
+.pa-mtg-in {
+  transform-origin: var(--pa-mtg-origin, bottom left);
+  animation: pa-mtg-in var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation-delay: var(--pa-mtg-delay, 0ms);
+}
+.pa-mtg-out {
+  transform-origin: var(--pa-mtg-origin, bottom left);
+  animation: pa-mtg-out var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
+}
+.pa-mtg-shake {
+  animation: pa-mtg-shake var(--pa-shake-ms, 350ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) 1;
+}
+.pa-mtg-fade {
+  animation: pa-mtg-fade var(--pa-dur-base, 200ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.pa-mtg-fadeout {
+  animation: pa-mtg-fade var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) reverse both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pa-mtg-in, .pa-mtg-out {
+    animation-name: pa-mtg-fade;
+    animation-duration: var(--pa-dur-fade, 150ms);
+  }
+  .pa-mtg-out { animation-direction: reverse; }
+  .pa-mtg-shake { animation: none; }
+  .pa-mtg-fade, .pa-mtg-fadeout { animation-duration: var(--pa-dur-fade, 150ms); }
+}
+:root[data-reduce-motion='true'] .pa-mtg-in,
+:root[data-reduce-motion='true'] .pa-mtg-out {
+  animation-name: pa-mtg-fade;
+  animation-duration: var(--pa-dur-fade, 150ms);
+}
+:root[data-reduce-motion='true'] .pa-mtg-out { animation-direction: reverse; }
+:root[data-reduce-motion='true'] .pa-mtg-shake { animation: none; }
+:root[data-reduce-motion='true'] .pa-mtg-fade,
+:root[data-reduce-motion='true'] .pa-mtg-fadeout { animation-duration: var(--pa-dur-fade, 150ms); }

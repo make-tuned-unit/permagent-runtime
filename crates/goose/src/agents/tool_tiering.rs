@@ -181,6 +181,9 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "search_people",
     "get_person",
     "finance_board",
+    // 2026-12-17: "why did my traffic drop" went to memory search and ended in
+    // "I cannot see recent analytics"; deferred, the right tool was never offered.
+    "analytics_explain_change",
     // detail on demand for the compact capability inventory in the prompt
     "describe_capability",
     // image generation: its extension is default-off, so this only matters
@@ -286,7 +289,14 @@ pub fn set_active(session_id: &str, active: bool) {
 }
 
 /// Whether the session's tool list is currently tiered.
+///
+/// Voice turns use the slim voice profile rather than text-chat tool tiering,
+/// so a voice request always sees `false` here without clearing a concurrent
+/// typed turn's active flag on the same session.
 pub fn is_active(session_id: &str) -> bool {
+    if crate::events::voice_origin::is_voice_turn(session_id) {
+        return false;
+    }
     active_sessions()
         .lock()
         .ok()
@@ -1488,5 +1498,36 @@ mod tests {
         assert!(!is_active("never-seen"));
         assert!(NOT_TIERED_MESSAGE.contains("already in your tool list"));
         clear_session("sess-flag");
+    }
+
+    #[tokio::test]
+    async fn is_active_is_false_inside_voice_scope_without_clearing_typed_flag() {
+        use crate::events::voice_origin::{
+            scope_non_voice, scope_voice, VoiceOrigin, VoiceTurnContext,
+        };
+        use std::sync::Arc;
+
+        let sid = "sess-tiering-voice-isolation";
+        set_active(sid, true);
+        let origin = VoiceOrigin::resolve(Some("desktop_voice"), None);
+        let ctx = Arc::new(VoiceTurnContext::for_agent(
+            sid,
+            origin,
+            &Default::default(),
+            None,
+            vec![],
+        ));
+
+        scope_voice(ctx, async {
+            assert!(!is_active(sid));
+        })
+        .await;
+
+        scope_non_voice(async {
+            assert!(is_active(sid));
+        })
+        .await;
+
+        clear_session(sid);
     }
 }

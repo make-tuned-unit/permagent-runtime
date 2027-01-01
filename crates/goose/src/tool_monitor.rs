@@ -735,9 +735,8 @@ fn budget_block_message(verdict: crate::cost_router::budget::BudgetVerdict) -> S
     );
     if verdict.unpriced_calls > 0 {
         msg.push_str(&format!(
-            " That total is a floor — at least that much — because {} call(s) ran on \
-             a model with no published price.",
-            verdict.unpriced_calls
+            " {}",
+            crate::cost_router::budget::estimated_price_note(verdict.unpriced_calls)
         ));
     }
     msg
@@ -1676,15 +1675,15 @@ impl ProgressMonitor {
         let session_spent = snapshot.session_spent_usd;
         let unpriced = snapshot.unpriced_calls;
         if unpriced > 0 {
-            // Money is being spent that the ledger cannot price, so every figure
-            // above is a floor. Ambient only — an unknown cost never fabricates a
-            // stop; the band it lifts to (Soft) is non-blocking by design.
+            // Some calls were settled at estimated prices (mostly upper
+            // bounds), so the figures above are approximate. Ambient only — it
+            // never fabricates a stop; the band it lifts to (Soft) is non-blocking.
             tracing::warn!(
                 target: "permagent::progress_monitor",
                 session_id = %session_id,
                 unpriced_calls = unpriced,
                 session_spent_usd = session_spent,
-                "spend gate is reading a FLOOR: chargeable calls ran on a model with no published price",
+                "spend gate total includes estimated prices (mostly upper bounds): approximate, not exact",
             );
         }
         let cfg = crate::cost_router::budget::load_budget_config();
@@ -3695,13 +3694,13 @@ diff --git a/tests/a.rs b/tests/a.rs
     }
 
     #[test]
-    fn budget_block_message_names_unpriced_floor() {
+    fn budget_block_message_says_estimated_total_is_approximate() {
         let c = crate::cost_router::budget::BudgetConfig::default();
         let v = crate::cost_router::budget::budget_verdict_with_unpriced(5.0, 0.0, 2, &c);
         let msg = budget_block_message(v);
         assert!(
-            msg.to_lowercase().contains("floor") || msg.contains("at least"),
-            "unpriced budget deny must say the total is a floor, got: {msg}"
+            msg.contains("approximate, not exact") && msg.contains("2 call(s)"),
+            "estimated budget deny must say the total is approximate, got: {msg}"
         );
         assert!(
             !msg.to_lowercase().contains("inbox"),

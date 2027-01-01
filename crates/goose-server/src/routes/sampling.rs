@@ -29,10 +29,20 @@ async fn create_message(
 ) -> Result<Json<CreateMessageResult>, StatusCode> {
     let agent = state.get_agent_for_route(session_id.clone()).await?;
 
-    let provider = agent.provider().await.map_err(|e| {
+    let mut provider = agent.provider().await.map_err(|e| {
         tracing::error!("Failed to get provider: {}", e);
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    if provider.credentials_stale() {
+        // Only for this request: a turn of the chat may be running.
+        let (name, model) = (provider.get_name().to_string(), provider.get_model_config());
+        provider = permagent::providers::credentials::rebuild(&name, model, Vec::new())
+            .await
+            .map_err(|sentence| {
+                tracing::error!("{sentence}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
+    }
 
     let messages: Vec<Message> = request
         .messages

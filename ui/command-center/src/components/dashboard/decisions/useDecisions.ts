@@ -14,7 +14,8 @@ import { decisionsClient } from './client';
 import { nextOrphanDueIn, sendOrphanedHolds } from './DecisionReview.heldStore';
 import { emitActivity } from '../../../lib/emitActivity';
 import { useCommandCenter } from '../../../lib/store';
-import type { AnswerBody, Decision, DecisionsResponse, HistoryItem, OwnerReviewView } from './types';
+import { safeHeadline } from './mobileReview';
+import type { AnswerBody, AnswerOptions, Decision, DecisionsResponse, HistoryItem, OwnerReviewView } from './types';
 import { DecisionConflictError, reviewIsActive } from './types';
 import { toast } from '../../../lib/notifications';
 
@@ -52,10 +53,7 @@ function notifyReviewFinished(review: OwnerReviewView, headline: string | null) 
   toast(title, review.state === 'approved' ? `${what} — landing now.` : `${what}: ${review.reason ?? 'see the decision for why.'}`, undefined, { force: true });
 }
 
-export interface AnswerOptions {
-  /** Send as a request that survives the page closing (the hold's exit flush). */
-  keepalive?: boolean;
-}
+export type { AnswerOptions } from './types';
 
 /** Every `useDecisions()` instance on screen (the hero, the card, the inbox) reads its own copy;
  *  an answer made in one tells the others at once, so none keeps showing a decision that is gone. */
@@ -64,6 +62,7 @@ const DECISIONS_CHANGED = 'pa-decisions-changed';
 export function useDecisions() {
   const instanceId = useRef(Math.random().toString(36).slice(2));
   const [data, setData] = useState<DecisionsResponse | null>(null);
+  const hasDataRef = useRef(false);
   const [loading, setLoading] = useState(true);
   // True when the last fetch failed AND we have nothing to show. With stale
   // data on screen the poll failure stays silent (useDashboard pattern), but
@@ -117,9 +116,10 @@ export function useDecisions() {
       );
       if (generation !== requestGeneration.current) return;
       if (!result || !Array.isArray(result.decisions)) throw new Error('Invalid decisions response');
+      hasDataRef.current = true;
       setData(result);
       setError(false);
-      for (const d of result.decisions) headlines.current.set(d.id, d.headline);
+      for (const d of result.decisions) headlines.current.set(d.id, safeHeadline(d));
       const listed = new Set<string>();
       for (const review of result.owner_reviews ?? []) { listed.add(review.decisionId); putReview(review); }
       // An open decision the daemon lists no review for has none now, unless
@@ -142,10 +142,7 @@ export function useDecisions() {
     } catch {
       if (generation !== requestGeneration.current) return;
       // Stale data stays (matching useDashboard); flag only the cold failure.
-      setData(prev => {
-        if (prev === null) setError(true);
-        return prev;
-      });
+      if (!hasDataRef.current) setError(true);
     }
     if (generation === requestGeneration.current) setLoading(false);
   }, [putReview, dropReview]);
@@ -160,8 +157,19 @@ export function useDecisions() {
 
   useEffect(() => {
     fetchDecisions();
-    intervalRef.current = setInterval(fetchDecisions, 15_000);
-    return () => clearInterval(intervalRef.current);
+    const poll = () => {
+      if (!document.hidden) void fetchDecisions();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) void fetchDecisions();
+    };
+    intervalRef.current = setInterval(poll, 15_000);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      requestGeneration.current += 1;
+      clearInterval(intervalRef.current);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fetchDecisions]);
 
   // Event-driven refresh: react to decision_created / decision_resolved on the
@@ -170,20 +178,49 @@ export function useDecisions() {
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
+    let attempt = 0;
     const mountedAt = Date.now();
+
+    let generation = 0;
+
+    const scheduleReconnect = () => {
+      if (closed || document.hidden) return;
+      if (retry) clearTimeout(retry);
+      const base = Math.min(30_000, 3_000 * Math.pow(2, attempt));
+      attempt = Math.min(attempt + 1, 4);
+      const jitter = Math.round(base * (0.85 + Math.random() * 0.3));
+      retry = setTimeout(start, jitter);
+    };
 
     const connect = async () => {
       if (closed) return;
+      // Only the newest attempt may open a socket; an older one is discarded.
+      const mine = ++generation;
       // Daemon token rides the WS query (C1/C2 auth); re-check `closed` after
       // the await so a token load racing unmount never opens an orphan socket.
-      const url = await eventsWsUrl();
-      if (closed) return;
+      let url: string;
       try {
-        ws = new WebSocket(url);
+        url = await eventsWsUrl();
+      } catch (e) {
+        // A superseded attempt's failure must not schedule a competing retry.
+        if (mine !== generation) return;
+        throw e;
+      }
+      if (closed || mine !== generation) return;
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(url);
       } catch {
+        scheduleReconnect();
         return;
       }
-      ws.onmessage = (ev) => {
+      ws = socket;
+      const current = () => ws === socket;
+      socket.onopen = () => {
+        if (current()) attempt = 0;
+      };
+      socket.onmessage = (ev) => {
+        if (!current()) return;
         let parsed: { type?: string; event_type?: string; timestamp?: string };
         try {
           parsed = JSON.parse(ev.data);
@@ -215,19 +252,31 @@ export function useDecisions() {
           }).catch(() => {});
         }
       };
-      ws.onerror = () => ws?.close();
-      ws.onclose = () => {
-        if (!closed) retry = setTimeout(start, 3000);
+      socket.onerror = () => socket.close();
+      socket.onclose = () => {
+        if (!current()) return;
+        ws = null;
+        scheduleReconnect();
       };
     };
     // A failed token load or URL build is a retry, not an unhandled rejection.
     const start = () => {
-      void connect().catch(() => { if (!closed) retry = setTimeout(start, 3000); });
+      if (closed || ws) return;
+      void connect().catch(() => scheduleReconnect());
     };
+    const onVisibility = () => {
+      if (!document.hidden && !ws && !closed) {
+        if (retry) { clearTimeout(retry); retry = undefined; }
+        attempt = 0;
+        start();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     start();
 
     return () => {
       closed = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       if (retry) clearTimeout(retry);
       ws?.close();
       ws = null;
@@ -239,6 +288,7 @@ export function useDecisions() {
   useEffect(() => {
     if (!activeIds) return;
     const timer = setInterval(() => {
+      if (document.hidden) return;
       for (const id of activeIds.split('|')) void readReview(id).catch(() => {});
     }, 15_000);
     return () => clearInterval(timer);
@@ -262,7 +312,7 @@ export function useDecisions() {
         // 202: approving started (or found running) an independent review.
         // NOT resolved: no decision_resolved, no refetch — the card stays.
         if (outcome.kind === 'review') {
-          if (outcome.decision) headlines.current.set(id, outcome.decision.headline);
+          if (outcome.decision) headlines.current.set(id, safeHeadline(outcome.decision));
           startedHere.current.set(id, Date.now());
           if (outcome.review) putReview(outcome.review);
           else await readReview(id).catch(() => null);
@@ -277,7 +327,7 @@ export function useDecisions() {
         emitActivity('decision_resolved', 'dashboard', {
           decision_id: id,
           resolution: body.answer,
-          headline: outcome.decision.headline,
+          headline: safeHeadline(outcome.decision),
         });
         if (outcome.decision.kind === 'enrichment_proposal') {
           useCommandCenter.getState().bumpPeople();

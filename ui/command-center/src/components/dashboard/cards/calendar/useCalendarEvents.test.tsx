@@ -13,7 +13,7 @@ vi.mock('../../../../lib/api', () => ({ apiFetch: (...a: unknown[]) => apiFetch(
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
 
-import { _clearCalendarCache, REFRESH_MS, useCalendarEvents, type CalendarEvents } from './useCalendarEvents';
+import { _clearCalendarCache, READING_RETRY_MS, REFRESH_MS, useCalendarEvents, type CalendarEvents } from './useCalendarEvents';
 import { rangeFor } from './calendarModel';
 import type { CalendarAuthStatus } from '../calendarAccess';
 
@@ -134,5 +134,20 @@ describe('useCalendarEvents', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
     await act(async () => { window.dispatchEvent(new Event('focus')); await Promise.resolve(); });
     expect(invoke).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('useCalendarEvents while the daemon is still reading', () => {
+  it('looks again after 15 s and stops once the day was read', async () => {
+    vi.useFakeTimers();
+    apiFetch.mockResolvedValueOnce({ cells: [], note: 'Reading Calendar...' }).mockResolvedValue({ cells: [], note: 'No events today' });
+    await mount({ range: WEEK, inDesktopApp: false, status: null });
+    expect(latest.notChecked).toBe('Reading Calendar...');
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(READING_RETRY_MS); });
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(latest.notChecked).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(READING_RETRY_MS * 3); });
+    expect(apiFetch).toHaveBeenCalledTimes(2);
   });
 });

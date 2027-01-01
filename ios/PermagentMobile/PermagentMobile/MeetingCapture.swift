@@ -142,7 +142,9 @@ final class MeetingCapture: NSObject, ObservableObject {
     private var active: AVAudioRecorder?
     /// Armed for the next boundary, not yet recording.
     private var armed: AVAudioRecorder?
-    private var indexFor: [ObjectIdentifier: Int] = [:]
+    // Retain a recorder until its file is adopted. A boundary may have passed
+    // while the finish delegate is still queued on the main actor.
+    private var pending: [ObjectIdentifier: (recorder: AVAudioRecorder, index: Int)] = [:]
     private var nextIndex = 0
     private var nextBoundary: TimeInterval = 0
     private var completedDuration: TimeInterval = 0
@@ -188,11 +190,11 @@ final class MeetingCapture: NSObject, ObservableObject {
 
     // ── Start / stop ─────────────────────────────────────────────────────────
 
-    func start(projectId: String?, projectName: String?) throws {
+    func start(projectId: String?, projectName: String?, destination: MeetingDestination? = nil) throws {
         guard !isRecording else { return }
         let recording = store.begin(
             kind: .meeting, startedAt: Date(),
-            projectId: projectId, projectName: projectName
+            projectId: projectId, projectName: projectName, destination: destination
         )
         recordingId = recording.id
         nextIndex = 0
@@ -218,13 +220,7 @@ final class MeetingCapture: NSObject, ObservableObject {
         stopTimers()
         unsubscribe()
 
-        // The armed recorder never started; it must not leave a stub behind.
-        discardArmed()
-
-        // Stopping the live recorder finalises its file — this is the "tail"
-        // the desktop recorder flushes on stop, and it is delivered through
-        // the same delegate path as every other segment.
-        finaliseActive()
+        finalisePending()
 
         store.close(id)
         deactivateSession()
@@ -315,8 +311,7 @@ final class MeetingCapture: NSObject, ObservableObject {
             // hoping a paused recorder resumes into the same file.
             interrupted = true
             lastProblem = "Paused \u{2014} a call or another app took the microphone. Recording resumes by itself."
-            finaliseActive()
-            discardArmed()
+            finalisePending()
         case .ended:
             // `.shouldResume` is a hint, not a permission. We try either way:
             // the alternative is a recording that is silently over while the
@@ -386,7 +381,7 @@ final class MeetingCapture: NSObject, ObservableObject {
         recorder.delegate = self
         recorder.isMeteringEnabled = true
         recorder.prepareToRecord()
-        indexFor[ObjectIdentifier(recorder)] = index
+        pending[ObjectIdentifier(recorder)] = (recorder, index)
         return recorder
     }
 
@@ -399,6 +394,7 @@ final class MeetingCapture: NSObject, ObservableObject {
             // Scheduling refused — record immediately instead. A slightly
             // ragged boundary is not worth failing a meeting over.
             guard first.record(forDuration: Self.segmentSeconds) else {
+                pending[ObjectIdentifier(first)] = nil
                 throw CocoaError(.fileWriteUnknown)
             }
             nextBoundary = first.deviceCurrentTime + Self.segmentSeconds
@@ -424,7 +420,7 @@ final class MeetingCapture: NSObject, ObservableObject {
             } else {
                 // Could not schedule; the delegate will start the next one the
                 // moment the current segment finishes.
-                indexFor[ObjectIdentifier(next)] = nil
+                pending[ObjectIdentifier(next)] = nil
                 next.deleteRecording()
             }
         } catch {
@@ -436,8 +432,7 @@ final class MeetingCapture: NSObject, ObservableObject {
     /// its file into the durable store and keep the chain moving.
     fileprivate func segmentFinished(_ recorder: AVAudioRecorder, success: Bool) {
         let key = ObjectIdentifier(recorder)
-        let index = indexFor[key]
-        indexFor[key] = nil
+        guard let (_, index) = pending.removeValue(forKey: key), let id = recordingId else { return }
         let url = recorder.url
         // Measured from the finished FILE, not from `recorder.currentTime` —
         // which reads 0 once a recorder has stopped, so the tail segment (the
@@ -459,19 +454,13 @@ final class MeetingCapture: NSObject, ObservableObject {
             try? beginChain()
         }
 
-        guard let index, let id = recordingId else { return }
         adopt(url: url, index: index, duration: duration, success: success, recordingId: id)
     }
 
     private func adopt(url: URL, index: Int, duration: TimeInterval, success: Bool, recordingId id: UUID) {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
-        // A file this small is a stub from a recorder that was armed and then
-        // cancelled — it carries no audio. Nothing else is ever discarded:
-        // "the recording failed" is NOT grounds for deleting audio, which is
-        // the mistake this whole feature exists to undo, so an unsuccessful
-        // recorder's file is still adopted and still uploaded.
-        guard size > 1_024 else {
+        // An armed recorder may leave a header-only stub. A short file or
+        // failed metadata lookup is not evidence that its samples are empty.
+        if WavInspector.isEmptyStub(at: url) {
             try? FileManager.default.removeItem(at: url)
             return
         }
@@ -503,21 +492,16 @@ final class MeetingCapture: NSObject, ObservableObject {
         return Double(file.length) / rate
     }
 
-    /// Stop the live recorder so its file is finalised and uploadable. The
-    /// delegate adopts it; nothing here touches the audio.
-    private func finaliseActive() {
-        active?.stop()
+    /// stop() closes the file, but the delegate reaches the main actor later.
+    /// Adopt every tail BEFORE closing the manifest, or an already transcribed
+    /// prefix can be filed as the complete meeting. At a boundary even an
+    /// armed recorder can hold audio. adopt() discards only empty stubs.
+    private func finalisePending() {
         active = nil
-    }
-
-    /// Throw away a recorder that was armed for a boundary that will never
-    /// arrive. It has recorded nothing, so there is no audio to lose.
-    private func discardArmed() {
-        guard let armed else { return }
-        armed.stop()
-        armed.deleteRecording()
-        indexFor[ObjectIdentifier(armed)] = nil
-        self.armed = nil
+        armed = nil
+        let finishing = pending.values.sorted { $0.index < $1.index }
+        for entry in finishing { entry.recorder.stop() }
+        for entry in finishing { segmentFinished(entry.recorder, success: true) }
     }
 
     // ── Timers ───────────────────────────────────────────────────────────────
@@ -559,6 +543,7 @@ extension MeetingCapture: AVAudioRecorderDelegate {
 
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
         Task { @MainActor in
+            guard self.pending[ObjectIdentifier(recorder)] != nil else { return }
             self.lastProblem = "The recorder hit an encoding error — everything already captured is safe."
             self.segmentFinished(recorder, success: false)
         }

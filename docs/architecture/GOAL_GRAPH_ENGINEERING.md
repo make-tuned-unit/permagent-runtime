@@ -144,17 +144,21 @@ attempts → verdicts).
    freshly fetched `origin/main` (fallback: current behavior when no remote),
    replacing `--detach`. Branch name + baseline recorded in the dispatch
    transaction — the pointer to the work survives every failure mode.
-2. **Daemon pushes the goal branch** (never main) after the credential scan:
-   work becomes durable and reviewable immediately. The worker keeps its
-   existing "commit, don't push" contract.
+2. **The goal branch stays local**: it holds the work in the project's own
+   repository, which is all that review, landing and a retry need. The daemon
+   pushes it (never main) after the credential scan only where the user switched
+   that on (`PERMAGENT_GOAL_AUTO_PUSH=1`). The worker keeps its existing
+   "commit, don't push" contract.
 3. **Checks gate Review**: completion checks run in the worktree **before**
    the card enters Review; their stdout/exit codes are persisted and cited in
    the `approve_review` decision (fixes W7's empty `claimed_evidence` too —
    pass `worker_summary` + check artifacts to the verifier).
-4. **Approve = land**: fast-forward/rebase onto main, or open a PR on
-   conflict. **Reject = archive branch with reason**, re-inject
-   `review_notes` + prior evidence into the rework brief (fixes the cold
-   retry of W4).
+4. **Approve = land**: fast-forward the local main onto the goal's commits.
+   When main has moved, it stays as it is and a decision card tells the owner
+   to merge or rebase the goal branch by hand; a headless run first tries to
+   rebase work whose files main did not touch. No pull request is opened.
+   **Reject = archive branch with reason**, re-inject `review_notes` + prior
+   evidence into the rework brief (fixes the cold retry of W4).
 5. **Failure preserves evidence**: every terminal path calls
    `collect_evidence` (it only needs the worktree + baseline); requeue stamps
    `last_attempt_work` and retries dispatch onto the same goal branch.
@@ -187,7 +191,7 @@ what happens at Review). Recall-derived additions follow principle 3
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Scheduler guardrails + resume-sweep guard | **SHIPPED** (cca345f5b, 76ca931bf) — needs install |
-| 1 | Landing path: branch-at-dispatch, daemon pushes goal branch, checks gate Review, approve=land, evidence on every terminal path | next |
+| 1 | Landing path: branch-at-dispatch, goal branch stays local, checks gate Review, approve=land, evidence on every terminal path | next |
 | 2 | Deterministic DAG driver + dispatch concurrency/collision gates; delete W1's bare transition | after 1 |
 | 3 | Brief contract v1 (criteria + deps + attempts + conventions, no Brain recall yet) | with 2 |
 | 4 | Work graph: ontology + bridge + projections + reconciler; verifier reads evidence; goal outcomes → Brain | after 1-3 |

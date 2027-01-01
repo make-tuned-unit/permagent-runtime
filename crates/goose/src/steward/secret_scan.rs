@@ -38,6 +38,7 @@
 //! Secrets are instead recognised by *structure* (known prefixes, connection
 //! shapes, PEM headers) or by a credential-named assignment with a real value.
 
+use crate::privacy::{AWS_KEY_ID, TOKEN_SHAPES};
 use lazy_static::lazy_static;
 use regex::Regex;
 
@@ -151,15 +152,13 @@ lazy_static! {
     static ref RE_BEARER: Regex =
         Regex::new(r"(?i)authorization\s*:\s*bearer\s+[A-Za-z0-9._\-]{16,}").unwrap();
     /// AWS access key id.
-    static ref RE_AWS_AKID: Regex = Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b").unwrap();
+    static ref RE_AWS_AKID: Regex = Regex::new(&format!(r"\b{AWS_KEY_ID}")).unwrap();
     /// AWS secret access key, as a `aws_secret_access_key = <40 b64 chars>` assignment.
     static ref RE_AWS_SECRET: Regex =
         Regex::new(r#"(?i)aws_secret_access_key\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}"#).unwrap();
     /// Well-known provider token prefixes (GitHub, Slack, OpenAI/Stripe `sk-`, Google).
-    static ref RE_TOKEN_PREFIX: Regex = Regex::new(
-        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,})\b"
-    )
-    .unwrap();
+    static ref RE_TOKEN_PREFIX: Regex =
+        Regex::new(&format!(r"\b(?:{TOKEN_SHAPES}|sk-[A-Za-z0-9]{{20,}})\b")).unwrap();
     /// GCP service-account JSON body (private_key + service_account type).
     static ref RE_GCP_SA: Regex =
         Regex::new(r#"(?s)"type"\s*:\s*"service_account".*"private_key"\s*:"#).unwrap();
@@ -481,10 +480,14 @@ mod tests {
             rule("t", "token=ghp_0123456789abcdefABCDEF0123456789abcd"),
             Some("content_token_prefix")
         );
-        assert_eq!(
-            rule("t", "OPENAI=sk-0123456789abcdefABCDEFghij"),
-            Some("content_token_prefix")
-        );
+        for text in [
+            "OPENAI=sk-0123456789abcdefABCDEFghij",
+            "echo github_pat_0123456789_abcdefABCD",
+            "echo xoxb-made-up-token",
+            "echo AIzaMade-up_0123456789abcdefABCDEF",
+        ] {
+            assert_eq!(rule("t", text), Some("content_token_prefix"), "{text}");
+        }
     }
 
     #[test]

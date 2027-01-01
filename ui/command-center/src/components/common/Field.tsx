@@ -190,10 +190,13 @@ export const FilePickerInput = forwardRef<HTMLInputElement, FilePickerInputProps
   return <TextField {...props} ref={ref} type="file" />;
 });
 
-export type TextAreaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & Pick<FieldExtras, 'invalid' | 'size'> & FieldLabels;
+export type TextAreaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & Pick<FieldExtras, 'invalid' | 'size'> & FieldLabels & {
+  /** Inside a FieldGroup the group supplies the rim, focus and field tokens. */
+  grouped?: boolean;
+};
 
 export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea(
-  { size = 'regular', invalid, className, style, label, description, error, id, ...rest },
+  { size = 'regular', grouped = false, invalid, className, style, label, description, error, id, ...rest },
   ref,
 ) {
   const { colors } = useTheme();
@@ -207,8 +210,8 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
         ref={ref}
         aria-invalid={invalid || Boolean(error) || undefined}
         aria-describedby={ids.describedBy}
-        className={['pa-field', className].filter(Boolean).join(' ')}
-        style={{ ...fieldVars(colors, size), ...style }}
+        className={[grouped ? 'pa-field__input' : 'pa-field', className].filter(Boolean).join(' ')}
+        style={grouped ? style : { ...fieldVars(colors, size), ...style }}
       />
     </FieldFrame>
   );
@@ -258,7 +261,7 @@ export interface FieldGroupProps extends HTMLAttributes<HTMLElement> {
 /**
  * A multi-line field that holds its own controls — a composer (C2): the
  * field recipe (fill, 0.5px rim, hover rim, invalid rim, Increase Contrast
- * rim) around a bare `<textarea className="pa-field__input">` and its
+ * rim) around a `<TextArea grouped />` and its
  * buttons, growing with its content. The GROUP draws the focus ring
  * (:focus-within), so the textarea's own ring is made transparent by the
  * recipe — the replacement for the inline outline suppression composers used

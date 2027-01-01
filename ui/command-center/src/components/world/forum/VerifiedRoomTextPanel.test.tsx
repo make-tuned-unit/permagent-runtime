@@ -51,6 +51,8 @@ function roomWith(diagnostics: MeshLinkDiagnostics, splitOptions: {
     getVerifiedPeerBinding: () => binding,
     publishVerifiedText: () => undefined,
     readVerifiedLinkDiagnostics: vi.fn(async () => diagnostics),
+    recheckSplitResult: vi.fn(async () => true),
+    getSplitProgress: vi.fn(() => ({ promptPositions: 0, tokenExchanges: 0, remainingMs: 30_000 })),
     getSplitAvailability: vi.fn(async () => splitOptions.availability ?? { available: false, reason: 'No local split runner is connected on this device.' }),
     startSplitJob: vi.fn(async () => undefined),
     acceptSplitJob: vi.fn(async () => undefined),
@@ -70,6 +72,7 @@ afterEach(() => {
   if (root) act(() => root!.unmount());
   host?.remove(); root = null; host = null;
   useCommandCenter.setState({ chatSessionId: null, chatMessages: [], _streamingMessageId: null, isStreaming: false });
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -148,13 +151,97 @@ it('shows the optional shared model details collapsed and only enables typed pro
   const send = [...second.querySelectorAll('button')].find(button => button.textContent === 'Send to peer')!;
   await act(async () => { send.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
   expect(ready.startSplitJob).toHaveBeenCalledWith('synthetic prompt only');
+  const short = [...second.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(button => button.textContent === '16')!;
+  act(() => short.click());
+  expect(short.getAttribute('aria-checked')).toBe('true');
+  await act(async () => { send.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(ready.startSplitJob).toHaveBeenCalledWith('synthetic prompt only', 16);
+});
+
+it('removes the composer at compute expiry even when verified text remains active', async () => {
+  vi.useFakeTimers();
+  const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'unknown' });
+  vi.mocked(room.getSplitAvailability).mockResolvedValue({ available: true, role: 'rank0', reason: 'Ready', expiresAt: Date.now() + 2_000 });
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(view.textContent).toContain('Prompt to share');
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_001); });
+  expect(view.textContent).toContain('Compute permission expired');
+  expect(view.textContent).not.toContain('Prompt to share');
+  expect(view.textContent).toContain('Send text');
+});
+
+it('samples only live job counters, shows limits and supports cancelling a running job', async () => {
+  vi.useFakeTimers();
+  const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'direct' });
+  Object.assign(room.getSnapshot().splitJob, { phase: 'running', role: 'rank0', jobId: 'active', outputLimit: 16 });
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(view.querySelector('.mesh-stage-map')?.textContent).toContain('Direct');
+  expect([...view.querySelectorAll('.mesh-stage bdi')].map(node => node.textContent)).toEqual(['This Mac', 'peer-agent']);
+  vi.mocked(room.getSplitProgress).mockReturnValue({ promptPositions: 29, tokenExchanges: 5, remainingMs: 12_300 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(room.getSplitProgress).toHaveBeenCalledTimes(3);
+  expect(room.getSplitAvailability).not.toHaveBeenCalled();
+  expect(view.querySelector('progress')?.value).toBe(5);
+  expect(view.querySelector('progress')?.max).toBe(16);
+  expect(view.textContent).toContain('29 input tokens');
+  expect(view.textContent).toContain('13s left');
+  act(() => [...view.querySelectorAll('button')].find(b => b.textContent === 'Cancel split job')!.click());
+  expect(room.cancelSplitJob).toHaveBeenCalledTimes(1);
+  act(() => root!.unmount()); root = null;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(room.getSplitProgress).toHaveBeenCalledTimes(3);
+});
+
+it.each(['rank0', 'rank1'] as const)('shows a local %s receipt only while that pair remains eligible', async role => {
+  vi.useFakeTimers();
+  const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'direct' });
+  vi.mocked(room.getSplitAvailability).mockResolvedValue({ available: true, role, reason: 'Ready', expiresAt: Date.now() + 2_000 });
+  const requester = role === 'rank0';
+  Object.assign(room.getSnapshot().splitJob, {
+    phase: 'complete', role, jobId: 'private-job-handle', outputLimit: 16, resultExpiresAt: Date.now() + 2_000,
+    answer: requester ? 'The public response' : null,
+    receipt: {
+      requesterAgentId: requester ? 'local-agent' : 'peer-agent',
+      contributorAgentId: requester ? 'peer-agent' : 'local-agent',
+      promptPositions: 4, tokenExchanges: 2, activationBytes: 5 * 1_152,
+    },
+  });
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  const receipt = view.querySelector('[aria-label="Local split receipt"]')!;
+  expect([...receipt.querySelectorAll('bdi')].map(node => node.textContent)).toEqual(
+    requester ? ['local-agent', 'peer-agent'] : ['peer-agent', 'local-agent'],
+  );
+  expect(receipt.textContent).toContain(requester ? 'This Mac · Reads prompt' : 'This Mac · Picks tokens');
+  expect(receipt.textContent).toContain('4 input tokens');
+  expect(receipt.textContent).toContain('2 / 16 token steps');
+  expect(receipt.textContent).toContain(requester ? '5.6 KiB of activations sent' : '5.6 KiB of activations received');
+  expect(receipt.textContent).toContain('Device keys verified · Compute opt-ins checked · Request accepted');
+  expect(receipt.textContent).toContain('Hardware and remote execution are unverified');
+  expect(receipt.textContent).not.toContain('Local stage ready');
+  expect(receipt.querySelector('progress')).toBeNull();
+  expect(view.innerHTML).not.toContain('private-job-handle');
+  if (requester) expect(view.textContent).toContain('The public response');
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_001); });
+  expect(view.querySelector('[aria-label="Local split receipt"]')).toBeNull();
+  expect(view.textContent).not.toContain('The public response');
+  expect(view.textContent).not.toContain('Model response');
+  expect(view.textContent).toContain('Compute permission expired');
+  expect(room.getSplitProgress).not.toHaveBeenCalled();
 });
 
 it('presents an incoming split request with explicit accept and decline controls', async () => {
   const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'unknown' }, { phase: 'offered' });
+  room.getSnapshot().splitJob.outputLimit = 32;
   const view = render(<VerifiedRoomText room={room} />);
   await act(async () => { await Promise.resolve(); });
   expect(view.textContent).toContain('the initiating Mac keeps its prompt');
+  expect(view.textContent).toContain('32 output tokens');
+  expect(view.textContent).toContain('30s left');
+  expect([...view.querySelectorAll('.mesh-stage bdi')].map(node => node.textContent)).toEqual(['peer-agent', 'This Mac']);
+  expect(room.getSplitAvailability).not.toHaveBeenCalled();
   const accept = [...view.querySelectorAll('button')].find(button => button.textContent === 'Accept and process prompt')!;
   await act(async () => { accept.click(); await Promise.resolve(); });
   expect(room.acceptSplitJob).toHaveBeenCalledWith('job-1');
@@ -303,9 +390,19 @@ it.each(['connection', 'rekey at publish', 'revision', 'chat', 'expiry'])(
   },
 );
 
-it('offers a locally completed shared-model result without exposing prompts or sending on cancel', async () => {
+function completedHandoffRoom() {
   const room = handoffRoom();
-  Object.assign(room.getSnapshot().splitJob, { phase: 'complete', role: 'rank0', jobId: 'local-job', answer: 'Actual model output' });
+  vi.mocked(room.getSplitAvailability).mockResolvedValue({
+    available: true, role: 'rank0', reason: 'Ready', expiresAt: Date.now() + 60_000,
+  });
+  Object.assign(room.getSnapshot().splitJob, {
+    phase: 'complete', role: 'rank0', jobId: 'local-job', answer: 'Actual model output', resultExpiresAt: Date.now() + 2_000,
+  });
+  return room;
+}
+
+it('offers a locally completed shared-model result without exposing prompts or sending on cancel', async () => {
+  const room = completedHandoffRoom();
   const view = render(<VerifiedRoomText room={room} />);
   await act(async () => { await Promise.resolve(); });
   clickHandoff(view, 'Share an agent reply');
@@ -314,6 +411,59 @@ it('offers a locally completed shared-model result without exposing prompts or s
   clickHandoff(view, 'Cancel');
   expect(room.publishVerifiedText).not.toHaveBeenCalled();
   expect(view.querySelector('pre')).toBeNull();
+});
+
+it.each(['choose', 'review', 'edit', 'chat'])('removes expired split copies in %s without discarding an unrelated preview', async stage => {
+  vi.useFakeTimers();
+  const room = completedHandoffRoom();
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  clickHandoff(view, 'Share an agent reply');
+  if (stage !== 'choose') clickHandoff(view, stage === 'chat' ? 'Shared chat' : 'Shared model');
+  if (stage === 'edit' || stage === 'chat') clickHandoff(view, 'Edit text');
+  expect(view.textContent).toContain('Actual model output');
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(view.textContent).not.toContain('Actual model output');
+  expect(view.querySelector('.agent-handoff pre')).toBeNull();
+  expect(recentReplies(room).map(r => r.source)).toEqual(['Shared chat']);
+  if (stage === 'choose') expect(view.querySelector('.agent-handoff')?.textContent).toContain('Shared chat');
+  const editor = view.querySelector<HTMLTextAreaElement>('.agent-handoff textarea');
+  if (stage === 'chat') expect(editor?.value).toBe('Here is the agent response.');
+  else expect(editor).toBeNull();
+  expect(room.publishVerifiedText).not.toHaveBeenCalled();
+});
+
+it.each(['reject', 'cancel', 'approve'])('checks durable permission again before handoff and handles %s', async outcome => {
+  const room = completedHandoffRoom();
+  let finish!: (checked: boolean) => void;
+  vi.mocked(room.recheckSplitResult).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  clickHandoff(view, 'Share an agent reply');
+  clickHandoff(view, 'Shared model');
+  clickHandoff(view, 'Approve and send');
+  clickHandoff(view, 'Approve and send');
+  expect(room.recheckSplitResult).toHaveBeenCalledExactlyOnceWith('local-job');
+  expect(room.publishVerifiedText).not.toHaveBeenCalled();
+  if (outcome === 'cancel') clickHandoff(view, 'Cancel');
+  await act(async () => { finish(outcome !== 'reject'); });
+  if (outcome === 'approve') expect(room.publishVerifiedText).toHaveBeenCalledExactlyOnceWith('Actual model output');
+  else expect(room.publishVerifiedText).not.toHaveBeenCalled();
+});
+
+it('withholds the answer and sharing option while the runner check is pending or unavailable', async () => {
+  const room = completedHandoffRoom();
+  let finish!: () => void;
+  vi.mocked(room.getSplitAvailability).mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ available: false, reason: 'Recheck failed' });
+  }));
+  const view = render(<VerifiedRoomText room={room} />);
+  await act(async () => { await Promise.resolve(); });
+  clickHandoff(view, 'Share an agent reply');
+  expect(view.textContent).not.toContain('Actual model output');
+  await act(async () => { finish(); });
+  expect(view.textContent).toContain('Recheck failed');
+  expect(view.textContent).not.toContain('Actual model output');
 });
 
 it('shares only the marked answer of a tool-assisted turn and waits out unidentifiable streams', () => {
@@ -328,8 +478,9 @@ it('shares only the marked answer of a tool-assisted turn and waits out unidenti
   expect(recentReplies(room)).toEqual([]);
 });
 
-it('shows only measured gaps and a clear empty completion', async () => {
-  const room = roomWith({ roundTripTimeMs: null, availableOutgoingBitrateBps: null, icePath: 'direct' });
+it('shows only measured gaps and a clear empty completion until the result expires', async () => {
+  vi.useFakeTimers();
+  const room = completedHandoffRoom();
   Object.assign(room.getSnapshot().splitJob, {
     phase: 'complete', role: 'rank0', answer: '', timing: {
       promptPositions: 22, generatedTokens: 0, activationPacketBytes: 2048,
@@ -341,4 +492,8 @@ it('shows only measured gaps and a clear empty completion', async () => {
   expect(view.textContent).toContain('stopped without returning text');
   expect(view.textContent).toContain('Activation messages sent2 KiB');
   expect(view.textContent).not.toContain('Median gap');
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(view.textContent).not.toContain('stopped without returning text');
+  expect(view.textContent).not.toContain('Activation messages sent');
+  expect(view.textContent).not.toContain('Run details');
 });

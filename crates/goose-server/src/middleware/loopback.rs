@@ -206,6 +206,20 @@ pub(crate) fn check_direct_local_request(
     Ok(())
 }
 
+/// Whether a request comes straight from this machine: a loopback peer, a
+/// loopback `Host` and no proxy headers. No peer address counts as no.
+pub(crate) fn is_direct_local_request(request: &Request) -> bool {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|peer| peer.0.ip().is_loopback())
+        && check_direct_local_request(
+            request.headers(),
+            request.uri().authority().map(|a| a.as_str()),
+        )
+        .is_ok()
+}
+
 async fn guard_bridge(
     auth: &BridgeAuth,
     request: Request,

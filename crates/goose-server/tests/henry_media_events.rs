@@ -222,9 +222,12 @@ async fn paired_delivery_is_private_atomic_and_idempotent() {
         .unwrap();
     let res = app.oneshot(get).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let hydrated: permagent::session::Session =
+    // A phone gets chosen fields of a chat, not the whole session.
+    let read: Value =
         serde_json::from_slice(&to_bytes(res.into_body(), 256_000).await.unwrap()).unwrap();
-    let hydrated = hydrated.conversation.unwrap();
+    assert!(read.get("working_dir").is_none(), "{read}");
+    let hydrated: permagent::conversation::Conversation =
+        serde_json::from_value(read["conversation"].clone()).unwrap();
     assert_eq!(
         hydrated.messages()[0].as_concat_text(),
         "Queued for download. Big Buck Bunny"

@@ -31,8 +31,9 @@
  * once by `GrowView`; the constants below are what the elements opt in with.
  */
 
+import './growChrome.css';
 import type { CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 
 /** Put on a `<summary>` — the disclosure rows on Archived / Dismissed / provenance. */
@@ -90,35 +91,11 @@ export function growCardInner(r = radius.lg, pad = space.xxl): number {
 }
 
 /**
- * The stylesheet. Mounted once, by the view.
- *
- * `:disabled` is excluded from every hover, because a control that lights up
- * and then refuses the click is worse than one that stays quiet.
+ * Backwards-compatible mount marker; the rules themselves live in static
+ * `growChrome.css` so Tauri's CSP never blocks them.
  */
 export function GrowChrome() {
-  return (
-    <style data-testid="grow-chrome" data-grow-chrome-style>{`
-[data-grow-chrome] .${SUMMARY_CLASS} {
-  cursor: pointer;
-  border-radius: ${radius.sm}px;
-  padding: ${space.xs}px ${space.sm}px;
-  margin-left: -${space.sm}px;
-  transition: background-color ${duration.fast}ms ${ease.out}, color ${duration.fast}ms ${ease.out};
-}
-[data-grow-chrome] .${SUMMARY_CLASS}:hover {
-  background: var(--pa-grow-fill-hover);
-  color: var(--pa-grow-ink);
-}
-[data-grow-chrome] .${LINK_CLASS} {
-  text-decoration: none;
-  border-bottom: 1px solid transparent;
-  transition: border-color ${duration.fast}ms ${ease.out}, color ${duration.fast}ms ${ease.out};
-}
-[data-grow-chrome] .${LINK_CLASS}:hover {
-  border-bottom-color: var(--pa-grow-accent);
-}
-`}</style>
-  );
+  return null;
 }
 
 /**

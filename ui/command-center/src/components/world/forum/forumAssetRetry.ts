@@ -18,6 +18,14 @@ const loaded = new Set<string>();
 export function noteForumAssetRequest(key: string, urls: string[], clear: () => void) {
   if (!entries.has(key)) entries.set(key, { urls, clear });
 }
+/** Drops one GLB's cached load (failure or hung request) so the next `useGLTF` of it fetches again, leaving every other asset alone. */
+export function clearForumAsset(url: string) {
+  // A kit that loaded fine is shared with the portraits, the Agora and the float widget: never drop it.
+  if (loaded.has(url)) return;
+  const key = `gltf:${url}`;
+  const entry = entries.get(key);
+  if (entry) { entry.clear(); entries.delete(key); }
+}
 export function noteForumAssetLoaded(url: string) { loaded.add(url); }
 
 /**
@@ -35,6 +43,9 @@ export class ForumAssetTimeoutError extends Error {
   constructor(readonly url: string) { super(`World asset did not load within ${WORLD_ASSET_DEADLINE_MS / 1000} s: ${url}`); this.name = 'ForumAssetTimeoutError'; }
 }
 
+/** A retry loads `<url>&retry=N`; both spellings are the same asset for health purposes. */
+const assetKey = (url: string) => url.replace(/[?&]retry=\d+/, '');
+const timedOutUrls = new Set<string>();
 export type ForumAssetHealth = { pending: number; timedOut: number };
 let health: ForumAssetHealth = { pending: 0, timedOut: 0 };
 const healthListeners = new Set<() => void>();
@@ -67,11 +78,12 @@ export function guardForumAssetRequest<T>(url: string, onLoad?: (data: T) => voi
   publishHealth({ pending: inFlight.size });
   timer = setTimeout(() => {
     if (!finish()) return;
-    publishHealth({ pending: inFlight.size, timedOut: health.timedOut + 1 });
+    timedOutUrls.add(assetKey(url));
+    publishHealth({ pending: inFlight.size, timedOut: timedOutUrls.size });
     onError?.(new ForumAssetTimeoutError(url));
   }, WORLD_ASSET_DEADLINE_MS);
   return {
-    onLoad: (data: T) => { if (!finish()) return; noteForumAssetLoaded(url); publishHealth({ pending: inFlight.size }); onLoad?.(data); },
+    onLoad: (data: T) => { if (!finish()) return; noteForumAssetLoaded(url); timedOutUrls.delete(assetKey(url)); publishHealth({ pending: inFlight.size, timedOut: timedOutUrls.size }); onLoad?.(data); },
     onError: (error: unknown) => { if (!finish()) return; publishHealth({ pending: inFlight.size }); onError?.(error); },
   };
 }
@@ -98,6 +110,7 @@ export function clearUnsettledForumAssets(): number {
   // Cancel unsettled requests silently (their cache entries are dropped below), then abort the
   // fetches so a hung request no longer holds the URL in three's in-flight map.
   for (const finish of [...inFlight.values()]) finish();
+  timedOutUrls.clear();
   publishHealth({ pending: 0, timedOut: 0 });
   try { forumAssetManager.abort(); } catch { /* abort is best-effort */ }
   let cleared = 0;
@@ -127,7 +140,7 @@ export function trackForumGltfLoader(loader: object) {
 }
 
 export function resetForumAssetRetryForTests() {
-  entries.clear(); loaded.clear();
+  entries.clear(); loaded.clear(); timedOutUrls.clear();
   for (const finish of [...inFlight.values()]) finish();
   publishHealth({ pending: 0, timedOut: 0 });
 }

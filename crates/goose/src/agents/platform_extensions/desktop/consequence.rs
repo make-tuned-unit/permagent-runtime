@@ -59,6 +59,9 @@ const SEND_WORDS: &[&str] = &[
     "send", "post", "publish", "tweet", "share", "forward", "reply",
 ];
 const SUBMIT_WORDS: &[&str] = &[
+    "run",
+    "execute",
+    "install",
     "submit",
     "confirm",
     "agree",

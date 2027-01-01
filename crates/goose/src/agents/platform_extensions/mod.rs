@@ -614,7 +614,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: desktop::EXTENSION_NAME,
                 display_name: "Desktop Control",
                 description:
-                    "Ground and act on native desktop apps through the macOS accessibility tree — check permission and flag state (desktop_status), list running apps (desktop_apps), snapshot an app's real UI elements as stable refs (desktop_tree), and press a control (desktop_click) or replace an editable field's text (desktop_type) by element ref. Pass window to scope desktop_tree",
+                    "Ground and act on native desktop apps through the macOS accessibility tree — check permission and flag state (desktop_status), list running apps (desktop_apps), snapshot an app's real UI elements as stable refs (desktop_tree), open or switch to an app by name (desktop_open_app), and press a control (desktop_click) or replace an editable field's text (desktop_type) by element ref. Pass window to scope desktop_tree",
                 default_enabled: false,
                 unprefixed_tools: true,
                 hidden: false,
@@ -762,7 +762,8 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 display_name: "App Perception",
                 description:
                     "Read privacy-bounded aggregate state from the data behind the Permagent app \
-                     without navigating or taking screenshots (observe_app): analytics, projects, \
+                     without navigating or taking screenshots (observe_app), and explain why website traffic \
+                     rose or fell from fresh local analytics (analytics_explain_change): analytics, projects, \
                      goals/cards, spend, sessions, growth actions, the Finance tab, agent briefings, the decision \
                      inbox, skills, scheduled automations, execution trace, brain, build, world, \
                      settings, and an overall home summary",
@@ -827,7 +828,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: configure_app::EXTENSION_NAME,
                 display_name: "Configure",
                 description:
-                    "Set up the user's home: read what a setting is now, secrets by presence only (configure_read); change the low-risk ones yourself, durably, through the same writer the Settings pane uses — initiative_enabled, playbook_enabled, concierge_enabled, steward_scan_enabled, strix_enabled, council_enabled, dev_roots, watcher_topics, watcher_muted_subjects, and the nightly librarian_schedule (configure_set); and PROPOSE a sensitive one as a Decision Inbox card that changes nothing until the user approves it (configure_propose), for the four proposal-only classes: autonomy (how much you may do without asking), sovereignty, budget, and provider_or_model (switching the local inference model still goes through propose_model_upgrade). Credentials are never written or read by value; any other key is refused by name, pointing at the Settings pane it lives on",
+                    "Set up the user's home: read what a setting is now, secrets by presence only (configure_read); change the low-risk ones yourself, durably, through the same writer the Settings pane uses — initiative_enabled, playbook_enabled, steward_scan_enabled, strix_enabled, council_enabled, dev_roots, watcher_topics, watcher_muted_subjects, and the nightly librarian_schedule (configure_set); and PROPOSE a sensitive one as a Decision Inbox card that changes nothing until the user approves it (configure_propose), for the four proposal-only classes: autonomy (how much you may do without asking), sovereignty, budget, and provider_or_model (switching the local inference model still goes through propose_model_upgrade). Credentials are never written or read by value; any other key is refused with what to tell the user: its Settings pane, or that this release has no such feature",
                 default_enabled: true,
                 unprefixed_tools: true,
                 hidden: false,

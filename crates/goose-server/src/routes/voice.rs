@@ -60,6 +60,13 @@
 //! is below threshold, the hub sends `idle` and skips STT — same as empty
 //! speech. Score is logged; audio is not.
 
+mod briefs;
+mod guard_brief;
+mod maintenance;
+
+pub(crate) use briefs::{owner_preview, resolve_audit};
+pub(crate) use guard_brief::resolve_fixes;
+
 use crate::routes::errors::ErrorResponse;
 use crate::state::{build_kokoro_tts, AppState, SharedSpeakerVerifier, SharedTts};
 use crate::voice::provider::{
@@ -96,6 +103,8 @@ pub const VOICE_REPLY_STYLE: &str =
      no numbered lists, no code blocks. Keep replies brief — 1-3 sentences for simple \
      questions. Normally only the first few sentences of a reply are spoken aloud \
      and the rest is shown as text, so put the answer itself in your first sentence. \
+     Open with a short, complete thought. Skip stock introductions and repeats of \
+     the question. Keep names, amounts and their units together when you pause. \
      When the user asks for something to LISTEN to — a story, reading something \
      aloud, a walk-through, a long explanation, or says to keep going — begin the \
      reply with [long]; then the whole reply is spoken, so write all of it for the ear. \
@@ -144,7 +153,10 @@ pub const VOICE_REPLY_STYLE: &str =
      short sentence first or alongside it — 'Let me check.', 'One sec, pulling that \
      up.' — and only then call the tool. A turn that begins with a bare tool call and \
      no words is dead air in the user's ear for the whole round trip, and they cannot \
-     tell it from a crash.";
+     tell it from a crash. \
+     When you use a tool, you may say a brief sentence first. If no tool can express \
+     what the user asked for, say so instead of guessing. Do not include internal or \
+     system XML tags in your response.";
 
 // ── The voice model (#voice-latency): which model answers a spoken turn ──────
 
@@ -185,7 +197,8 @@ async fn voice_provider_cache() -> &'static tokio::sync::Mutex<Option<CachedVoic
 /// emits a disable-thinking field for a non-Claude model
 /// (`formats::anthropic::thinking_type` returns `Disabled` and writes nothing),
 /// MiniMax documents that it ignores `thinking: {"type": "disabled"}`, and Claude
-/// only thinks when asked. So the `reasoning` flag stays whatever the canonical
+/// thinks only when asked (the exception is Sonnet 5.5, which thinks when the
+/// field is omitted; the Anthropic provider switches that off per voice request). So the `reasoning` flag stays whatever the canonical
 /// table says the chosen model actually does — the request log then tells the
 /// truth about it. The way to stop a voice turn thinking is to configure a model
 /// that does not think; see `docs/research/VOICE_MODEL_BENCH_2026-08-25.md`.
@@ -217,10 +230,28 @@ fn voice_model_config(
     }
 }
 
-async fn apply_voice_model(
+/// `(thinking type, effort)` as the request will carry them, for the timing line.
+fn thinking_and_effort(config: &permagent::model::ModelConfig) -> (String, String) {
+    use permagent::providers::formats::anthropic::{thinking_effort, thinking_type, ThinkingType};
+    // `config` is what the provider will send (see `request_model_config`), so
+    // the timing line reports the thinking mode that actually went out.
+    let thinking = thinking_type(config);
+    let effort = match thinking {
+        ThinkingType::Adaptive | ThinkingType::BetweenTools => thinking_effort(config).to_string(),
+        _ => "n/a".to_string(),
+    };
+    (thinking.to_string(), effort)
+}
+
+/// The voice route and the provider built for it, without touching the agent
+/// or the session. `None` when no voice model is configured, the id is unusable
+/// or the provider cannot be built (the turn then runs on the session model).
+async fn resolve_voice_provider(
     agent: &Arc<permagent::agents::Agent>,
-    session_id: &str,
-) -> Option<permagent::config::VoiceModel> {
+) -> Option<(
+    permagent::config::VoiceModel,
+    Arc<dyn permagent::providers::base::Provider>,
+)> {
     let (route, source) = permagent::config::voice_model_from_config()?;
     if source == permagent::config::VoiceModelSource::HalfConfigured {
         tracing::warn!(
@@ -238,8 +269,13 @@ async fn apply_voice_model(
     let cache = voice_provider_cache().await;
     let mut cached = cache.lock().await;
     let provider = match cached.as_ref() {
-        Some((cached_route, provider)) if *cached_route == route => Arc::clone(provider),
+        Some((cached_route, provider))
+            if *cached_route == route && !provider.credentials_stale() =>
+        {
+            Arc::clone(provider)
+        }
         _ => {
+            *cached = None;
             let model_config = voice_model_config(&route)?;
             let extensions = agent.get_extension_configs().await;
             match permagent::providers::create(&route.provider, model_config, extensions).await {
@@ -260,19 +296,36 @@ async fn apply_voice_model(
             }
         }
     };
-    drop(cached);
+    Some((route, provider))
+}
 
-    if let Err(e) = agent.update_provider(provider, session_id).await {
-        tracing::warn!(
-            target: "permagentd::voice",
-            voice_provider = %route.provider,
-            voice_model = %route.model,
-            error = %e,
-            "could not switch this session to the voice model; running on the session model"
-        );
-        return None;
-    }
-    Some(route)
+/// Build the per-request voice context for one spoken turn or prompt-cache
+/// prewarm. Keeps the borrowed voice provider and voice prompt extras on the
+/// individual request so the shared `Agent` (its provider, prompt manager, and
+/// saved session) is never mutated and a concurrent typed turn in the same chat
+/// stays completely isolated.
+fn build_voice_turn_context(
+    session_id: &str,
+    agent: &Arc<permagent::agents::Agent>,
+    origin: &permagent::events::voice_origin::VoiceOrigin,
+    surface: VoiceSurface,
+    provider: Option<Arc<dyn permagent::providers::base::Provider>>,
+) -> Arc<permagent::events::voice_origin::VoiceTurnContext> {
+    Arc::new(
+        permagent::events::voice_origin::VoiceTurnContext::for_agent(
+            session_id,
+            origin.clone(),
+            agent.extension_manager.get_provider(),
+            provider,
+            vec![
+                (
+                    "voice_reply_style".to_string(),
+                    voice_style_for(surface, origin.client),
+                ),
+                ("voice_origin".to_string(), origin.prompt_block()),
+            ],
+        ),
+    )
 }
 
 // ── User pronunciation lexicon (#516 follow-through: the never-spell rule) ──
@@ -440,6 +493,14 @@ const KOKORO_DOWNLOAD_ID: &str = "kokoro-voice";
 /// unlike the public `/voice` WS which does its own query-param auth.
 pub fn http_routes(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/api/voice/briefs", get(briefs::list))
+        .route("/api/voice/follow", get(briefs::follow))
+        .route(
+            "/api/voice/requests",
+            get(briefs::activity).post(briefs::submit),
+        )
+        .route("/api/voice/briefs/{id}/approve", post(briefs::approve))
+        .route("/api/voice/briefs/{id}/dismiss", post(briefs::dismiss))
         .route("/voice/models", get(voice_models_status))
         .route(
             "/voice/models/download",
@@ -448,6 +509,9 @@ pub fn http_routes(state: Arc<AppState>) -> Router {
                 .delete(cancel_voice_models_download),
         )
         .route("/voice/synthesize", post(synthesize_voice))
+        .route("/voice/stt/models", get(stt_models_status))
+        .route("/voice/stt/models/download", post(download_stt_models))
+        .route("/voice/stt/models/disable", post(disable_stt_models))
         .route("/voice/wake/models", get(wake_models_status))
         .route("/voice/wake/models/download", post(download_wake_models))
         .route("/voice/speaker/models", get(speaker_models_status))
@@ -706,6 +770,255 @@ async fn download_wake_models(
         StatusCode::ACCEPTED
     };
     Ok((code, Json(status)))
+}
+
+// ── Better speech recognizer (Parakeet), opt-in ────────────────────────────
+//
+// Moonshine tiny stays the default. Parakeet is OFF until the owner turns it
+// on (POST /voice/stt/models/download sets the `voice_stt_parakeet` setting).
+// Once on: the 482 MB download starts (after a disk and memory check), the
+// model loads lazily in a blocking task when a voice socket opens, Moonshine
+// answers until it is ready, and it unloads after ten minutes without voice.
+
+#[derive(Serialize)]
+pub struct SttModelStatus {
+    /// The owner opted in.
+    pub enabled: bool,
+    pub models_present: bool,
+    pub downloading: bool,
+    /// The better model is loading right now.
+    pub loading: bool,
+    /// The better model is answering voice turns right now.
+    pub active: bool,
+    pub last_error: Option<String>,
+    pub download_bytes: u64,
+    pub approx_extra_memory_bytes: u64,
+}
+
+fn current_stt_status() -> SttModelStatus {
+    let present = crate::voice::parakeet::ParakeetModelPaths::default_paths().models_exist();
+    let downloading = get_download_manager()
+        .get_progress(crate::voice::parakeet::PARAKEET_DOWNLOAD_ID)
+        .is_some_and(|p| p.status == DownloadStatus::Downloading);
+    let switch = crate::voice::parakeet::global_switch();
+    SttModelStatus {
+        enabled: crate::voice::parakeet::parakeet_enabled(),
+        models_present: present,
+        downloading,
+        loading: switch.as_ref().is_some_and(|s| s.is_loading()),
+        active: switch.as_ref().is_some_and(|s| s.is_loaded()),
+        last_error: switch.as_ref().and_then(|s| s.last_error()),
+        download_bytes: crate::voice::parakeet::PARAKEET_MODEL_BYTES,
+        approx_extra_memory_bytes: 1_700_000_000,
+    }
+}
+
+/// Load the better model in a blocking task unless it is loaded or loading.
+fn spawn_parakeet_load() {
+    let Some(switch) = crate::voice::parakeet::global_switch() else {
+        return;
+    };
+    if switch.is_loaded() || switch.is_loading() {
+        return;
+    }
+    if let Err(reason) = crate::voice::parakeet::preflight(
+        None,
+        crate::voice::parakeet::available_memory_bytes(),
+        false,
+    ) {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(target: "permagentd::voice", "better speech model not loaded: {reason}");
+        }
+        return;
+    }
+    tokio::task::spawn_blocking(move || {
+        let moonshine = crate::voice::sherpa_backend::VoiceModelPaths::default_paths();
+        let base = switch.base();
+        switch.load_blocking(
+            || crate::voice::parakeet::load_upgrade(&moonshine, base, 4),
+            crate::voice::parakeet::parakeet_enabled,
+        );
+        if let Some(error) = switch.last_error() {
+            tracing::warn!(target: "permagentd::voice", "better speech model failed to load: {error}");
+        }
+    });
+}
+
+/// One pass of the idle watcher: unload the better model when no voice turn
+/// happened for `idle`. Returns true when it unloaded.
+fn idle_unload_tick(
+    switch: Option<&crate::voice::parakeet::SwitchableStt>,
+    idle: std::time::Duration,
+) -> bool {
+    let unloaded = switch.is_some_and(|switch| switch.unload_if_idle(idle));
+    if unloaded {
+        tracing::info!(
+            target: "permagentd::voice",
+            "better speech model unloaded after ten idle minutes"
+        );
+    }
+    unloaded
+}
+
+/// Start of a turn: reload the better model when opted in and unloaded.
+fn stt_upgrade_on_turn_start() {
+    if let Some(switch) = crate::voice::parakeet::global_switch() {
+        switch.touch();
+        if wants_reload(&switch) {
+            spawn_parakeet_load();
+        }
+    }
+}
+
+/// Opted in, installed, and not loaded or loading right now.
+fn wants_reload(switch: &crate::voice::parakeet::SwitchableStt) -> bool {
+    !switch.is_loaded()
+        && !switch.is_loading()
+        && crate::voice::parakeet::parakeet_enabled()
+        && crate::voice::parakeet::ParakeetModelPaths::default_paths().models_exist()
+}
+
+/// Called when a voice socket becomes ready: start the idle-unload watcher
+/// once, mark activity, and (only when opted in) begin the lazy load or the
+/// download.
+async fn stt_upgrade_on_voice_open() {
+    static WATCHER: std::sync::Once = std::sync::Once::new();
+    WATCHER.call_once(|| {
+        tokio::spawn(async {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                idle_unload_tick(
+                    crate::voice::parakeet::global_switch().as_deref(),
+                    crate::voice::parakeet::IDLE_UNLOAD,
+                );
+            }
+        });
+    });
+    if let Some(switch) = crate::voice::parakeet::global_switch() {
+        switch.touch();
+    }
+    if !crate::voice::parakeet::parakeet_enabled() {
+        return;
+    }
+    if crate::voice::parakeet::ParakeetModelPaths::default_paths().models_exist() {
+        spawn_parakeet_load();
+    } else if let Err(e) = start_stt_model_download().await {
+        tracing::warn!(target: "permagentd::voice", "better speech model download not started: {e}");
+    }
+}
+
+async fn start_stt_model_download() -> anyhow::Result<()> {
+    if !crate::voice::parakeet::parakeet_enabled() {
+        anyhow::bail!("the better speech model is not turned on");
+    }
+    let paths = crate::voice::parakeet::ParakeetModelPaths::default_paths();
+    if paths.models_exist() {
+        return Ok(());
+    }
+    crate::voice::parakeet::preflight(
+        crate::voice::parakeet::free_disk_bytes(&paths.model_dir),
+        crate::voice::parakeet::available_memory_bytes(),
+        true,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let files = vec![permagent::download_manager::DownloadFile::new(
+        crate::voice::parakeet::PARAKEET_MODEL_URL,
+        paths.tarball_path(),
+        Some(crate::voice::parakeet::PARAKEET_MODEL_SHA256.to_string()),
+    )];
+    let on_complete: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+        tokio::spawn(async move {
+            let installed = tokio::task::spawn_blocking(move || {
+                let paths = crate::voice::parakeet::ParakeetModelPaths::default_paths();
+                crate::voice::parakeet::install_from_tarball(
+                    &paths,
+                    crate::voice::parakeet::PARAKEET_MODEL_SHA256,
+                )
+            })
+            .await;
+            match installed {
+                Ok(Ok(())) => {
+                    tracing::info!(
+                        target: "permagentd::voice",
+                        "better speech model installed"
+                    );
+                    if crate::voice::parakeet::parakeet_enabled() {
+                        spawn_parakeet_load();
+                    }
+                }
+                Ok(Err(e)) => tracing::error!(
+                    target: "permagentd::voice",
+                    "better speech model install failed: {e}"
+                ),
+                Err(e) => tracing::error!(
+                    target: "permagentd::voice",
+                    "better speech model install task panicked: {e}"
+                ),
+            }
+        });
+    });
+    get_download_manager()
+        .download_model_sharded(
+            crate::voice::parakeet::PARAKEET_DOWNLOAD_ID.to_string(),
+            files,
+            crate::voice::parakeet::PARAKEET_MODEL_BYTES,
+            Some(on_complete),
+        )
+        .await?;
+    Ok(())
+}
+
+/// GET /voice/stt/models — is the better speech recognizer installed?
+async fn stt_models_status() -> Json<SttModelStatus> {
+    Json(current_stt_status())
+}
+
+/// POST /voice/stt/models/download — the owner's opt-in: turns the better
+/// speech recognizer on, then downloads (when needed) and loads it.
+async fn download_stt_models() -> Result<(StatusCode, Json<SttModelStatus>), ErrorResponse> {
+    // Check disk and memory BEFORE saving the setting: a refused opt-in must
+    // not leave the feature switched on.
+    let present = crate::voice::parakeet::ParakeetModelPaths::default_paths();
+    crate::voice::parakeet::preflight(
+        crate::voice::parakeet::free_disk_bytes(&present.model_dir),
+        crate::voice::parakeet::available_memory_bytes(),
+        !present.models_exist(),
+    )
+    .map_err(ErrorResponse::bad_request)?;
+    permagent::config::Config::global()
+        .set_param(crate::voice::parakeet::PARAKEET_SETTING_KEY, true)
+        .map_err(|e| ErrorResponse::internal(format!("Could not save the setting: {e}")))?;
+    if crate::voice::parakeet::ParakeetModelPaths::default_paths().models_exist() {
+        spawn_parakeet_load();
+    } else {
+        start_stt_model_download().await.map_err(|e| {
+            ErrorResponse::internal(format!("Speech model download did not start: {e}"))
+        })?;
+    }
+    let status = current_stt_status();
+    let code = if status.active {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok((code, Json(status)))
+}
+
+/// POST /voice/stt/models/disable — back to Moonshine only: unloads the model
+/// and deletes the saved hotword list (the files of the model stay).
+async fn disable_stt_models() -> Result<Json<SttModelStatus>, ErrorResponse> {
+    permagent::config::Config::global()
+        .set_param(crate::voice::parakeet::PARAKEET_SETTING_KEY, false)
+        .map_err(|e| ErrorResponse::internal(format!("Could not save the setting: {e}")))?;
+    if let Some(switch) = crate::voice::parakeet::global_switch() {
+        switch.unload();
+    }
+    crate::voice::parakeet::clear_bias_files(
+        &crate::voice::parakeet::ParakeetModelPaths::default_paths(),
+    );
+    Ok(Json(current_stt_status()))
 }
 
 // ── Learned speaker identity model ─────────────────────────────────────────
@@ -999,6 +1312,7 @@ fn voice_origin_from_query(
     state: &AppState,
     query: &VoiceQuery,
     principal: &crate::middleware::auth::StreamPrincipal,
+    local_direct: bool,
 ) -> permagent::events::voice_origin::VoiceOrigin {
     use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
     let device_name = match principal {
@@ -1007,10 +1321,67 @@ fn voice_origin_from_query(
         }
         _ => None,
     };
-    permagent::events::voice_origin::VoiceOrigin::resolve(
+    let origin = permagent::events::voice_origin::VoiceOrigin::resolve(
         query.client.as_deref(),
         device_name.as_deref(),
-    )
+    );
+    let scoped_by_master = query
+        .token
+        .as_deref()
+        .is_some_and(|t| state.stream_tokens.minted_by_master(t));
+    let origin = if on_owner_credential(principal, scoped_by_master) {
+        origin.with_owner_credential()
+    } else {
+        origin
+    };
+    if desktop_profile_admitted(
+        query.client.as_deref(),
+        principal,
+        local_direct,
+        scoped_by_master,
+    ) {
+        origin.with_desktop_abilities()
+    } else {
+        origin
+    }
+}
+
+/// The desktop voice profile (Desktop Control, analytics reads, the acting
+/// tools behind an on-screen confirm) is for the owner's own desktop app only:
+/// the socket must DECLARE `client=desktop_voice` (an undeclared client is
+/// merely treated as a desktop for prompts, it gets no extra tools) AND have
+/// authenticated with the local daemon credential or a stream token minted from
+/// it. A paired device (phone, watch, anything with its own token) never gets
+/// it, whatever it declares. The socket must also be on this machine: a
+/// loopback peer, a loopback Host and no proxy or tunnel headers (a remote
+/// client reaching the daemon through a local reverse proxy still arrives from
+/// 127.0.0.1, so the peer alone is not enough). A `voice_only` credential takes its own path in
+/// `voice_gateway` and never reaches this function.
+fn desktop_profile_admitted(
+    declared: Option<&str>,
+    principal: &crate::middleware::auth::StreamPrincipal,
+    local_direct: bool,
+    scoped_by_master: bool,
+) -> bool {
+    let declared_desktop = declared
+        .map(|d| d.trim().eq_ignore_ascii_case("desktop_voice"))
+        .unwrap_or(false);
+    local_direct && declared_desktop && on_owner_credential(principal, scoped_by_master)
+}
+
+/// Whether a socket (voice or `/events`) came in on the Mac's own credential.
+pub(crate) fn on_owner_credential(
+    principal: &crate::middleware::auth::StreamPrincipal,
+    scoped_by_master: bool,
+) -> bool {
+    use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
+    match principal {
+        StreamPrincipal::Long(AuthPrincipal::Master) => true,
+        // A stream token proves nothing about its holder (a paired device can
+        // mint one), so only one minted with the master credential counts.
+        StreamPrincipal::Scoped => scoped_by_master,
+        StreamPrincipal::Long(AuthPrincipal::Device(_)) => false,
+    }
 }
 
 async fn voice_ws_handler(
@@ -1018,7 +1389,9 @@ async fn voice_ws_handler(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
     Query(query): Query<VoiceQuery>,
+    request: axum::extract::Request,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
+    let local_direct = crate::middleware::loopback::is_direct_local_request(&request);
     // Standalone watch: `Authorization: Bearer <voice_only credential>`. A
     // bearer that is NOT a voice credential falls through to the ordinary
     // path below (master / device token via header-less query, unchanged).
@@ -1040,7 +1413,7 @@ async fn voice_ws_handler(
                 origin,
             } = admission;
             return Ok(ws.on_upgrade(move |socket| {
-                handle_voice_socket(socket, state, Some(session_id), origin, Some(gate))
+                handle_voice_socket(socket, state, Some(session_id), origin, Some(gate), None)
             }));
         }
     }
@@ -1052,9 +1425,12 @@ async fn voice_ws_handler(
         query.token.as_deref(),
         query.token.as_deref(),
     )?;
-    let origin = voice_origin_from_query(&state, &query, &principal);
+    let origin = voice_origin_from_query(&state, &query, &principal, local_direct);
+    let device = briefs::paired_device(&principal, query.client.as_deref());
     let session_id = query.session_id;
-    Ok(ws.on_upgrade(move |socket| handle_voice_socket(socket, state, session_id, origin, None)))
+    Ok(ws.on_upgrade(move |socket| {
+        handle_voice_socket(socket, state, session_id, origin, None, device)
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1546,9 +1922,10 @@ fn spawn_resident_tts_warm(state: &AppState) {
         crate::voice::tts_warm::warm_join_current_tts_slot(
             &state.voice_tts,
             || FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed),
-            voice_id,
+            voice_id.clone(),
         )
         .await;
+        warm_ack_phrases(&state, voice_id).await;
     });
 }
 
@@ -1740,9 +2117,9 @@ fn frame_bytes_within_budget(samples: usize, incoming_bytes: usize, max_samples:
 
 /// Tail appended to the transcript the model sees when the capture was cut at
 /// the cap, so the reply says so instead of silently answering half a thought.
-const CAPTURE_CUT_NOTE: &str = "[Voice system note: the recording reached the 60 second limit \
-and was cut, so the words above are only the first minute. Answer what you heard, then say in \
-one short sentence that you were cut off at a minute and they can carry on.]";
+const CAPTURE_CUT_NOTE: &str = "[Voice system note: the recording reached its time limit \
+and was cut off. Answer what you heard, then briefly say the recording was cut off and \
+they can carry on.]";
 
 /// Whether the turn the owner spoke was cut short. The sample budget tripping is
 /// one way; far more often the hub's 60 s wall clock or the client's own 60 s
@@ -1800,6 +2177,23 @@ fn hello_snapshot_for_turn(
     turn_audio_revision
         .and_then(|revision| hello_by_revision.get(&revision).cloned())
         .or_else(|| latest_hello.cloned())
+}
+
+/// When the client's VAD heard more than a second of voice but the recognizer
+/// returned nothing, say so plainly instead of the generic "didn't catch that".
+const SOUND_BUT_NO_WORDS_COPY: &str =
+    "I heard you, but I couldn't make out the words. Could you say that again?";
+const SOUND_BUT_NO_WORDS_MIN_VOICED_MS: u64 = 1000;
+
+fn empty_feedback_copy(
+    inputs: Option<&Vec<VoiceHelloInput>>,
+    vad_voiced_ms: Option<u64>,
+) -> &'static str {
+    if vad_voiced_ms.is_some_and(|ms| ms > SOUND_BUT_NO_WORDS_MIN_VOICED_MS) {
+        SOUND_BUT_NO_WORDS_COPY
+    } else {
+        select_empty_feedback_copy(inputs)
+    }
 }
 
 fn select_empty_feedback_copy(inputs: Option<&Vec<VoiceHelloInput>>) -> &'static str {
@@ -1921,6 +2315,13 @@ fn native_stt_workers_are_available(
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SpeakerRejection {
+    Mismatch,
+    Unavailable,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum ServerMessage {
     #[serde(rename = "transcript")]
@@ -2019,7 +2420,10 @@ enum ServerMessage {
     /// Learned identity rejected this talker. Unlike generic idle, clients use
     /// this to require a short quiet interval before VAD can open again.
     #[serde(rename = "speaker_rejected")]
-    SpeakerRejected,
+    SpeakerRejected {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<SpeakerRejection>,
+    },
     #[serde(rename = "enroll_status")]
     EnrollStatus {
         have: usize,
@@ -2094,8 +2498,313 @@ impl Drop for ClipboardInterceptGuard {
     }
 }
 
-/// Drop the per-turn voice origin so a later text turn on the same session
-/// is not stuck thinking the user is still on the phone.
+/// A reply and a prompt-cache prewarm share one lock per session. A reply
+/// waits for an in-flight prewarm to finish or cancel. A prewarm skips a
+/// busy session. Typed turns run independently of this lock.
+static VOICE_SESSION_LOCKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn voice_session_lock(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = VOICE_SESSION_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(session_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// Prewarms in flight, by session, so a reply that starts can cancel one rather
+/// than wait for it. Stored behind `Arc` so each guard removes only its own
+/// token entry by pointer identity.
+static VOICE_PREWARM_CANCELS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<tokio_util::sync::CancellationToken>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// The longest a second reply waits for the session's voice lock before it is
+/// refused with a short message.
+const VOICE_TURN_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Drop lock entries nobody holds or waits on, so the map does not grow with
+/// every session the daemon ever served.
+fn prune_voice_session_locks() {
+    let mut map = VOICE_SESSION_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, lock| Arc::strong_count(lock) > 1);
+}
+
+/// A reply takes the session's voice lock for its whole run. A prewarm that is
+/// running is told to cancel first: if its request has not been sent yet it
+/// stops at once and releases its hold; if it has, it finishes within its own
+/// few-second budget, so the reply waits at most that long and then reads the
+/// cache it wrote. A second reply waits for the first for at most
+/// [`VOICE_TURN_LOCK_WAIT`] and is then refused (`None`) because voice replies
+/// share the session's navigation and clipboard interceptors.
+async fn enter_voice_turn(session_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    enter_voice_turn_within(session_id, VOICE_TURN_LOCK_WAIT).await
+}
+
+async fn enter_voice_turn_within(
+    session_id: &str,
+    wait: std::time::Duration,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    prune_voice_session_locks();
+    if let Some(token) = VOICE_PREWARM_CANCELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+    {
+        token.cancel();
+    }
+    match tokio::time::timeout(wait, voice_session_lock(session_id).lock_owned()).await {
+        Ok(guard) => Some(guard),
+        Err(_) => {
+            tracing::warn!(
+                target: "permagentd::voice",
+                event = "voice_turn_lock_wait_expired",
+                "another voice reply on this session did not finish in time; this one is refused"
+            );
+            None
+        }
+    }
+}
+
+/// A pre-warm takes the lock only if no reply (or other pre-warm) holds it.
+fn try_enter_voice_prewarm(session_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    voice_session_lock(session_id).try_lock_owned().ok()
+}
+
+/// A pre-warm that takes longer than this is dropped.
+const PREWARM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// RAII guard for a spawned prompt-cache prewarm.
+///
+/// Constructed BEFORE `tokio::spawn` so even an unpolled drop (runtime
+/// shutdown), timeout, or panic always:
+/// 1. removes only this prewarm's cancel token from `VOICE_PREWARM_CANCELS`,
+/// 2. clears `voice::prewarm`'s `in_flight` flag if `.finish(...)` did not run,
+/// 3. releases `_session_guard` LAST (Rust drops struct fields after `Drop::drop`),
+///    so no subsequent prewarm or reply can race cleanup.
+struct PrewarmCancelGuard {
+    session_id: String,
+    token: Arc<tokio_util::sync::CancellationToken>,
+    finished: bool,
+    _session_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl PrewarmCancelGuard {
+    fn new(
+        session_id: String,
+        token: Arc<tokio_util::sync::CancellationToken>,
+        session_guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Self {
+        Self {
+            session_id,
+            token,
+            finished: false,
+            _session_guard: Some(session_guard),
+        }
+    }
+
+    fn remove_cancel_token(&self) {
+        let mut map = VOICE_PREWARM_CANCELS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map
+            .get(&self.session_id)
+            .is_some_and(|cur| Arc::ptr_eq(cur, &self.token))
+        {
+            map.remove(&self.session_id);
+        }
+    }
+
+    fn finish(mut self, ok: bool, skipped: bool) {
+        self.remove_cancel_token();
+        self.finished = true;
+        crate::voice::prewarm::finish(&self.session_id, std::time::Instant::now(), ok, skipped);
+        self._session_guard.take();
+    }
+}
+
+impl Drop for PrewarmCancelGuard {
+    fn drop(&mut self) {
+        self.remove_cancel_token();
+        if !self.finished {
+            crate::voice::prewarm::finish(
+                &self.session_id,
+                std::time::Instant::now(),
+                false,
+                false,
+            );
+        }
+    }
+}
+
+/// Rebuild a probably-cold prompt cache before the first turn needs it, with one
+/// zero-output request over the exact prefix the turn will send. Gated by
+/// `voice::prewarm` (cache likely cold, not already running, no turn active),
+/// off the socket path, and logged either way. Never an error to the owner: a
+/// failed pre-warm only means the turn pays the cold prefill it would have paid.
+fn spawn_prompt_cache_prewarm(
+    state: &AppState,
+    session_id: Option<&str>,
+    origin: &permagent::events::voice_origin::VoiceOrigin,
+    surface: VoiceSurface,
+    trigger: &'static str,
+) {
+    let Some(session_id) = session_id.map(str::to_string) else {
+        return;
+    };
+    let Some(session_guard) = try_enter_voice_prewarm(&session_id) else {
+        tracing::debug!(
+            target: "permagentd::voice",
+            event = "voice_prompt_prewarm",
+            trigger,
+            decision = crate::voice::prewarm::Decision::SkipTurnActive.as_str(),
+            "prompt-cache prewarm not needed"
+        );
+        return;
+    };
+    let decision = crate::voice::prewarm::try_begin(&session_id, std::time::Instant::now(), false);
+    if decision != crate::voice::prewarm::Decision::Run {
+        tracing::debug!(
+            target: "permagentd::voice",
+            event = "voice_prompt_prewarm",
+            trigger,
+            decision = decision.as_str(),
+            "prompt-cache prewarm not needed"
+        );
+        return;
+    }
+    let state = state.clone();
+    let origin = origin.clone();
+    let cancel = Arc::new(tokio_util::sync::CancellationToken::new());
+    VOICE_PREWARM_CANCELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(session_id.clone(), Arc::clone(&cancel));
+    let prewarm_guard =
+        PrewarmCancelGuard::new(session_id.clone(), Arc::clone(&cancel), session_guard);
+    tokio::spawn(async move {
+        // Hold the session voice lock, cancel-map entry, and prewarm `in_flight`
+        // state inside `prewarm_guard` from before spawn through completion, so
+        // an unpolled drop, timeout, or panic always cleans up before releasing
+        // the session lock.
+        let started = std::time::Instant::now();
+        // A reply that starts cancels the prewarm only up to the moment its
+        // request is sent (`cancel` is checked there, and the hold released as
+        // not sent). Once sent, it is left to finish within a few seconds so
+        // the reply reads the cache it wrote and the cost is recorded.
+        let outcome = match tokio::time::timeout(
+            PREWARM_TIMEOUT,
+            run_prompt_cache_prewarm(&state, &session_id, &origin, surface, &cancel),
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(_) => Err(anyhow::anyhow!("prewarm timed out")),
+        };
+        let ok = matches!(outcome, Ok(PrewarmOutcome::Warmed(_)));
+        let skipped = matches!(outcome, Ok(PrewarmOutcome::Skipped(_)));
+        prewarm_guard.finish(ok, skipped);
+        match outcome {
+            Ok(PrewarmOutcome::Warmed(usage)) => tracing::info!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "run",
+                outcome = "warmed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                input_tokens = usage.input_tokens,
+                cache_write_tokens = usage.cache_write_input_tokens,
+                cache_read_tokens = usage.cache_read_input_tokens,
+                "prompt cache prewarmed"
+            ),
+            Ok(PrewarmOutcome::Skipped(reason)) => tracing::debug!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "skip",
+                reason,
+                "prompt-cache prewarm skipped"
+            ),
+            Err(error) => tracing::debug!(
+                target: "permagentd::voice",
+                event = "voice_prompt_prewarm",
+                trigger,
+                session_id = session_id.as_str(),
+                decision = "run",
+                outcome = "failed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "prompt-cache prewarm did not complete; the first turn pays the cold prefill"
+            ),
+        }
+    });
+}
+
+/// What a prewarm attempt came to.
+enum PrewarmOutcome {
+    Warmed(permagent::providers::base::Usage),
+    /// Nothing was sent, and nothing about the session was changed: the budget
+    /// said no, there is no voice route, or the provider has no prewarm.
+    Skipped(&'static str),
+}
+
+async fn run_prompt_cache_prewarm(
+    state: &AppState,
+    session_id: &str,
+    origin: &permagent::events::voice_origin::VoiceOrigin,
+    surface: VoiceSurface,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> anyhow::Result<PrewarmOutcome> {
+    let sid = match resolve_voice_turn_session(state.session_manager(), Some(session_id)).await {
+        Ok(id) => id,
+        Err(VoiceTurnSessionError::Lookup(error)) => return Err(error),
+        Err(_) => return Ok(PrewarmOutcome::Skipped("no_session")),
+    };
+    let agent = state
+        .get_agent(sid.clone())
+        .await
+        .map_err(|e| anyhow::anyhow!("no agent: {e}"))?;
+    // Everything that can say no comes before anything touches the session:
+    // is there a voice provider, does its endpoint support a prewarm (decided
+    // by host alone), and does the budget allow it.
+    let Some((_route, provider)) = resolve_voice_provider(&agent).await else {
+        return Ok(PrewarmOutcome::Skipped("no_voice_route"));
+    };
+    if !provider.prewarm_supported() {
+        return Ok(PrewarmOutcome::Skipped("not_first_party_endpoint"));
+    }
+    if !agent.prewarm_gate_open(&sid).await? {
+        return Ok(PrewarmOutcome::Skipped("budget"));
+    }
+    if agent.has_transient_failover().await {
+        return Ok(PrewarmOutcome::Skipped("fallback_pending"));
+    }
+    if cancel.is_cancelled() {
+        return Ok(PrewarmOutcome::Skipped("cancelled"));
+    }
+    ensure_voice_session_extensions(state, &agent, &sid).await;
+    // The prewarm builds the exact same prefix as a voice turn (voice provider,
+    // voice prompt extras, voice origin, voice tool allowlist) scoped strictly
+    // to THIS request so shared `Agent` state and concurrent typed turns are
+    // never touched.
+    let voice_ctx = build_voice_turn_context(&sid, &agent, origin, surface, Some(provider));
+    let warmed = permagent::events::voice_origin::scope_voice(
+        voice_ctx,
+        agent.prewarm_prompt_cache(&sid, cancel),
+    )
+    .await?;
+    Ok(match warmed {
+        Some(usage) => PrewarmOutcome::Warmed(usage),
+        None => PrewarmOutcome::Skipped("cancelled_or_unsupported"),
+    })
+}
+
 struct VoiceOriginGuard(String);
 
 impl Drop for VoiceOriginGuard {
@@ -2249,55 +2958,103 @@ enum StreamFinalResult {
     Final(String),
     Fallback,
     Disconnected,
-    Deferred(Message),
+    Deferred(SttEnd),
 }
 
 enum SttWaitDisposition {
     KeepWaiting,
-    Deferred(Message),
+    Deferred(SttEnd),
     Disconnected,
-    /// An in-band interrupt while STT runs: nothing of a reply is in flight
-    /// yet, so the caller only acknowledges it (`interrupted`) and keeps
-    /// waiting. The capture being transcribed is the user's NEW turn.
-    Interrupt(VoiceClientInterrupt),
+    /// A late interrupt for an earlier turn still needs an acknowledgement.
+    StaleInterrupt(VoiceClientInterrupt),
 }
 
-/// Controls which arrive while native STT is running must not turn into a
-/// cancellation. A replacement/setup command is deferred for the outer loop;
-/// duplicate stop, late PCM, pong, and unknown text are harmlessly consumed.
-/// This keeps one in-flight native call per socket without dropping a valid
-/// stream merely because a peer sent a late frame.
-fn classify_stt_wait_message(message: Message) -> SttWaitDisposition {
-    match message {
-        Message::Close(_) => SttWaitDisposition::Disconnected,
-        Message::Text(text) => {
-            let parsed = serde_json::from_str::<ClientMessage>(&text).ok();
-            if let Some(ClientMessage::Interrupt { payload }) = parsed {
-                return SttWaitDisposition::Interrupt(sanitize_interrupt(payload));
+enum SttEnd {
+    Replacement(Message),
+    Interrupted(VoiceClientInterrupt),
+}
+
+impl SttEnd {
+    /// Resolve an interrupted capture outside the streaming timeout. A slow
+    /// acknowledgement must never fall through to batch STT or start a reply.
+    async fn finish(
+        self,
+        socket: &mut WebSocket,
+        telemetry: &mut VoiceTurnTelemetry,
+    ) -> Option<Message> {
+        match self {
+            Self::Replacement(message) => {
+                telemetry.log_outcome("capture_replaced");
+                Some(message)
             }
-            if parsed.as_ref().is_some_and(record_playback_frame) {
-                return SttWaitDisposition::KeepWaiting;
-            }
-            let replacement = parsed.is_some_and(|message| {
-                matches!(
-                    message,
-                    ClientMessage::Start { .. }
-                        | ClientMessage::Hello { .. }
-                        | ClientMessage::FeedbackCancel { .. }
-                        | ClientMessage::WakeStart { .. }
-                        | ClientMessage::WakeStop
-                        | ClientMessage::EnrollStart
-                        | ClientMessage::EnrollDone
-                        | ClientMessage::EnrollSkip
-                        | ClientMessage::EnrollClear
-                )
-            });
-            if replacement {
-                SttWaitDisposition::Deferred(Message::Text(text))
-            } else {
-                SttWaitDisposition::KeepWaiting
+            Self::Interrupted(interrupt) => {
+                log_interrupt(
+                    &interrupt,
+                    "stt_wait",
+                    Some(telemetry.turn_id),
+                    Some(telemetry.socket_epoch),
+                );
+                telemetry.log_outcome("stt_interrupted");
+                let _ = socket
+                    .send(send_json(&ServerMessage::Interrupted {
+                        turn_id: interrupt.turn_id,
+                    }))
+                    .await;
+                None
             }
         }
+    }
+}
+
+// These are small setup frames, never audio or a new capture. Bound both
+// dimensions so a slow native transcription cannot accumulate an unbounded queue.
+const MAX_PENDING_SETUP: usize = 16;
+type PendingSetup = std::collections::VecDeque<Message>;
+
+fn classify_stt_wait_message(
+    message: Message,
+    current_turn: Option<&str>,
+    setup: &mut PendingSetup,
+) -> SttWaitDisposition {
+    match message {
+        Message::Close(_) => SttWaitDisposition::Disconnected,
+        Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
+            Ok(ClientMessage::Interrupt { payload }) => {
+                let interrupt = sanitize_interrupt(payload);
+                if interrupt.turn_id.is_none() || interrupt.turn_id.as_deref() == current_turn {
+                    SttWaitDisposition::Deferred(SttEnd::Interrupted(interrupt))
+                } else {
+                    SttWaitDisposition::StaleInterrupt(interrupt)
+                }
+            }
+            Ok(
+                ClientMessage::Hello { .. }
+                | ClientMessage::WakeStart { .. }
+                | ClientMessage::WakeStop,
+            ) => {
+                if text.len() <= 16 * 1024 {
+                    if setup.len() == MAX_PENDING_SETUP {
+                        setup.pop_front();
+                    }
+                    setup.push_back(Message::Text(text));
+                }
+                SttWaitDisposition::KeepWaiting
+            }
+            Ok(
+                ClientMessage::Start { .. }
+                | ClientMessage::EnrollStart
+                | ClientMessage::EnrollDone
+                | ClientMessage::EnrollSkip
+                | ClientMessage::EnrollClear,
+            ) => SttWaitDisposition::Deferred(SttEnd::Replacement(Message::Text(text))),
+            Ok(other) => {
+                // Playback acks, late feedback_cancel and duplicate stop never
+                // cancel the current question.
+                record_playback_frame(&other);
+                SttWaitDisposition::KeepWaiting
+            }
+            Err(_) => SttWaitDisposition::KeepWaiting,
+        },
         Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => SttWaitDisposition::KeepWaiting,
     }
 }
@@ -2355,6 +3112,8 @@ async fn finish_streaming_stt(
     gate: &mut StreamingSttGate,
     pending_partial: &mut Option<String>,
     socket: &mut WebSocket,
+    client_turn_id: Option<&str>,
+    setup: &mut PendingSetup,
 ) -> StreamFinalResult {
     if command_tx.try_send(StreamingSttCommand::Finish).is_err() {
         let _ = command_tx.try_send(StreamingSttCommand::Cancel);
@@ -2386,9 +3145,9 @@ async fn finish_streaming_stt(
                             }
                         }
                         Some(Ok(message)) => {
-                            match classify_stt_wait_message(message) {
+                            match classify_stt_wait_message(message, client_turn_id, setup) {
                                 SttWaitDisposition::KeepWaiting => {}
-                                SttWaitDisposition::Interrupt(interrupt) => {
+                                SttWaitDisposition::StaleInterrupt(interrupt) => {
                                     log_interrupt(&interrupt, "stt_wait", None, None);
                                     let _ = socket
                                         .send(send_json(&ServerMessage::Interrupted {
@@ -2424,7 +3183,7 @@ async fn finish_streaming_stt(
 enum BatchTranscribeResult {
     Completed(Result<anyhow::Result<String>, tokio::task::JoinError>),
     Disconnected,
-    Deferred(Message, BatchSttTask),
+    Deferred(SttEnd, BatchSttTask),
 }
 
 async fn transcribe_batch_with_socket(
@@ -2432,6 +3191,8 @@ async fn transcribe_batch_with_socket(
     samples: Vec<f32>,
     sample_rate: u32,
     socket: &mut WebSocket,
+    client_turn_id: Option<&str>,
+    setup: &mut PendingSetup,
 ) -> BatchTranscribeResult {
     let mut stt_task: BatchSttTask = tokio::task::spawn_blocking(move || {
         stt.transcribe(&samples, sample_rate, &SttConfig::default())
@@ -2452,9 +3213,9 @@ async fn transcribe_batch_with_socket(
                         }
                     }
                     Some(Ok(message)) => {
-                        match classify_stt_wait_message(message) {
+                        match classify_stt_wait_message(message, client_turn_id, setup) {
                             SttWaitDisposition::KeepWaiting => {}
-                            SttWaitDisposition::Interrupt(interrupt) => {
+                            SttWaitDisposition::StaleInterrupt(interrupt) => {
                                 log_interrupt(&interrupt, "stt_wait", None, None);
                                 let _ = socket
                                     .send(send_json(&ServerMessage::Interrupted {
@@ -2678,6 +3439,7 @@ async fn handle_voice_socket(
     // `Some` only for a `voice_only` (standalone watch) socket: limits,
     // revocation checks and the turn-duration clamp. `None` = unchanged.
     watch_gate: Option<crate::voice_gateway::VoiceSocketGate>,
+    paired_device: Option<briefs::PairedDevice>,
 ) {
     let socket_epoch = next_voice_socket_epoch();
     // Snapshot the hot-swappable TTS slot once for this session.
@@ -2741,6 +3503,7 @@ async fn handle_voice_socket(
         "Voice WebSocket ready"
     );
     spawn_resident_tts_warm(state.as_ref());
+    stt_upgrade_on_voice_open().await;
     let _ = socket.send(send_json(&voice_print_msg(&state).await)).await;
     let remainder_key = session_id.as_deref().unwrap_or("voice-anon");
 
@@ -2749,6 +3512,13 @@ async fn handle_voice_socket(
         let brain = brain.clone();
         let dict = tokio::task::spawn_blocking(move || {
             let names = crate::voice::proper_noun_corrector::load_entity_names_blocking(&brain);
+            // The same names bias the speech recognizer toward the owner's
+            // vocabulary the next time it starts (never logged).
+            let bias_names: Vec<String> = names.iter().cloned().collect();
+            crate::voice::parakeet::persist_bias_terms(
+                &crate::voice::sherpa_backend::VoiceModelPaths::default_paths().stt_model_dir,
+                &bias_names,
+            );
             crate::voice::proper_noun_corrector::EntityDictionary::new(names)
         })
         .await
@@ -2777,9 +3547,8 @@ async fn handle_voice_socket(
     let mut pending_stream_partial: Option<String> = None;
     let mut streaming_output_closed = false;
     let mut streaming_failed = false;
-    // At most one actionable control is deferred while native STT runs. A
-    // queue would let a peer build an unbounded backlog and obscure which
-    // replacement generation actually supersedes the turn.
+    // Preserve setup order, then process at most one replacement capture.
+    let mut pending_setup = PendingSetup::new();
     let mut deferred_message: Option<Message> = None;
     let mut batch_worker: Option<BatchSttTask> = None;
     let mut turn_generation = 0u64;
@@ -2827,7 +3596,10 @@ async fn handle_voice_socket(
 
     let mut socket_close_reason = "peer_eof";
     tracing::info!(target: "permagentd::voice", "Entering message loop");
-    'voice_loop: while let Some(result) = if let Some(message) = deferred_message.take() {
+    'voice_loop: while let Some(result) = if let Some(message) = pending_setup
+        .pop_front()
+        .or_else(|| deferred_message.take())
+    {
         Some(Ok(message))
     } else if let Some(event_rx) = streaming_event_rx
         .as_mut()
@@ -3046,6 +3818,10 @@ async fn handle_voice_socket(
                         );
                     }
                     Ok(ClientMessage::Start { payload: start_raw }) => {
+                        // Hands-free keeps the socket open for hours: bring the
+                        // better recognizer back (after an idle unload) as the
+                        // turn starts, while the owner is still speaking.
+                        stt_upgrade_on_turn_start();
                         if let Some(g) = &watch_gate {
                             if let Err(reason) = g.allow_turn() {
                                 let _ = socket
@@ -3059,6 +3835,17 @@ async fn handle_voice_socket(
                         }
                         let start = sanitize_start(start_raw);
                         spawn_resident_tts_warm(state.as_ref());
+                        // The owner is about to speak for seconds: the best
+                        // moment to rebuild a cold prompt cache.
+                        spawn_prompt_cache_prewarm(
+                            state.as_ref(),
+                            session_id.as_deref(),
+                            &origin,
+                            VoiceSurface::parse(
+                                client_hello.as_ref().and_then(|h| h.surface.as_deref()),
+                            ),
+                            "capture_start",
+                        );
                         if note_missing_hello_warning(
                             client_hello.is_some(),
                             &mut warned_missing_hello,
@@ -3230,6 +4017,7 @@ async fn handle_voice_socket(
                             )
                         });
                         telemetry.set_client_stop(stop.clone());
+                        telemetry.timing.set_speech_end(pipeline_start);
                         let capture_truncated_now = std::mem::take(&mut capture_truncated);
                         telemetry.set_stop_reason(if capture_truncated_now {
                             "capture_limit_truncated"
@@ -3444,7 +4232,9 @@ async fn handle_voice_socket(
                                     &mut pending_stream_partial,
                                 );
                                 let _ = socket
-                                    .send(send_json(&ServerMessage::SpeakerRejected))
+                                    .send(send_json(&ServerMessage::SpeakerRejected {
+                                        reason: Some(SpeakerRejection::Mismatch),
+                                    }))
                                     .await;
                                 continue;
                             }
@@ -3473,7 +4263,9 @@ async fn handle_voice_socket(
                                     &mut pending_stream_partial,
                                 );
                                 let _ = socket
-                                    .send(send_json(&ServerMessage::SpeakerRejected))
+                                    .send(send_json(&ServerMessage::SpeakerRejected {
+                                        reason: Some(SpeakerRejection::Unavailable),
+                                    }))
                                     .await;
                                 continue;
                             }
@@ -3504,6 +4296,8 @@ async fn handle_voice_socket(
                                         gate,
                                         &mut pending_stream_partial,
                                         &mut socket,
+                                        telemetry.client_turn_id.as_deref(),
+                                        &mut pending_setup,
                                     )
                                     .await
                                     {
@@ -3516,14 +4310,7 @@ async fn handle_voice_socket(
                                             socket_close_reason = "stream_final_disconnected";
                                             break 'voice_loop;
                                         }
-                                        StreamFinalResult::Deferred(message) => {
-                                            // A replacement/setup control must
-                                            // reach Start/Wake/Enroll before
-                                            // this turn can fall through to
-                                            // batch STT or reply. Do not let an
-                                            // old stream answer after a new
-                                            // generation has been requested.
-                                            deferred_message = Some(message);
+                                        StreamFinalResult::Deferred(end) => {
                                             cancel_streaming_stt_worker(
                                                 &mut streaming_command_tx,
                                                 &mut streaming_event_rx,
@@ -3531,7 +4318,8 @@ async fn handle_voice_socket(
                                                 &mut pending_stream_partial,
                                             );
                                             streaming_failed = true;
-                                            telemetry.log_outcome("capture_replaced");
+                                            deferred_message =
+                                                end.finish(&mut socket, &mut telemetry).await;
                                             continue 'voice_loop;
                                         }
                                     }
@@ -3582,6 +4370,8 @@ async fn handle_voice_socket(
                                 samples,
                                 sr,
                                 &mut socket,
+                                telemetry.client_turn_id.as_deref(),
+                                &mut pending_setup,
                             )
                             .await
                             {
@@ -3590,16 +4380,19 @@ async fn handle_voice_socket(
                                     socket_close_reason = "batch_stt_disconnected";
                                     break 'voice_loop;
                                 }
-                                BatchTranscribeResult::Deferred(message, task) => {
-                                    deferred_message = Some(message);
+                                BatchTranscribeResult::Deferred(end, task) => {
                                     batch_worker = Some(task);
-                                    telemetry.log_outcome("stt_interrupted_control");
+                                    deferred_message =
+                                        end.finish(&mut socket, &mut telemetry).await;
                                     continue 'voice_loop;
                                 }
                             }
                         };
                         let stt_ms = stt_start.elapsed().as_millis();
                         telemetry.stt_ms = Some(stt_ms);
+                        telemetry
+                            .timing
+                            .mark(crate::voice::turn_timing::Stage::SttDone);
                         telemetry.log_stage("stt", stt_start);
 
                         let transcript = match transcript {
@@ -3723,10 +4516,14 @@ async fn handle_voice_socket(
                                 decision,
                                 superseded_feedback,
                             ) {
-                                let copy = select_empty_feedback_copy(
+                                let copy = empty_feedback_copy(
                                     recording_hello_snapshot
                                         .as_ref()
                                         .and_then(|hello| hello.inputs.as_ref()),
+                                    telemetry
+                                        .client_stop
+                                        .as_ref()
+                                        .and_then(|stop| stop.vad_voiced_ms),
                                 );
                                 let feedback_turn_id = telemetry.client_turn_id.clone();
                                 let feedback_result = maybe_send_feedback_playback(
@@ -3799,14 +4596,18 @@ async fn handle_voice_socket(
                                     break 'voice_loop;
                                 }
                             }
-                            Some(Some(Ok(message))) => match classify_stt_wait_message(message) {
-                                SttWaitDisposition::Deferred(message) => {
-                                    deferred_message = Some(message);
-                                    telemetry.log_outcome("capture_replaced");
+                            Some(Some(Ok(message))) => match classify_stt_wait_message(
+                                message,
+                                telemetry.client_turn_id.as_deref(),
+                                &mut pending_setup,
+                            ) {
+                                SttWaitDisposition::Deferred(end) => {
+                                    deferred_message =
+                                        end.finish(&mut socket, &mut telemetry).await;
                                     continue 'voice_loop;
                                 }
                                 SttWaitDisposition::KeepWaiting => {}
-                                SttWaitDisposition::Interrupt(interrupt) => {
+                                SttWaitDisposition::StaleInterrupt(interrupt) => {
                                     log_interrupt(
                                         &interrupt,
                                         "reply_setup",
@@ -3847,6 +4648,47 @@ async fn handle_voice_socket(
                         // of a budget remainder (D3: the remainder is text
                         // only). The transcript goes straight to the agent;
                         // an STT mishear is never treated as a word to teach.
+
+                        // A mobile transcript may propose work for the owner to
+                        // inspect in Home. An authenticated phone can propose a
+                        // named, read-only audit in Decisions. A standalone
+                        // watch never gets project reads or action authority.
+                        if watch_gate.is_some() || paired_device.is_some() {
+                            if !briefs::credential_current(
+                                &state,
+                                watch_gate.as_ref(),
+                                paired_device.as_ref().map(|d| d.id.as_str()),
+                            ) {
+                                socket_close_reason = "credential_revoked";
+                                break 'voice_loop;
+                            }
+                            if let Some(spoken) = briefs::stage(
+                                &state,
+                                &origin,
+                                &transcript,
+                                paired_device
+                                    .as_ref()
+                                    .and_then(briefs::PairedDevice::phone_id),
+                                session_id.as_deref(),
+                                briefs::complete_capture(
+                                    capture_was_cut,
+                                    stop.end_reason,
+                                    &cancelled,
+                                ),
+                            )
+                            .await
+                            {
+                                speak_canned_reply(
+                                    &state,
+                                    tts.clone(),
+                                    &mut socket,
+                                    spoken,
+                                    cancelled.clone(),
+                                )
+                                .await;
+                                continue;
+                            }
+                        }
 
                         // Spoken yes/no while a decision is waiting: STAGE it
                         // instead of sending the transcript to the agent (which
@@ -4373,7 +5215,9 @@ async fn handle_voice_socket(
                             );
                             audio_buffer.clear();
                             let _ = socket
-                                .send(send_json(&ServerMessage::SpeakerRejected))
+                                .send(send_json(&ServerMessage::SpeakerRejected {
+                                    reason: Some(SpeakerRejection::Mismatch),
+                                }))
                                 .await;
                         }
                         crate::voice::speaker_print::Gate::Unavailable => {
@@ -4397,7 +5241,9 @@ async fn handle_voice_socket(
                             );
                             audio_buffer.clear();
                             let _ = socket
-                                .send(send_json(&ServerMessage::SpeakerRejected))
+                                .send(send_json(&ServerMessage::SpeakerRejected {
+                                    reason: Some(SpeakerRejection::Unavailable),
+                                }))
                                 .await;
                         }
                         crate::voice::speaker_print::Gate::Open => {
@@ -4939,6 +5785,9 @@ struct VoiceTurnTelemetry {
     client_audio_revision: Option<u64>,
     client_stop: Option<VoiceClientStop>,
     outcome_logged: bool,
+    /// Every stage from end of speech to first audio, logged once per turn as
+    /// `voice_turn_timing`.
+    timing: crate::voice::turn_timing::TurnTiming,
 }
 
 impl VoiceTurnTelemetry {
@@ -4970,6 +5819,7 @@ impl VoiceTurnTelemetry {
             client_audio_revision: None,
             client_stop: None,
             outcome_logged: false,
+            timing: crate::voice::turn_timing::TurnTiming::new(std::time::Instant::now()),
         }
     }
 
@@ -5118,6 +5968,12 @@ impl VoiceTurnTelemetry {
         }
         self.outcome_logged = true;
         let total_ms = self.elapsed_ms();
+        self.timing.log(
+            self.turn_id,
+            self.socket_epoch,
+            self.session_id.as_deref().unwrap_or("voice-anon"),
+            outcome,
+        );
         let classification =
             classify_voice_latency(self.stt_ms, self.ttft_ms, self.first_audio_ms, total_ms);
         tracing::info!(
@@ -5365,6 +6221,17 @@ async fn stream_reply_with_tts(
     ctx: &mut VoiceReplyCtx<'_>,
     socket: &mut WebSocket,
 ) -> anyhow::Result<()> {
+    // Voice settings (voice model, voice prompt extras, voice origin) ride on
+    // THIS request via `scope_voice` without mutating shared `Agent` state, so
+    // a concurrent or subsequent typed turn in the same chat is completely
+    // unaffected on every exit path (done, error, barge-in, abort, panic).
+    stream_reply_with_tts_inner(ctx, socket).await
+}
+
+async fn stream_reply_with_tts_inner(
+    ctx: &mut VoiceReplyCtx<'_>,
+    socket: &mut WebSocket,
+) -> anyhow::Result<()> {
     use futures::StreamExt;
     use permagent::agents::{AgentEvent, SessionConfig};
     use permagent::conversation::message::{Message as ChatMessage, MessageContent};
@@ -5374,7 +6241,7 @@ async fn stream_reply_with_tts(
     let tts = ctx.tts;
     let pipeline_start = ctx.pipeline_start;
     let stt_ms = ctx.stt_ms;
-    let cancelled = &ctx.cancelled;
+    let cancelled = Arc::clone(&ctx.cancelled);
 
     // Resolve the configured voice once for this reply (persona.voice_id),
     // reused for every synthesized sentence. `None` lets the backend fall back
@@ -5405,12 +6272,20 @@ async fn stream_reply_with_tts(
     // We forward them down THIS socket after the narration, and the client fires
     // them only once audio playback drains. The guard removes the interceptor on
     // every exit path, including mid-stream disconnect.
+    let Some(_held) = enter_voice_turn(&sid).await else {
+        ctx.telemetry.log_outcome("voice_turn_busy");
+        return Err(anyhow::anyhow!("Still finishing the last answer"));
+    };
     permagent::events::nav_intercept::begin(&sid);
     let _nav_guard = NavInterceptGuard(sid.clone());
     permagent::events::clipboard_intercept::begin(&sid);
     let _clip_guard = ClipboardInterceptGuard(sid.clone());
     permagent::events::voice_origin::begin(&sid, ctx.origin.clone());
     let _origin_guard = VoiceOriginGuard(sid.clone());
+    if !ctx.origin.owner_credential && permagent::events::voice_origin::chat_is_held(&sid) {
+        ctx.telemetry.log_outcome("voice_turn_busy");
+        return Err(anyhow::anyhow!("Still finishing the last answer"));
+    }
 
     let user_msg =
         ChatMessage::user().with_text(transcript_for_model(transcript, ctx.capture_was_cut));
@@ -5426,8 +6301,24 @@ async fn stream_reply_with_tts(
     // Voice turns may answer on a different model than chat — the whole point of
     // the knob. Unconfigured or unreachable falls through to the session model.
     let routing_started_at = std::time::Instant::now();
-    let voice_route = apply_voice_model(&agent, &sid).await;
+    let (voice_route, voice_provider) = match resolve_voice_provider(&agent).await {
+        Some((route, provider)) => (Some(route), Some(provider)),
+        None => (None, None),
+    };
     ctx.telemetry.log_stage("routing", routing_started_at);
+    // Only end a pending transient failover on the shared session model when
+    // this voice turn actually falls back to it (no voice route active) and no
+    // non-voice turn is currently active on the same session.
+    if voice_provider.is_none() {
+        let non_voice_active = state.agent_manager.is_session_busy(&sid).await
+            || match state.get_event_bus(&sid).await {
+                Some(bus) => !bus.active_request_ids().await.is_empty(),
+                None => false,
+            };
+        if !non_voice_active {
+            agent.end_transient_failover_now(&sid).await;
+        }
+    }
     match voice_route {
         Some(route) => tracing::info!(
             target: "permagentd::voice",
@@ -5451,15 +6342,8 @@ async fn stream_reply_with_tts(
         ),
     }
 
-    agent
-        .extend_system_prompt(
-            "voice_reply_style".to_string(),
-            voice_style_for(ctx.surface, ctx.origin.client),
-        )
-        .await;
-    agent
-        .extend_system_prompt("voice_origin".to_string(), ctx.origin.prompt_block())
-        .await;
+    let voice_turn_ctx =
+        build_voice_turn_context(&sid, &agent, ctx.origin, ctx.surface, voice_provider);
 
     let setup_ms = t_setup.elapsed().as_millis();
     ctx.telemetry.log_stage("agent_setup", t_setup);
@@ -5468,7 +6352,7 @@ async fn stream_reply_with_tts(
     // of the user's transcript that used to run here is gone: it turned STT
     // mishears into "unknown words" and a standing prompt, audit V-01/V-02.)
     let t_ctx = std::time::Instant::now();
-    let ambient_fut = crate::brain_ops::inject_ambient_context(state, &agent);
+    let ambient_fut = crate::brain_ops::inject_ambient_context(state, &agent, &sid);
     let recall_trace = if let Some(ref brain) = state.brain {
         let recognition_ctx = state.build_recognition_context(Some(&sid));
         let recognition_pool = state.session_manager().pool_clone().await.ok();
@@ -5523,14 +6407,27 @@ async fn stream_reply_with_tts(
         retry_config: None,
     };
 
-    let t_reply = std::time::Instant::now();
-    ctx.telemetry.log_stage("provider_started", t_reply);
-    // Voice proposes; a tap commits. A transcript is not the owner's own typed
-    // instruction (any voice in earshot, or a recording, can produce one), so it
-    // is never marked as a human submission.
-    let stream_result = agent
-        .reply_agent_authored(user_msg, session_config, None)
-        .await;
+    permagent::events::voice_origin::scope_voice(voice_turn_ctx, async {
+        let t_reply = std::time::Instant::now();
+            ctx.telemetry.log_stage("provider_started", t_reply);
+            // Voice proposes; a tap commits. A transcript is not the owner's own typed
+            // instruction (any voice in earshot, or a recording, can produce one), so it
+            // is never marked as a human submission.
+            ctx.telemetry
+                .timing
+                .mark(crate::voice::turn_timing::Stage::LlmCallStarted);
+            if let Ok(provider) = agent.provider().await {
+                let (thinking, effort) = thinking_and_effort(
+                    &provider.request_model_config(&provider.get_model_config(), &sid),
+                );
+                ctx.telemetry.timing.thinking = Some(thinking);
+                ctx.telemetry.timing.effort = Some(effort);
+            }
+            // The request that follows keeps the provider's prompt cache warm.
+            crate::voice::prewarm::note_request(&sid, std::time::Instant::now());
+            let stream_result = agent
+                .reply_agent_authored(user_msg, session_config, None)
+                .await;
     let reply_setup_ms = t_reply.elapsed().as_millis();
     ctx.telemetry.log_stage("llm_stream_setup", t_reply);
     let mut stream = match stream_result {
@@ -5573,6 +6470,9 @@ async fn stream_reply_with_tts(
     );
     let mut total_tts_ms: u128 = 0;
     let mut first_audio_sent = false;
+    let mut tool_syntax = crate::voice::tool_syntax::ToolSyntaxFilter::new();
+    // The tool-call acknowledgement was queued this turn (at most one).
+    let mut acked = false;
     let mut first_tts_enqueue_at: Option<std::time::Instant> = None;
     let mut next_segment_id = 0u64;
     let mut first_token_logged = false;
@@ -5635,15 +6535,23 @@ async fn stream_reply_with_tts(
                 }
                 ctx.telemetry
                     .log_stage("tts_enqueue", tts_enqueue_started_at);
+                if !chunk.bridge && ctx.telemetry.timing.first_chunk_words.is_none() {
+                    ctx.telemetry.timing.first_chunk_words =
+                        Some(chunk.speech.split_whitespace().count() as u32);
+                }
+                if !chunk.premade {
+                    ctx.telemetry
+                        .timing
+                        .mark(crate::voice::turn_timing::Stage::FirstSentenceReady);
+                }
                 // No unknown-word stop here any more (D5, V-09): the TTS
                 // layer substitutes a best-guess reading and the reply
                 // keeps going.
                 inflight = Some(InflightSynth {
-                    handle: spawn_synth(
+                    handle: spawn_chunk_synth(
+                        &chunk,
                         tts.clone(),
-                        chunk.speech.clone(),
                         voice_id.clone(),
-                        chunk.speed,
                         cancelled.clone(),
                         Some(synth_scope.clone()),
                     ),
@@ -5657,7 +6565,9 @@ async fn stream_reply_with_tts(
             }
         }
 
-        let first_chunk = !first_audio_sent && queue.is_empty() && inflight.is_none();
+        // A cached tool acknowledgement is not the start of the answer.
+        // Only real answer chunks consume the spoken budget.
+        let first_chunk = budget.spoken_ms == 0;
 
         tokio::select! {
             biased;
@@ -5674,6 +6584,11 @@ async fn stream_reply_with_tts(
                 total_tts_ms += chunk_tts_ms;
                 ctx.telemetry.tts_total_ms = ctx.telemetry.tts_total_ms.saturating_add(chunk_tts_ms);
                 ctx.telemetry.log_stage("tts_synthesis", started);
+                if !chunk.premade {
+                    ctx.telemetry
+                        .timing
+                        .mark(crate::voice::turn_timing::Stage::FirstTtsChunk);
+                }
                 match drain_client_messages(socket, ctx) {
                     DrainOutcome::Continue => {}
                     DrainOutcome::Interrupted(interrupt) => {
@@ -5757,6 +6672,14 @@ async fn stream_reply_with_tts(
                                 Some(pipeline_start.elapsed().as_millis());
                             first_audio_sent = true;
                         }
+                        // The acknowledgement is not the answer: it is recorded
+                        // on its own stage so first-answer latency on a tool
+                        // turn stays honest (first mark of each stage wins).
+                        ctx.telemetry.timing.mark(if chunk.premade {
+                            crate::voice::turn_timing::Stage::AckAudioSent
+                        } else {
+                            crate::voice::turn_timing::Stage::FirstAudioSent
+                        });
                         ctx.telemetry.playback_estimate_ms = ctx
                             .telemetry
                             .playback_estimate_ms
@@ -5821,11 +6744,10 @@ async fn stream_reply_with_tts(
                                 );
                                 let retry_chunk = SpokenChunk { speech: plain, ..chunk };
                                 inflight = Some(InflightSynth {
-                                    handle: spawn_synth(
+                                    handle: spawn_chunk_synth(
+                                        &retry_chunk,
                                         tts.clone(),
-                                        retry_chunk.speech.clone(),
                                         voice_id.clone(),
-                                        retry_chunk.speed,
                                         cancelled.clone(),
                                         Some(synth_scope.clone()),
                                     ),
@@ -5862,6 +6784,13 @@ async fn stream_reply_with_tts(
                 match event {
                     None => {
                         stream_ended = true;
+                        let before = tool_syntax.dropped();
+                        text_buf.push_str(&tool_syntax.finish());
+                        log_tool_syntax_drop(
+                            ctx.turn_id,
+                            ctx.session_id,
+                            tool_syntax.dropped() - before,
+                        );
                         enqueue_remainder(&mut text_buf, &mut queue, &mut budget);
                         if let Some(bridge) = budget.bridge_if_natural() {
                             log_budget_reached(ctx.turn_id, ctx.session_id, &budget, "reply_end");
@@ -5872,10 +6801,42 @@ async fn stream_reply_with_tts(
                         if msg.role == rmcp::model::Role::Assistant =>
                     {
                         for content in &msg.content {
+                            if let MessageContent::ToolRequest(request) = content {
+                                // A turn that begins with a tool call is silent
+                                // until the tool returns: play the pre-made
+                                // acknowledgement now, once.
+                                ctx.telemetry
+                                    .timing
+                                    .mark(crate::voice::turn_timing::Stage::FirstToolRequest);
+                                let tool_name = request
+                                    .tool_call
+                                    .as_ref()
+                                    .map(|call| call.name.to_string())
+                                    .unwrap_or_default();
+                                let state = crate::voice::ack::TurnState {
+                                    text_seen: !full_reply.is_empty(),
+                                    speech_started: first_audio_sent
+                                        || !queue.is_empty()
+                                        || inflight.is_some(),
+                                    acked,
+                                };
+                                if crate::voice::ack::should_ack(state) {
+                                    if let Some(phrase) =
+                                        crate::voice::ack::phrase_for_tool(&tool_name)
+                                    {
+                                        acked = true;
+                                        ctx.telemetry.timing.ack_phrase = Some(phrase);
+                                        queue.push_back(SpokenChunk::ack(phrase));
+                                    }
+                                }
+                            }
                             if let MessageContent::Text(text_content) = content {
                                 if !first_token_logged {
                                     let ttft_ms = stream_start.elapsed().as_millis();
                                     ctx.telemetry.ttft_ms = Some(ttft_ms);
+                                    ctx.telemetry
+                                        .timing
+                                        .mark(crate::voice::turn_timing::Stage::FirstToken);
                                     tracing::info!(
                                         target: "permagentd::voice",
                                         event = "voice_latency_stage",
@@ -5913,7 +6874,16 @@ async fn stream_reply_with_tts(
                                 if msg.id.is_some() {
                                     last_text_msg_id = msg.id.clone();
                                 }
-                                text_buf.push_str(&text_content.text);
+                                // Tool-call syntax or tags a thinking-off model
+                                // wrote into its text never reach the speaker;
+                                // the on-screen reply keeps the text as written.
+                                let before = tool_syntax.dropped();
+                                text_buf.push_str(&tool_syntax.push(&text_content.text));
+                                log_tool_syntax_drop(
+                                    ctx.turn_id,
+                                    ctx.session_id,
+                                    tool_syntax.dropped() - before,
+                                );
                                 full_reply.push_str(&text_content.text);
                                 if long_tag.observe(&full_reply) {
                                     let secs = max_long_spoken_seconds();
@@ -6131,6 +7101,8 @@ async fn stream_reply_with_tts(
     }
 
     Ok(())
+    })
+    .await
 }
 
 /// Strip delivery tags, drop unspeakable junk, pick Kokoro speed.
@@ -6472,6 +7444,101 @@ async fn maybe_send_feedback_playback(
     }
 }
 
+/// Warn (never with the text) when tool-call syntax or a tag was kept off the speaker.
+fn log_tool_syntax_drop(turn_id: u64, session_id: Option<&str>, spans: u32) {
+    if spans > 0 {
+        tracing::warn!(
+            target: "permagentd::voice",
+            event = "voice_tool_syntax_dropped",
+            turn_id,
+            session_id = session_id.unwrap_or("voice-anon"),
+            spans,
+            "tool-call syntax or tags in the reply were dropped before speech"
+        );
+    }
+}
+
+/// Synthesize one queued chunk. The tool-call acknowledgement comes from the
+/// warm-up cache (memory, no inference) when the current voice has it; every
+/// other chunk, and an acknowledgement that missed the cache, is synthesized.
+fn spawn_chunk_synth(
+    chunk: &SpokenChunk,
+    tts: Arc<dyn crate::voice::TextToSpeech>,
+    voice_id: Option<String>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    scope: Option<crate::voice::oov_log::ReplyScope>,
+) -> tokio::task::JoinHandle<anyhow::Result<AudioOutput>> {
+    if chunk.premade {
+        let key = crate::voice::tts_warm::generation_key(
+            FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed),
+            voice_id.clone(),
+        );
+        if let Some(audio) = crate::voice::ack::cached(&key, &chunk.speech) {
+            return tokio::spawn(async move { Ok((*audio).clone()) });
+        }
+    }
+    spawn_synth(
+        tts,
+        chunk.speech.clone(),
+        voice_id,
+        chunk.speed,
+        cancelled,
+        scope,
+    )
+}
+
+/// Synthesize the acknowledgement phrases for the current voice, once, after the
+/// provider warm. Never on the socket path and never retried on failure: a
+/// missing phrase only costs the normal synthesis time on its first use.
+async fn warm_ack_phrases(state: &AppState, voice_id: Option<String>) {
+    let generation = FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+    let key = crate::voice::tts_warm::generation_key(generation, voice_id.clone());
+    let missing = crate::voice::ack::missing(&key);
+    if missing.is_empty() {
+        return;
+    }
+    let Some(tts) = state.voice_tts.read().await.clone() else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let mut stored = 0u32;
+    for phrase in missing {
+        let Some((speech, speed)) = prepare_spoken(phrase) else {
+            continue;
+        };
+        let never_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        match spawn_synth(
+            tts.clone(),
+            speech,
+            voice_id.clone(),
+            speed,
+            never_cancelled,
+            None,
+        )
+        .await
+        {
+            Ok(Ok(audio)) => {
+                // The provider may have been swapped while this ran.
+                if FEEDBACK_PROVIDER_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+                    == generation
+                {
+                    crate::voice::ack::store(&key, phrase, audio);
+                    stored += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    tracing::info!(
+        target: "permagentd::voice",
+        event = "voice_ack_warm",
+        generation_key = key.as_str(),
+        phrases_stored = stored,
+        warm_ms = started.elapsed().as_millis() as u64,
+        "tool-call acknowledgement phrases synthesized"
+    );
+}
+
 fn spawn_synth(
     tts: Arc<dyn crate::voice::TextToSpeech>,
     text: String,
@@ -6498,6 +7565,7 @@ fn spawn_synth(
             None => tts.synthesize(&text, &config)?,
         };
         crate::voice::loudness::master(&mut audio.samples, audio.sample_rate, &text);
+        crate::voice::loudness::trim_reply_padding(&mut audio.samples, audio.sample_rate, &text);
         Ok(audio)
     })
 }
@@ -6511,6 +7579,9 @@ struct SpokenChunk {
     estimate_ms: u64,
     /// The spoken-budget bridge line, not reply content.
     bridge: bool,
+    /// Played from the warm-up cache when it holds this phrase (the tool-call
+    /// acknowledgement), synthesized like any other line when it does not.
+    premade: bool,
 }
 
 impl SpokenChunk {
@@ -6520,6 +7591,16 @@ impl SpokenChunk {
             speed: 1.0,
             estimate_ms: 0,
             bridge: true,
+            premade: false,
+        }
+    }
+
+    /// The acknowledgement before a tool call. A bridge for budget purposes
+    /// (it is not reply content and is never charged to the spoken budget).
+    fn ack(phrase: &'static str) -> Self {
+        Self {
+            premade: true,
+            ..Self::bridge(phrase)
         }
     }
 }
@@ -6644,6 +7725,7 @@ fn push_spoken(
         speed,
         estimate_ms,
         bridge: false,
+        premade: false,
     });
 }
 
@@ -6672,7 +7754,7 @@ fn enqueue_ready_sentences(
             continue;
         }
         push_spoken(&sentence, queue, budget);
-        aggressive = false;
+        aggressive &= budget.spoken_ms == 0;
     }
 }
 
@@ -6749,91 +7831,135 @@ async fn ensure_voice_session_extensions(
     }
 }
 
+/// Words the first spoken clause must hold before a comma may end it.
+pub const FIRST_CLAUSE_MIN_WORDS: usize = 4;
+
 /// Find the earliest speakable boundary in the buffer.
 ///
 /// Returns `(end_inclusive, next_start)` — both valid byte indices.
 /// `end_inclusive` is the last byte of the boundary char (for `text[..=end]`).
 /// `next_start` is the first byte after the boundary char (for `text[next..]`).
 ///
-/// Priority: sentence boundaries (.!?) first, then clause boundaries (, ; — :)
-/// once enough text has accumulated.
-///
-/// `first_chunk` lowers the floors so the first audio can leave before a
-/// full 25-character clause has landed.
-///
-/// Public so the voice-model bench (`src/bin/voice_model_bench.rs`) can time
-/// candidate models against the SAME boundary rule first audio actually fires
-/// on, rather than a re-implementation that would drift from it.
+/// Prefer a complete short sentence. For a long opening sentence, send the
+/// first natural clause even if the provider delivered it all in one delta.
+/// The voice-model bench and the live stream share this decision.
 pub fn find_speakable_boundary(text: &str, first_chunk: bool) -> Option<(usize, usize)> {
-    let sentence_min = if first_chunk { 3 } else { 5 };
-    let clause_min = if first_chunk { 12 } else { 25 };
-
-    // First pass: sentence boundary (strongest break, lowest minimum)
-    let mut iter = text.char_indices().peekable();
-    while let Some((i, ch)) = iter.next() {
-        if (ch == '.' || ch == '!' || ch == '?') && i >= sentence_min {
-            let after = iter.peek().map(|(_, c)| *c);
-            if (after.is_none() || after == Some(' ') || after == Some('\n'))
-                && !(ch == '.' && period_is_mid_sentence_initialism(text, i))
-            {
-                return Some((i, i + ch.len_utf8()));
-            }
-        }
-    }
-
-    // Second pass: clause boundary (weaker break, higher minimum)
-    let mut iter = text.char_indices().peekable();
-    while let Some((i, ch)) = iter.next() {
-        if i < clause_min {
+    let sentence_min = if first_chunk { 2 } else { 5 };
+    let mut clause = None;
+    let mut words = 0;
+    let mut in_word = false;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        // Count each word once. Recounting the prefix at every character
+        // made a long unpunctuated stream increasingly expensive.
+        if ch.is_whitespace() {
+            in_word = false;
             continue;
         }
-        let next_byte = i + ch.len_utf8();
-        let is_clause = match ch {
-            ',' | ';' => {
-                let after = iter.peek().map(|(_, c)| *c);
-                after == Some(' ') || after == Some('\n')
+        if !in_word && ch != '—' {
+            if ch != '[' {
+                words += 1;
             }
-            '\u{2014}' => true, // em dash
-            ':' => {
-                let after = iter.peek().map(|(_, c)| *c);
-                after == Some(' ')
+            in_word = true;
+        }
+
+        let next = i + ch.len_utf8();
+        let after = chars.peek().map(|(_, c)| *c);
+        if matches!(ch, '.' | '!' | '?')
+            && i >= sentence_min
+            && after.is_none_or(char::is_whitespace)
+            && !(ch == '.' && crate::voice::speech_normalize::period_continues(text, i))
+        {
+            // A provider can send "It costs $42." and "50." separately.
+            // Wait for the next token or the final flush before speaking it.
+            if ch == '.'
+                && after.is_none()
+                && text.as_bytes().get(i - 1).is_some_and(u8::is_ascii_digit)
+            {
+                break;
             }
-            _ => false,
+            if first_chunk && words > 12 && clause.is_some() {
+                return clause;
+            }
+            return Some((next - 1, next));
+        }
+        let too_short = if first_chunk {
+            words < FIRST_CLAUSE_MIN_WORDS
+        } else {
+            i < 25
         };
-        if is_clause {
-            // `end_inclusive` is the LAST byte of the boundary char. Returning
-            // `i` (its first byte) cut a multi-byte em dash in half, so
-            // `text.get(..=i)` was None and the whole clause was silently
-            // skipped (staging 2026-10-15: every clause ending in a dash).
-            return Some((next_byte - 1, next_byte));
+        if clause.is_some() || too_short {
+            continue;
+        }
+        if ch == '—' || (matches!(ch, ',' | ';' | ':') && after.is_some_and(char::is_whitespace))
+        {
+            // Return the last byte of the complete punctuation, including
+            // all three bytes of an em dash.
+            clause = Some((next - 1, next));
         }
     }
-
-    None
-}
-
-/// `U.S. tariffs` and similar initialisms are not sentence endings. Streaming
-/// at the second period produced a standalone "The U.S." TTS buffer in the
-/// live 2026-08-28 session, making the following predicate sound detached.
-/// Only suppress the boundary when the next non-space character is lowercase;
-/// `I moved to the U.S. Canada came next.` still ends where it should.
-fn period_is_mid_sentence_initialism(text: &str, period_at: usize) -> bool {
-    let bytes = text.as_bytes();
-    if period_at < 3
-        || bytes.get(period_at) != Some(&b'.')
-        || !bytes[period_at - 1].is_ascii_uppercase()
-        || bytes[period_at - 2] != b'.'
-        || !bytes[period_at - 3].is_ascii_uppercase()
-    {
-        return false;
-    }
-    text.get(period_at + 1..)
-        .and_then(|tail| tail.chars().find(|ch| !ch.is_whitespace()))
-        .is_some_and(|ch| ch.is_lowercase())
+    clause
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_a_local_desktop_app_on_the_owner_credential_gets_the_desktop_profile() {
+        use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
+        let master = StreamPrincipal::Long(AuthPrincipal::Master);
+        let device = StreamPrincipal::Long(AuthPrincipal::Device("d1".to_string()));
+        let scoped = StreamPrincipal::Scoped;
+        let ok = |decl: Option<&str>, p: &StreamPrincipal, local: bool, by_master: bool| {
+            desktop_profile_admitted(decl, p, local, by_master)
+        };
+        // The app on this Mac, on the master credential or a master-minted token.
+        assert!(ok(Some("desktop_voice"), &master, true, false));
+        assert!(ok(Some(" Desktop_Voice "), &scoped, true, true));
+        // A stream token minted by a paired device never qualifies.
+        assert!(!ok(Some("desktop_voice"), &scoped, true, false));
+        // Not declared, declared as something else, a paired device, or not local.
+        assert!(!ok(None, &master, true, false));
+        assert!(!ok(Some("ios_voice"), &master, true, false));
+        assert!(!ok(Some("watch_voice"), &master, true, false));
+        assert!(!ok(Some("desktop_voice"), &device, true, false));
+        assert!(!ok(Some("desktop_voice"), &master, false, false));
+        assert!(!ok(Some("desktop_voice"), &scoped, false, true));
+    }
+
+    /// What a voice turn may use rests on this, so it is read from the
+    /// credential: a phone that says it is the Mac is still a phone.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn only_the_macs_own_credential_marks_a_voice_turn_as_the_macs() {
+        use crate::middleware::auth::{AuthPrincipal, StreamPrincipal};
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let (by_master, by_device) = ("by-master".to_string(), "by-device".to_string());
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        for (token, master) in [(&by_master, true), (&by_device, false)] {
+            let tokens = &state.stream_tokens;
+            tokens.insert_minted(token.clone(), soon, master);
+        }
+        let marked = |client: Option<&str>, principal: &StreamPrincipal, token: Option<&str>| {
+            let query = VoiceQuery {
+                session_id: None,
+                token: token.map(str::to_string),
+                client: client.map(str::to_string),
+            };
+            voice_origin_from_query(&state, &query, principal, true).owner_credential
+        };
+        let master = StreamPrincipal::Long(AuthPrincipal::Master);
+        let device = StreamPrincipal::Long(AuthPrincipal::Device("d1".to_string()));
+        for client in [None, Some("desktop_voice"), Some("ios_voice")] {
+            assert!(marked(client, &master, None), "{client:?}");
+            assert!(marked(client, &StreamPrincipal::Scoped, Some(&by_master)));
+            assert!(!marked(client, &device, None), "{client:?}");
+            assert!(!marked(client, &StreamPrincipal::Scoped, Some(&by_device)));
+            assert!(!marked(client, &StreamPrincipal::Scoped, None));
+        }
+    }
+
     async fn voice_session_fixture() -> (
         tempfile::TempDir,
         permagent::session::SessionManager,
@@ -7044,34 +8170,52 @@ mod tests {
 
     #[test]
     fn stt_wait_controls_do_not_abort_a_live_provider() {
+        let mut setup = PendingSetup::new();
+        let mut classify = |message| classify_stt_wait_message(message, Some("ios-4"), &mut setup);
+        for message in [
+            Message::Pong(Vec::new().into()),
+            Message::Binary(Vec::new().into()),
+            Message::Text(r#"{"type":"stop"}"#.into()),
+            Message::Text(r#"{"type":"feedback_cancel","turn_id":"ios-3"}"#.into()),
+        ] {
+            assert!(matches!(classify(message), SttWaitDisposition::KeepWaiting));
+        }
+        for raw in [
+            r#"{"type":"start","sample_rate":16000}"#,
+            r#"{"type":"enroll_start"}"#,
+        ] {
+            assert!(matches!(
+                classify(Message::Text(raw.into())),
+                SttWaitDisposition::Deferred(SttEnd::Replacement(Message::Text(_)))
+            ));
+        }
         assert!(matches!(
-            super::classify_stt_wait_message(Message::Pong(Vec::new().into())),
-            super::SttWaitDisposition::KeepWaiting
+            classify(Message::Close(None)),
+            SttWaitDisposition::Disconnected
         ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Binary(Vec::new().into())),
-            super::SttWaitDisposition::KeepWaiting
-        ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Text(r#"{"type":"stop"}"#.into())),
-            super::SttWaitDisposition::KeepWaiting
-        ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Text(
-                r#"{"type":"start","sample_rate":16000}"#.into()
-            )),
-            super::SttWaitDisposition::Deferred(Message::Text(_))
-        ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Text(
-                r#"{"type":"feedback_cancel","turn_id":"ios-3"}"#.into()
-            )),
-            super::SttWaitDisposition::Deferred(Message::Text(_))
-        ));
-        assert!(matches!(
-            super::classify_stt_wait_message(Message::Close(None)),
-            super::SttWaitDisposition::Disconnected
-        ));
+    }
+
+    #[test]
+    fn route_and_wake_updates_wait_in_order_without_replacing_speech() {
+        let mut setup = PendingSetup::new();
+        let updates = [
+            r#"{"type":"hello","audio_revision":2}"#,
+            r#"{"type":"wake_start","sample_rate":16000}"#,
+            r#"{"type":"wake_stop"}"#,
+        ];
+        for raw in updates {
+            assert!(matches!(
+                classify_stt_wait_message(Message::Text(raw.into()), None, &mut setup),
+                SttWaitDisposition::KeepWaiting
+            ));
+        }
+        for raw in updates {
+            assert_eq!(setup.pop_front(), Some(Message::Text(raw.into())));
+        }
+        for _ in 0..MAX_PENDING_SETUP + 3 {
+            classify_stt_wait_message(Message::Text(updates[0].into()), None, &mut setup);
+        }
+        assert_eq!(setup.len(), MAX_PENDING_SETUP);
     }
 
     #[tokio::test]
@@ -7394,7 +8538,8 @@ mod tests {
         );
         let cut = super::transcript_for_model("hello there", true);
         assert!(cut.starts_with("hello there\n\n"));
-        assert!(cut.contains("60 second limit") && cut.contains("cut off"));
+        assert!(cut.contains("time limit") && cut.contains("cut off"));
+        assert!(!cut.contains("60 second") && !cut.contains("minute"));
     }
 
     fn finite_signal_health() -> super::CaptureHealth {
@@ -7757,6 +8902,65 @@ mod tests {
     }
 
     #[test]
+    fn the_idle_watcher_tick_unloads_only_after_the_idle_time() {
+        let switch = crate::voice::parakeet::SwitchableStt::new(std::sync::Arc::new(NullStt));
+        assert!(switch.load_blocking(
+            || Ok(std::sync::Arc::new(NullStt) as std::sync::Arc<dyn crate::voice::SpeechToText>),
+            || true
+        ));
+        let tick = |idle| super::idle_unload_tick(Some(&switch), idle);
+        assert!(!tick(std::time::Duration::from_secs(600)));
+        assert!(switch.is_loaded());
+        assert!(tick(std::time::Duration::ZERO));
+        assert!(!switch.is_loaded());
+        assert!(!super::idle_unload_tick(None, std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn nothing_reloads_without_the_opt_in() {
+        let switch = crate::voice::parakeet::SwitchableStt::new(std::sync::Arc::new(NullStt));
+        assert!(!super::wants_reload(&switch));
+        assert!(get_download_manager()
+            .get_progress(crate::voice::parakeet::PARAKEET_DOWNLOAD_ID)
+            .is_none());
+    }
+
+    struct NullStt;
+    impl crate::voice::SpeechToText for NullStt {
+        fn transcribe(
+            &self,
+            _: &[f32],
+            _: u32,
+            _: &crate::voice::provider::SttConfig,
+        ) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_better_model_never_downloads_without_the_owner_opting_in() {
+        let err = super::start_stt_model_download().await.unwrap_err();
+        assert!(err.to_string().contains("not turned on"), "{err}");
+        assert!(!crate::voice::parakeet::parakeet_enabled());
+    }
+
+    #[test]
+    fn long_voiced_capture_with_no_words_gets_the_heard_sound_copy() {
+        assert_eq!(
+            super::empty_feedback_copy(None, Some(1_500)),
+            super::SOUND_BUT_NO_WORDS_COPY
+        );
+        assert_eq!(
+            super::empty_feedback_copy(None, Some(900)),
+            "I didn't catch that. Please try again."
+        );
+        assert_eq!(
+            super::empty_feedback_copy(None, None),
+            "I didn't catch that. Please try again."
+        );
+    }
+
+    #[test]
     fn route_snapshot_uses_turn_audio_revision_not_latest_hello() {
         let mut by_revision = std::collections::BTreeMap::new();
         by_revision.insert(
@@ -7906,6 +9110,377 @@ mod tests {
         );
     }
 
+    /// A reply that starts while a pre-warm runs waits for it, and a pre-warm
+    /// never starts while a reply runs: they cannot overlap on the shared agent.
+    #[tokio::test]
+    async fn a_turn_started_during_a_prewarm_waits_and_a_prewarm_never_starts_during_a_turn() {
+        let sid = "voice-lock-test-session";
+        let prewarm = try_enter_voice_prewarm(sid).expect("idle session lets a prewarm start");
+        // A second prewarm (or a trigger firing twice) does not start.
+        assert!(try_enter_voice_prewarm(sid).is_none());
+        // The turn begins mid-prewarm: it must not get the lock yet.
+        let turn = tokio::spawn(async move { enter_voice_turn(sid).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!turn.is_finished(), "the turn ran during the prewarm");
+        drop(prewarm);
+        let turn_guard = tokio::time::timeout(std::time::Duration::from_secs(2), turn)
+            .await
+            .expect("the turn proceeds once the prewarm ends")
+            .expect("task");
+        // While the turn runs, no prewarm starts.
+        assert!(try_enter_voice_prewarm(sid).is_none());
+        drop(turn_guard);
+        assert!(try_enter_voice_prewarm(sid).is_some());
+    }
+
+    /// A reply that starts during a prewarm cancels it instead of waiting out
+    /// its network call.
+    #[tokio::test]
+    async fn a_reply_cancels_a_running_prewarm_instead_of_waiting_for_it() {
+        let sid = "voice-cancel-test-session";
+        let prewarm = try_enter_voice_prewarm(sid).expect("idle session lets a prewarm start");
+        let cancel = Arc::new(tokio_util::sync::CancellationToken::new());
+        VOICE_PREWARM_CANCELS
+            .lock()
+            .unwrap()
+            .insert(sid.to_string(), Arc::clone(&cancel));
+        // The prewarm task: holds the lock until it sees the cancel.
+        let task = tokio::spawn({
+            let cancel = Arc::clone(&cancel);
+            async move {
+                cancel.cancelled().await;
+                drop(prewarm);
+            }
+        });
+        let guard = tokio::time::timeout(std::time::Duration::from_secs(2), enter_voice_turn(sid))
+            .await
+            .expect("the reply does not wait out the prewarm");
+        assert!(guard.is_some());
+        assert!(cancel.is_cancelled());
+        task.await.unwrap();
+        VOICE_PREWARM_CANCELS.lock().unwrap().remove(sid);
+    }
+
+    /// Dropping `PrewarmCancelGuard` without `.finish()` (panic, abort, or
+    /// unpolled task drop) removes only its own cancel token, clears
+    /// `voice::prewarm`'s `in_flight` flag, and releases the session lock.
+    #[tokio::test]
+    async fn prewarm_cancel_guard_cleans_in_flight_and_own_token_on_drop() {
+        let sid = "voice-prewarm-guard-drop-test";
+        let now = std::time::Instant::now();
+        assert_eq!(
+            crate::voice::prewarm::try_begin(sid, now, false),
+            crate::voice::prewarm::Decision::Run
+        );
+        let session_guard = try_enter_voice_prewarm(sid).expect("idle lock");
+        let token = Arc::new(tokio_util::sync::CancellationToken::new());
+        VOICE_PREWARM_CANCELS
+            .lock()
+            .unwrap()
+            .insert(sid.to_string(), Arc::clone(&token));
+        let guard = PrewarmCancelGuard::new(sid.to_string(), Arc::clone(&token), session_guard);
+
+        // While guard is alive, session lock and prewarm in_flight are both held.
+        assert!(try_enter_voice_prewarm(sid).is_none());
+        assert_eq!(
+            crate::voice::prewarm::try_begin(sid, now, false),
+            crate::voice::prewarm::Decision::SkipInFlight
+        );
+
+        // Simulate panic / unpolled drop (no `.finish()` call).
+        drop(guard);
+
+        assert!(!VOICE_PREWARM_CANCELS.lock().unwrap().contains_key(sid));
+        assert!(try_enter_voice_prewarm(sid).is_some());
+        // After failed drop cleanup, `in_flight` is cleared so a later prewarm
+        // can run again (never stuck in `SkipInFlight`).
+        assert_eq!(
+            crate::voice::prewarm::try_begin(sid, now, false),
+            crate::voice::prewarm::Decision::Run
+        );
+        crate::voice::prewarm::finish(sid, now, false, false);
+    }
+
+    #[tokio::test]
+    async fn idle_session_locks_are_pruned() {
+        let sid = "voice-prune-test-session";
+        drop(enter_voice_turn(sid).await);
+        assert!(VOICE_SESSION_LOCKS.lock().unwrap().contains_key(sid));
+        prune_voice_session_locks();
+        assert!(!VOICE_SESSION_LOCKS.lock().unwrap().contains_key(sid));
+    }
+
+    /// A provider that never answers, only has a name and a model.
+    struct NamedProvider {
+        name: &'static str,
+        model: permagent::model::ModelConfig,
+    }
+
+    #[async_trait::async_trait]
+    impl permagent::providers::base::Provider for NamedProvider {
+        fn get_name(&self) -> &str {
+            self.name
+        }
+
+        fn get_model_config(&self) -> permagent::model::ModelConfig {
+            self.model.clone()
+        }
+
+        async fn stream(
+            &self,
+            _model_config: &permagent::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[permagent::conversation::message::Message],
+            _tools: &[rmcp::model::Tool],
+        ) -> Result<
+            permagent::providers::base::MessageStream,
+            permagent::providers::errors::ProviderError,
+        > {
+            Err(permagent::providers::errors::ProviderError::NotImplemented(
+                "test provider".to_string(),
+            ))
+        }
+    }
+
+    fn named(name: &'static str, model: &str) -> Arc<dyn permagent::providers::base::Provider> {
+        Arc::new(NamedProvider {
+            name,
+            model: permagent::model::ModelConfig::new(model).expect("config"),
+        })
+    }
+
+    async fn live_model(agent: &Arc<permagent::agents::Agent>) -> String {
+        agent
+            .provider()
+            .await
+            .unwrap()
+            .get_model_config()
+            .model_name
+    }
+
+    /// Connect, prewarm, voice turn: BOTH during and after each, a typed turn
+    /// on the same chat has the chat's own model and none of the voice prompt
+    /// extras because voice settings live on the voice request scope.
+    #[tokio::test]
+    async fn after_a_prewarm_or_a_voice_turn_the_chat_has_its_own_model_and_no_voice_extras() {
+        let chat = named("anthropic", "claude-opus-5-5");
+        let voice = named("anthropic", "claude-sonnet-5-5");
+        let agent = Arc::new(permagent::agents::Agent::new());
+        agent.switch_provider_in_memory(Arc::clone(&chat)).await;
+        let origin =
+            permagent::events::voice_origin::VoiceOrigin::resolve(Some("desktop_voice"), None);
+
+        for surface in [VoiceSurface::Orb, VoiceSurface::World] {
+            let voice_ctx = build_voice_turn_context(
+                "restore-test",
+                &agent,
+                &origin,
+                surface,
+                Some(Arc::clone(&voice)),
+            );
+            assert!(voice_ctx.prompt_extras.contains(&(
+                "voice_reply_style".to_string(),
+                voice_style_for(surface, origin.client),
+            )));
+            assert!(voice_ctx
+                .prompt_extras
+                .contains(&("voice_origin".to_string(), origin.prompt_block())));
+            let voice_agent = Arc::clone(&agent);
+            let typed_agent = Arc::clone(&agent);
+            let (during_voice, during_typed) = tokio::join!(
+                permagent::events::voice_origin::scope_voice(voice_ctx, async move {
+                    live_model(&voice_agent).await
+                }),
+                permagent::events::voice_origin::scope_non_voice(async move {
+                    live_model(&typed_agent).await
+                }),
+            );
+            assert_eq!(during_voice, "claude-sonnet-5-5");
+            assert_eq!(during_typed, "claude-opus-5-5");
+
+            // After the voice scope drops, the shared agent still has the chat
+            // model and zero voice extras were ever written to it.
+            assert!(Arc::ptr_eq(&agent.provider().await.unwrap(), &chat));
+            assert!(
+                !agent
+                    .remove_system_prompt_extension("voice_reply_style")
+                    .await
+            );
+            assert!(!agent.remove_system_prompt_extension("voice_origin").await);
+        }
+    }
+
+    /// Voice turns and prewarms never save or swap the shared agent's provider:
+    /// the voice provider rides exclusively on the per-request `scope_voice`.
+    #[test]
+    #[allow(clippy::string_slice)]
+    fn the_voice_model_is_never_saved_to_the_session() {
+        let source = include_str!("voice.rs");
+        let end = source
+            .find(concat!("#[cfg(test)]", "\nmod tests"))
+            .expect("tests module");
+        assert_eq!(
+            source[..end]
+                .matches(concat!("update_", "provider("))
+                .count(),
+            0
+        );
+        assert_eq!(
+            source[..end]
+                .matches(concat!("switch_provider_", "in_memory("))
+                .count(),
+            0
+        );
+        assert!(source[..end].contains(concat!("voice_origin::scope_", "voice(")));
+    }
+
+    /// A panic in a turn or a prewarm releases the session lock cleanly and
+    /// leaves the shared agent's chat model and prompt extras untouched.
+    #[tokio::test]
+    async fn a_panic_in_a_turn_or_a_prewarm_still_restores_the_chat_under_the_lock() {
+        let origin =
+            permagent::events::voice_origin::VoiceOrigin::resolve(Some("desktop_voice"), None);
+        for (flavor, sid) in [
+            ("turn", "panic-turn-session"),
+            ("prewarm", "panic-prewarm-session"),
+        ] {
+            let chat = named("anthropic", "claude-opus-5-5");
+            let voice = named("anthropic", "claude-sonnet-5-5");
+            let agent = Arc::new(permagent::agents::Agent::new());
+            agent.switch_provider_in_memory(Arc::clone(&chat)).await;
+
+            let guard = if flavor == "turn" {
+                enter_voice_turn(sid).await.expect("idle")
+            } else {
+                try_enter_voice_prewarm(sid).expect("idle")
+            };
+            let voice_ctx =
+                build_voice_turn_context(sid, &agent, &origin, VoiceSurface::Orb, Some(voice));
+            let task_agent = Arc::clone(&agent);
+            let task = tokio::spawn(async move {
+                let _held = guard;
+                permagent::events::voice_origin::scope_voice(voice_ctx, async move {
+                    assert_eq!(live_model(&task_agent).await, "claude-sonnet-5-5");
+                    panic!("simulated {flavor} panic");
+                })
+                .await;
+            });
+            assert!(task.await.is_err());
+
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(5), enter_voice_turn(sid))
+                    .await
+                    .expect("the unwinding task releases the lock")
+                    .expect("lock");
+            assert!(
+                Arc::ptr_eq(&agent.provider().await.unwrap(), &chat),
+                "{flavor}"
+            );
+            assert!(
+                !agent
+                    .remove_system_prompt_extension("voice_reply_style")
+                    .await,
+                "{flavor}"
+            );
+            drop(next);
+        }
+    }
+
+    /// A second voice reply that cannot get the session within the wait is
+    /// refused, never run beside the first.
+    #[tokio::test]
+    async fn a_second_reply_is_refused_when_the_first_does_not_finish() {
+        let sid = "busy-test-session";
+        let first = enter_voice_turn(sid).await.expect("idle");
+        let second = enter_voice_turn_within(sid, std::time::Duration::from_millis(50)).await;
+        assert!(second.is_none());
+        drop(first);
+        assert!(
+            enter_voice_turn_within(sid, std::time::Duration::from_millis(50))
+                .await
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_voice_effort_key_defaults_to_medium_and_accepts_low_and_high() {
+        use permagent::providers::formats::anthropic::voice_effort_from;
+        assert_eq!(voice_effort_from(None), "medium");
+        assert_eq!(voice_effort_from(Some("low")), "low");
+        assert_eq!(voice_effort_from(Some(" HIGH ")), "high");
+        assert_eq!(voice_effort_from(Some("max")), "medium");
+        assert_eq!(voice_effort_from(Some("fast")), "medium");
+    }
+
+    #[test]
+    fn the_voice_style_carries_the_thinking_off_guidance_and_no_reasoning_rule() {
+        assert!(VOICE_REPLY_STYLE.contains(
+            "When you use a tool, you may say a brief sentence first. If no tool can express \
+             what the user asked for, say so instead of guessing. Do not include internal or \
+             system XML tags in your response."
+        ));
+        let lower = VOICE_REPLY_STYLE.to_lowercase();
+        for banned in [
+            "don't think",
+            "do not think",
+            "don't reason",
+            "do not reason",
+            "<thinking",
+            "thinking tag",
+        ] {
+            assert!(!lower.contains(banned), "{banned}");
+        }
+    }
+
+    #[test]
+    fn the_voice_route_config_never_carries_the_thinking_off_switch() {
+        // The session saves its model config; a typed turn in the same chat
+        // must not inherit thinking-off from the voice route.
+        let route = permagent::config::VoiceModel {
+            provider: "anthropic".to_string(),
+            model: "claude-sonnet-5-5".to_string(),
+        };
+        let config = voice_model_config(&route).expect("sonnet builds");
+        assert!(config
+            .request_params
+            .as_ref()
+            .is_none_or(|p| !p.contains_key("thinking_type") && !p.contains_key("effort")));
+    }
+
+    #[test]
+    fn a_sonnet_55_voice_turn_has_thinking_off_and_typed_turns_and_other_models_do_not() {
+        use permagent::providers::formats::anthropic::voice_latency_config_with_effort;
+        let sonnet = permagent::model::ModelConfig::new("claude-sonnet-5-5").expect("config");
+        let voice = voice_latency_config_with_effort(&sonnet, "medium");
+        let params = voice.request_params.expect("voice sets request params");
+        assert_eq!(params["thinking_type"], serde_json::json!("between_tools"));
+        assert_eq!(params["effort"], serde_json::json!("medium"));
+        // A typed turn (not a voice turn) keeps the saved config as it is.
+        let typed = permagent::providers::formats::anthropic::voice_latency_config(&sonnet, false);
+        assert!(typed.request_params.is_none());
+        let opus = permagent::model::ModelConfig::new("claude-opus-5-5").expect("config");
+        let other = voice_latency_config_with_effort(&opus, "medium");
+        assert!(other
+            .request_params
+            .as_ref()
+            .is_none_or(|p| !p.contains_key("thinking_type")));
+    }
+
+    #[test]
+    fn the_timing_line_reports_the_thinking_mode_a_voice_request_carries() {
+        let sonnet = permagent::providers::formats::anthropic::voice_latency_config_with_effort(
+            &permagent::model::ModelConfig::new("claude-sonnet-5-5").expect("config"),
+            "medium",
+        );
+        let (thinking, effort) = thinking_and_effort(&sonnet);
+        assert_eq!(thinking, "between_tools");
+        assert!(
+            ["low", "medium", "high"].contains(&effort.as_str()),
+            "{effort}"
+        );
+    }
+
     /// Turning it off is the way back to one model for everything.
     #[test]
     fn session_turns_the_voice_model_off_entirely() {
@@ -7969,6 +9544,59 @@ mod tests {
     }
 
     #[test]
+    fn short_answers_and_long_openers_start_at_a_natural_break() {
+        for word in ["No.", "OK.", "Hi!"] {
+            assert_eq!(find_speakable_boundary(word, true), Some((2, 3)));
+        }
+        let long = "The tests all passed, so I can show you the results whenever you are ready.";
+        let (end, next) = find_speakable_boundary(long, true).unwrap();
+        assert_eq!(long.get(..=end), Some("The tests all passed,"));
+        assert_eq!(
+            long.get(next..),
+            Some(" so I can show you the results whenever you are ready.")
+        );
+        let short = "The tests all passed, including voice.";
+        assert_eq!(
+            find_speakable_boundary(short, true),
+            Some((short.len() - 1, short.len()))
+        );
+        assert!(find_speakable_boundary("[warm] Sure I can, ", true).is_none());
+        assert!(find_speakable_boundary("The first three passed — here", true).is_some());
+    }
+
+    #[test]
+    fn partial_prices_and_titles_do_not_create_false_sentence_breaks() {
+        for partial in [
+            "It costs $42.",
+            "The temperature is -3.",
+            "Ask Dr.",
+            "The U.",
+            "The U.S. ",
+        ] {
+            assert_eq!(find_speakable_boundary(partial, true), None, "{partial}");
+        }
+        for whole in [
+            "It costs $42.50 today.",
+            "Ask Dr. Jones.",
+            "The U.S. office called.",
+        ] {
+            assert_eq!(
+                find_speakable_boundary(whole, true),
+                Some((whole.len() - 1, whole.len()))
+            );
+        }
+        let mut budget = SpokenBudget::new(3, 30, "");
+        let mut queue = std::collections::VecDeque::new();
+        let mut text = String::from("The fare is $42.");
+        enqueue_ready_sentences(&mut text, &mut queue, &mut budget, true);
+        assert!(queue.is_empty());
+        text.push_str("50.");
+        enqueue_remainder(&mut text, &mut queue, &mut budget);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.front().unwrap().speech, "The fare is $42.50.");
+    }
+
+    #[test]
     fn first_chunk_speaks_a_short_yes_immediately() {
         let hit = find_speakable_boundary("Yes.", true);
         assert!(
@@ -7977,6 +9605,24 @@ mod tests {
         );
         let (end, _) = hit.unwrap();
         assert_eq!("Yes.".get(..=end), Some("Yes."));
+    }
+
+    #[test]
+    fn the_first_clause_leaves_at_a_comma_after_four_words() {
+        // Three words and a comma is too short to sound like speech.
+        assert!(find_speakable_boundary("Sure, I can, ", true).is_none());
+        assert!(find_speakable_boundary("Sure thing, ", true).is_none());
+        // Four words end the clause at the comma, with no 12-character floor in the way.
+        let text = "I do it, then";
+        assert!(find_speakable_boundary(text, true).is_none(), "three words");
+        let text = "Yes I can do, then more";
+        let (end, next) = find_speakable_boundary(text, true).expect("four words and a comma");
+        assert_eq!(text.get(..=end), Some("Yes I can do,"));
+        assert_eq!(text.get(next..), Some(" then more"));
+        // A short complete sentence still goes at once.
+        assert!(find_speakable_boundary("Yes.", true).is_some());
+        // Later chunks keep their sentence-sized rule.
+        assert!(find_speakable_boundary("Yes I can do, ", false).is_none());
     }
 
     #[test]
@@ -8095,9 +9741,21 @@ mod tests {
         assert_eq!(print["enrolled"], serde_json::json!(false));
         assert_eq!(print["available"], serde_json::json!(true));
         assert_eq!(print["downloading"], serde_json::json!(false));
-        let rejected = serde_json::to_value(ServerMessage::SpeakerRejected).unwrap();
-        assert_eq!(rejected["type"], "speaker_rejected");
-        assert!(rejected.get("message").is_none());
+        for (reason, label) in [
+            (SpeakerRejection::Mismatch, "mismatch"),
+            (SpeakerRejection::Unavailable, "unavailable"),
+        ] {
+            let rejected = serde_json::to_value(ServerMessage::SpeakerRejected {
+                reason: Some(reason),
+            })
+            .unwrap();
+            assert_eq!(rejected["type"], "speaker_rejected");
+            assert_eq!(rejected["reason"], label);
+            assert!(rejected.get("message").is_none());
+        }
+        let legacy = r#"{"type":"speaker_rejected"}"#;
+        let decoded = serde_json::from_str::<ServerMessage>(legacy).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), legacy);
     }
 
     #[test]
@@ -8902,20 +10560,30 @@ mod tests {
         assert_eq!(clean.turn_id.as_deref(), Some("web-3x"));
     }
 
-    /// An interrupt while STT runs is acknowledged, not treated as a new
-    /// capture (that would cancel the user's next turn); acks keep waiting.
     #[test]
-    fn stt_wait_acknowledges_interrupt_and_records_acks() {
+    fn stt_wait_only_cancels_the_current_turn_and_keeps_playback_acks() {
+        let classify = |raw: &str| {
+            classify_stt_wait_message(
+                Message::Text(raw.to_string().into()),
+                Some("web-9"),
+                &mut PendingSetup::new(),
+            )
+        };
+        for raw in [
+            r#"{"type":"interrupt","turn_id":"web-9","reason":"user_tap"}"#,
+            r#"{"type":"interrupt"}"#,
+        ] {
+            assert!(matches!(
+                classify(raw),
+                SttWaitDisposition::Deferred(SttEnd::Interrupted(_))
+            ));
+        }
         assert!(matches!(
-            classify_stt_wait_message(Message::Text(
-                r#"{"type":"interrupt","turn_id":"web-9","reason":"user_tap"}"#.into()
-            )),
-            SttWaitDisposition::Interrupt(VoiceClientInterrupt { turn_id: Some(ref t), .. }) if t == "web-9"
+            classify(r#"{"type":"interrupt","turn_id":"web-8"}"#),
+            SttWaitDisposition::StaleInterrupt(VoiceClientInterrupt { turn_id: Some(ref t), .. }) if t == "web-8"
         ));
         assert!(matches!(
-            classify_stt_wait_message(Message::Text(
-                r#"{"type":"segment_started","segment_id":0,"turn_id":"stt-wait-ack"}"#.into()
-            )),
+            classify(r#"{"type":"segment_started","segment_id":0,"turn_id":"stt-wait-ack"}"#),
             SttWaitDisposition::KeepWaiting
         ));
     }
@@ -9547,5 +11215,178 @@ mod tests {
         let expected = crate::voice::speakable::speakable(&plan.speech)
             .unwrap_or_else(|| TTS_PROVIDER_WARM_SENTENCE.to_string());
         assert_eq!(warm_text, expected);
+    }
+}
+
+/// The voice route's latency features are wired in by call sites that no unit
+/// test of a helper would notice losing. These read this file's own production
+/// source (everything before the first test module) so that removing a call
+/// site fails a test. Needles are built from pieces so the test text itself
+/// never matches them.
+#[allow(clippy::string_slice)] // indices come from str::find on ASCII needles
+#[cfg(test)]
+mod wiring_tests {
+    fn production_source() -> &'static str {
+        let source = include_str!("voice.rs");
+        let end = source
+            .find(concat!("#[cfg(test)]", "\nmod tests"))
+            .expect("tests module");
+        &source[..end]
+    }
+
+    fn count(needle: &str) -> usize {
+        production_source().matches(needle).count()
+    }
+
+    /// Like `count`, ignoring all whitespace, for call sites rustfmt wraps.
+    fn count_squashed(needle: &str) -> usize {
+        let squash = |text: &str| text.split_whitespace().collect::<String>();
+        squash(production_source())
+            .matches(squash(needle).as_str())
+            .count()
+    }
+
+    #[test]
+    fn a_prewarm_starts_only_when_the_owner_starts_speaking() {
+        // One definition and exactly one call, at capture start. A prewarm on
+        // connect would set up a voice turn in chats nobody spoke in.
+        assert_eq!(count(concat!("spawn_prompt_cache", "_prewarm(")), 2);
+        assert_eq!(count(concat!("\"capture_", "start\",")), 1);
+        assert_eq!(count(concat!("\"con", "nect\",")), 0);
+    }
+
+    #[test]
+    fn everything_that_can_refuse_a_prewarm_runs_before_the_session_is_touched() {
+        let source = production_source();
+        let body = &source[source
+            .find(concat!("async fn run_prompt_cache", "_prewarm("))
+            .unwrap()..];
+        let body = &body[..body.find(concat!("struct VoiceOrigin", "Guard")).unwrap()];
+        let provider = body
+            .find(concat!("resolve_voice_", "provider("))
+            .expect("provider");
+        let host = body
+            .find(concat!("prewarm_", "supported()"))
+            .expect("host check");
+        let gate = body.find(concat!("prewarm_gate", "_open(")).expect("gate");
+        let cancel_check = body
+            .find(concat!("cancel.is_", "cancelled()"))
+            .expect("cancel check");
+        assert!(provider < host && host < gate && gate < cancel_check);
+        for later in [
+            concat!("ensure_voice_session_", "extensions("),
+            concat!("build_voice_turn_", "context("),
+            concat!("voice_origin::scope_", "voice("),
+        ] {
+            assert!(
+                cancel_check < body.find(later).expect(later),
+                "cancel check before {later}"
+            );
+        }
+        // A prewarm never mutates the shared agent's provider, prompt manager,
+        // or session voice_origin registry.
+        for forbidden in [
+            concat!("switch_provider_", "in_memory("),
+            concat!("extend_system_", "prompt("),
+            concat!("voice_origin::", "begin("),
+        ] {
+            assert!(
+                !body.contains(forbidden),
+                "prewarm must not call {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_turn_and_the_prewarm_both_scope_voice_settings_per_request() {
+        // Both the turn and the prewarm build a per-request VoiceTurnContext
+        // and run inside `scope_voice` without mutating shared agent state.
+        assert_eq!(count(concat!("build_voice_turn_", "context(")), 3); // def + prewarm + turn
+        assert_eq!(count(concat!("voice_origin::scope_", "voice(")), 2); // prewarm + turn
+        assert_eq!(count(concat!("switch_provider_", "in_memory(")), 0);
+        assert_eq!(count(concat!("extend_system_", "prompt(")), 0);
+        // Typed chat routes must explicitly isolate themselves with `scope_non_voice`.
+        let reply_src = include_str!("reply.rs");
+        assert!(reply_src.contains(concat!("voice_origin::scope_", "non_voice(")));
+        let session_events_src = include_str!("session_events.rs");
+        assert!(session_events_src.contains(concat!("voice_origin::scope_", "non_voice(")));
+        assert!(
+            session_events_src.contains(concat!("voice_origin::has_active_session_", "binding("))
+        );
+    }
+
+    #[test]
+    fn every_reply_takes_the_session_lock_and_the_voice_route_never_stores_thinking_off() {
+        assert_eq!(count(concat!("enter_voice_turn(&sid)", ".await")), 1);
+        // The refusal at the call site: no turn runs without the lock.
+        assert_eq!(
+            count_squashed(concat!(
+                "let Some(_held) = enter_voice_turn(&sid)",
+                ".await else { ctx.telemetry.log_outcome(\"voice_turn_busy\"); return Err(anyhow::anyhow!(\"Still finishing the last answer\")); };"
+            )),
+            1
+        );
+        // A paired device's turn registers itself, then looks for a hold.
+        assert_eq!(
+            count_squashed(concat!(
+                "let _origin_guard = VoiceOriginGuard(sid.clone()); if !ctx.origin.owner_credential ",
+                "&& permagent::events::voice_origin::chat_is_held(&sid) { ctx.telemetry",
+                ".log_outcome(\"voice_turn_busy\"); return Err(anyhow::anyhow!(\"Still finishing the last answer\")); }"
+            )),
+            1
+        );
+        // A reply ends a pending fallback; a prewarm skips instead of ending it
+        // (and saving the notice).
+        assert_eq!(
+            count_squashed(concat!("agent.end_transient_failover_", "now(&sid).await;")),
+            1
+        );
+        assert_eq!(
+            count_squashed(concat!(
+                "if agent.has_transient_failover().await { return Ok(PrewarmOutcome::Skipped(",
+                "\"fallback_pending\")); }"
+            )),
+            1
+        );
+        assert_eq!(count(concat!("with_voice_latency", "_params")), 0);
+        // A reply cancels a prewarm and waits a bounded time for the lock.
+        assert_eq!(count(concat!("token.", "cancel()")), 1);
+        assert_eq!(count(concat!("VOICE_TURN_LOCK_", "WAIT)")), 1);
+        // The cancel token is registered when the prewarm spawns and cleaned by RAII guard.
+        assert_eq!(
+            count_squashed(concat!(
+                "VOICE_PREWARM_CANCELS.lock()",
+                ".unwrap_or_else(|e| e.into_inner()).insert("
+            )),
+            1
+        );
+        assert_eq!(count(concat!("PrewarmCancel", "Guard::new(")), 1); // constructed before spawn
+    }
+
+    #[test]
+    fn the_reply_stream_queues_the_ack_filters_speech_and_marks_every_stage() {
+        assert_eq!(count(concat!("SpokenChunk::", "ack(phrase)")), 1);
+        // The acknowledgement never counts as the answer's first sentence or
+        // first synthesized chunk.
+        assert_eq!(count(concat!("if !chunk.", "premade {")), 2);
+        assert_eq!(count(concat!("if chunk.", "premade {")), 2);
+        assert_eq!(count(concat!("tool_syntax.", "push(")), 1);
+        assert_eq!(count(concat!("tool_syntax.", "finish()")), 1);
+        assert_eq!(count(concat!("note_", "request(&sid")), 1);
+        for stage in [
+            "SttDone",
+            "LlmCallStarted",
+            "FirstToken",
+            "FirstSentenceReady",
+            "FirstTtsChunk",
+            "FirstAudioSent",
+            "FirstToolRequest",
+            "AckAudioSent",
+        ] {
+            assert!(
+                production_source().contains(&format!("Stage::{stage}")),
+                "{stage} is never marked"
+            );
+        }
     }
 }

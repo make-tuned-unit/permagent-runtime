@@ -41,7 +41,9 @@ impl ContextBuilder {
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
                 }
-                ActivityEventType::TerminalCommandStarted => {
+                // A short command is reported only when it ends.
+                ActivityEventType::TerminalCommandStarted
+                | ActivityEventType::TerminalCommandCompleted => {
                     state.last_terminal_command = event
                         .payload
                         .get("command")

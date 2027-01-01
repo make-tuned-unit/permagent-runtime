@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 /// A real capture is a few KiB; the biggest legal one is about 35 KiB. This is
 /// the HTTP-level ceiling, checked before any JSON parsing.
-const MAX_BODY_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
 
 fn principal_id(principal: &AuthPrincipal) -> String {
     match principal {
