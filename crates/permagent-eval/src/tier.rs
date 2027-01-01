@@ -377,6 +377,16 @@ impl Tier {
                 harness_timeout_secs: Some(1200),
                 ..t("qwencoder7b", "ollama", "qwen2.5-coder:7b", None)
             }),
+            "qwen4" => Some(Tier {
+                harness_timeout_secs: Some(900),
+                ..t("qwen4", "qwen4_split", "qwen4-35b-a3b", None)
+            }),
+            "haiku55" => Some(t(
+                "haiku55",
+                "anthropic",
+                "claude-haiku-5-5",
+                Some("ANTHROPIC_API_KEY"),
+            )),
             _ => None,
         }
     }
@@ -415,6 +425,8 @@ impl Tier {
             "gpt56terra",
             "glm53flash",
             "qwencoder7b",
+            "qwen4",
+            "haiku55",
         ]
     }
 
@@ -586,7 +598,7 @@ mod tests {
     #[test]
     fn builtin_names_lists_every_tier_and_each_one_resolves() {
         let names = Tier::builtin_names();
-        assert_eq!(names.len(), 31, "{names:?}");
+        assert_eq!(names.len(), 33, "{names:?}");
         for &name in names {
             let t = Tier::builtin(name)
                 .unwrap_or_else(|| panic!("{name} is in builtin_names() but does not resolve"));
@@ -766,6 +778,7 @@ mod tests {
                     | "glm53"
                     | "glm53flash"
                     | "qwencoder7b"
+                    | "qwen4"
                     | "minicpm5"
                     | "minicpm5-hf"
                     | "dschat+minicpm"

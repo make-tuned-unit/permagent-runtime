@@ -28459,6 +28459,15 @@ async fn worker_last_activity_epoch_secs(
 /// `metadata_json.worker_session_id`, so a drain poll can observe the former
 /// during that small window. Falling back to the card metadata preserves
 /// compatibility with sessions created before the durable identity existed.
+/// Durable session extension marker stamped onto independent native reviewer
+/// child sessions (`create_frozen_reviewer_child`). Native reviewer sessions
+/// carry `goal_id.v1` for audit/cost attribution, NOT because they are
+/// dispatched worker attempts; [`goal_card_for_worker_session`] skips them so
+/// [`drain_dispatched_goals_with`] never stalls waiting for a worker execution
+/// receipt that a reviewer session will never write.
+const NATIVE_REVIEWER_SESSION_EXTENSION_NAME: &str = "native_reviewer_session";
+const NATIVE_REVIEWER_SESSION_EXTENSION_VERSION: &str = "v1";
+
 async fn goal_card_for_worker_session(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     session_id: &str,
@@ -28469,31 +28478,41 @@ async fn goal_card_for_worker_session(
             .fetch_optional(pool)
             .await
             .map_err(|e| e.to_string())?;
+    let reviewer_marker_key = format!(
+        "{NATIVE_REVIEWER_SESSION_EXTENSION_NAME}.{NATIVE_REVIEWER_SESSION_EXTENSION_VERSION}"
+    );
     let goal_identity_key = format!(
         "{}.{}",
         crate::session::session_manager::GOAL_ID_EXTENSION_NAME,
         crate::session::session_manager::GOAL_ID_EXTENSION_VERSION
     );
-    if let Some(goal_id) = extension_data
+    if let Some(ext) = extension_data
         .as_deref()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|value| {
-            value
-                .get(&goal_identity_key)
-                .and_then(|value| value.as_str())
-                .map(str::to_owned)
-        })
     {
-        let row = sqlx::query_as::<_, (String, String)>(
-            "SELECT id, project_id FROM cards
-             WHERE id = ? AND card_type = 'goal' AND archived_at IS NULL",
-        )
-        .bind(goal_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        if row.is_some() {
-            return Ok(row);
+        if ext
+            .get(&reviewer_marker_key)
+            .and_then(|value| value.as_bool())
+            == Some(true)
+        {
+            return Ok(None);
+        }
+        if let Some(goal_id) = ext
+            .get(&goal_identity_key)
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+        {
+            let row = sqlx::query_as::<_, (String, String)>(
+                "SELECT id, project_id FROM cards
+                 WHERE id = ? AND card_type = 'goal' AND archived_at IS NULL",
+            )
+            .bind(goal_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            if row.is_some() {
+                return Ok(row);
+            }
         }
     }
 
@@ -42046,6 +42065,11 @@ async fn create_frozen_reviewer_child(
         serde_json::json!(goal),
     );
     data.set_extension_state("budget_task_contract", "v1", contract);
+    data.set_extension_state(
+        NATIVE_REVIEWER_SESSION_EXTENSION_NAME,
+        NATIVE_REVIEWER_SESSION_EXTENSION_VERSION,
+        serde_json::json!(true),
+    );
     manager
         .update(&child.id)
         .extension_data(data)
@@ -71380,6 +71404,51 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .execute(pool)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn goal_card_for_worker_session_ignores_native_reviewer_child_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let worker = sm
+            .create_session(
+                tmp.path().to_path_buf(),
+                "goal worker".into(),
+                crate::session::SessionType::Hidden,
+                crate::config::GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let card = setup_goal_in_state(&pool, "review", 1).await;
+        attach_worker_session_to_card(&pool, &card.id, &worker.id).await;
+        let reviewer = create_frozen_reviewer_child(
+            &sm,
+            &worker.id,
+            tmp.path(),
+            "task-1",
+            &card.id,
+            serde_json::json!({"task_id": "task-1", "text": "check"}),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            goal_card_for_worker_session(&pool, &worker.id)
+                .await
+                .unwrap()
+                .map(|(id, _)| id),
+            Some(card.id.clone())
+        );
+        assert_eq!(
+            goal_card_for_worker_session(&pool, &reviewer.id)
+                .await
+                .unwrap(),
+            None,
+            "native reviewer child sessions must not be mistaken for dispatched worker attempts by goal drain"
+        );
     }
 
     /// T3, "nothing dispatched → no wait": a coordinator session with no

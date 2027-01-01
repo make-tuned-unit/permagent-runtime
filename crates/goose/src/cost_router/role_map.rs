@@ -71,7 +71,7 @@ pub fn temperature_key(role: WorkflowRole) -> String {
 /// A resolved role→model mapping entry: the concrete provider+model a role routes
 /// to. Directly usable by `summon`'s provider/model resolution and by
 /// `providers::create`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RoleModel {
     pub provider: String,
     pub model: String,

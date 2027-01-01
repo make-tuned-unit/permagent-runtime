@@ -1,0 +1,32 @@
+{
+  "name": "qwen4_split",
+  "engine": "openai",
+  "display_name": "Qwen4-35B-A3B (local/split)",
+  "description": "EXAMPLE, not a default: Qwen4-35B-A3B served by llama-server (local GPU or Thunderbolt M4+M1 split with NVMe engram) behind an OpenAI-compatible endpoint. Copy to <config dir>/custom_providers/qwen4_split.json and set QWEN4_SPLIT_HOST (default http://127.0.0.1:8089). Launch llama-server with -np 2 --cache-reuse 256 --reasoning-budget 1536 --min-p 0.01 --presence-penalty 1.5 --top-k 20 so coordinator and worker keep warm KV slots without thrashing or unbounded thinking spirals.",
+  "api_key_env": "",
+  "base_url": "${QWEN4_SPLIT_HOST}/v1/chat/completions",
+  "env_vars": [
+    {
+      "name": "QWEN4_SPLIT_HOST",
+      "required": false,
+      "secret": false,
+      "primary": true,
+      "default": "http://127.0.0.1:8089",
+      "description": "Base URL of the Qwen4 llama-server endpoint (default: http://127.0.0.1:8089)"
+    }
+  ],
+  "cost_tier": "local_free",
+  "models": [
+    {
+      "name": "qwen4-35b-a3b",
+      "context_limit": 131072,
+      "input_token_cost": null,
+      "output_token_cost": null,
+      "currency": null,
+      "supports_cache_control": null
+    }
+  ],
+  "supports_streaming": true,
+  "requires_auth": false,
+  "skip_canonical_filtering": true
+}

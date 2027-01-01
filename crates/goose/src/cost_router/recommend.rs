@@ -254,7 +254,7 @@ pub fn cheapest_clearing_floor<'a, T>(
 }
 
 /// A workflow role in the coding harness. The recommender maps each to a model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowRole {
     /// The judgment-dense main loop.
