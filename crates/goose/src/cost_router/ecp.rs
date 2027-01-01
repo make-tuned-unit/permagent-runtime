@@ -70,10 +70,10 @@ impl NodeDifficulty {
     /// Default minimum combined pass probability required for this difficulty.
     pub fn default_min_pass_prob(self) -> f64 {
         match self {
-            NodeDifficulty::Trivial => 0.70,
-            NodeDifficulty::Routine => 0.80,
-            NodeDifficulty::Standard => 0.85,
-            NodeDifficulty::Complex => 0.88,
+            NodeDifficulty::Trivial => 0.75,
+            NodeDifficulty::Routine => 0.88,
+            NodeDifficulty::Standard => 0.88,
+            NodeDifficulty::Complex => 0.90,
             NodeDifficulty::HighRisk => 0.92,
         }
     }

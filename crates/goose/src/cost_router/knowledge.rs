@@ -810,18 +810,23 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         is_local: true,
     },
     // Local/split llama-server deployment for Qwen4-35B-A3B (35B MoE, 3.8B
-    // active, NVMe engram, 128K context window). Conservative initial scores
-    // until graduated on permagent-eval suites.
+    // active, NVMe engram, 128K context window). Calibrated from 22/22 (100%)
+    // Attempt-1 coding-harness oracle passes on Colab L4 across Python, TS,
+    // Rust, multi-file signature refactors, and Makefile repair (16/16 on
+    // UD-IQ2_XXS @ 13.3 GiB VRAM, 6/6 paired on UD-Q3_K_XL @ 19.9 GiB VRAM,
+    // 85.7-87.7% KV prompt-cache hit rate with `-np 2 --cache-reuse 256`).
+    // Orchestration stays below cloud review/orchestrate floors so unattended
+    // runs still pair local edits with an independent cross-family reviewer.
     ModelKnowledge {
         provider: "qwen4_split",
         model: "qwen4-35b-a3b",
         display_name: "Qwen4-35B-A3B (local/split)",
         family: "qwen",
-        edit_format_reliability: 0.850,
-        orchestration_strength: 0.56,
+        edit_format_reliability: 0.920,
+        orchestration_strength: 0.64,
         input_usd_per_mtok: 0.0,
         output_usd_per_mtok: 0.0,
-        cache_support: false,
+        cache_support: true,
         context_window: 131_072,
         is_local: true,
     },
