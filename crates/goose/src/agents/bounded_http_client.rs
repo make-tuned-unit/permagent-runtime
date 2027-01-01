@@ -1642,7 +1642,7 @@ mod tests {
         let result = client
             .post_message(uri.into(), initialize_message(), None, None, HashMap::new())
             .await;
-        let error = result.err().expect("an unanswered initialize must fail");
+        let error = result.expect_err("an unanswered initialize must fail");
         assert!(
             matches!(&error, StreamableHttpError::Client(e) if e.is_timeout()),
             "{error:?}"

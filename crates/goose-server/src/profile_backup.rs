@@ -291,14 +291,14 @@ fn check_restored_sqlite_files(dir: &Path) -> Result<()> {
         };
         // SQLite on a case-insensitive volume (default APFS) opens `x.db-WAL`
         // as the log of `x.db`, so the suffix is matched without case.
-        let Some(stem_len) = name
+        let Some((db_name, _)) = name
             .len()
             .checked_sub("-wal".len())
-            .filter(|at| name.is_char_boundary(*at) && name[*at..].eq_ignore_ascii_case("-wal"))
+            .and_then(|at| name.split_at_checked(at))
+            .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("-wal"))
         else {
             continue;
         };
-        let db_name = &name[..stem_len];
         if !kind.is_file() {
             continue;
         }
