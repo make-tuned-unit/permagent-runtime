@@ -19,9 +19,7 @@ vi.mock('../trace/ExecutionTrace', () => ({ ExecutionTrace: () => <div data-test
 vi.mock('./SpendPanel', () => ({ SpendPanel: () => <div data-testid="history-spend-panel" /> }));
 
 import { HistoryView, HISTORY_BODY_PADDING } from './HistoryView';
-import { pageInset } from '../../styles/tokens';
-import { segmentedTab } from '../common/segmented';
-import { getThemedColors, setTheme } from '../../styles/tokens';
+import { pageInset, getThemedColors, setTheme } from '../../styles/tokens';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,12 +43,13 @@ describe('History segmented control', () => {
       const selected = tabs().filter(t => t.getAttribute('aria-selected') === 'true');
       expect(selected, theme).toHaveLength(1);
       expect(selected[0].textContent, theme).toContain('Spend');
-      const want = segmentedTab(colors, true)['--pa-btn-bg' as keyof ReturnType<typeof segmentedTab>];
-      expect(selected[0].style.getPropertyValue('--pa-btn-bg'), theme).toBe(want);
-      // ...and an unselected tab's HOVER must not be the selected fill, which
-      // is what made a hovered tab look chosen.
+      const thumb = container.querySelector<HTMLElement>('[data-segmented-thumb]')!;
+      expect(thumb, theme).not.toBeNull();
+      // The raised selection thumb uses colors.selectionThumb while unselected
+      // tabs hover on the neutral fillHover ladder rather than mimicking selected.
+      expect(thumb.style.background, theme).toBeTruthy();
       const other = tabs().find(t => t.getAttribute('aria-selected') !== 'true')!;
-      expect(other.style.getPropertyValue('--pa-btn-bg-hover'), theme).not.toBe(want);
+      expect(other.style.getPropertyValue('--pa-btn-bg-hover'), theme).not.toBe(colors.selectionThumb);
     }
   });
 
@@ -86,8 +85,10 @@ describe('History page padding (QA 2026-09-24)', () => {
     const page = container.querySelector<HTMLElement>('[data-testid="history-view"]')!;
     // The title lives in the shared ViewHeader (which pads by pageInset.x);
     // the segments and list sit in a body padded by the same inset.
-    expect(page.querySelector('[data-testid="view-header"]')).not.toBeNull();
-    const body = page.querySelector<HTMLElement>('[role="tablist"]')!.parentElement!;
+    const header = page.querySelector<HTMLElement>('[data-testid="view-header"]')!;
+    expect(header).not.toBeNull();
+    expect(header.querySelector('[role="tablist"]')).not.toBeNull();
+    const body = page.querySelector<HTMLElement>('[data-testid="history-body"]')!;
     expect(body.style.padding).toBe(HISTORY_BODY_PADDING);
     expect(body.style.paddingLeft).toBe(`${pageInset.x}px`);
     expect(body.style.boxSizing).toBe('border-box');

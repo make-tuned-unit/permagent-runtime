@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, useCallback, useMemo, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, alpha, pressScale } from '../../styles/tokens';
+import { concentric, duration, ease, font, pageInset, radius, space, textSize, alpha, pressScale } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { Button } from '../common/Button';
+import { ViewHeader } from '../common/ViewHeader';
+import { Segmented } from '../common/SegmentedControl';
 import { glassSurface } from '../common/Glass';
 import { Slab } from '../common/Slab';
 import { SolidPlane } from '../common/SolidPlane';
@@ -92,14 +94,10 @@ export function BrainView() {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<BrainScene | null>(null);
   const sceneResizeRef = useRef<ResizeObserver | null>(null);
-  // Fit-to-visible-rect (QA 2026-09-25): the header, the bottom time-slider
-  // bar and an open key panel all overlap the canvas without resizing it —
-  // the scene's own framing needs to know how much of the canvas they cover
-  // so the graph doesn't fit itself under the bar.
-  const headerRef = useRef<HTMLDivElement>(null);
-  // The header can wrap to a second row on a narrow window; the list below it
-  // starts where the header actually ends, not at a fixed one-row offset.
-  const [headerHeight, setHeaderHeight] = useState(0);
+  // Fit-to-visible-rect (QA 2026-09-25): the bottom time-slider bar and an
+  // open key panel overlap the canvas without resizing it — the scene's own
+  // framing needs to know how much of the canvas they cover. The ViewHeader
+  // sits above the canvas container in normal flex flow so top overlap is 0.
   const sliderBarRef = useRef<HTMLDivElement>(null);
   // The list must end above the time slider's MEASURED top edge (QA
   // 2026-10-07 Q15: the slider sat over the last entity row). Slider height +
@@ -365,31 +363,26 @@ export function BrainView() {
     const box = containerRef.current;
     if (!scene || !box) return;
     const canvasRect = box.getBoundingClientRect();
-    const overlapTop = (el: HTMLElement | null) =>
-      el ? Math.max(0, el.getBoundingClientRect().bottom - canvasRect.top) : 0;
     const overlapBottom = (el: HTMLElement | null) =>
       el ? Math.max(0, canvasRect.bottom - el.getBoundingClientRect().top) : 0;
     const overlapLeft = (el: HTMLElement | null) =>
       el ? Math.max(0, el.getBoundingClientRect().right - canvasRect.left) : 0;
     scene.setContentInsets({
-      top: overlapTop(headerRef.current),
+      top: 0,
       bottom: overlapBottom(sliderBarRef.current),
       left: overlapLeft(legendEl),
       right: 0,
     });
   }, [legendEl]);
 
-  // Re-measure whenever the canvas, the header or the bottom bar change size,
-  // and whenever the key panel opens/closes (`legendEl`'s identity changes —
-  // it swaps between the collapsed button and the open panel).
+  // Re-measure whenever the canvas or the bottom bar change size, and whenever
+  // the key panel opens/closes (`legendEl`'s identity changes).
   useEffect(() => {
     recomputeInsets();
     const obs = new ResizeObserver(() => {
-      if (headerRef.current) setHeaderHeight(headerRef.current.offsetHeight);
       recomputeInsets();
     });
-    if (headerRef.current) setHeaderHeight(headerRef.current.offsetHeight);
-    [containerRef.current, headerRef.current, sliderBarRef.current].forEach(el => {
+    [containerRef.current, sliderBarRef.current].forEach(el => {
       if (el) obs.observe(el);
     });
     return () => obs.disconnect();
@@ -490,7 +483,173 @@ export function BrainView() {
   // three-year-old memory and a three-month-old one with the same four words.
 
   return (
-    <GlassView ref={wrapperRef} style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
+    <GlassView ref={wrapperRef} style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <ViewHeader
+        leading={<Mobius size={28} state="idle" logoMode />}
+        title={`${data?.self.name || 'Agent'}'s mind`}
+        tabs={
+          <Segmented
+            label="Brain view"
+            value={viewMode}
+            onChange={(mode) => {
+              // A deliberate choice, so it is the one that gets remembered —
+              // unlike the search auto-switch below, which is the app
+              // changing the view on the user's behalf.
+              setViewMode(mode);
+              setModeBeforeSearch(mode);
+              rememberViewMode(mode);
+            }}
+            style={{ width: 'fit-content' }}
+            items={(['graph', 'list'] as const).map(mode => ({
+              key: mode,
+              label: VIEW_MODE_LABEL[mode],
+            }))}
+          />
+        }
+        actions={
+          <>
+            {/* Search */}
+            <div style={{ flex: '1 1 180px', minWidth: 180, maxWidth: 320 }}>
+              <input
+                aria-label="Search memories and conversations"
+                value={search} onChange={e => setSearch(e.target.value)}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Enter' && debouncedSearch.trim() && searchResults?.[0]) {
+                    e.preventDefault();
+                    openSearchResult(searchResults[0]);
+                  }
+                }}
+                placeholder="try a name or project…"
+                style={{
+                  width: '100%', fontFamily: font.body, fontSize: textSize.small, color: colors.text,
+                  ...glassMat,
+                  // The control glass's own rim is the edge: no cyan border over
+                  // it (same box — the 1px stays, transparent; R2-L).
+                  border: '1px solid transparent', borderRadius: radius.pill,
+                  // The search pill floats on the scene (control glass); its ring is
+                  // the global text-entry ring, hard on its edge (C6).
+                  padding: `${space.sm}px ${space.xl}px`,
+                }}
+              />
+            </div>
+
+            {/* Filter chips */}
+            <div style={{
+              display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.xs}px ${space.lg}px`,
+              ...glassMat,
+              border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
+            }}>
+              <span style={{ fontFamily: font.body, fontSize: textSize.caption1, color: colors.textMuted, marginRight: space.xs }}>show</span>
+              {TOP_FILTERS.map(f => (
+                <Button size="legacy"
+                  key={f.key}
+                  colors={colors}
+                  variant="bare"
+                  type="button"
+                  onClick={() => toggleFilter(f.key)}
+                  style={chipVars(
+                    filters[f.key] ? colors.cyanSoft : 'transparent',
+                    filters[f.key], '4px 8px', chipRadius, textSize.micro,
+                  )}
+                >
+                  <span style={{ marginRight: space.xs }}>{f.shape}</span>{f.label}
+                </Button>
+              ))}
+
+              {/* Topics group with drilldown */}
+              <span style={{
+                display: 'inline-flex', alignItems: 'center', gap: space.xxs,
+                borderLeft: `1px solid ${colors.border}`, paddingLeft: space.sm,
+              }}>
+                <Button size="legacy"
+                  colors={colors}
+                  variant="bare"
+                  type="button"
+                  onClick={() => {
+                    const allOn = TOPIC_KEYS.every(k => filters[k]);
+                    setFilters(f => {
+                      const next = { ...f };
+                      for (const k of TOPIC_KEYS) next[k] = !allOn;
+                      return next;
+                    });
+                  }}
+                  style={chipVars(
+                    TOPIC_KEYS.every(k => filters[k])
+                      ? colors.cyanSoft
+                      // R1-L1: before A2 this appended '88' to cyanSoft — an rgba token with
+                      // two hex digits appended, an invalid colour, so the wash never
+                      // drew. Deliberate now: the "a topic filter is on" cue is the
+                      // faint wash it was written to be (cyanSoft at ~53%).
+                      : TOPIC_KEYS.some(k => filters[k]) ? alpha(colors.cyanSoft, 0.533) : 'transparent',
+                    TOPIC_KEYS.some(k => filters[k]), '4px 8px', chipRadius, textSize.micro,
+                  )}
+                >
+                  <span style={{ marginRight: space.xs }}>◆</span>topics
+                </Button>
+                {/* A disclosure toggle for the sub-filters beside it: nothing to
+                    await, so the pending floor and the success tick are both wrong
+                    for it, and it keeps being a plain element so `aria-expanded`
+                    describes what it does. It takes the shared `.pa-btn` rules —
+                    which it had none of — but not the primitive. */}
+                <button
+                  type="button"
+                  className="pa-btn"
+                  aria-expanded={topicsExpanded}
+                  aria-label="Topic types"
+                  onClick={() => setTopicsExpanded(e => !e)}
+                  style={{
+                    '--pa-btn-fg': colors.textDim,
+                    '--pa-btn-fg-hover': colors.text,
+                    '--pa-btn-bg-hover': alpha(colors.cyan, 0.071),
+                    '--pa-btn-pad': '2px 4px',
+                    '--pa-btn-radius': `${radius.xs}px`,
+                    fontFamily: font.mono, fontSize: textSize.micro,
+                    // The rotation is this control's whole read-out, so it stays an
+                    // inline transform — which does mean `.pa-btn`'s press scale
+                    // cannot apply to this one button. Same spring family as the
+                    // chips beside it (D9: control-state change → snappy).
+                    transition: `transform ${duration.snappy}ms ${ease.snappy}`,
+                    transform: topicsExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
+                  } as CSSProperties}
+                >▸</button>
+                {topicsExpanded && TOPIC_SUB_FILTERS.map(f => (
+                  <Button size="legacy"
+                    key={f.key}
+                    colors={colors}
+                    variant="bare"
+                    type="button"
+                    onClick={() => toggleFilter(f.key)}
+                    style={chipVars(
+                      filters[f.key] ? colors.cyanSoft : 'transparent',
+                      filters[f.key], '3px 6px', chipRadius, textSize.micro,
+                    )}
+                  >
+                    <span style={{ marginRight: space.xxs }}>{f.shape}</span>{f.label}
+                  </Button>
+                ))}
+              </span>
+
+              <span style={{ borderLeft: `1px solid ${colors.border}`, paddingLeft: space.sm }}>
+                <Button size="legacy"
+                  colors={colors}
+                  variant="bare"
+                  type="button"
+                  onClick={() => toggleFilter('memory')}
+                  style={chipVars(
+                    filters.memory ? colors.cyanSoft : 'transparent',
+                    filters.memory, '4px 8px', chipRadius, textSize.micro,
+                  )}
+                >
+                  <span style={{ marginRight: space.xs }}>·</span>memories
+                </Button>
+              </span>
+            </div>
+          </>
+        }
+      />
+
+      <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden' }}>
       {/* Three.js canvas container — hidden in list mode */}
       <div ref={containerRef} style={{ position: 'absolute', inset: 0, display: viewMode === 'graph' ? 'block' : 'none' }} />
 
@@ -567,204 +726,10 @@ export function BrainView() {
         </div>
       )}
 
-      {/* Header */}
-      <div ref={headerRef} style={{
-        position: 'absolute', top: space.xxl, left: space.xxl, right: space.xxl, zIndex: 10,
-        // Wrap, don't squeeze: at 1024 the search field was crushed to a stub
-        // that read "try". The list/graph inset follows the measured height.
-        display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.xl,
-      }}>
-        {/* Mind label — a capsule badge, not a "control", so it keeps the pill
-            shape regardless of D5 (D5 governs buttons, not branding chrome). */}
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: space.lg, padding: `${space.md}px 14px`,
-          ...glassMat,
-          border: `1px solid ${colors.borderHi}`, borderRadius: radius.pill,
-        }}>
-          <Mobius size={28} state="idle" logoMode />
-          <span style={{ fontFamily: font.display, fontSize: textSize.small, fontWeight: 700, color: colors.text }}>
-            {data?.self.name || 'Agent'}'s mind
-          </span>
-        </div>
-
-        {/* Search */}
-        <div style={{ flex: '1 1 200px', minWidth: 200, maxWidth: 360 }}>
-          <input
-            aria-label="Search memories and conversations"
-            value={search} onChange={e => setSearch(e.target.value)}
-            onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Enter' && debouncedSearch.trim() && searchResults?.[0]) {
-                e.preventDefault();
-                openSearchResult(searchResults[0]);
-              }
-            }}
-            placeholder="try a name or project…"
-            style={{
-              width: '100%', fontFamily: font.body, fontSize: textSize.small, color: colors.text,
-              ...glassMat,
-              // The control glass's own rim is the edge: no cyan border over
-              // it (same box — the 1px stays, transparent; R2-L).
-              border: '1px solid transparent', borderRadius: radius.pill,
-              // The search pill floats on the scene (control glass); its ring is
-              // the global text-entry ring, hard on its edge (C6).
-              padding: `${space.md}px ${space.xxl}px`,
-            }}
-          />
-        </div>
-
-        {/* Filter chips */}
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.sm}px ${space.lg}px`,
-          ...glassMat,
-          border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
-        }}>
-          <span style={{ fontFamily: font.body, fontSize: textSize.caption1, color: colors.textMuted, marginRight: space.xs }}>show</span>
-          {TOP_FILTERS.map(f => (
-            <Button size="legacy"
-              key={f.key}
-              colors={colors}
-              variant="bare"
-              type="button"
-              onClick={() => toggleFilter(f.key)}
-              style={chipVars(
-                filters[f.key] ? colors.cyanSoft : 'transparent',
-                filters[f.key], '4px 8px', chipRadius, textSize.micro,
-              )}
-            >
-              <span style={{ marginRight: space.xs }}>{f.shape}</span>{f.label}
-            </Button>
-          ))}
-
-          {/* Topics group with drilldown */}
-          <span style={{
-            display: 'inline-flex', alignItems: 'center', gap: space.xxs,
-            borderLeft: `1px solid ${colors.border}`, paddingLeft: space.sm,
-          }}>
-            <Button size="legacy"
-              colors={colors}
-              variant="bare"
-              type="button"
-              onClick={() => {
-                const allOn = TOPIC_KEYS.every(k => filters[k]);
-                setFilters(f => {
-                  const next = { ...f };
-                  for (const k of TOPIC_KEYS) next[k] = !allOn;
-                  return next;
-                });
-              }}
-              style={chipVars(
-                TOPIC_KEYS.every(k => filters[k])
-                  ? colors.cyanSoft
-                  // R1-L1: before A2 this appended '88' to cyanSoft — an rgba token with
-                  // two hex digits appended, an invalid colour, so the wash never
-                  // drew. Deliberate now: the "a topic filter is on" cue is the
-                  // faint wash it was written to be (cyanSoft at ~53%).
-                  : TOPIC_KEYS.some(k => filters[k]) ? alpha(colors.cyanSoft, 0.533) : 'transparent',
-                TOPIC_KEYS.some(k => filters[k]), '4px 8px', chipRadius, textSize.micro,
-              )}
-            >
-              <span style={{ marginRight: space.xs }}>◆</span>topics
-            </Button>
-            {/* A disclosure toggle for the sub-filters beside it: nothing to
-                await, so the pending floor and the success tick are both wrong
-                for it, and it keeps being a plain element so `aria-expanded`
-                describes what it does. It takes the shared `.pa-btn` rules —
-                which it had none of — but not the primitive. */}
-            <button
-              type="button"
-              className="pa-btn"
-              aria-expanded={topicsExpanded}
-              aria-label="Topic types"
-              onClick={() => setTopicsExpanded(e => !e)}
-              style={{
-                '--pa-btn-fg': colors.textDim,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': alpha(colors.cyan, 0.071),
-                '--pa-btn-pad': '2px 4px',
-                '--pa-btn-radius': `${radius.xs}px`,
-                fontFamily: font.mono, fontSize: textSize.micro,
-                // The rotation is this control's whole read-out, so it stays an
-                // inline transform — which does mean `.pa-btn`'s press scale
-                // cannot apply to this one button. Same spring family as the
-                // chips beside it (D9: control-state change → snappy).
-                transition: `transform ${duration.snappy}ms ${ease.snappy}`,
-                transform: topicsExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
-              } as CSSProperties}
-            >▸</button>
-            {topicsExpanded && TOPIC_SUB_FILTERS.map(f => (
-              <Button size="legacy"
-                key={f.key}
-                colors={colors}
-                variant="bare"
-                type="button"
-                onClick={() => toggleFilter(f.key)}
-                style={chipVars(
-                  filters[f.key] ? colors.cyanSoft : 'transparent',
-                  filters[f.key], '3px 6px', chipRadius, textSize.micro,
-                )}
-              >
-                <span style={{ marginRight: space.xxs }}>{f.shape}</span>{f.label}
-              </Button>
-            ))}
-          </span>
-
-          <span style={{ borderLeft: `1px solid ${colors.border}`, paddingLeft: space.sm }}>
-            <Button size="legacy"
-              colors={colors}
-              variant="bare"
-              type="button"
-              onClick={() => toggleFilter('memory')}
-              style={chipVars(
-                filters.memory ? colors.cyanSoft : 'transparent',
-                filters.memory, '4px 8px', chipRadius, textSize.micro,
-              )}
-            >
-              <span style={{ marginRight: space.xs }}>·</span>memories
-            </Button>
-          </span>
-        </div>
-
-        {/* Graph / List toggle */}
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: space.xxs, padding: `${space.xs}px ${space.sm}px`,
-          ...glassMat,
-          border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
-        }} role="group" aria-label="Brain view">
-          {(['graph', 'list'] as const).map(mode => (
-            <Button size="legacy"
-              key={mode}
-              colors={colors}
-              variant="bare"
-              type="button"
-              aria-pressed={viewMode === mode}
-              onClick={() => {
-                // A deliberate choice, so it is the one that gets remembered —
-                // unlike the search auto-switch below, which is the app
-                // changing the view on the user's behalf.
-                setViewMode(mode);
-                setModeBeforeSearch(mode);
-                rememberViewMode(mode);
-              }}
-              style={{
-                ...chipVars(
-                  viewMode === mode ? colors.cyanSoft : 'transparent',
-                  viewMode === mode, '4px 10px', chipRadius, textSize.micro,
-                ),
-                '--pa-btn-weight': 600,
-                fontFamily: font.mono,
-              } as CSSProperties}
-            >
-              {VIEW_MODE_LABEL[mode]}
-            </Button>
-          ))}
-        </div>
-      </div>
-
       {/* List follows the header in document order so keyboard and assistive
           technology users reach search and view controls before memory rows. */}
       {viewMode === 'list' && (
-        <SolidPlane tone="surface" style={{ position: 'absolute', inset: 0, top: Math.max(64, space.xxl + headerHeight), left: space.xxl, right: space.xxl, bottom: Math.max(64, sliderClearance) }}>
+        <SolidPlane tone="surface" style={{ position: 'absolute', inset: 0, top: space.xl, left: pageInset.x, right: pageInset.x, bottom: Math.max(64, sliderClearance) }}>
           <BrainList
             onSelect={onSelect}
             selectedId={selected?.id ?? null}
@@ -1219,7 +1184,7 @@ export function BrainView() {
 
       {/* Time slider */}
       <div ref={sliderBarRef} style={{
-        position: 'absolute', bottom: space.xxl, left: space.xxl, right: brainSliderRight(selected != null, chatLauncherSize), zIndex: 10,
+        position: 'absolute', bottom: space.xxl, left: pageInset.x, right: brainSliderRight(selected != null, chatLauncherSize), zIndex: 10,
         display: 'flex', alignItems: 'center', gap: space.xl, padding: `${space.lg}px ${space.xxl}px`,
         ...glassMat,
         border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
@@ -1237,6 +1202,7 @@ export function BrainView() {
             </span>
           </span>
         </Tooltip>
+      </div>
       </div>
     </GlassView>
   );

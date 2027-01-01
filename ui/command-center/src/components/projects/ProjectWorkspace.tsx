@@ -5,6 +5,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Menu, MenuItem } from '../common/Popover';
 import { Segmented } from '../common/SegmentedControl';
+import { ViewHeader } from '../common/ViewHeader';
 import { ProjectKanban } from './ProjectsView';
 import { ProjectOverview } from './ProjectOverview';
 import { ProjectDetails } from './ProjectDetails';
@@ -72,37 +73,34 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
     <GlassView style={{
       width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
     }}>
-      {/* Shared chrome */}
-      <div style={{
-        padding: `${space.lg}px ${space.huge}px`, borderBottom: `1px solid ${colors.border}`, flexShrink: 0,
-        display: 'flex', alignItems: 'center', gap: space.xl,
-      }}>
-        <Button size="regular"
-          colors={colors}
-          variant="bare"
-          onClick={onBack}
-          style={{
-            '--pa-btn-fg': colors.textMuted,
-            '--pa-btn-fg-hover': colors.text,
-            '--pa-btn-bg-hover': 'transparent',
-            '--pa-btn-bg-active': 'transparent',
-            fontFamily: font.body,
-            gap: space.xs,
-          } as CSSProperties}
-        >
-          <FiArrowLeft size={12} />
-          All Projects
-        </Button>
-        <div style={{ width: 1, height: 16, background: colors.border }} />
-
-        {/* PROJECT axis — switcher */}
-        <ProjectSwitcher project={project} projects={projects} onSwitch={onSwitchProject} />
-
-        <div style={{ flex: 1 }} />
-
-        {/* VIEW axis — toggle */}
-        <ViewToggle lens={lens} onChange={setLens} />
-      </div>
+      {/* Shared chrome — unified onto ViewHeader for drag-region, height & inset rhythm */}
+      <ViewHeader
+        titleAs="div"
+        title={<ProjectSwitcher project={project} projects={projects} onSwitch={onSwitchProject} />}
+        subtitle={project.slug}
+        leading={
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: space.xl }}>
+            <Button size="regular"
+              colors={colors}
+              variant="bare"
+              onClick={onBack}
+              style={{
+                '--pa-btn-fg': colors.textMuted,
+                '--pa-btn-fg-hover': colors.text,
+                '--pa-btn-bg-hover': 'transparent',
+                '--pa-btn-bg-active': 'transparent',
+                fontFamily: font.body,
+                gap: space.xs,
+              } as CSSProperties}
+            >
+              <FiArrowLeft size={12} />
+              All Projects
+            </Button>
+            <div style={{ width: 1, height: 16, background: colors.border }} />
+          </div>
+        }
+        actions={<ViewToggle lens={lens} onChange={setLens} />}
+      />
 
       {/* Active lens — both render the SAME selected project */}
       {lens === 'overview' && <ProjectOverview key={project.id} project={project} onProjectUpdated={onProjectUpdated} />}
@@ -127,8 +125,8 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
   const sorted = [...projects].sort((a, b) => a.name.localeCompare(b.name));
 
   return (
-    <div style={{ position: 'relative' }}>
-      <Button size="legacy"
+    <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+      <Button size="regular"
         ref={triggerRef}
         colors={colors}
         variant="bare"
@@ -138,17 +136,17 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
         style={{
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-bg-active': 'transparent',
-          '--pa-btn-pad': '2px 4px',
+          '--pa-btn-pad': '0',
           '--pa-btn-radius': `${radius.xs}px`,
-          '--pa-btn-weight': 600,
-          fontFamily: font.display, fontSize: textSize.body, letterSpacing: '-0.01em',
+          '--pa-btn-weight': 700,
+          fontFamily: font.display, fontSize: textSize.title, letterSpacing: '-0.02em',
+          height: 'auto',
         } as CSSProperties}
       >
         {project.name}
-        <FiChevronDown size={11} color={colors.textMuted}
-          style={{ marginLeft: space.md, verticalAlign: 'middle', transform: open ? 'rotate(180deg)' : 'none', transition: transition('hover', 'transform') }} />
+        <FiChevronDown size={13} color={colors.textMuted}
+          style={{ marginLeft: space.sm, verticalAlign: 'middle', transform: open ? 'rotate(180deg)' : 'none', transition: transition('hover', 'transform') }} />
       </Button>
-      <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: -2 }}>{project.slug}</div>
 
       {/* C4: a Menu — portalled panel glass at z.popover, shape.menu, the
           snappy morph in and 150ms exit, ↑/↓/Home/End, Escape / outside

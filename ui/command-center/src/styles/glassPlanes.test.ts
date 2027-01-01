@@ -179,11 +179,13 @@ describe('the look\'s numbers', () => {
     expect(lum(FIELD.dark.blobs[0].rgb)).toBeGreaterThan(lum(FIELD.dark.blobs[2].rgb));
     expect(FIELD.silver.base).toBe('#F3F6FA');
   });
-  it('card and slab corners are 16 and 20, applied by the stylesheet from a variable', () => {
-    expect(PLANE_RADIUS).toEqual({ card: 16, slab: 20 });
+  it('card and slab corners are 12 and 14 (within WINDOW_RADIUS), applied by the stylesheet from a variable', () => {
+    expect(PLANE_RADIUS).toEqual({ card: 12, slab: 14 });
+    expect(PLANE_RADIUS.slab).toBeLessThanOrEqual(WINDOW_RADIUS);
+    expect(PLANE_RADIUS.card).toBeLessThanOrEqual(PLANE_RADIUS.slab);
     setTheme('dark');
-    expect(document.documentElement.style.getPropertyValue('--pa-glass-card-radius')).toBe('16px');
-    expect(document.documentElement.style.getPropertyValue('--pa-glass-slab-radius')).toBe('20px');
+    expect(document.documentElement.style.getPropertyValue('--pa-glass-card-radius')).toBe('12px');
+    expect(document.documentElement.style.getPropertyValue('--pa-glass-slab-radius')).toBe('14px');
   });
   it('the canvas tint is ready for native glass as colour + alpha, and the field stays the fallback', () => {
     setTheme('dark');

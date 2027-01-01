@@ -54,14 +54,14 @@ const sample: Person = {
 };
 
 describe('PeopleView', () => {
-  it('wears the same ViewHeader as every other tab, with Graph|List as afterTitle', async () => {
+  it('wears the same ViewHeader as every other tab, with Graph|List in tabs', async () => {
     await act(async () => root.render(<PeopleView />));
     expect(container.querySelector('[data-testid="view-header"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="view-title"]')?.textContent).toBe('People');
     const labels = [...container.querySelectorAll('button')].map(b => b.textContent);
     expect(labels).toEqual(expect.arrayContaining(['Graph', 'List']));
     const viewToggle = container.querySelector('[aria-label="People view"]')!;
-    expect(viewToggle.querySelector('button[aria-pressed="true"]')?.textContent).toBe('Graph');
+    expect(viewToggle.querySelector('button[aria-selected="true"]')?.textContent).toBe('Graph');
     // Graph is the default — the directory search lives in List mode.
     expect(container.textContent).not.toContain('Search people');
   });
@@ -94,9 +94,9 @@ describe('PeopleView', () => {
     await act(async () => root.render(<PeopleView />));
     expect(container.querySelector('[data-testid="people-network"]')).toBeTruthy();
     const list = [...container.querySelectorAll('button')].find(b => b.textContent === 'List')!;
-    expect(list.getAttribute('aria-pressed')).toBe('false');
+    expect(list.getAttribute('aria-selected')).toBe('false');
     await act(async () => list.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    expect(list.getAttribute('aria-pressed')).toBe('true');
+    expect(list.getAttribute('aria-selected')).toBe('true');
     expect(container.querySelector('[data-testid="people-network"]')).toBeNull();
     expect(container.querySelector('input[placeholder="Search people…"]')).toBeTruthy();
     await act(async () => root.render(null));

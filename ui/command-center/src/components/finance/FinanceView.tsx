@@ -14,6 +14,7 @@ import { getOnGlassColors } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { api, apiFetch, uploadFinanceStatement } from '../../lib/api';
 import { ViewHeader } from '../common/ViewHeader';
+import { Segmented } from '../common/SegmentedControl';
 import { AsOf } from '../common/AsOf';
 import { Button, SUCCESS_FLASH_MS } from '../common/Button';
 import { Chip } from '../common/Chip';
@@ -599,13 +600,17 @@ export function FinanceView() {
       <ViewHeader
         title="Finance"
         tabs={view ? (
-          <nav aria-label="Finance views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
-              {(['household', 'holdings', 'research'] as const).map(value => <Button key={value} colors={colors} size="regular"
-                variant={area === value ? 'ghostOn' : 'ghost'} aria-pressed={area === value}
-                aria-controls={`finance-view-${value}`} onClick={() => setArea(value)}>
-                {{ household: 'Household', holdings: 'Holdings', research: 'Research' }[value]}
-              </Button>)}
-            </nav>
+          <Segmented
+            label="Finance views"
+            value={area}
+            onChange={setArea}
+            style={{ width: 'fit-content' }}
+            items={(['household', 'holdings', 'research'] as const).map(value => ({
+              key: value,
+              label: { household: 'Household', holdings: 'Holdings', research: 'Research' }[value],
+              controls: `finance-view-${value}`,
+            }))}
+          />
         ) : undefined}
         subtitle="Holdings, household, and research. Optional desks stay off until you turn them on."
         actions={

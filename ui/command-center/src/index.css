@@ -564,7 +564,7 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: var(--pa-space-sm, 6px);
   font-family: inherit;
   font-size: var(--pa-text-micro, 11px);
   line-height: var(--pa-leading-micro, 14px);

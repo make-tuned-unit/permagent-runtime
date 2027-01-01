@@ -315,10 +315,8 @@ describe('Brain search guards', () => {
 
     await clearSearch();
     expect(container.textContent).not.toContain('search results for "caroline"');
-    // "Selected" is still the lit fill, but it is now carried on the button
-    // primitive's `--pa-btn-bg` custom property rather than an inline
-    // `background` an inline style could never give a hover or pressed state.
-    expect(viewToggle('graph').style.getPropertyValue('--pa-btn-bg')).not.toBe('transparent');
+    // Unified onto Segmented: selection is exposed via aria-selected and painted by the sliding thumb.
+    expect(viewToggle('graph').getAttribute('aria-selected')).toBe('true');
   });
 
   it('5 — results assertion fails on an empty result set (non-vacuous floor)', async () => {

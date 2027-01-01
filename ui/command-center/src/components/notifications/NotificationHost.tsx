@@ -34,6 +34,8 @@ const MAX_TOASTS = 3;
 const TRAY_GAP = 8;
 /** Used until the rail can be measured (and if it ever cannot be found). */
 const RAIL_FALLBACK_LEFT = 84;
+/** Fallback bottom anchor if the Bell row is not mounted or has zero rect (e.g. JSDOM). */
+const BELL_FALLBACK_BOTTOM = 96;
 
 export function NotificationHost() {
   const { colors } = useTheme();
@@ -117,17 +119,26 @@ export function NotificationHost() {
     );
   }, [open]);
 
-  // The tray hangs off the sidebar rail's real right edge. It used to be a
-  // flat `left: 60`, which is the COLLAPSED rail's width: with the rail
-  // expanded the tray opened on top of it (QA 2026-09-20). Measured when it
-  // opens and on resize, so it follows the rail either way.
-  const [trayLeft, setTrayLeft] = useState(RAIL_FALLBACK_LEFT);
+  // Anchor the tray dynamically to both the sidebar rail's right edge and the
+  // Bell button's live vertical rect, clamped to the viewport so it tracks
+  // rail collapse, window resizes, and transient rail banners (e.g. call offers).
+  const [trayPos, setTrayPos] = useState({ left: RAIL_FALLBACK_LEFT, bottom: BELL_FALLBACK_BOTTOM });
   useEffect(() => {
     if (!open) return;
     const place = () => {
       const rail = document.querySelector('[data-pa-rail]');
       const right = rail?.getBoundingClientRect().right;
-      setTrayLeft(right && right > 0 ? Math.round(right) + TRAY_GAP : RAIL_FALLBACK_LEFT);
+      const left = right && right > 0 ? Math.round(right) + TRAY_GAP : RAIL_FALLBACK_LEFT;
+
+      const bell = document.querySelector('[data-pa-notification-bell]');
+      const bellRect = bell?.getBoundingClientRect();
+      let bottom = BELL_FALLBACK_BOTTOM;
+      if (bellRect && bellRect.height > 0 && window.innerHeight > 0) {
+        const aligned = Math.round(window.innerHeight - bellRect.bottom);
+        const maxBottom = Math.max(space.lg, window.innerHeight - 160);
+        bottom = Math.max(space.lg, Math.min(maxBottom, aligned));
+      }
+      setTrayPos({ left, bottom });
     };
     place();
     window.addEventListener('resize', place);
@@ -144,7 +155,7 @@ export function NotificationHost() {
 <div data-notifications-ui style={{
           // Rule 1: the tray grows from the sidebar row it is anchored beside.
           ['--pa-origin' as string]: 'bottom left',
-          position: 'fixed', bottom: 96, left: trayLeft, zIndex: z.tray, width: 320,
+          position: 'fixed', bottom: trayPos.bottom, left: trayPos.left, zIndex: z.tray, width: 320,
           maxHeight: '60vh', overflowY: 'auto',
           ...glass,
           // X1: the tray is the same floating-glass class as a toast and takes
@@ -268,7 +279,7 @@ function TrayDecisions({ itemCount }: { itemCount: number }) {
           {state.detail}
         </div>
       )}
-      <Button size="legacy"
+      <Button size="small"
         colors={colors}
         variant="bare"
         onClick={open}

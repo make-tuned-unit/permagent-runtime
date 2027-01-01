@@ -16,7 +16,7 @@
  */
 
 import { type CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -43,7 +43,7 @@ export function StateBlock({ tone, title, detail, onRetry, compact }: {
         </div>
       )}
       {onRetry && (
-        <Button size="legacy"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
           onClick={onRetry}
@@ -52,11 +52,8 @@ export function StateBlock({ tone, title, detail, onRetry, compact }: {
             '--pa-btn-bg-hover': colors.cyanSoft,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-border-hover': colors.cyan,
-            '--pa-btn-pad': '5px 14px',
-            '--pa-btn-radius': `${radius.sm}px`,
             '--pa-btn-weight': 600,
             marginTop: space.sm,
-            fontSize: textSize.micro,
             fontFamily: font.body,
           } as CSSProperties}
         >

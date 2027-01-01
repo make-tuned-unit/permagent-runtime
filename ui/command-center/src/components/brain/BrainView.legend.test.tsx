@@ -162,10 +162,10 @@ describe('Brain graph key', () => {
     await render('list');
     const toggle = container.querySelector('[aria-label="Brain view"]')!;
     const buttons = [...toggle.querySelectorAll('button')];
-    expect(buttons.find(button => button.textContent?.trim() === 'List')?.getAttribute('aria-pressed')).toBe('true');
+    expect(buttons.find(button => button.textContent?.trim() === 'List')?.getAttribute('aria-selected')).toBe('true');
     const graph = buttons.find(button => button.textContent?.trim() === 'Graph')!;
     await act(async () => graph.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    expect(graph.getAttribute('aria-pressed')).toBe('true');
+    expect(graph.getAttribute('aria-selected')).toBe('true');
   });
 
   it('preserves a List search across workspace switches', async () => {
@@ -177,7 +177,7 @@ describe('Brain graph key', () => {
     await act(async () => root.render(<WorkspaceVisible.Provider value={false}><BrainView /></WorkspaceVisible.Provider>));
     await act(async () => root.render(<WorkspaceVisible.Provider value><BrainView /></WorkspaceVisible.Provider>));
     expect(container.querySelector<HTMLInputElement>('input[placeholder="try a name or project…"]')?.value).toBe('Acme');
-    expect(container.querySelector('[aria-label="Brain view"] button[aria-pressed="true"]')?.textContent?.trim()).toBe('List');
+    expect(container.querySelector('[aria-label="Brain view"] button[aria-selected="true"]')?.textContent?.trim()).toBe('List');
   });
 
   it('does not fetch Brain data until the visited workspace is visible', async () => {
@@ -230,7 +230,7 @@ describe('Brain graph key', () => {
     const graph = [...toggle.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Graph')!;
     await act(async () => graph.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
-    expect(graph.getAttribute('aria-pressed')).toBe('true');
+    expect(graph.getAttribute('aria-selected')).toBe('true');
   });
 });
 

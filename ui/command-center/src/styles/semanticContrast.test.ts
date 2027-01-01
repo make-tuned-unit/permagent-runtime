@@ -419,8 +419,8 @@ describe('the selection thumb against its own strip (R3-N2)', () => {
   }
 
   it('finds the hand-built strips (the scan is not silently empty)', () => {
-    // SegmentedControl, People, History, Automate, Grow x3, Calendar card x2.
-    expect(strips().size).toBeGreaterThanOrEqual(9);
+    // SegmentedControl, Automate, Grow x2, Calendar card x2 (People, History & Grow's main tabs moved onto Segmented).
+    expect(strips().size).toBeGreaterThanOrEqual(6);
   });
 
   /** Pressed-tab rules with NO strip behind them, each with why that is not
@@ -702,9 +702,8 @@ describe('10px metadata text (C2.2)', () => {
   });
 
   it('finds the 10px sites (the scan is not silently empty)', () => {
-    // Exact on purpose (it was a floor of 60, then 50): the count can only
-    // change deliberately, with this number, never by a quiet drift.
-    expect(scan().sites).toBe(51);
+    // Exact on purpose (it was a floor of 60, then 50, 51 -> 50 after ProjectWorkspace moved its slug to ViewHeader subtitle).
+    expect(scan().sites).toBe(50);
   });
 
   it('rejects what it should', () => {

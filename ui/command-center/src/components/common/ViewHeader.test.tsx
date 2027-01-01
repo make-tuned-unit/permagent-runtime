@@ -224,7 +224,7 @@ describe('grow/ and chat/ adopted the shared hard-scroll-edge mechanic', () => {
     const source = readFileSync(join(__dirname, '..', 'grow', 'GrowView.tsx'), 'utf8');
     expect(source).toMatch(/<ViewHeader[\s\S]{0,40}title="Grow"/);
     expect(source).not.toMatch(/<ViewHeader[\s\S]{0,80}surface=/);
-    expect(source).toMatch(/tabs=\{[\s\S]{0,1500}role="tablist"/);
+    expect(source).toMatch(/tabs=\{[\s\S]{0,1500}(?:role="tablist"|<Segmented\b)/);
   });
 
   it('the header is a fixed sibling ABOVE the scroller, so nothing scrolls under it', () => {

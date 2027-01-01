@@ -79,7 +79,7 @@ function NotificationBellRow({ open, onHover, onLeave }: {
   const { unread } = useNotifications();
   const trayOpen = useTrayOpen();
   return (
-    <div data-notifications-ui style={{ position: 'relative' }}>
+    <div data-notifications-ui data-pa-notification-bell="" style={{ position: 'relative' }}>
       <SidebarRow
         icon={FiBell}
         label={unread > 0 ? `Notifications (${unread > 9 ? '9+' : unread})` : 'Notifications'}

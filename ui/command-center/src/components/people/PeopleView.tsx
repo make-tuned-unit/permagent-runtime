@@ -11,13 +11,14 @@ import './peopleLayout.css';
  * directory, kept as the other mode of this one tab.
  */
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { font, radius, space, type } from '../../styles/tokens';
+import { useEffect, useRef, useState } from 'react';
+import { space, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
 import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { ViewHeader } from '../common/ViewHeader';
+import { Segmented } from '../common/SegmentedControl';
 import { Button } from '../common/Button';
 import { calendarImportLine, type CalendarImportPhase } from './calendarImport';
 import { PersonDetailModal } from '../projects/PersonDetailModal';
@@ -149,7 +150,18 @@ export function PeopleView() {
       <ViewHeader
         title="People"
         subtitle="Your connections, shared projects, and follow-ups."
-        afterTitle={<ModeToggle mode={mode} onChange={switchMode} />}
+        tabs={
+          <Segmented
+            label="People view"
+            value={mode}
+            onChange={switchMode}
+            style={{ width: 'fit-content' }}
+            items={[
+              { key: 'graph', label: 'Graph' },
+              { key: 'list', label: 'List' },
+            ]}
+          />
+        }
         actions={<CalendarImportNote state={calendar} onRetry={() => setCalendarRun(n => n + 1)} />}
       />
       <div className={selected ? 'pa-people-workspace has-person' : 'pa-people-workspace'} style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
@@ -205,54 +217,6 @@ function CalendarImportNote({
           Retry
         </Button>
       )}
-    </div>
-  );
-}
-
-function ModeToggle({ mode, onChange }: { mode: PeopleMode; onChange: (m: PeopleMode) => void }) {
-  const { colors } = useTheme();
-  const tabs: { key: PeopleMode; label: string }[] = [
-    { key: 'graph', label: 'Graph' },
-    { key: 'list', label: 'List' },
-  ];
-  return (
-    <div style={{
-      display: 'inline-flex', gap: space.xxs, padding: space.xxs, borderRadius: radius.md,
-      // The segmented strip's own fill (as SegmentedControl): the white-alpha
-      // wash it had vanished on silver, leaving a white thumb with no track.
-      background: colors.bgDeeper, border: `1px solid ${colors.border}`,
-    }} role="group" aria-label="People view">
-      {tabs.map(t => {
-        const active = mode === t.key;
-        return (
-          <Button
-            key={t.key}
-            colors={colors}
-            variant="bare"
-            size="small"
-            aria-pressed={active}
-            onClick={() => onChange(t.key)}
-            // The segmented selection model (R1-H2, as segmentedTab()): the
-            // chosen segment is the raised thumb with the label in `text`;
-            // the others sit on the neutral fill ladder. The small control's
-            // corner (6) is concentric in the 8px strip with its 2px inset.
-            style={{
-              '--pa-btn-bg': active ? colors.selectionThumb : 'transparent',
-              '--pa-btn-fg': active ? colors.text : colors.textMuted,
-              '--pa-btn-border': 'transparent',
-              '--pa-btn-bg-hover': active ? colors.selectionThumb : colors.fillHover,
-              '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-border-hover': 'transparent',
-              '--pa-btn-bg-active': active ? colors.selectionThumb : colors.fillActive,
-              '--pa-btn-weight': active ? 600 : 500,
-              boxShadow: active ? colors.cardShadow : 'none',
-              fontFamily: font.body,
-            } as CSSProperties}
-          >
-            {t.label}
-          </Button>
-        );
-      })}
     </div>
   );
 }

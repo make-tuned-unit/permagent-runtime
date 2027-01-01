@@ -128,13 +128,7 @@ export function ProvidersSection() {
             '--pa-btn-bg-hover': colors.cyanSoft,
           } as CSSProperties}
         >
-          {/* `.pa-btn__label` is a plain span and Tailwind's preflight makes
-              every svg `display: block`, so an icon handed straight to Button
-              stacks on top of its own label. The pairing keeps its own
-              inline-flex until the primitive lays its label out. */}
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>
-            <FiPlus size={11} /> Add custom provider
-          </span>
+          <FiPlus size={11} /> Add custom provider
         </Button>
       </div>
 
