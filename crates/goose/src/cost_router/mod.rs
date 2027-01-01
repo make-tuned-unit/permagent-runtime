@@ -137,8 +137,10 @@ pub use derived::{
     model_routing_receipt, DerivedRoleMap, Provenance, RoleSource, DERIVED_ROLE_MAP_TTL,
 };
 pub use ecp::{
-    choose_node_route, empirical_bayes_pass_rate, estimate_candidate, EcpRouteDecision,
-    NodeDifficulty, NodeOutcomeObservation, NodeProfile, PosteriorEstimate,
+    choose_node_route, classify_difficulty, empirical_bayes_pass_rate, estimate_candidate,
+    plan_dag_routes, time_decay_weight, DagNodeAssignment, DagNodeSpec, DagRoutingPlan,
+    EcpRouteDecision, NodeDifficulty, NodeFacts, NodeOutcomeObservation, NodeProfile,
+    PosteriorEstimate, OBSERVATION_HALF_LIFE_DAYS,
 };
 pub use escalation::{
     build_handoff, decide_escalation, load_max_escalations, max_escalations_from,
