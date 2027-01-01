@@ -403,13 +403,14 @@ export function OwnerSection() {
         hint="Search the directory for your own record. Once linked, People shows it as “You” and stops flagging it as a possible duplicate."
       >
         {data?.linked_person_id ? (
-          <ListRow variant="glass"
+          <ListRow variant="plain"
             testId="owner-linked-person"
+            style={{ padding: `${space.md}px ${space.lg}px`, background: colors.fillSubtle }}
             title={data.linked_person_name ?? 'Linked person'}
             detail={data.linked_person_name ? undefined : 'This linked record no longer exists — unlink and pick again.'}
             tone={data.linked_person_name ? 'default' : 'problem'}
             trailing={
-              <Button size="legacy" colors={colors} variant="ghost" onClick={unlink} disabled={saving} style={ghostBtn()} data-testid="owner-unlink">
+              <Button size="regular" colors={colors} variant="ghost" onClick={unlink} disabled={saving} style={ghostBtn()} data-testid="owner-unlink">
                 Unlink
               </Button>
             }
@@ -417,12 +418,12 @@ export function OwnerSection() {
         ) : linking ? (
           <div>
             <PersonSearchPicker onPick={linkPerson} placeholder="Search for your own record…" />
-            <Button size="legacy" colors={colors} variant="ghost" onClick={() => setLinking(false)} style={ghostBtn()}>
+            <Button size="regular" colors={colors} variant="ghost" onClick={() => setLinking(false)} style={ghostBtn()}>
               Cancel
             </Button>
           </div>
         ) : (
-          <Button size="legacy" colors={colors} variant="ghost" onClick={() => setLinking(true)} style={ghostBtn()} data-testid="owner-link-start">
+          <Button size="regular" colors={colors} variant="ghost" onClick={() => setLinking(true)} style={ghostBtn()} data-testid="owner-link-start">
             Link a person
           </Button>
         )}
@@ -1543,9 +1544,9 @@ function KeysPanel() {
   return (
     <div>
       <H1 sub="Bring your own keys for the providers you use. Connected keys sit at the top; the rest of the catalogue stays on Providers. Add, replace, or remove a key here — keys are stored in your system keychain and sent to the selected provider when authenticating requests.">API keys</H1>
-      <Section title="Keys">
-        <ProvidersSection />
-      </Section>
+      {/* ProvidersSection renders its own Liquid Glass cards — place directly
+          on the ambient field rather than nesting cards inside a Section slab. */}
+      <ProvidersSection />
     </div>
   );
 }
@@ -1561,12 +1562,16 @@ function KeysPanel() {
  * pane, keys first because a switched-on source with no key does nothing.
  */
 function ServicesPanel() {
+  const { colors } = useThemeHook();
   return (
     <div>
       <H1 sub="The outside services your agent may reach. Keys are stored in your system keychain and used to authenticate requests to the connected service. Switch a public data source on and it is callable immediately.">Services</H1>
-      <Section title="Search providers">
-        <Block><SearchToolsSection /></Block>
-      </Section>
+      {/* SearchToolsSection renders its own Liquid Glass cards — place directly
+          on the ambient field under a matching section label (no glass-on-glass). */}
+      <div style={{ marginBottom: space.huge }}>
+        <div style={{ ...type.label, color: colors.textDim, padding: `0 ${space.xl}px ${space.md}px` }}>Search providers</div>
+        <SearchToolsSection />
+      </div>
       <Details summary="Optional financial services">
       <Section title="Polybot" sub="Polymarket credentials. Off until you turn Polybot on from the Finance tab (risk disclaimer). Start reads these from the keychain.">
         <Block><PolybotKeys /></Block>
@@ -2211,7 +2216,7 @@ export function DevicesPanel() {
           <div data-testid="devices-status" style={{ fontSize: textSize.caption, color: colors.textDim, padding: '6px 0' }}>
             {devicesFailed ? 'Device list unavailable — is the daemon reachable?' : 'Loading devices…'}
             {devicesFailed && (
-              <Button size="legacy" colors={colors} variant="ghost" onClick={loadDevices} style={{ marginLeft: space.md }} data-testid="devices-retry">Retry</Button>
+              <Button size="small" colors={colors} variant="ghost" onClick={loadDevices} style={{ marginLeft: space.md }} data-testid="devices-retry">Retry</Button>
             )}
           </div>
         )}
@@ -2220,10 +2225,10 @@ export function DevicesPanel() {
             No devices paired yet. Create a pairing link below.
           </div>
         )}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
         {devices?.map(d => (
-          <ListRow variant="glass"
+          <ListRow variant="plain"
             key={d.id}
+            style={{ padding: 0 }}
             testId={`device-row-${d.id}`}
             title={d.name}
             // Never having connected is not the same fact as being revoked —
@@ -2304,7 +2309,6 @@ export function DevicesPanel() {
             )}
           />
         ))}
-        </div>
       </Section>
 
       <Details summary="Pair a device and network access">

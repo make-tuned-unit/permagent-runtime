@@ -5,7 +5,7 @@ import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { SEARCH_PROVIDERS, buildSearchExtensionQuery, saveAndEnableSearchProvider, setSearchProviderAlwaysSend, type SearchProvider } from '../../lib/searchProviders';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
-import { font, space, alpha } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { Tooltip } from '../common/Tooltip';
 import { useTheme } from '../../styles/useTheme';
 import { TextField } from '../common/Field';
@@ -232,13 +232,7 @@ export function SearchToolsSection() {
                   '--pa-btn-bg-hover': colors.fillHover,
                 } as CSSProperties}
               >
-                {/* `.pa-btn__label` is a plain span and Tailwind's preflight
-                    makes every svg `display: block`, so an icon handed straight
-                    to Button stacks on top of its own label. The row keeps its
-                    own inline-flex until the primitive lays its label out. */}
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}>
-                  <FiExternalLink size={11} /> Get key
-                </span>
+                <FiExternalLink size={11} /> Get key
               </Button>
               </Tooltip>
             </div>

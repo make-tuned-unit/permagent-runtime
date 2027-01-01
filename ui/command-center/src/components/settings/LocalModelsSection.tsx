@@ -103,12 +103,13 @@ export function LocalModelsSection() {
       ) : models.length === 0 ? (
         <div style={{ fontSize: textSize.caption, color: colors.textDim, padding: '6px 0' }}>No local models in the registry.</div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
+        <>
           {models.map(m => {
             const { state, pct, detail } = statusDetail(m);
             return (
-              <ListRow variant="glass"
+              <ListRow variant="plain"
                 key={m.id}
+                style={{ padding: 0 }}
                 title={m.id}
                 chip={m.recommended && <span style={{ fontSize: textSize.micro, color: colors.accentText, fontWeight: 600 }}>Recommended</span>}
                 status={state ? <ModelStateBadge state={state} /> : (
@@ -125,7 +126,7 @@ export function LocalModelsSection() {
                 trailing={
                   <div style={{ display: 'flex', gap: space.md }}>
                     {m.status.state === 'NotDownloaded' && (
-                      <Button size="legacy"
+                      <Button size="small"
                         colors={colors}
                         disabled={busyId === m.id}
                         onClick={() => download(m)}
@@ -133,8 +134,7 @@ export function LocalModelsSection() {
                           '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.accentText,
                           '--pa-btn-border': colors.borderHi, '--pa-btn-border-hover': colors.cyan,
                           '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-bg-active': colors.cyanGlow,
-                          '--pa-btn-pad': '3px 10px', '--pa-btn-radius': `${radius.sm}px`,
-                          fontSize: textSize.micro, fontFamily: font.body,
+                          fontFamily: font.body,
                         } as CSSProperties}
                         data-testid={`local-model-download-${m.id}`}
                       >
@@ -142,15 +142,14 @@ export function LocalModelsSection() {
                       </Button>
                     )}
                     {m.status.state === 'Downloaded' && (
-                      <Button size="legacy"
+                      <Button size="small"
                         colors={colors}
                         onClick={() => setConfirmDeleteId(m.id)}
                         style={{
                           '--pa-btn-fg': colors.danger, '--pa-btn-border': colors.border,
                           '--pa-btn-border-hover': alpha(colors.danger, 0.302), '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
                           '--pa-btn-bg-active': alpha(colors.danger, 0.149),
-                          '--pa-btn-pad': '3px 10px', '--pa-btn-radius': `${radius.sm}px`,
-                          fontSize: textSize.micro, fontFamily: font.body,
+                          fontFamily: font.body,
                         } as CSSProperties}
                         data-testid={`local-model-delete-${m.id}`}
                       >
@@ -158,13 +157,12 @@ export function LocalModelsSection() {
                       </Button>
                     )}
                     {m.status.state === 'Downloading' && (
-                      <Button size="legacy"
+                      <Button size="small"
                         colors={colors}
                         onClick={async () => { await api.cancelLocalModelDownload(m.id); await refresh(); return true; }}
                         style={{
                           '--pa-btn-fg': colors.textMuted, '--pa-btn-border': colors.border,
-                          '--pa-btn-pad': '3px 10px', '--pa-btn-radius': `${radius.sm}px`,
-                          fontSize: textSize.micro, fontFamily: font.body,
+                          fontFamily: font.body,
                         } as CSSProperties}
                       >
                         Cancel
@@ -175,7 +173,7 @@ export function LocalModelsSection() {
               />
             );
           })}
-        </div>
+        </>
       )}
     </Section>
     {confirmDeleteId && (

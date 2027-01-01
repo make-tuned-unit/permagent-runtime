@@ -31,6 +31,7 @@ import { JobProgress } from '../common/JobProgress';
 import { useLongRunningJob, type LongRunningJob } from '../../hooks/useLongRunningJob';
 import { FormModal } from '../common/FormModal';
 import { ViewHeader } from '../common/ViewHeader';
+import { Segmented } from '../common/SegmentedControl';
 import { AsOf } from '../common/AsOf';
 import { getApiBaseUrl, loadDaemonToken } from '../../lib/api';
 import {
@@ -956,6 +957,22 @@ export function AutomateView() {
       <div style={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
         <ViewHeader
           title="Automate"
+          tabs={
+            <Segmented
+              label="Automate views"
+              value={area}
+              onChange={(value) => {
+                if (area !== value) { setSearch(''); setShowSearch(false); setArea(value); }
+                if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0;
+              }}
+              style={{ width: 'fit-content' }}
+              items={(['automations', 'activity', 'skills'] as const).map(value => ({
+                key: value,
+                label: { automations: 'Automations', activity: 'Activity', skills: 'Skills' }[value],
+                controls: `automate-view-${value}`,
+              }))}
+            />
+          }
           actions={<>
             {showSearch && (
               <TextField
@@ -1004,17 +1021,7 @@ export function AutomateView() {
         {/* The top inset is a spacer, not container padding: with padding the
             sticky jump bar stuck 32px below the header and rows scrolled
             visibly through that strip above it (Q21, still reproducible). */}
-        <div aria-hidden style={{ height: space.xxxl }} />
-
-        <nav aria-label="Automate views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginBottom: space.xxl }}>
-          {(['automations', 'activity', 'skills'] as const).map(value => (
-            <Button key={value} colors={colors} variant={area === value ? 'ghostOn' : 'ghost'} size="regular"
-              aria-pressed={area === value} aria-controls={`automate-view-${value}`}
-              onClick={() => { if (area !== value) { setSearch(''); setShowSearch(false); setArea(value); } if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0; }}>
-              {{ automations: 'Automations', activity: 'Activity', skills: 'Skills' }[value]}
-            </Button>
-          ))}
-        </nav>
+        <div aria-hidden style={{ height: space.xxl }} />
 
         {/* A6: one line up top — "everything is running", or which jobs need
             attention (failing / missed / never run / wedged / undelivered).

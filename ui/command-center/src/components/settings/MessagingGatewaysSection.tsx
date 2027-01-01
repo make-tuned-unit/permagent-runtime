@@ -90,7 +90,8 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
 
   return (
     <div>
-      <ListRow variant="glass"
+      <ListRow variant="plain"
+        style={{ padding: 0 }}
         title={gatewayLabel(gateway.gateway_type)}
         status={
           <span style={{ fontSize: textSize.caption, color: gateway.running ? colors.accentText : colors.textDim }}>

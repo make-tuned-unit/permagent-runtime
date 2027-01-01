@@ -245,8 +245,10 @@ export function modalVeil(t: PlaneThemeId, state: PlaneState): string {
   return rgba(hexRgb(p.opaque), state === 'contrast' ? MODAL_VEIL.contrast : MODAL_VEIL.glass);
 }
 /** Corner radius of the glass planes, px (applied by index.css; the Card/Slab
- *  inline radius is the opaque fallback a browser keeps). */
-export const PLANE_RADIUS: Record<PlaneTier, number> = { card: 16, slab: 20 };
+ *  inline radius is the opaque fallback a browser keeps). Kept strictly below
+ *  WINDOW_RADIUS (16) so slabs and cards harmonize concentrically inside the
+ *  inset canvas rather than bulging past the outer window corner. */
+export const PLANE_RADIUS: Record<PlaneTier, number> = { card: 12, slab: 14 };
 export function planeFill(tier: PlaneTier, t: PlaneThemeId, state: PlaneState): string {
   const p = PLANES[tier][t];
   if (state === 'opaque') return p.opaque;

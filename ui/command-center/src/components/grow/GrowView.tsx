@@ -19,8 +19,8 @@ import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
 import type { SocialCard } from './calendarPosts';
-import { SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS, segmentedTab } from './growStyles';
 import { segmentDirection } from '../common/segmented';
+import { Segmented } from '../common/SegmentedControl';
 import { runViewTransition } from '../../lib/viewTransition';
 import {
   GrowChrome,
@@ -377,38 +377,15 @@ export function GrowView() {
             </span>
           </span>
         }
-        tabs={<>
-      {/* VIEW axis — segmented tab toggle (mirrors the Kanban/overview toggle) */}
-      {/* The strip is the container and each tab is its child, so the tab's
-          radius is the strip's minus the strip's padding — `concentric()`,
-          not a second number picked by eye (D4). `segmentedTab` derives it
-          from the same two values. */}
-      <div role="tablist" aria-label="Grow view" style={{ display: 'flex', gap: SEGMENT_STRIP_PAD, background: colors.bgDeeper, borderRadius: SEGMENT_STRIP_RADIUS, padding: SEGMENT_STRIP_PAD }}>
-        {LENSES.map((l) => {
-          const selected = lens === l;
-          return (
-            // `role="tab"` inside a tablist: keep the element and take the
-            // shared `.pa-btn` interaction rules rather than the Button
-            // component, which would flatten the tab semantics. Nothing here
-            // is awaited, so pending/success would be wrong for it anyway.
-            <button
-              key={l}
-              className="pa-btn"
-              role="tab"
-              aria-selected={selected}
-              tabIndex={0}
-              // R8 item 5: crossfade + slide toward the clicked lens.
-              onClick={() => runViewTransition(() => setLens(l), { direction: segmentDirection(LENSES, lens, l) })}
-              // C6: no JS focus ring (a 2px borderHi box-shadow written from
-              // onFocus/onBlur state, drawn on mouse focus too and beside the
-              // global ring, which also wiped segmentedTab's contact shadow
-              // under the selected tab). Focus is the global tab ring.
-              style={segmentedTab(colors, selected)}
-            >{LENS_LABELS[l]}</button>
-          );
-        })}
-      </div>
-        </>}
+        tabs={
+          <Segmented
+            label="Grow view"
+            value={lens}
+            onChange={(l) => runViewTransition(() => setLens(l), { direction: segmentDirection(LENSES, lens, l) })}
+            items={LENSES.map((l) => ({ key: l, label: LENS_LABELS[l] }))}
+            style={{ width: 'fit-content' }}
+          />
+        }
         actions={<>
       {/* C6: the Field primitive's Select (24px, rim, hover rim, the ring). */}
       <Select

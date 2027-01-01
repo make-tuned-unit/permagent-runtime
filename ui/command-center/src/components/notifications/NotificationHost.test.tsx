@@ -210,4 +210,27 @@ describe('notification acknowledgement is scoped to intent', () => {
     await act(async () => { markRead('missing'); });
     expect(container.querySelector('output')!.getAttribute('data-count')).toBe('50');
   });
+
+  it('anchors the tray dynamically to the live Bell button rect instead of a hardcoded bottom offset', async () => {
+    const rail = document.createElement('div');
+    rail.setAttribute('data-pa-rail', '');
+    rail.getBoundingClientRect = () => ({ left: 0, right: 200, top: 0, bottom: 800, width: 200, height: 800, x: 0, y: 0, toJSON: () => ({}) });
+    const bell = document.createElement('div');
+    bell.setAttribute('data-pa-notification-bell', '');
+    bell.getBoundingClientRect = () => ({ left: 8, right: 192, top: 610, bottom: 646, width: 184, height: 36, x: 8, y: 610, toJSON: () => ({}) });
+    document.body.append(rail, bell);
+    const prevHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+    try {
+      setTrayOpen(true);
+      await act(async () => { root.render(<NotificationHost />); });
+      const tray = container.querySelector<HTMLElement>('[data-notifications-ui]')!;
+      expect(tray.style.left).toBe('208px');
+      expect(tray.style.bottom).toBe('154px');
+    } finally {
+      rail.remove();
+      bell.remove();
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight });
+    }
+  });
 });

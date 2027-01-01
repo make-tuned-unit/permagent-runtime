@@ -33,7 +33,8 @@ import { radius, space, textSize, type, font, textBox, pageInset } from '../../s
 import { useTheme } from '../../styles/useTheme';
 import { useNotifications } from '../../lib/notifications';
 import { Button } from '../common/Button';
-import { SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS, segmentDirection, segmentedTab } from '../common/segmented';
+import { segmentDirection } from '../common/segmented';
+import { Segmented } from '../common/SegmentedControl';
 import { runViewTransition } from '../../lib/viewTransition';
 import { Tooltip } from '../common/Tooltip';
 import { ViewHeader } from '../common/ViewHeader';
@@ -154,57 +155,46 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
     <GlassView data-testid="history-view" style={{
       height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
     }}>
-      {/* The one page header (title + one-line subtitle), like every view. */}
-      <ViewHeader title="History" subtitle={active.sub} />
-      <div style={{
-        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
-        padding: HISTORY_BODY_PADDING,
-      }}>
-
-      {/* The app's segmented control (components/common/segmented.ts), the
-          same one Grow wears. History used to style its own, and painted the
-          selected tab with `colors.surface` — darker than this strip in the
-          dark theme, so the chosen tab looked recessed and a hovered one
-          looked chosen. */}
+      {/* The one page header (title + one-line subtitle + unified Segmented tabs). */}
+      <ViewHeader
+        title="History"
+        subtitle={active.sub}
+        tabs={
+          <Segmented
+            label="History"
+            value={tab}
+            onChange={selectTab}
+            style={{ width: 'fit-content' }}
+            items={HISTORY_TABS.map(t => ({
+              key: t.key,
+              id: 'history-tab-' + t.key,
+              controls: 'history-panel-' + t.key,
+              testId: `history-tab-${t.key}`,
+              label: (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>
+                  <t.icon size={13} />
+                  {t.label}
+                  {t.key === 'inbox' && downloadUnread > 0 && (
+                    <span style={{
+                      minWidth: textBox(16), height: textBox(16), padding: '0 4px', borderRadius: radius.pill,
+                      background: colors.cyan, color: colors.textOnCyan,
+                      fontSize: textSize.micro, fontWeight: 700,
+                      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                    }}>{downloadUnread > 9 ? '9+' : downloadUnread}</span>
+                  )}
+                </span>
+              ),
+            }))}
+          />
+        }
+      />
       <div
-        role="tablist"
-        aria-label="History"
+        data-testid="history-body"
         style={{
-          display: 'inline-flex', gap: SEGMENT_STRIP_PAD, alignSelf: 'flex-start',
-          padding: SEGMENT_STRIP_PAD, marginBottom: space.xxl,
-          borderRadius: SEGMENT_STRIP_RADIUS, background: colors.bgDeeper,
-          border: `1px solid ${colors.border}`,
+          flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
+          padding: HISTORY_BODY_PADDING,
         }}
       >
-        {HISTORY_TABS.map(t => {
-          const on = t.key === tab;
-          return (
-            <Button size="legacy"
-              key={t.key}
-              colors={colors}
-              role="tab"
-              id={'history-tab-' + t.key}
-              aria-controls={'history-panel-' + t.key}
-              aria-selected={on}
-              data-testid={`history-tab-${t.key}`}
-              onClick={() => selectTab(t.key)}
-              flashSuccess={false}
-              style={{ ...segmentedTab(colors, on), gap: space.sm } as CSSProperties}
-            >
-              <t.icon size={13} />
-              {t.label}
-              {t.key === 'inbox' && downloadUnread > 0 && (
-                <span style={{
-                  minWidth: textBox(16), height: textBox(16), padding: '0 4px', borderRadius: radius.pill,
-                  background: colors.cyan, color: colors.textOnCyan,
-                  fontSize: textSize.micro, fontWeight: 700,
-                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                }}>{downloadUnread > 9 ? '9+' : downloadUnread}</span>
-              )}
-            </Button>
-          );
-        })}
-      </div>
 
       {tab === 'sessions' && (
         <div role="tabpanel" id="history-panel-sessions" aria-labelledby="history-tab-sessions" tabIndex={0} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>

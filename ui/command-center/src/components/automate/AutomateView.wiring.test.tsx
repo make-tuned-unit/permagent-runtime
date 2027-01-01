@@ -322,12 +322,12 @@ it('does not issue a refresh or update the strip when an acknowledgement request
 it('selects actual views without losing their collections or issuing writes', async () => {
   await act(async () => { root.render(<AutomateView />); });
   await settle();
-  const nav = container.querySelector('nav[aria-label="Automate views"]')!;
+  const nav = container.querySelector('[role="tablist"][aria-label="Automate views"]')!;
   expect(nav).toBeTruthy();
   for (const name of ['automations', 'activity', 'skills']) {
     const button = nav.querySelector(`[aria-controls="automate-view-${name}"]`)!;
     await act(async () => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.getAttribute('aria-selected')).toBe('true');
     for (const other of ['automations', 'activity', 'skills']) {
       expect((container.querySelector(`#automate-view-${other}`) as HTMLElement).hidden).toBe(other !== name);
     }
@@ -459,7 +459,7 @@ it('R5/R7: a running job has no card of its own — the roster row is its one en
   // No separate "Running Now" section/heading — the roster is the one place
   // a running schedule appears above the fold.
   expect(container.textContent).not.toContain('Running Now');
-  expect(container.querySelector('nav[aria-label="Automate views"]')!.textContent).not.toContain('Running');
+  expect(container.querySelector('[role="tablist"][aria-label="Automate views"]')!.textContent).not.toContain('Running');
 
   // The roster row IS the running job's one entry point (no card exists for
   // it — Automations excludes a currently-running job on purpose).

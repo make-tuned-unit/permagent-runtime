@@ -1091,20 +1091,18 @@ export function AgentsPanel({ goto }: PanelProps) {
         title="Background agents"
         sub="They run on their own — you don't send them a goal. Switched-off agents stay listed so you can turn them on."
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
-          {visibleWorkers.filter(worker => matches(worker.display_name ?? worker.id)).map(worker => (
-            <WorkerRow
-              key={worker.id}
-              worker={worker}
-              activity={rosterActivityForWorker(roster.recent_activity, worker.id) ?? recentActivity[worker.id]}
-              onOpen={() => setSelection({ id: worker.id, kind: 'worker' })}
-              now={now}
-            />
-          ))}
-          {visibleWorkers.length === 0 && (
-            <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No background workers visible.</div>
-          )}
-        </div>
+        {visibleWorkers.filter(worker => matches(worker.display_name ?? worker.id)).map(worker => (
+          <WorkerRow
+            key={worker.id}
+            worker={worker}
+            activity={rosterActivityForWorker(roster.recent_activity, worker.id) ?? recentActivity[worker.id]}
+            onOpen={() => setSelection({ id: worker.id, kind: 'worker' })}
+            now={now}
+          />
+        ))}
+        {visibleWorkers.length === 0 && (
+          <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No background workers visible.</div>
+        )}
       </Section>
 
       {(roster.pipelines ?? []).length > 0 && (
@@ -1112,11 +1110,9 @@ export function AgentsPanel({ goto }: PanelProps) {
           title="Pipelines"
           sub="Work that is not one agent but still has to arrive: transcripts, meeting write-ups and briefings."
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
-            {(roster.pipelines ?? []).filter(p => matches(p.display_name)).map(p => (
-              <PipelineRow key={p.id} pipeline={p} now={now} focused={focusedPipeline === p.id} />
-            ))}
-          </div>
+          {(roster.pipelines ?? []).filter(p => matches(p.display_name)).map(p => (
+            <PipelineRow key={p.id} pipeline={p} now={now} focused={focusedPipeline === p.id} />
+          ))}
         </Section>
       )}
 
@@ -1124,14 +1120,12 @@ export function AgentsPanel({ goto }: PanelProps) {
         title="Goal assignment profiles"
         sub="Check which profiles can accept a goal, which engine they use, and what it costs."
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
-          {roster.dispatch_roster.filter(persona => matches(`${persona.display_name} ${persona.role}`)).map(persona => (
-            <PersonaRow key={persona.key} persona={persona} onOpen={() => setSelection({ id: persona.key, kind: 'dispatch_persona' })} />
-          ))}
-          {roster.dispatch_roster.length === 0 && (
-            <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No dispatch personas configured.</div>
-          )}
-        </div>
+        {roster.dispatch_roster.filter(persona => matches(`${persona.display_name} ${persona.role}`)).map(persona => (
+          <PersonaRow key={persona.key} persona={persona} onOpen={() => setSelection({ id: persona.key, kind: 'dispatch_persona' })} />
+        ))}
+        {roster.dispatch_roster.length === 0 && (
+          <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No dispatch personas configured.</div>
+        )}
       </Section>
 
       {/* Skills sit with the agents because they are what the agents learned —
@@ -1144,16 +1138,14 @@ export function AgentsPanel({ goto }: PanelProps) {
         title="What your agents can use"
         sub="Tools your agents can call. Review their configured status in Tools."
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
-          {roster.capabilities.filter(cap => matches(cap.display_name)).map(cap => (
-            <CapabilityRow key={cap.key} capability={cap} onManage={() => goto('tools')} />
-          ))}
-          {roster.capabilities.length === 0 && (
-            <div style={{ fontSize: textSize.caption, color: colors.textDim }}>
-              Nothing came back from the daemon just now — that's not proof none are installed.
-            </div>
-          )}
-        </div>
+        {roster.capabilities.filter(cap => matches(cap.display_name)).map(cap => (
+          <CapabilityRow key={cap.key} capability={cap} onManage={() => goto('tools')} />
+        ))}
+        {roster.capabilities.length === 0 && (
+          <div style={{ fontSize: textSize.caption, color: colors.textDim }}>
+            Nothing came back from the daemon just now — that's not proof none are installed.
+          </div>
+        )}
       </Section>
     </div>
   );
@@ -1293,7 +1285,8 @@ function AgentHealthBlock({ id, health }: { id: string; health: AgentHealthField
 
 function PipelineRow({ pipeline, now, focused }: { pipeline: PipelineHealth; now: number; focused: boolean }) {
   return (
-    <ListRow variant="glass"
+    <ListRow variant="plain"
+      style={{ padding: 0 }}
       testId={`pipeline-row-${pipeline.id}`}
       selected={focused}
       title={pipeline.display_name}
@@ -1314,7 +1307,8 @@ function WorkerRow({ worker, activity, onOpen, now }: {
   const problem = worker.live_state.status === 'unavailable';
   const gate = readAgentGate(worker);
   return (
-    <ListRow variant="glass"
+    <ListRow variant="plain"
+      style={{ padding: `${space.xs}px ${space.sm}px` }}
       testId={`worker-row-${worker.id}`}
       onOpen={onOpen}
       tone={problem ? 'problem' : 'default'}
@@ -1341,7 +1335,8 @@ function PersonaRow({ persona, onOpen }: { persona: DispatchPersona; onOpen: () 
   const avail = dispatchAvailabilityLabel(persona);
   const gate = readAgentGate(persona);
   return (
-    <ListRow variant="glass"
+    <ListRow variant="plain"
+      style={{ padding: `${space.xs}px ${space.sm}px` }}
       testId={`persona-row-${persona.key}`}
       onOpen={onOpen}
       icon={<AgentPortrait agentId={persona.key} size={28} />}
@@ -1371,7 +1366,8 @@ function CapabilityRow({
   const { colors } = useTheme();
   // Capabilities are not agents — no detail route; deep-link to Tools instead.
   return (
-    <ListRow variant="glass"
+    <ListRow variant="plain"
+      style={{ padding: 0 }}
       testId={`capability-row-${capability.key}`}
       title={capability.display_name}
       status={
@@ -1393,7 +1389,7 @@ function CapabilityRow({
         </>
       }
       trailing={
-        <Button size="legacy"
+        <Button size="small"
           colors={colors}
           variant="bare"
           type="button"

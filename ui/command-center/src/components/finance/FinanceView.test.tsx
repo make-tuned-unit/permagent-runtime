@@ -197,10 +197,10 @@ it('does not start a mutation refresh when the workspace hides during the write'
 it('applies a requested Finance research area before acknowledging app navigation', async () => {
   await act(async () => { root.render(<FinanceView />); });
   await flush();
-  expect((container.querySelector('button[aria-controls="finance-view-household"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
+  expect((container.querySelector('button[aria-controls="finance-view-household"]') as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
   act(() => { expect(requestFinanceArea('research')).toBe(true); });
   await flush();
-  expect((container.querySelector('button[aria-controls="finance-view-research"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
+  expect((container.querySelector('button[aria-controls="finance-view-research"]') as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
   expect(container.querySelector('#finance-view-research')?.hasAttribute('hidden')).toBe(false);
   expect(useAppNavigationRequests.getState().financeArea).toBeNull();
 });
@@ -734,7 +734,7 @@ it('shows the household run-rate as money once transactions exist', async () => 
 it('separates Household, Holdings and Research with no mutation on navigation', async () => {
   await act(async () => { root.render(<FinanceView />); });
   await flush();
-  const nav = container.querySelector('nav[aria-label="Finance views"]')!;
+  const nav = container.querySelector('[role="tablist"][aria-label="Finance views"]')!;
   for (const area of ['household', 'holdings', 'research']) {
     const button = nav.querySelector(`[aria-controls="finance-view-${area}"]`)!;
     await act(async () => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
